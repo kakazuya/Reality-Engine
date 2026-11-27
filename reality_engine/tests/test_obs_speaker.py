@@ -1744,3 +1744,39 @@ def test_r8b_review_reported_year_with_later_forward_word_is_not_guidance_year()
     assert anchored_period("For the year we expect 18% growth.", "Q4 FY26") == "FY27"
     assert anchored_period("This compares with 15% in the same period last year; for the year we expect 18%",
                            "Q2 FY27") == "FY27"
+
+
+# ------------------------------------------------ T-242 r9: reported "for the year" vs the guidance year
+
+
+def test_r9_reported_for_the_year_before_a_forward_word_is_the_q4_call_year():
+    """Eagle r9: a reported "for the year" figure stays the call's FY on a Q4 call, even with a later forward word."""
+    cases = [
+        ("Revenue for the year was INR 1,200 crores and we expect 15% growth next year.", "Q4 FY26", "FY26"),
+        ("EBITDA for the year stood at INR 300 crores, and we will continue to invest.", "Q4 FY26", "FY26"),
+        ("Revenue for the year was INR 1,200 crores against INR 1,000 crores last year", "Q4 FY26", "FY26"),
+        ("EBITDA for the year grew 20% over the previous year to INR 300 crores", "Q4 FY26", "FY26"),
+        ("Finance costs for the year stood at 562 million.", "Q2 FY27", "FY27"),
+        # on a Q1-Q3 call the same wording is a year-to-date figure: never the call's own FY
+        ("Revenue for the year was INR 1,200 crores and we expect 15% growth next year.", "Q2 FY27", ""),
+        ("Revenue for the year was INR 1,200 crores.", "Q2 FY27", "FY27"),   # r3-r8b's own-year fallback
+        # a base cue bound to "for the year" itself still blocks the call year
+        ("Revenue for the year a year ago was 900 crores.", "Q4 FY26", ""),
+    ]
+    for stmt, call, want in cases:
+        assert ospeaker.anchored_period(stmt, call) == want, (call, stmt)
+
+
+def test_r9_forward_word_before_for_the_year_takes_the_guidance_year():
+    """Eagle r9: a forward word before "for the year" in its clause makes the phrase name the guidance year."""
+    hindzinc = ("In line with Board approved growth projects, our growth capex guidance for the year would be in "
+                "the range of $350 million to $400 million.")
+    cases = [
+        ("We expect revenue for the year to be around INR 1,500 crores.", "Q4 FY26", "FY27"),
+        ("We expect revenue for the year to be around INR 1,500 crores.", "Q2 FY27", "FY27"),
+        ("For the year we expect 18% growth.", "Q4 FY26", "FY27"),
+        ("This compares with 15% in the same period last year; for the year we expect 18%", "Q2 FY27", "FY27"),
+        (hindzinc, "Q4 FY26", "FY27"),
+    ]
+    for stmt, call, want in cases:
+        assert ospeaker.anchored_period(stmt, call) == want, (call, stmt)

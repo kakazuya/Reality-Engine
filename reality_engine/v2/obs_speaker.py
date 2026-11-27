@@ -1557,6 +1557,9 @@ _BASE_CONNECTOR_RE = re.compile(r"\b(?:over|versus|vs\.?|against|compared\s+(?:t
 _BASE_YEAR_CUE_RE = re.compile(
     r"\b(?:(?:a|one)\s+year\s+(?:ago|earlier)|(?:last|previous|prior)\s+year"
     r"|same\s+period\s+(?:last|previous)\s+year)\b", re.I)
+# T-242 r9: a reported "for the year" -- a past/present reporting verb and its figure before any forward
+# word -- is the call's own FY on a Q4 call; only a forward word before it makes it the guidance year.
+_REPORTING_YEAR_VERB_RE = re.compile(r"\b(?:was|were|stood|grew|rose|declined|is\s+at)\b", re.I)
 
 
 def _parse_printed_date(match: re.Match[str]) -> tuple[int, int, int | None, bool] | None:
@@ -1821,6 +1824,20 @@ def _for_the_year_names_base(sent: str) -> bool:
     return False
 
 
+def _reported_year_before_forward(sent: str, ym: re.Match[str], forward_start: int) -> bool:
+    """T-242 r9: "for the year was/stood/grew <figure>" before any forward word reports the call's own year.
+
+    "Revenue for the year was INR 1,200 crores and we expect 15% growth" is the reported FY: the reporting verb
+    and its figure come before the forward word.  When the forward word comes first ("We expect revenue for the
+    year to be around INR 1,500 crores") the phrase names the guidance year instead.
+    """
+    if forward_start <= ym.end():
+        return False
+    tail = sent[ym.end():forward_start]
+    vm = _REPORTING_YEAR_VERB_RE.search(tail)
+    return bool(vm and _has_figure(tail[vm.end():]))
+
+
 def _explicit_own_period(sent: str, q: int, fy: int) -> str:
     """The call's own period when ``sent`` binds an explicit token to a figure; '' when it does not.
 
@@ -1853,6 +1870,10 @@ def _explicit_own_period(sent: str, q: int, fy: int) -> str:
     for the year") blocks it -- a base across a clause break or a figure compares the own figure and keeps the
     call/guidance year; (k) an FY span takes its ending year only when the pair is consecutive ("FY27 - 20%" is
     FY27); (l) a leading "For FY27," binds the FY to the figure after the comma.
+    T-242 r9: (m) a reported "for the year" -- a reporting verb (was/were/stood/grew/rose/declined/is at) and its
+    figure before any forward word -- is the call's FY on a Q4 call ("for the year was INR 1,200 crores and we
+    expect 15% growth"), and never the call's FY on a Q1-Q3 call (a year-to-date figure there); (n) a forward
+    word before the phrase in its clause ("We expect revenue for the year to be around ...") is the guidance year.
     """
     end_year, end_month, end_day = _period_end_date(q, fy)
     call_q = f"Q{q} FY{fy:02d}"
@@ -1876,10 +1897,15 @@ def _explicit_own_period(sent: str, q: int, fy: int) -> str:
         if not named:
             ym = next((m for m in _GUIDANCE_YEAR_CUE_RE.finditer(sent)
                        if fstart <= m.start() and m.end() <= fend), None)
+            if ym and q == 4 and not _for_the_year_names_base(sent) \
+                    and _reported_year_before_forward(sent, ym, forward.start()):
+                return f"FY{fy:02d}"   # r9: "for the year was/stood <figure> ... and we expect" is the
+                                       # reported year (call FY on a Q4 call), not the guidance year
             if ym and not (_GUIDANCE_NOUN_RE.search(sent)
-                           or _FORWARD_CUE_RE.search(sent[ym.end():ym.end() + 25])):
-                ym = None               # Wolf review: "Revenue for the year was X ... we expect" is the
-                                        # reported year, not the guidance year
+                           or _FORWARD_CUE_RE.search(sent, ym.end(), ym.end() + 25)
+                           or _FORWARD_CUE_RE.search(sent, fstart, ym.start())):
+                ym = None               # a forward word after (Wolf review) or before (r9 guidance year) the
+                                        # phrase links it; neither leaves it unrelated to the outlook
             if ym and not _for_the_year_names_base(sent) \
                     and not _CMP_BEFORE_PERIOD_RE.search(sent[max(0, ym.start() - 20):ym.start()]) \
                     and _has_figure(sent[ym.end():]):
@@ -1948,7 +1974,9 @@ def anchored_period(statement: str, call_period: str) -> str:
     still run after that: "quarterly <metric/figure>", "as on/at/of/basis <date equal to
     period end>", or "<figure> stood at/was/reached ... (growth|up|increase) over <date 1 year or 1 quarter
     before period end>" resolve to the call quarter; "this/the year" and "for FYnn" (on Q4 calls) resolve to
-    the call's fiscal year; a named "Qn FYnn" resolves to itself when it is the call's own period.  Never
+    the call's fiscal year; a named "Qn FYnn" resolves to itself when it is the call's own period.  T-242 r9: a
+    reported "for the year was/stood/grew <figure>" before any forward word is the call's FY on a Q4 call, and
+    a forward word before the phrase makes it the guidance year.  Never
     anchors when a comparative cue precedes a named period, or when a forward cue, "same quarter last year",
     "last quarter", an explicit other FY/H/Q, or a future date sits in the cue's sentence (empty beats wrong).
     """

@@ -3697,6 +3697,15 @@ The model never computes: `compute()` evaluates each calc expression with an AST
   `test_r8b_explicit_fy_span_needs_consecutive_years`,
   `test_r8b_leading_for_fy_comma_binds_its_figure` (`test_obs_speaker.py` 89 passed,
   `test_observations.py` 177 passed); no reparse measure this round (operations stop 08:00).
+  **r9 (27 Nov, DeepSeek; Eagle's r9 review of r8b), `reality_engine/v2/obs_speaker.py`:** a reported "for the
+  year" -- a reporting verb (was, were, stood, grew, rose, declined, is at) and its figure before any forward
+  word (`_REPORTING_YEAR_VERB_RE`, `_reported_year_before_forward`) -- is the call's own FY on a Q4 call
+  ("Revenue for the year was INR 1,200 crores and we expect 15% growth next year" -> FY26) and never the call's
+  FY on a Q1-Q3 call (it is a year-to-date figure there), while a forward word before the phrase in its clause
+  ("We expect revenue for the year to be around INR 1,500 crores") is the guidance year (FY27); tests
+  `test_r9_reported_for_the_year_before_a_forward_word_is_the_q4_call_year`,
+  `test_r9_forward_word_before_for_the_year_takes_the_guidance_year` (`test_obs_speaker.py` 92 passed,
+  `test_observations.py` 177 passed); no reparse measure this round (operations stop 08:00).
 
 ### P. Checkpoint grading packs: one command, two rubrics (T-242, 25 Nov 2026)
 

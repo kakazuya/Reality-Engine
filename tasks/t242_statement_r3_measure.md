@@ -366,6 +366,33 @@ the guidance "for the year" needs a guidance noun or a forward word within 25 ch
 `test_r8b_review_reported_year_with_later_forward_word_is_not_guidance_year`: 90 passed.
 
 ### Open for r9 (Eagle, 27 Nov; empty, not wrong)
-- [Q4 FY26] "Revenue for the year was INR 1,200 crores and we expect 15% growth next year" and "EBITDA for the year stood at INR 300 crores, and we will continue to invest" -> FY26 (own reported figure; today empty).
-- [Q4 FY26] "We expect revenue for the year to be around INR 1,500 crores" -> FY27 (forward word before "for the year"; today empty).
-- After cleanup: count transcript rows read since the r6/r7 merges whose period came from a non-consecutive "FYnn - NN" span (e.g. FY20 on text naming FY27) in obs_transcripts_394_v3; re-anchor with r8b.
+- [x] [Q4 FY26] "Revenue for the year was INR 1,200 crores and we expect 15% growth next year" and "EBITDA for the year stood at INR 300 crores, and we will continue to invest" -> FY26 (own reported figure; today empty). r9: the reporting verb and its figure before any forward word make "for the year" the call's FY (FY26).
+- [x] [Q4 FY26] "We expect revenue for the year to be around INR 1,500 crores" -> FY27 (forward word before "for the year"; today empty). r9: a forward word before the phrase in its clause makes it the guidance year (FY27).
+- [ ] After cleanup: count transcript rows read since the r6/r7 merges whose period came from a non-consecutive "FYnn - NN" span (e.g. FY20 on text naming FY27) in obs_transcripts_394_v3; re-anchor with r8b.
+
+## r9 follow-up (27 Nov 2026, DeepSeek): reported "for the year" vs the guidance year
+
+Eagle's r9 review found the r8b-review fix over-correcting: it saved the reported "for the year" from the coming
+FY only by requiring a forward word or a `guidance` noun, so a reported figure followed later by a forward clause
+stayed empty. r9 changes only `reality_engine/v2/obs_speaker.py` (`_explicit_own_period`'s guidance-year branch,
+new `_REPORTING_YEAR_VERB_RE` and `_reported_year_before_forward`):
+
+- **Reported year.** A "for the year" followed by a reporting verb (was, were, stood, grew, rose, declined, is at)
+  and its figure, with no forward word between them, is the call's own FY on a Q4 call: "Revenue for the year was
+  INR 1,200 crores and we expect 15% growth next year" and "EBITDA for the year stood at INR 300 crores, and we will
+  continue to invest" are FY26 (both were empty; the later forward word blocked the r8b path). On a Q1-Q3 call the
+  same wording is a year-to-date figure and never becomes the call's FY: "Revenue for the year was INR 1,200 crores
+  and we expect 15% growth next year" on Q2 FY27 stays empty (r3-r8b's forward-less fallback still reads "Revenue
+  for the year was INR 1,200 crores." as FY27).
+- **Guidance year.** A forward word before "for the year" in its clause is the guidance year: "We expect revenue for
+  the year to be around INR 1,500 crores" is FY27 on Q4 FY26 (was empty) and FY27 on Q2 FY27. The keep-cases are
+  unchanged: "For the year we expect 18% growth." (Q4 FY26) -> FY27; "This compares with 15% in the same period last
+  year; for the year we expect 18%" (Q2 FY27) -> FY27; HINDZINC's growth-capex guidance (Q4 FY26) -> FY27;
+  "Finance costs for the year stood at 562 million." (Q2 FY27) -> FY27; "Revenue for the year a year ago was 900
+  crores." (Q4 FY26) -> empty.
+
+Tests: `reality_engine/tests/test_obs_speaker.py` adds
+`test_r9_reported_for_the_year_before_a_forward_word_is_the_q4_call_year` and
+`test_r9_forward_word_before_for_the_year_takes_the_guidance_year`: 92 passed;
+`python -m pytest -q reality_engine/tests/test_observations.py` 177 passed. No reparse measure this round:
+operations stop 08:00.
