@@ -1780,3 +1780,23 @@ def test_r9_forward_word_before_for_the_year_takes_the_guidance_year():
     ]
     for stmt, call, want in cases:
         assert ospeaker.anchored_period(stmt, call) == want, (call, stmt)
+
+
+def test_r9b_past_tense_forward_verb_recap_never_takes_guidance_year():
+    """T-242 r9b: past-tense forward verbs and 'had' + participle are recaps, never guidance-year cues."""
+    assert ospeaker.anchored_period(
+        "We expected revenue for the year to be INR 1,100 crores, and it came in at INR 1,200 crores.",
+        "Q4 FY26") in ("FY26", "")
+    assert ospeaker.anchored_period(
+        "We expect revenue for the year to be INR 1,100 crores.", "Q4 FY26") == "FY27"
+    assert ospeaker.anchored_period(
+        "We had targeted EBITDA for the year of INR 300 crores and delivered INR 320 crores.",
+        "Q4 FY26") in ("FY26", "")
+    # Present passive and present/future forms keep the guidance year; past passive/had-guided do not.
+    assert ospeaker.anchored_period(
+        "Revenue for the year is expected to be around INR 1,500 crores.", "Q4 FY26") == "FY27"
+    assert ospeaker.anchored_period(
+        "Revenue for the year was expected to be INR 1,100 crores.", "Q4 FY26") in ("FY26", "")
+    assert ospeaker.anchored_period(
+        "We had guided EBITDA for the year of INR 300 crores and delivered INR 320 crores.",
+        "Q4 FY26") in ("FY26", "")

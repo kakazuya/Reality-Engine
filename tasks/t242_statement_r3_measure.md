@@ -396,3 +396,27 @@ Tests: `reality_engine/tests/test_obs_speaker.py` adds
 `test_r9_forward_word_before_for_the_year_takes_the_guidance_year`: 92 passed;
 `python -m pytest -q reality_engine/tests/test_observations.py` 177 passed. No reparse measure this round:
 operations stop 08:00.
+
+## r9b follow-up (27 Nov 2026, agy Gemini 4 Hydrogen, Wolf): past-tense forward verbs are recaps, not guidance
+
+r9's forward-word-before-"for the year" branch in `_explicit_own_period` matched `_FORWARD_CUE_RE` on past-tense
+verb forms (`expected`, `targeted`) and `"had"` + participle, giving a recap of prior expectations the coming
+guidance year (`FY27`). r9b changes `reality_engine/v2/obs_speaker.py` (`_search_forward_cue`,
+`_is_past_forward_cue`, `_has_present_guidance_noun`, `_PRESENT_AUX_BEFORE_RE`, `_PAST_AUX_BEFORE_RE`,
+`_PRENOMINAL_DET_BEFORE_RE`, `_PAST_CLAUSE_VERB_RE`) across all `_FORWARD_CUE_RE` callers (`_sentence_blocked_for_anchor`,
+`_completed_action_keeps_call`, `_explicit_own_period`, `anchored_period`):
+
+- **Past-tense recap exclusion.** Active past tense (`We expected...`, `We targeted...`), past passive
+  (`was/were expected`, `was/were targeted`), past perfect (`had expected/targeted/guided/projected/forecast`),
+  past continuous (`was/were targeting`, `were expecting`), and retrospective comparatives (`than/as expected`)
+  are excluded from forward cues, while present/future passive (`is/are/be expected`) and present/future
+  active forms (`We expect...`, `will`, `guidance`) remain forward cues.
+- **Evidence (Q4 FY26):**
+  1. `"We expected revenue for the year to be INR 1,100 crores, and it came in at INR 1,200 crores."` -> `FY26` (was `FY27`).
+  2. `"We expect revenue for the year to be INR 1,100 crores."` -> `FY27` (present-tense twin).
+  3. `"We had targeted EBITDA for the year of INR 300 crores and delivered INR 320 crores."` -> `FY26` (was `FY27`).
+
+Tests: `reality_engine/tests/test_obs_speaker.py` adds
+`test_r9b_past_tense_forward_verb_recap_never_takes_guidance_year`: 93 passed;
+`python -m pytest -q reality_engine/tests/test_observations.py` 177 passed. No reparse measure this round:
+operations stop 08:00.

@@ -3706,6 +3706,13 @@ The model never computes: `compute()` evaluates each calc expression with an AST
   `test_r9_reported_for_the_year_before_a_forward_word_is_the_q4_call_year`,
   `test_r9_forward_word_before_for_the_year_takes_the_guidance_year` (`test_obs_speaker.py` 92 passed,
   `test_observations.py` 177 passed); no reparse measure this round (operations stop 08:00).
+  **r9b (27 Nov, agy Gemini 4 Hydrogen, Wolf):** `_search_forward_cue` / `_is_past_forward_cue` and
+  `_has_present_guidance_noun` exclude past-tense forward verbs and `"had"` + participle ("We expected revenue
+  for the year to be INR 1,100 crores, and it came in at INR 1,200 crores." -> FY26, "We had targeted EBITDA
+  for the year of INR 300 crores and delivered INR 320 crores." -> FY26, `"was expected"` -> FY26) while keeping
+  present/future cues ("We expect revenue for the year to be INR 1,100 crores." -> FY27, `"is expected"` ->
+  FY27); test `test_r9b_past_tense_forward_verb_recap_never_takes_guidance_year` (`test_obs_speaker.py` 93
+  passed, `test_observations.py` 177 passed).
 
 ### P. Checkpoint grading packs: one command, two rubrics (T-242, 25 Nov 2026)
 
