@@ -559,3 +559,49 @@ The full recheck of the baseline copy did start (`--recheck --baseline .tmp/t242
 
 Accept (`pytest -q <file>` each separately): test_results_gates.py 72 passed (7 new r3f tests), test_observations.py 177
 passed, test_ar_sections.py 42 passed, test_deck_guards.py 37 passed.
+
+## results gates r3g (27 Nov 2026, T-242, obs_results_fy27.db sqlite3 backup)
+
+From `D:/RealityEngine/hy4_out/obs_results_fy27.db.audit/ckpt_0005.fix.md` (45R/4P/11W/0J; pack
+`C:/RealityEngine/t242/results_ckpt5/pack.jsonl`). Five structural rules added in `apply_results_row_gates`
+(`reality_engine/v2/observations.py`; no model, no fetch, rows end `unverified`/`quarantined` or with the sectioned
+measure, never deleted):
+
+1. **Sectioned BS line** (`RESULTS_SECTIONED_TWINS`, `_results_current_mismatch_reason`, `_results_bs_line_matches`,
+   `_results_bs_side_has_both_and_single`): bare totals under `Non-current`/`Current`/`Long-term`/`Short-term` map to
+   their dictionary twin (`loans` -> `short_term_loans_and_advances` `#9 ALKYLAMINE`; `provisions` ->
+   `long_term_provisions` `#41 AEONXDIGI`) or store the section in `segment` and set `unverified` (`#23 ABFRL`
+   `deposits`, `#40 ADJIA` `Short Term Borrowings`, `#53 BANSALWIRE` `lease_liabilities`). `Total ...` rows and single-occurrence
+   lines on pages printing both sections of that side (`#29 ARUNAHTEL` `(i) Borrowings`) keep their bare measure.
+2. **Component, not block total** (`_results_component_not_total_reason`): PPE/gross-block components under a printed
+   total (`#6 ATHARVA` `Furniture & Fixtures`), working-capital movement lines (`#43 APTUS` `Increase in Provisions`),
+   and OCI sub-lines (`#48 AJANTPHARM` `Items that will not be reclassified...`) -> `unverified`; printed totals keep
+   their measure.
+3. **Auditor-note scope** (`_results_audit_note_scope_reason`): figures inside an auditor's paragraph about a
+   subsidiary/JV (`Group's share of total assets`, `financial statements of <subsidiary> ... reflect`) move from
+   `company` to `subsidiary`/`associate` + `unverified` (`#5 ATIL` `2182.21`), sparing `count.*` counts and rows
+   already scoped `subsidiary` (`#28 ASTEC`).
+4. **Statute threshold** (`RESULTS_STATUTE_THRESHOLD_RE` in `results_junk_reason`): `not more than 10% / 25% of ...
+   paid-up capital / free reserves` -> `quarantined` (`#27 ADVENZYMES` `10%`).
+5. **CF movement** (`RESULTS_CF_MOVEMENT_START_RE` in `_results_change_not_balance_reason` + `RESULTS_CASH_FLOW_LINE_RE`):
+   cash-flow lines starting `Change in` / `(Increase)/decrease in` / `Movement in` never keep a balance measure, setting
+   `value_kind='change'` and `unverified` (`#39 ARENTERP` `other_bank_balances` -> `NEW:..._cash_flow`,
+   `value_kind='change'`, `unverified`).
+
+**Pack check (`C:/RealityEngine/t242/results_ckpt5/pack.jsonl`):** 0/45 graded-R changes (0 status changes), 0/4 P
+changes, and all 11/11 W rows fixed (`#5`, `#6`, `#9`, `#23`, `#27`, `#39`, `#40`, `#41`, `#43`, `#48`, `#53`).
+
+**Seeded measurement (`.tmp/obs_results_fy27.db` backup of `D:/RealityEngine/hy4_out/obs_results_fy27.db`, 283,834
+number rows, store `doc_page` context from `C:/RealityEngine/tg_build/universe_fy27`):**
+
+| rule | changed (seed-7, 200 rows) | changed (seed-7, 10,000 rows) | judged right / sampled |
+|---|---:|---:|---|
+| 1. Sectioned BS line | 4 (0 verified lost) | 277 (42 verified lost) | 10/10 right (`ACCELERATE`, `ARL`, `ATAM`, `BCCFUBA`, `AJAXENGG`, `AMJLAND`, `ALKALI`, `AVG`, `AXISCADES`, `ANANTRAJ`) |
+| 2. Component, not block total | 0 | 15 (15 verified lost) | 10/10 right (`AJRINFRA`, `ATUL`, `APTUS` x3, `AARCON`, `ATHARVA` x3, `BLUESTONE`) |
+| 3. Auditor-note scope | 0 | 13 (10 verified lost) | 10/10 right (`3IINFOLTD`, `BIKAJI`, `B2BSOFT`, `ADOR`, `BOROSCI`, `AVANTIFEED`, `BENARA`, `AMBER`, `ABANSENT`, `AEPL`) |
+| 4. Statute threshold | 0 | 0 | 1/1 across 266 `%` limit candidates in full DB (`#27 ADVENZYMES`) |
+| 5. CF movement | 0 | 7 (4 verified lost) | 7/7 right (5 CF movement `A1L`, `ADROITINFO`, `AMBICAAGAR`, `BLT`, `AMRAFIN` + 2 r3f `'grew by'` `BANKBARODA`, `ABCAPITAL`) |
+
+Full `--recheck` deferred (operations stop 08:00 IST, T-245).
+Accept (`pytest -q <file>` each separately): `test_results_gates.py` 77 passed (5 new r3g tests),
+`test_observations.py` 177 passed, `test_ar_sections.py` 42 passed, `test_deck_guards.py` 37 passed.
