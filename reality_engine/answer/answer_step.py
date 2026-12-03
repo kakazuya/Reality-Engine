@@ -36,11 +36,12 @@ import requests
 from reality_engine.answer import agy_call
 from reality_engine.answer import evidence_pack as ep
 from reality_engine.scripts.go_session import session_id
+from reality_engine.llm_go import GO_KEY_ENVS, go_headers
 
 API_BASE = "https://opencode.ai/zen/go/v1/chat/completions"
 MODEL = "deepseek-v4.1-flash"      # Shivam 13 Nov: paid DeepSeek approved while Beam is rate limited; beam-free selectable
 URL = API_BASE
-KEY_ENVS = ("OPENCODE_GO_API_KEY", "OPENCODE_GO_API_KEY_2")
+KEY_ENVS = GO_KEY_ENVS   # T-234: Go key 2 first (Shivam 4 Dec), key 1 fallback
 JOB = "answer_step"
 CALLER = "answer_step"
 REASONING_EFFORT = "low"
@@ -112,8 +113,7 @@ def call_model(system: str, user: str, key: str, *, model: str = MODEL, timeout:
     for attempt in range(5):
         try:
             response = requests.post(URL, timeout=timeout,
-                                     headers={"Authorization": f"Bearer {key}",
-                                              "x-opencode-session": session_id(JOB, model, key)},
+                                     headers=go_headers(session_id(JOB, model, key), key),
                                      json=body)
         except requests.RequestException as exc:
             last = repr(exc)[:200]

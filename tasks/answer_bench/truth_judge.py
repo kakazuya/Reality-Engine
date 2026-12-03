@@ -52,7 +52,9 @@ Reply with JSON only: {{"verdict":"RIGHT|PARTIAL|WRONG","reason":"<one line, max
 
 
 def key() -> str:
-    return os.environ.get("OPENCODE_GO_API_KEY") or ""
+    from reality_engine.llm_go import go_key
+
+    return go_key()   # T-234: Go key 2, key 1 fallback
 
 
 def available() -> bool:
@@ -76,19 +78,19 @@ def judge(row: Mapping[str, Any], api_key: str | None = None,
     """One panel row -> the judge's verdict and its one-line reason."""
     import requests
 
+    from reality_engine.llm_go import go_headers
     from reality_engine.scripts.go_session import session_id
     from reality_engine.toolbelt.cost_ledger import record_usage
 
     api_key = api_key or key()
     if not api_key:
-        raise RuntimeError("no OPENCODE_GO_API_KEY in this environment")
+        raise RuntimeError("no OPENCODE_GO_API_KEY_2 / OPENCODE_GO_API_KEY in this environment")
     prompt = PROMPT.format(
         question=row.get("question") or "",
         as_of=f"AS OF: {row.get('as_of')}\n" if row.get("as_of") else "",
         rubric=_rubric(str(row.get("parent_mid") or ""), bank or {}),
         answer=row.get("answer") or "(no answer text)")
-    headers = {"Authorization": f"Bearer {api_key}",
-               "x-opencode-session": session_id("truth_judge", model, api_key)}
+    headers = go_headers(session_id("truth_judge", model, api_key), api_key)
     payload = {"model": model, "reasoning_effort": "low", "max_tokens": 400,
                "messages": [{"role": "user", "content": prompt}]}
     last = ""
@@ -159,7 +161,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--panel-file", type=Path, default=PANEL)
     args = parser.parse_args(list(argv) if argv is not None else None)
     if not available():
-        print("no OPENCODE_GO_API_KEY: the free judge cannot run",
+        print("no OPENCODE_GO_API_KEY_2 / OPENCODE_GO_API_KEY: the free judge cannot run",
               file=sys.stderr)
         return 2
     rows = [json.loads(line) for line in args.panel_file.read_text(encoding="utf-8").splitlines()

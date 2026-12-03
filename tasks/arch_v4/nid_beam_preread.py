@@ -3,11 +3,12 @@ import concurrent.futures as cf, glob, json, os, re, sys, time
 import requests
 
 sys.path.insert(0, os.getcwd())
+from reality_engine.llm_go import go_headers, go_key
 from reality_engine.scripts.go_session import session_id
 from reality_engine.toolbelt.cost_ledger import record_usage
 
 OUT = sys.argv[1]
-KEY = os.environ.get("OPENCODE_GO_API_KEY_2") or os.environ["OPENCODE_GO_API_KEY"]
+KEY = go_key()   # T-234: Go key 2, key 1 fallback
 URL = "https://opencode.ai/zen/go/v1/chat/completions"
 PROMPT = """You check whether held data can really answer a question about an Indian listed company or market.
 
@@ -45,7 +46,7 @@ def one(path):
     last = None
     for attempt in range(4):
         try:
-            r = requests.post(URL, timeout=240, headers={"Authorization": f"Bearer {KEY}", "x-opencode-session": session_id("nid_preread", "beam-free", KEY)},
+            r = requests.post(URL, timeout=240, headers=go_headers(session_id("nid_preread", "beam-free", KEY), KEY),
                               json={"model": "beam-free", "max_tokens": 1500, "messages": [{"role": "user", "content": PROMPT.format(q=d["question"], hits=text)}]})
             if r.status_code != 200:
                 last = f"HTTP {r.status_code}: {r.text[:100]}"

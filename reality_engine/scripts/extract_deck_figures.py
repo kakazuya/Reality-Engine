@@ -30,7 +30,7 @@ Output: ``reality_engine/data/deck_figures.db`` (own SQLite file, so the annual-
 Idempotent: a (sha256, page, prompt version) already finished is skipped, so reruns resume.
 
 Public filings only: Muse Spark Contributor traffic is used by Meta for model training (OpenCode docs).
-Needs OPENCODE_GO_API_KEY in the environment.
+Needs OPENCODE_GO_API_KEY_2 (or the fallback OPENCODE_GO_API_KEY) in the environment (T-234, reality_engine/llm_go.py).
 
 Usage:
     python -m reality_engine.scripts.extract_deck_figures --dry-run
@@ -60,6 +60,7 @@ import pymupdf
 import requests
 from reality_engine.config import resolve_stored_path
 from reality_engine.scripts.go_session import session_id   # stable x-opencode-session (Shivam's rule 2026-10-20)
+from reality_engine.llm_go import GO_KEY_ENV, go_headers, go_key, is_go_key_env   # T-234
 from reality_engine.toolbelt.cost_ledger import record_usage
 
 DATA = Path(__file__).resolve().parents[1] / "data"
@@ -121,7 +122,7 @@ MODELS = {
     "hy4-flash-free@low": {"api": "chat", "id": "hy4-flash-free", "price": (0.0, 0.0), "capped": False, "ceiling": 30,
                            "body": {"temperature": 0, "max_tokens": 32000, "reasoning_effort": "low"}},
     # T-238 (22 Nov 2026, Shivam): DeepSeek V4.1 Flash as the transcript second reader on the same Go base.
-    # Go model id deepseek-v4.1-flash, OPENCODE_GO_API_KEY only (the default key env for BASE), paid per Go's
+    # Go model id deepseek-v4.1-flash, Go key 2 (OPENCODE_GO_API_KEY_2, key 1 fallback, T-234: the default for BASE), paid per Go's
     # sheet ($0.15/$0.60 per M tokens, $80/month cap); read text-only by
     # `v2.observations --reader deepseek-v4.1-flash --text-only`.  effort "none" is required: with thinking on
     # (default or "low") a 6k-token transcript prompt returns reasoning_content only and an empty content (probe
@@ -264,7 +265,6 @@ if os.environ.get("KILO_API_KEY_2"):   # second Kilo account joins the primaries
 for _m, _n in (("step-5-preview-free", 3), ("mimo-v2.6-flash-free", 3), ("muse-spark-1.3-contributor-free", 3)):
     MODELS[f"{_m}@zen"] = {"api": "cli", "id": _m, "price": (0.0, 0.0), "capped": False, "ceiling": _n, "body": {}}
 # OpenCode Go's free Step has been rate-limited since 2026-10-11 21:27: last, so it does not draw pages ahead of working readers
-# Go key 2 retired 14 Nov; key 1 only.
 ALSO_SECOND = ["stepfun/step-5-preview-free@kilo", "step-5-preview-free@zen", "mimo-v2.6-flash-free@zen",
                "muse-spark-1.3-contributor-free@zen", "step-5-preview-free"]
 # Kilo routes free models through its own OpenRouter account: every Kilo key shares one quota per model (a 1,000/day cap on
@@ -730,10 +730,14 @@ class Client:
         self.keys = {}   # per gateway; OpenCode Go by default, Kilo for its models
 
     def _post(self, model, jpeg_b64, prompt):
-        env = MODELS[model].get("key_env", "OPENCODE_GO_API_KEY")
-        key = self.keys.setdefault(env, os.environ.get(env, ""))
-        hdr = {"Authorization": f"Bearer {key}", "Content-Type": "application/json",
-               "x-opencode-session": self.session_id, "User-Agent": "reality-engine-deck-figures/1.0"}
+        env = MODELS[model].get("key_env", GO_KEY_ENV)
+        if is_go_key_env(env):   # T-234: Go key 2, key 1 fallback; Go session + our User-Agent
+            key = self.keys.setdefault(GO_KEY_ENV, go_key())
+            hdr = go_headers(self.session_id, key)
+        else:
+            key = self.keys.setdefault(env, os.environ.get(env, ""))
+            hdr = {"Authorization": f"Bearer {key}", "Content-Type": "application/json",
+                   "x-opencode-session": self.session_id, "User-Agent": "reality-engine-deck-figures/1.0"}
         url = "data:image/jpeg;base64," + jpeg_b64
         if MODELS[model]["api"] == "agent":
             raise RuntimeError(f"{model} runs through scripts/claude_page_queue.py, not the extractor")

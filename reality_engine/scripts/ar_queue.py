@@ -335,11 +335,15 @@ def read_piece_kilo(model, prompt_file, key_env="KILO_API_KEY", timeout=900, url
     """An OpenAI-compatible gateway model over its API (Kilo, Token Harbor); no OpenCode needed."""
     import requests
     from reality_engine.scripts.resource_watchdog import user_env
-    key = user_env().get(key_env, "")
-    import uuid
-    hdr = {"Authorization": f"Bearer {key}"}
-    if "opencode.ai" in url:   # OpenCode Go refuses requests without a session id (MissingSessionID)
-        hdr["x-opencode-session"] = session_id("ar_queue", model, key)
+    from reality_engine.llm_go import go_headers, is_go_url, resolve_key
+    if is_go_url(url):   # T-234: Go key 2 (key 1 fallback), session id and our own User-Agent
+        key = resolve_key(key_env, user_env())
+        hdr = go_headers(session_id("ar_queue", model, key), key)
+    else:
+        key = user_env().get(key_env, "")
+        hdr = {"Authorization": f"Bearer {key}"}
+        if "opencode.ai" in url:   # OpenCode refuses requests without a session id (MissingSessionID)
+            hdr["x-opencode-session"] = session_id("ar_queue", model, key)
     r = requests.post(url, timeout=timeout, headers=hdr,
                       json={"model": model, "max_tokens": 32000,
                             "messages": [{"role": "user", "content": prompt_file.read_text(encoding="utf-8")}]})
@@ -399,8 +403,8 @@ def drive(runs, workers):
                 if model.startswith("gemini:"):   # "gemini:<model id>@KEY_A,KEY_B,..."
                     mid, _, kenvs = model[7:].partition("@")
                     out, rc, err = read_piece_gemini(mid, prompt_file, kenvs or "GEMINI_API_KEY")
-                elif model.startswith("go:"):   # "go:<model id>" = OpenCode Go API (OPENCODE_GO_API_KEY)
-                    out, rc, err = read_piece_kilo(model[3:], prompt_file, "OPENCODE_GO_API_KEY",
+                elif model.startswith("go:"):   # "go:<model id>" = OpenCode Go API (key 2, key 1 fallback; T-234)
+                    out, rc, err = read_piece_kilo(model[3:], prompt_file, "OPENCODE_GO_API_KEY_2",
                                                    url="https://opencode.ai/zen/go/v1/chat/completions")
                 elif model.startswith("th:"):   # "th:<model id>" = Token Harbor (TOKENHARBOR_API_KEY)
                     out, rc, err = read_piece_kilo(model[3:], prompt_file, "TOKENHARBOR_API_KEY", url=TOKENHARBOR_URL)

@@ -562,9 +562,43 @@ value as the header, so both are computed by one shared function. The plugin pas
 started by hand derives it from the resolved `--out-file` path, so repeating a command repeats its id and a different
 out-file gets a different one. HP jobs (`reality_engine/scripts/hp_worker.py`) do not call `go_session` directly;
 their out-file is `jobs\<job_id>\result.md`, so the harness fallback gives each HP job its own stable id.
-`session_id(job, model, key, lane)` keeps its signature for every other caller. OpenCode Go key 2 retired 14 Nov 2026: key 1 (`OPENCODE_GO_API_KEY`, `account='1'`) is the only default/fallback and `account='2'` is refused (`Go key 2 retired 14 Nov`) across `plugins/dsh-worker/server/core.py`, `plugins/dsh-worker/server/plugin_server.py`, `run_deepseek_harness`, `dsh_batch`, `hp_worker`, `second_read`, `map_vocab_beam`, `promote_vocab`, `extract60`, `concall_deepseek`, `concall_pilot`, `deepseek_heartbeat`, `extract_deck_figures`, `new_reader_check`, and `truth_judge`. Tests, one file per process and no
+`session_id(job, model, key, lane)` keeps its signature for every other caller. Go accounts: see L2a (T-234, 4 Dec: account `'2'` = `OPENCODE_GO_API_KEY_2` is the default everywhere; `'1'` is only the fallback key). Tests, one file per process and no
 model run: `python -m pytest reality_engine/tests/test_dsh_worker_plugin.py -q` and
 `python -m pytest reality_engine/tests/test_deepseek_harness_controls.py -q`.
+
+### L2a. OpenCode Go calls: key 2, session header, User-Agent (T-234)
+
+Shivam, 4 Dec 2026: every OpenCode Go call uses **key 2**, `OPENCODE_GO_API_KEY_2`; key 1 (`OPENCODE_GO_API_KEY`)
+lapsed (HTTP 403 "payment method needs authorization") and is read only when key 2 is unset. Go also refuses a chat
+call without `x-opencode-session` (HTTP 400 MissingSessionID) and asks each client to send its own User-Agent.
+`reality_engine/llm_go.py` holds all of it: `GO_KEY_ENV` / `GO_KEY_ENV_FALLBACK`, `go_key(env=None)` (key 2, else
+key 1; never printed), `resolve_key(key_env, env)` (a Go key name, or none, resolves to key 2 first; any other name is
+read as is), `go_headers(session=None, key=None)` (Authorization, Content-Type, `x-opencode-session`: the caller's
+stable `go_session.session_id`, else one `re-<uuid4 hex>` per process, and `User-Agent: reality-engine/1.0`) and
+`is_go_url(url)` (`opencode.ai/zen/go`, `opencode.ai/inference/go`). Verified 4 Dec: key 2 + session + User-Agent
+answers on both Go bases.
+
+Callers on it: the shared model post in `reality_engine/v2/reference_pages.py` (`MODELS[...]["key_env"]` defaults to Go
+key 2; Go URLs get `go_headers`) and `reality_engine/v2/observations.py` `post_once`; `answer_step`, `plan_model`,
+`second_read`, `map_vocab_beam`, `promote_vocab`, `driver_claims`, `extract60`, `ar_queue` (`go:` readers),
+`concall_pilot`, `concall_deepseek` (`--keys`, default `OPENCODE_GO_API_KEY_2`), `deepseek_heartbeat`,
+`extract_deck_figures`, `extract_news_prices` (its residue pass sent no session header before), `ingest_annual_reports`
+(`go_keys` in `reality_engine/scripts/reader_profiles.json` now name key 2; one reader per distinct key),
+`new_reader_check`, `policy_register` (`--key`, default key 2), and the one-off scripts `tasks/answer_bench/truth_judge.py`,
+`tasks/arch_v4/analyst_test/beam.py`, `tasks/arch_v4/reader_test/beam_client.py`, `tasks/arch_v4/nid_beam_preread.py`,
+`tasks/pilot60/pilot_bank/reads.py`. Not changed: `tasks/ar_study/free_test/free_reader_test.py` (old multi-gateway
+study, uuid4 session per call) and `tasks/pilot60/gate_run.py` (message text only).
+
+dsh (external binary, not patched): the harness `reality_engine/scripts/run_deepseek_harness.py` maps account `'2'` to
+key 2 (default, `ACCOUNT`) and `'1'` to the fallback key, and its `--patch` provider route now carries
+`x-opencode-session` (per worker, L2) and `User-Agent: reality-engine/1.0` in `headers`. `dsh_batch`, `hp_worker`
+(`HP_WORKER_ACCOUNT` default `2`) and the plugin (`plugins/dsh-worker/server/core.py` `ACCOUNT`, `KEY_ENV`,
+`KEY_ENV_BY_ACCOUNT`; `plugins/dsh-worker/server/plugin_server.py` text) follow; any other account is refused
+(`account_invalid`). The staged profiles `tasks/dsh_profiles/{headless,web}.cordis.patch.yml` name
+`OPENCODE_GO_API_KEY_2` and add the same two headers (a fixed `re-dsh-<profile>-profile` session); copy them over
+`~/.dsh/profiles/*/cordis.patch.yml` to install. Whether dsh's pi-ai route keeps a configured `User-Agent` (rather than
+its SDK's own) is not verified. Tests: `python -m pytest -q reality_engine/tests/test_llm_go.py`, plus the per-file
+runs listed in L2.
 
 ### L3. Per-worker RAM cut (T-171)
 
@@ -2587,7 +2621,7 @@ are in `tasks/handoff/T-214_TG_BUILD_PLAN.md`.
   spells out T-237's force-fit traps (segment slice vs total, Total Liabilities incl. equity, pre-exceptional PBT,
   cash-flow change vs stock, combined Loans & Investments, industry growth vs volume, cash profit, JV PBT, PAT to
   owners). DeepSeek V4.1 Flash is the transcript second reader (`--reader deepseek-v4.1-flash --text-only`; MODELS
-  entry on the Go base, `OPENCODE_GO_API_KEY`, `reasoning_effort: "none"` is required or its reply is reasoning-only).
+  entry on the Go base, Go key 2 via `llm_go` (T-234), `reasoning_effort: "none"` is required or its reply is reasoning-only).
   Measured 22 Nov: hy4 240 transcript pages, 4,308 rows (2,190 numbers, 1,969 statements, 149 guidance), 175 s;
   DeepSeek 166 SOMANYCERA pages, 2,174 rows, 233 s; vs Opus's SOMANYCERA read hy4 reproduced 86.9% of his numbers and
   60.3% of his statements, DeepSeek 84.1% / 63.8%; on the 40 graded measure cases the new prompt keeps Opus's graded

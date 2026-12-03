@@ -10167,8 +10167,14 @@ def set_quota(seconds: float) -> None:
 def post_once(prompt: str, image_b64: str | None) -> dict[str, Any]:
     """One chat request to the configured reader, keeping the Retry-After header the shared client drops."""
     cfg = rp.MODELS[OBS_READER]
-    key = os.environ.get(cfg.get("key_env", "OPENCODE_GO_API_KEY"), "")
-    base = cfg.get("base", "https://opencode.ai/zen/go/v1")
+    from reality_engine.llm_go import GO_BASE, go_headers, is_go_url, resolve_key
+
+    key = resolve_key(cfg.get("key_env"))   # T-234: a Go key_env (or none) resolves to Go key 2, key 1 fallback
+    base = cfg.get("base", GO_BASE)
+    session = rp._session_id("observations", OBS_READER, "", 0)
+    headers = (go_headers(session, key) if is_go_url(base) else
+               {"Authorization": f"Bearer {key}", "Content-Type": "application/json",
+                "x-opencode-session": session, "User-Agent": "reality-engine/1.0"})
     if image_b64:
         content: Any = [{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + image_b64}},
                         {"type": "text", "text": prompt}]
@@ -10180,9 +10186,7 @@ def post_once(prompt: str, image_b64: str | None) -> dict[str, Any]:
     try:
         response = requests.post(
             base.rstrip("/") + "/chat/completions",
-            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json",
-                     "x-opencode-session": rp._session_id("observations", OBS_READER, "", 0),
-                     "User-Agent": "reality-engine/1.0"},
+            headers=headers,
             json=body, timeout=float(cfg.get("timeout", 300)))
     except Exception as exc:
         return {"output": "", "error": f"{type(exc).__name__}: {exc}", "retry_after": None,

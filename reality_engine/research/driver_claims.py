@@ -2291,9 +2291,11 @@ class Client:
 
         from reality_engine.scripts.resource_watchdog import user_env  # key lives in the registry (never printed)
 
-        key = user_env().get("OPENCODE_GO_API_KEY", "")
+        from reality_engine.llm_go import go_key
+
+        key = go_key(user_env())   # T-234: Go key 2, key 1 fallback
         if not key:
-            raise SystemExit("OPENCODE_GO_API_KEY is not set in the environment")
+            raise SystemExit("OPENCODE_GO_API_KEY_2 / OPENCODE_GO_API_KEY is not set in the environment")
         self.model, self.body = model, body
         self.session_id = session_id(job, model, key)
         self.http = requests.Session()
@@ -2310,8 +2312,9 @@ class Client:
 
     def chat(self, prompt: str) -> tuple[int, str, tuple[int, int]]:
         body = {"model": self.model, **self.body, "messages": [{"role": "user", "content": prompt}]}
-        headers = {"Authorization": f"Bearer {self.key}", "Content-Type": "application/json",
-                   "x-opencode-session": self.session_id, "User-Agent": "reality-engine-t228/1.0"}
+        from reality_engine.llm_go import go_headers
+
+        headers = go_headers(self.session_id, self.key)
         try:
             r = self.http.post(f"{BASE}/chat/completions", headers=headers, json=body, timeout=self.timeout)
         except Exception as e:  # requests.RequestException, but a socket error must not kill the batch

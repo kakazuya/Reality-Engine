@@ -34,6 +34,7 @@ from reality_engine.config import raw_dir, resolve_stored_path
 import pymupdf
 import requests
 from reality_engine.scripts.go_session import session_id   # stable x-opencode-session (Shivam's rule 2026-10-20)
+from reality_engine.llm_go import GO_KEY_ENV, go_headers, resolve_key   # T-234: Go key 2 + headers
 from reality_engine.toolbelt.cost_ledger import record_usage
 
 if __import__("sys").platform == "win32":
@@ -247,8 +248,11 @@ def readers(env, route="python", google_model=None):
         if prof["api"] != "opencode-go":
             continue
         tmpl, pv = prompt_for(prof["prompt"])
-        for n, var in enumerate(prof.get("go_keys", ["OPENCODE_GO_API_KEY"]), 1):
-            if env.get(var):
+        seen_keys = set()   # T-234: every Go key name resolves to key 2 first (key 1 fallback); one reader per key
+        for n, var in enumerate(prof.get("go_keys", [GO_KEY_ENV]), 1):
+            key = resolve_key(var, env)
+            if key and key not in seen_keys:
+                seen_keys.add(key)
                 # bench_until is required: the 429 bench reads it (2026-10-14 02:25-06:53 it was missing, the bench raised
                 # KeyError inside the except block and silently killed every Cat Jam thread at its first 429)
                 # protocol 'responses' (2026-10-17): Muse Spark answers only on /responses (chat/completions and /messages
@@ -256,7 +260,7 @@ def readers(env, route="python", google_model=None):
                 proto = prof.get("protocol", "chat")
                 out.append({"name": m + ("" if n == 1 else f"@go{n}"), "kind": "chat", "protocol": proto,
                             "url": "https://opencode.ai/zen/go/v1/" + ("responses" if proto == "responses" else "chat/completions"),
-                            "key": env[var],
+                            "key": key,
                             "model": m, "slots": prof["slots"], "pacer": None, "bench_until": 0.0, "tmpl": tmpl, "pv": pv})
     for n, v in enumerate(gemini_keys(env), 1):
         out.append(g_reader("gemma-4-31b-it", n, v))
@@ -296,8 +300,7 @@ def call(r, prompt, http):
         return out, None, None
     if r["kind"] == "chat" and r.get("protocol") == "responses":   # OpenAI Responses shape (Muse Spark on Go)
         resp = http.post(r["url"], timeout=900, json={"model": r["model"], "input": prompt, "max_output_tokens": 32000},
-                         headers={"Authorization": f"Bearer {r['key']}", "x-opencode-session": session_id("ar_ingest", r["model"], r["key"]),
-                                  "User-Agent": "reality-engine-ar-ingest/1.0"})
+                         headers=go_headers(session_id("ar_ingest", r["model"], r["key"]), r["key"]))
         if resp.status_code != 200:
             raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:200]}")
         j = resp.json(); u = j.get("usage") or {}
@@ -310,8 +313,7 @@ def call(r, prompt, http):
     if r["kind"] == "chat":
         resp = http.post(r["url"], timeout=900, json={"model": r["model"], "max_tokens": 32000,
                                                      "messages": [{"role": "user", "content": prompt}]},
-                         headers={"Authorization": f"Bearer {r['key']}", "x-opencode-session": session_id("ar_ingest", r["model"], r["key"]),
-                                  "User-Agent": "reality-engine-ar-ingest/1.0"})
+                         headers=go_headers(session_id("ar_ingest", r["model"], r["key"]), r["key"]))
         if resp.status_code != 200 or not resp.json().get("choices"):
             raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:200]}")
         j = resp.json(); u = j.get("usage", {})

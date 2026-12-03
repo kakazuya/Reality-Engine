@@ -21,6 +21,7 @@ from pathlib import Path
 
 import requests
 
+from reality_engine.llm_go import GO_KEY_ENV, go_headers, go_key
 from reality_engine.scripts import ar_queue
 from reality_engine.scripts.resource_watchdog import user_env
 
@@ -47,7 +48,7 @@ def zen_models():
 
 def go_models(env):
     r = requests.get("https://opencode.ai/zen/go/v1/models", timeout=60,
-                     headers={"Authorization": f"Bearer {env.get('OPENCODE_GO_API_KEY', '')}"})
+                     headers=go_headers(None, go_key(env)))   # T-234: Go key 2 + session/User-Agent
     return {m["id"]: {} for m in r.json().get("data", []) if m["id"].endswith("-free")}
 
 
@@ -93,7 +94,7 @@ def add_go_reader(model, note):
     if model not in readers:
         readers.insert(readers.index("gemma-4-31b-it") if "gemma-4-31b-it" in readers else len(readers), model)
     prof["models"][model] = {"api": "opencode-go", "prompt": "plain", "slots": 32, "rpm": None, "tpm": None, "rpd": None,
-                             "per_key": False, "test": note, "go_keys": ["OPENCODE_GO_API_KEY"]}
+                             "per_key": False, "test": note, "go_keys": [GO_KEY_ENV]}
     PROFILES.write_text(json.dumps(prof, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 

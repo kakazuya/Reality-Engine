@@ -10,6 +10,7 @@ from reality_engine.scripts.run_deepseek_harness import (
     KEY_ENV,
     build_patch,
     session_job,
+    ACCOUNT,
     validate_account,
 )
 
@@ -86,27 +87,33 @@ class HarnessControlsTests(unittest.TestCase):
         self.assertNotEqual(session_job(None, 'out/a.md'), session_job(None, 'out/b.md'))
         self.assertEqual(session_job('job-1', 'out/a.md'), 'job-1')
 
-    def test_account_1_default_and_account_2_refused(self):
-        self.assertEqual(KEY_ENV, {"1": "OPENCODE_GO_API_KEY"})
+    def test_account_2_default_and_account_1_fallback(self):
+        # T-234 (Shivam 4 Dec): every Go call uses key 2; key 1 is only an explicit fallback.
+        self.assertEqual(KEY_ENV, {"2": "OPENCODE_GO_API_KEY_2", "1": "OPENCODE_GO_API_KEY"})
+        self.assertEqual(ACCOUNT, "2")
+        self.assertEqual(validate_account("2"), "2")
         self.assertEqual(validate_account("1"), "1")
-        with self.assertRaises(SystemExit) as ctx:
-            validate_account("2")
-        self.assertIn("Go key 2 retired 14 Nov", str(ctx.exception))
         with self.assertRaises(SystemExit):
             validate_account("9")
 
-    def test_cli_account_2_refused_for_harness_and_batch(self):
+    def test_patch_sends_session_and_user_agent(self):
+        patch = build_patch('deepseek-v4.1-flash', 'xhigh', 'OPENCODE_GO_API_KEY_2', job_id='j1')
+        self.assertIn('apiKeyEnv: OPENCODE_GO_API_KEY_2', patch)
+        self.assertIn('x-opencode-session: ', patch)
+        self.assertIn('User-Agent: reality-engine/1.0', patch)
+
+    def test_cli_unknown_account_refused_for_harness_and_batch(self):
         for mod, extra in (
             ("reality_engine.scripts.run_deepseek_harness", ["--model", "beam-free", "--task", "hi", "--out-file", "out.md"]),
             ("reality_engine.scripts.dsh_batch", ["--tasks", "tasks.jsonl", "--model", "beam-free"]),
         ):
             with self.subTest(mod=mod):
                 proc = subprocess.run(
-                    [sys.executable, "-m", mod, *extra, "--account", "2"],
+                    [sys.executable, "-m", mod, *extra, "--account", "9"],
                     capture_output=True, text=True,
                 )
                 self.assertNotEqual(proc.returncode, 0)
-                self.assertIn("Go key 2 retired 14 Nov", proc.stderr)
+                self.assertIn("--account must be '2' or '1'", proc.stderr)
 
 
 if __name__ == '__main__':

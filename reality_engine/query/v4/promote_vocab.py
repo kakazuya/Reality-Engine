@@ -1477,9 +1477,11 @@ def main(argv=None) -> int:
         from reality_engine.scripts.resource_watchdog import user_env
 
         env = user_env()
-        key = env.get("OPENCODE_GO_API_KEY") or ""
+        from reality_engine.llm_go import go_key
+
+        key = go_key(env)   # T-234: Go key 2, key 1 fallback
         if not key:
-            print("no OPENCODE_GO_API_KEY in the environment",
+            print("no OPENCODE_GO_API_KEY_2 / OPENCODE_GO_API_KEY in the environment",
                   file=sys.stderr)
             return 2
         try:
