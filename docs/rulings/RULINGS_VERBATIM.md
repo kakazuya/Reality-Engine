@@ -69,3 +69,9 @@ Rule: `raw\user_research` (member videos, screen recordings; 814 files, 32.8 GB)
 Rule: an hy4 output whose last 2 grades passed (today transcripts, decks) is graded every 5th checkpoint; annual reports, results and anything just fixed or failing are graded at every checkpoint.
 Wolf's recommendation he answered: "grade every 5th checkpoint for transcripts and decks, and every checkpoint for annual reports and results. Shall I set that up?"
 > Ok, you have 30 min to update code and push merge
+
+## 2026-12-03 (Data and machines; Models and keys)
+- "No, I meant what was the last command on MSI laptop, This device (Perfect Machine) is going to be my main workstation going forward and Vaibhav's and MSI are helpers now"
+- "Start it and treat the laptop(s) MSI and Vaibhav as optional boxes that can be used whenever online"
+- "Also you can use AGY's Quota as well Since I believe you can start new sessions by your own and Orchestrate"
+- "Opencode go has stopped serving HY4 Flash as free now"

@@ -1,6 +1,6 @@
 # MSI laptop
 
-Main machine, hostname `Sumit`. Runs Claude, dsh workers, merges, GPU work and source data. Personal broker files stay here only, outside the workspace, in `D:\Shivam_Private\Manual Dumps`.
+Optional helper from 3 Dec 2026 (main machine until then; see `PERFECT_MACHINE.md`), hostname `Sumit`. Use it whenever it is online, never depend on it. Until 3 Dec it ran Claude, dsh workers, merges, GPU work and source data. Personal broker files stay here only, outside the workspace, in `D:\Shivam_Private\Manual Dumps`.
 
 ## Workers
 - At most 2 code workers at once (`tasks/RULINGS.md`); `start_worker` now refuses the third with `code_worker_limit` (read-only and `host='hp'` starts are not counted), gate in `plugins/dsh-worker/server/core.py`. Keep at least 2.5 GB free. Uses Go account 2 by default.
