@@ -7,7 +7,7 @@ name against the same menu; a rejected entry gets ONE repair call and then lands
 reply that is not valid JSON even after the repair call falls back to the script planner (``planner`` =
 ``script_fallback``), never to a guessed plan.
 
-Free model only (``beam-free`` by default); a paid model name is refused before any call is made, while an
+Free model only (``beam-contributor`` by default since T-249; ``beam-free`` before); a paid model name is refused before any call is made, while an
 ``agy:<id>`` name (T-205 round 13, ``--plan-model agy:gemini-4-hydrogen-high``) routes through ``agy_call``.  The
 session id is the stable ``go_session.session_id`` the rest of the repo uses, so a rerun keeps the provider's prompt
 cache.
@@ -29,7 +29,7 @@ from reality_engine.scripts.go_session import session_id
 from reality_engine.llm_go import GO_KEY_ENVS, go_headers
 
 URL = "https://opencode.ai/zen/go/v1/chat/completions"
-MODEL = "beam-free"
+MODEL = "beam-contributor"   # T-249 (4 Dec): beam-free left Go
 KEY_ENVS = GO_KEY_ENVS   # T-234: Go key 2 first (Shivam 4 Dec), key 1 fallback
 JOB = "answer_plan"
 CALLER = "answer_plan"

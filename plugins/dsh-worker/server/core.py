@@ -70,6 +70,8 @@ EFFORT = "max"
 # itself refuses only DeepSeek models in peak).  effort None = the model's own.
 WORKER_MODELS: dict[str, dict[str, Any]] = {
     MODEL: {"effort": EFFORT, "peak_refused": True},
+    # T-249 (4 Dec 2026): beam-free left Go; Beam Contributor is the same model, free (trains on prompts; Shivam OK).
+    "beam-contributor": {"effort": None, "peak_refused": False},
     "beam-free": {"effort": None, "peak_refused": False},
     # Shivam 11 Nov: free on OpenCode Go (ids from GET /zen/go/v1/models): LongCat 2.5 (free to 24 Nov) and Iceman.
     "longcat-2.5-free": {"effort": None, "peak_refused": False},

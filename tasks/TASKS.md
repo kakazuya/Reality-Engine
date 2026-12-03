@@ -49,6 +49,7 @@ One row per line, kept in its section.
 - T-234 | OPEN Wolf | P1 | Free-model reader bake-off: Gemma 4 31B, Nemotron VL, Ling, Particle (image pages); ERNIE 5.5, Nemotron Ultra (text pages) vs hy4 on quality, precision, accuracy, speed, tokens | accept: Shivam | from: Shivam 22 Nov | opened 2026-11-22
 - T-238 | OPEN Wolf | P1 | Close hy4 coverage gaps found in T-237: OCR-routed deck pages, call transcripts, measure disagreements | accept: Shivam | from: Shivam 22 Nov | opened 2026-11-22
 - T-242 | OPEN Wolf+Eagle | P1 | hy4 free window: read decks, transcripts, useful AR sections and order filings, verified, into objective rows | accept: python -m reality_engine.v2.read_gate status | from: Shivam 24 Nov ~14:00 | opened 2026-11-24
+- T-249 | OPEN Claude | P1 | Switch beam-free defaults to beam-contributor (judge, plan, second read, vocab, concall, dsh) and test against local Bonsai 2.5 27B | accept: python -m pytest -q reality_engine/tests/test_observations.py | from: Shivam 4 Dec | opened 2026-12-04
 
 ## Schema and question map
 

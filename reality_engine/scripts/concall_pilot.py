@@ -24,7 +24,7 @@ from reality_engine.toolbelt.cost_ledger import record_usage
 PILOT = Path(__file__).resolve().parents[1] / "data" / "concall_pilot"
 GOOGLE = {"gemma-4-26b-a4b-it", "gemma-4-31b-it", "gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-3.1-pro-preview",
           "gemini-2.5-pro"}
-GO = {"longcat-2.5-preview-free", "beam-free"}
+GO = {"longcat-2.5-preview-free", "beam-free", "beam-contributor"}
 
 
 # reader name -> (model id, prompt file): round 2 (2026-10-18) adds rules learned from round 1's judged errors

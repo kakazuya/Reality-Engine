@@ -27,7 +27,7 @@ READERS = {   # name: (model, args, reader log)
     # Beam 2026-10-20 20:05 (Shivam): upstream 429 on every call since 11:52 -> 6 workers, not 32 (ramp by bisection
     # while 429s stay ~0). While the lane is rate-limited the reader itself sends ONE tap call every 15 min
     # (concall_deepseek.lane_gate) and resumes on the first answer; a 429 never marks a doc 'error'.
-    "beam": ("beam-free", "--shard 1,2,3/4 --workers 6", "concall_beam-free.log"),
+    "beam": ("beam-contributor", "--shard 1,2,3/4 --workers 6", "concall_beam-contributor.log"),
     "minimax": ("minimax-m3.1-flash-free~high", "--shard 0/4 --workers 16 --max-out 64000",
                 "concall_minimax-m3.1-flash-free.log"),
 }

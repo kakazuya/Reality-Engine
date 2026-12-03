@@ -10485,9 +10485,13 @@ def post_once(prompt: str, image_b64: str | None) -> dict[str, Any]:
     key = resolve_key(cfg.get("key_env"))   # T-234: a Go key_env (or none) resolves to Go key 2, key 1 fallback
     base = cfg.get("base", GO_BASE)
     session = rp._session_id("observations", OBS_READER, "", 0)
-    headers = (go_headers(session, key) if is_go_url(base) else
-               {"Authorization": f"Bearer {key}", "Content-Type": "application/json",
-                "x-opencode-session": session, "User-Agent": "reality-engine/1.0"})
+    if is_go_url(base):
+        headers = go_headers(session, key)
+    elif base.startswith(("http://127.0.0.1", "http://localhost")):   # local llama.cpp: never send a key (T-249)
+        headers = {"Content-Type": "application/json", "User-Agent": "reality-engine/1.0"}
+    else:
+        headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json",
+                   "x-opencode-session": session, "User-Agent": "reality-engine/1.0"}
     if image_b64:
         content: Any = [{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + image_b64}},
                         {"type": "text", "text": prompt}]

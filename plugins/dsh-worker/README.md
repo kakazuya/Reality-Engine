@@ -125,7 +125,7 @@ attribution.
 
 `start_worker` defaults to `deepseek-v4.1-flash`, `max`, account 2 (Go key 2, T-234), and refuses
 DeepSeek starts Monday-Friday 06:30-09:30 / 11:30-15:30 IST. `model` picks one
-of `core.WORKER_MODELS`: `model='beam-free'` (Shivam, 10 Nov: Beam is the
+of `core.WORKER_MODELS`: `model='beam-contributor'` (`beam-free` until it left Go on 4 Dec, T-249; Shivam, 10 Nov: Beam is the
 peak-hours worker, code included) runs Beam on Go through the same harness,
 supervisor, worktree, lease and merge machinery, records `effort: null`, and is
 not refused in peak hours; it is MSI only (`host='hp'` refuses it with

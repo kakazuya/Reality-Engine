@@ -2589,6 +2589,20 @@ are in `tasks/handoff/T-214_TG_BUILD_PLAN.md`.
   verified deck/results figures (179 of its 192 shared with beam-free's run), 6 parse failures, median 8.5 s, p90 18.7 s
   (`.tmp/go_measure_dec4.py` reads the 26 Nov DBs in place; report
   `D:/RealityEngine/reports/2026-12-04_reader_bakeoff_beam_contributor.html`).
+- **T-249: Beam defaults move to `beam-contributor` (4 Dec 2026, Shivam).** Every place that defaulted to `beam-free` now
+  defaults to `beam-contributor`: `answer/plan_model.py` (MODEL), `pilot3/second_read.py` (MODEL),
+  `query/v4/map_vocab_beam.py` (MODEL), `research/driver_claims.py` (JUDGE_MODEL), `scripts/deepseek_heartbeat.py`
+  (beam lane), `scripts/dsh_batch.py` / `scripts/run_deepseek_harness.py` (usage; FREE set),
+  `scripts/concall_deepseek.py` / `scripts/concall_pilot.py` (free sets), `query/v4/promote_vocab.py` (stop message),
+  and the dsh-worker plugin (`plugins/dsh-worker/server/core.py` WORKER_MODELS, `server/plugin_server.py`, README).
+  `beam-free` stays accepted for replaying old runs. The free check (`scripts/free_model_check.py`) can no longer
+  read Beam from the Zen price table (the row is gone), so `GO_WATCHED` ids are checked against the Go model list's
+  own cost block (`go_cost_free`: every price 0 = free; absent from the list = not free) and
+  `run_deepseek_harness.free_model_refusal` gates `beam-contributor` on it. `research/driver_claims.py` MODEL is
+  still `hy4-flash-free`, which is now paid: it waits for Shivam's reader choice. Local readers: an entry whose
+  `base` is `http://127.0.0.1` or `http://localhost` gets no key header (`v2/reference_pages.py`,
+  `v2/observations.py` `post_once`); `bonsai-2.5-27b` (Bonsai 2.5 27B PQ2_0-mtp + mmproj on the RX 6700 XT, port
+  8080, one slot, thinking off) is in the MODELS registry for the 40-page test.
 - **T-238: the OCR-routed pages (22 Nov 2026).** T-237 found hy4 reading only 56 of SOMANYCERA's 172 deck pages: 72
   pages were routed `needs_ocr` although the store's own `<stem>_ocr.db` already held their words, and Opus read
   2,005 numbers on them from the images; on the 91 set 5,338 deck pages (and 2,853 annual-report pages) sat in

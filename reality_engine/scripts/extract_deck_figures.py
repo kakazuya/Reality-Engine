@@ -143,6 +143,13 @@ MODELS = {
     # Local GPU (RX 6700 XT) via llama.cpp: start C:\Users\warri\llama-rocm-gfx103X\llama-server.exe with the Ornith
     # GGUF + mmproj, --port 8091 -np 4 -c 65536 --reasoning off --image-min-tokens 1024. 40-page test 2026-10-09:
     # 85.6% identifiable, units 85.6%, no misreads, 7 junk rows, 23 s per page with 4 in parallel (~0.11 pages/s).
+    # T-249 (4 Dec 2026, Shivam): Bonsai 2.5 27B (dealignai PQ2_0-mtp + mmproj, image + text) on the RX 6700 XT via
+    # PrismML's llama.cpp Vulkan build: C:\Users\warri\models\bonsai-2.5-27b-uncensored\start-server.bat (port 8080,
+    # one slot, MTP on). A thinking model: thinking is switched off for page reads.
+    "bonsai-2.5-27b": {"api": "chat", "base": "http://127.0.0.1:8080/v1", "price": (0.0, 0.0), "capped": False,
+                       "ceiling": 1,
+                       "body": {"temperature": 0, "max_tokens": 8000,
+                                "chat_template_kwargs": {"enable_thinking": False}}},
     "ornith-1.5-9b": {"api": "chat", "base": "http://127.0.0.1:8091/v1", "price": (0.0, 0.0), "capped": False, "ceiling": 4,
                       "body": {"max_tokens": 4000, "repeat_penalty": 1.1}},
     # Kilo gateway (free, own rate limit, KILO_API_KEY). 40-page test 2026-10-09: 90.4% identifiable, units 68.6%,

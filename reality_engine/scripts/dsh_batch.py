@@ -1,6 +1,6 @@
 """Run a JSONL of worker tasks in parallel through run_deepseek_harness and print ONE compact summary table.
 
-    python -m reality_engine.scripts.dsh_batch --tasks tasks.jsonl --model beam-free [--workers 3]
+    python -m reality_engine.scripts.dsh_batch --tasks tasks.jsonl --model beam-contributor [--workers 3]
         [--account 2] [--timeout 900] [--summary summary.json] [--allow-paid] [--peak-ok]
 
 Each JSONL line: {"id": str, "task": str, "source_file": str (optional), "out": str, "model": str (optional)}.

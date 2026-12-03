@@ -2,7 +2,7 @@
 
 The deterministic mapper names 37,204 of the 62,601 head surfaces; the rest are
 ``other:<raw>``.  This driver sends those remaining surfaces to the free
-``beam-free`` model on OpenCode Go in batches of ~50, with the closed label list
+``beam-contributor`` model (``beam-free`` before T-249) on OpenCode Go in batches of ~50, with the closed label list
 and each surface's two verbatim contexts, machine-checks every answer (a declared
 label id or ``other``), retries a rejected answer once, then writes ``other``.
 
@@ -48,7 +48,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 UNIVERSE = ROOT / "tasks" / "pilot60" / "UNIVERSE.csv"
 URL = "https://opencode.ai/zen/go/v1/chat/completions"
-MODEL = "beam-free"
+MODEL = "beam-contributor"   # T-249 (4 Dec): beam-free left Go
 KEY_ENVS = GO_KEY_ENVS   # T-234: Go key 2 first (Shivam 4 Dec), key 1 fallback
 BATCH = 50
 CONTEXT_CHARS = 150
@@ -911,7 +911,7 @@ def main(argv=None) -> int:
                                      limit_batches=args.limit_batches)
     except BillingError as exc:
         print(json.dumps({"error": "billing", "detail": str(exc), **summary}, indent=1))
-        print("STOPPING: beam-free is no longer free.", file=sys.stderr)
+        print("STOPPING: Beam is no longer free.", file=sys.stderr)
         return 3
     except KeyboardInterrupt:
         print(json.dumps({"error": "interrupted", **summary}, indent=1))

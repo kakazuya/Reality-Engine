@@ -1,7 +1,7 @@
 """Run one task headlessly in DeepSeek Harness (dsh) on an OpenCode Go model, so a Claude orchestrator can use it
 as a worker.
 
-    python -m reality_engine.scripts.run_deepseek_harness --model beam-free \
+    python -m reality_engine.scripts.run_deepseek_harness --model beam-contributor \
         --task-file task.md --out-file out.md [--cwd DIR] [--timeout 900] [--account 2] [--permission read-only]
 
 dsh is installed with bun (`bun add -g @deepseek-ai/dsh`, Shivam 2026-10-20: bun only, never npm). Go needs an
@@ -27,7 +27,7 @@ from the heartbeat; omitting it no longer means "kill at 900 s". `--followup-wai
 A parent orchestrator can own the per-run control token by setting an environment variable and passing
 `--control-token-env NAME`; it is never written to config/status/logs.
 
-Model ids: beam-free, longcat-2.5-free (free 10-24 Nov 2026, default effort high), longcat-2.5-preview-free, minimax-m3.1-flash-free (free); deepseek-v4.1-flash is PAID on Go
+Model ids: beam-contributor (free from 4 Dec 2026, T-249), beam-free (gone 4 Dec), longcat-2.5-free (free 10-24 Nov 2026, default effort high), longcat-2.5-preview-free, minimax-m3.1-flash-free (free); deepseek-v4.1-flash is PAID on Go
 and needs --allow-paid. `<id>~<effort>` sets reasoning effort (low/medium/high/xhigh/max); MiniMax defaults to
 low because at default effort it can reason through its whole output budget and answer empty.
 DeepSeek models always run at max (Shivam 2026-10-22; was xhigh until then), and only off-peak: peak is Mon-Fri
@@ -62,14 +62,14 @@ from reality_engine.scripts.dsh_heartbeat import (
 DSH = Path.home() / ".bun" / "bin" / "dsh.exe"
 REPO = Path(__file__).resolve().parents[2]
 BASE_URL = "https://opencode.ai/zen/go/v1"
-FREE = {"beam-free", "longcat-2.5-free", "longcat-2.5-preview-free", "minimax-m3.1-flash-free", "iceman-contributor-free"}
+FREE = {"beam-contributor", "beam-free", "longcat-2.5-free", "longcat-2.5-preview-free", "minimax-m3.1-flash-free", "iceman-contributor-free"}
 PAID = {"deepseek-v4.1-flash"}
 REASONING = {"minimax-m3.1-flash-free": "low", "longcat-2.5-free": "high", "deepseek-v4.1-flash": "max"}   # models that take reasoning_effort
 FIXED_EFFORT = {m: "max" for m in REASONING if m.startswith("deepseek")}   # DeepSeek: max only (Shivam 2026-10-22)
 IST = timezone(timedelta(hours=5, minutes=30))
 
 
-def free_model_refusal(model, flag_path=None, fetch=None):
+def free_model_refusal(model, flag_path=None, fetch=None, fetch_go=None):
     """Shivam 10 Nov: Beam runs only while OpenCode lists it as free.
 
     Reads tasks/flags/free_models.json (written by free_model_check); a missing
@@ -78,12 +78,12 @@ def free_model_refusal(model, flag_path=None, fetch=None):
     keeps the last known state and never blocks on its own).
     """
     from reality_engine.scripts import free_model_check as fmc
-    if model not in fmc.WATCHED:
+    if model not in fmc.WATCHED and model not in fmc.GO_WATCHED:
         return None
     path = Path(flag_path) if flag_path else fmc.FLAG
     entry = fmc.read_flag(path).get(model)
     if fmc.is_stale(entry):
-        entry = fmc.check(path, fetch=fetch).get(model)
+        entry = fmc.check(path, fetch=fetch, fetch_go=fetch_go).get(model)
     if entry and entry.get("free") is False:
         return (f"{model} is no longer free on OpenCode ({entry.get('row')}, checked "
                 f"{entry.get('checked_at')}): Beam work stops, use DeepSeek (Shivam 10 Nov)")

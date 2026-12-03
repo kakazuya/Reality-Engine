@@ -406,9 +406,13 @@ def _model_call(reader: str, prompt: str, image_b64: str | None) -> dict[str, An
             content.append({"type": "input_text", "text": prompt})
             body = {"model": reader, **cfg.get("body", {}), "input": [{"role": "user", "content": content}]}
         session = _session_id("reference_pages", reader, "", 0)
-        headers = (go_headers(session, key) if is_go_url(url) else
-                   {"Authorization": f"Bearer {key}", "Content-Type": "application/json",
-                    "x-opencode-session": session, "User-Agent": "reality-engine/1.0"})
+        if is_go_url(url):
+            headers = go_headers(session, key)
+        elif url.startswith(("http://127.0.0.1", "http://localhost")):   # local llama.cpp: never send a key (T-249)
+            headers = {"Content-Type": "application/json", "User-Agent": "reality-engine/1.0"}
+        else:
+            headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json",
+                       "x-opencode-session": session, "User-Agent": "reality-engine/1.0"}
         r = requests.post(url, headers=headers, json=body, timeout=300)
         if r.status_code != 200:
             return {"output": "", "seconds": time.time() - t0, "in_tok": 0, "out_tok": 0,

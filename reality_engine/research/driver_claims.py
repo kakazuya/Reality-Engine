@@ -2,7 +2,7 @@
 
 Shivam 20 Nov 2026; stage 1a-fix 21 Nov (Wolf's review): claims now carry the two statements before them and
 the analyst question, carry script checks on unit/period/sign, and pass a second, independent judge
-(``beam-free``) before they may be called ``verified``.
+(``beam-contributor``; ``beam-free`` before T-249) before they may be called ``verified``.
 
 Stage 2a (21 Nov, brief T-228 stage 2): the sources widen past the call transcript.  ``doc_page`` paragraphs
 from annual reports, press releases and exchange announcements are added to the item builder (``doc_items``),
@@ -46,7 +46,7 @@ Three producers, three layers of check:
   statement; every value must be a printed number inside the span; the unit word in the span must agree with
   the unit; a range stated as "plus or minus"/"+/-"/"±" forces sign 0; a claim needs an ``effective_period``
   or a forward horizon in its span.
-* **independent check 2 (judge)**: ``beam-free`` (free on Go, same endpoint, stable session id) reads the
+* **independent check 2 (judge)**: ``beam-contributor`` (``beam-free`` before T-249; free on Go, same endpoint, stable session id) reads the
   claim, its statement and its context and answers ``node_ok``, ``sign_ok``, ``unit_ok``, ``period_ok``,
   ``forward_ok``.  ``verified`` means the script check passed AND all five judge fields are true; otherwise
   the claim is ``unverified`` with the failing field stored.  A claim whose quote is not in the statement is
@@ -85,7 +85,7 @@ from pathlib import Path
 from typing import Any
 
 MODEL = "hy4-flash-free"
-JUDGE_MODEL = "beam-free"
+JUDGE_MODEL = "beam-contributor"   # T-249 (4 Dec): beam-free left Go
 BASE = "https://opencode.ai/zen/go/v1"
 # reasoning_effort "none" is REQUIRED for hy4: with "low" it spends its whole budget thinking and returns
 # nothing (T-225, 18 Nov; same lesson as scripts/extract_deck_figures.py).

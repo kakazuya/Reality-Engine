@@ -1296,3 +1296,13 @@
 ```diff
 +- T-248 | DOING Claude | P2 | SSD health: daily wear/writes/temperature/free-space log on every machine, monthly review, write-budget rules for the store workload | accept: python -m reality_engine.scripts.disk_health --show 30 | from: Shivam 2026-12-03 | opened 2026-12-03
 ```
+
+## 2026-12-04T05:29:14 | kakazuya | branch main
+```diff
++- T-249 | OPEN Claude | P1 | Switch beam-free defaults to beam-contributor (judge, plan, second read, vocab, concall, dsh) and test against local Bonsai 2.5 27B | accept: python -m pytest -q reality_engine/tests/test_observations.py | from: Shivam 4 Dec | opened 2026-12-04
+```
+
+## 2026-12-04T05:29:26 | kakazuya | branch main
+```diff
++- T-249 | OPEN Claude | P1 | Switch beam-free defaults to beam-contributor (judge, plan, second read, vocab, concall, dsh) and test against local Bonsai 2.5 27B | accept: python -m pytest -q reality_engine/tests/test_observations.py | from: Shivam 4 Dec | opened 2026-12-04
+```
