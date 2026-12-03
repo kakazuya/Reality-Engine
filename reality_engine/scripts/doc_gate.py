@@ -305,6 +305,15 @@ def main(argv: list[str]) -> int:
                     merge_branch=dsh_merge_branch() if merging else None,
                     added=_git("diff", "--cached", "-U0", "--", "*.py"),
                     read=lambda name: _git("show", f":{name}"))
+    if message is None:   # T-248: new code must follow docs/SSD_WRITE_PROTOCOL.md (waiver: `# ssd-ok: <reason>`)
+        try:
+            from ssd_write_lint import staged_findings  # noqa: PLC0415
+        except ImportError:
+            from reality_engine.scripts.ssd_write_lint import staged_findings  # noqa: PLC0415
+        ssd = staged_findings()
+        if ssd:
+            message = ("new code breaks docs/SSD_WRITE_PROTOCOL.md (fix it, or waive a deliberate case with "
+                       "`# ssd-ok: <reason>` on the line):\n  " + "\n  ".join(str(f) for f in ssd))
     if branch == "main":
         log_gate(gate_rule(message), message, detail="pre-commit: " + ", ".join(staged[:30]))
         if message is None and any(name in LINE_LIMITS or name in CHAR_LIMITS for name in staged):

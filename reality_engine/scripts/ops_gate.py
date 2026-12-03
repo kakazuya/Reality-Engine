@@ -7,7 +7,8 @@ Rules (``ops_rules.json``, each with its source):
   25 Nov), and at most ``max_code_workers`` code workers in all;
 - quota: each account's weekly use is on pace for its target (and a 5-hour reading at the hand-off level says
   delegate);
-- ssd_only: no database under D:/RealityEngine changed in the last hour outside the allowed folders.
+- ssd_only: no database under D:/RealityEngine changed in the last hour outside the allowed folders (MSI only);
+- ssd_budget: today's bytes written to the SSD stay within its daily write budget (T-248), reported once a day.
 
 ``python -m reality_engine.scripts.ops_gate`` prints one ``RULE <name>: ...`` line per breach (exit 1) or ``ok``.
 The Stop hook (``session_hooks.py stop``) blocks once on these lines (``cached_check``: reused for 5 minutes), so
@@ -22,6 +23,7 @@ import glob
 import json
 import os
 import re
+import socket
 import sys
 from pathlib import Path
 from typing import Any
@@ -155,6 +157,8 @@ def _is_junction(path: str) -> bool:
 
 def ssd_lines(rules: dict[str, Any], now: dt.datetime) -> list[str]:
     cfg = rules["ssd_only"]
+    if cfg.get("hosts") and socket.gethostname() not in cfg["hosts"]:
+        return []
     root = Path(cfg["root"])
     allowed = set(cfg["allowed_dirs"])
     cutoff = now.timestamp() - 3600
@@ -177,6 +181,44 @@ def ssd_lines(rules: dict[str, Any], now: dt.datetime) -> list[str]:
             except OSError:
                 continue
     return [f"RULE ssd_only: database written on the HDD in the last hour: {p} ({cfg['source']})" for p in bad[:5]]
+
+
+def ssd_budget_lines(rules: dict[str, Any], now: dt.datetime, host: str | None = None,
+                     written: int | None = None, boot: float | None = None, state_dir: Path | None = None) -> list[str]:
+    """Bytes written to the SSD today against its daily budget (T-248). The disk counter runs from boot, so the
+    first check of a day (or after a reboot) stores a base; later checks add what was written since. Reported once a
+    day, so a breach is seen at the end of a turn without blocking every later stop."""
+    cfg = rules.get("ssd_budget")
+    host = host or socket.gethostname()
+    if not cfg or host not in cfg["daily_gb"]:
+        return []
+    if written is None or boot is None:
+        import psutil  # noqa: PLC0415
+        disk = cfg["disk"].get(host)
+        counters = psutil.disk_io_counters(perdisk=True)
+        if disk not in counters:
+            return []
+        written, boot = counters[disk].write_bytes, psutil.boot_time()
+    folder = Path(state_dir or Path(__file__).resolve().parents[2] / cfg["state_dir"])
+    folder.mkdir(parents=True, exist_ok=True)
+    f = folder / f"{now:%Y-%m-%d}.json"
+    st = json.loads(f.read_text(encoding="utf-8")) if f.exists() else {}
+    boot = float(round(boot))   # Windows reports boot time with sub-second jitter between calls
+    if "boot" not in st or abs(st["boot"] - boot) > 60:   # new day or a reboot: carry today's writes, counter restarts
+        st["carried"] = st.get("carried", 0) + st.get("last", 0) - st.get("base", 0)
+        # a boot today means the whole counter is today's; a boot before today leaves only "from now" countable
+        booted_today = dt.datetime.fromtimestamp(boot).date() == now.date()
+        st.update(boot=boot, base=0 if booted_today else written)
+    st["last"] = written
+    today = st["carried"] + written - st["base"]
+    budget = cfg["daily_gb"][host] * 1e9
+    lines = []
+    if today > budget and not st.get("reported"):
+        st["reported"] = True
+        lines.append(f"RULE ssd_budget: {today / 1e9:.0f} GB written to the SSD today, budget {budget / 1e9:.0f} GB - find "
+                     f"the job (resource watchdog / run ledger) and apply docs/SSD_WRITE_PROTOCOL.md ({cfg['source']})")
+    f.write_text(json.dumps(st), encoding="utf-8")
+    return lines
 
 
 PAUSE_FILE = Path("D:/RealityEngine/hy4_out/OPS_PAUSED.txt")
@@ -248,6 +290,7 @@ def check(now: dt.datetime | None = None, rules: dict[str, Any] | None = None,
         lines.append(f"RULE reportees: {dsh + agy} code workers running, limit {rules['max_code_workers']}")
     lines += quota_lines(rules, now)
     lines += ssd_lines(rules, now)
+    lines += ssd_budget_lines(rules, now)
     return lines
 
 

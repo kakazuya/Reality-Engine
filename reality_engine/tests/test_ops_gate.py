@@ -15,6 +15,8 @@ def env(monkeypatch, tmp_path):
     rules = og.load_rules()
     rules["hy4"]["out_globs"] = [str(tmp_path / "*.db")]
     rules["ssd_only"]["root"] = str(tmp_path / "D")
+    rules["ssd_only"].pop("hosts", None)   # host gating (MSI only) is tested apart; here the check runs anywhere
+    rules.pop("ssd_budget", None)          # the live disk counter never leaks into tests (test_ssd_write_lint.Budget)
     for acc in rules["quota"]["accounts"]:
         acc["config"] = str(tmp_path / acc["name"])
     monkeypatch.setattr(og.job_watch, "waiter_alive", lambda **kw: True)
@@ -226,3 +228,14 @@ def test_pause_file_quiets_loop_grade_and_idle_rules(env, monkeypatch):
     monkeypatch.setattr(og.job_watch, "live_jobs", lambda *a, **kw: [])
     monkeypatch.setattr(og.job_watch, "live_registered", lambda *a, **kw: False)
     assert og.check(WED_NIGHT, rules, []) == []          # paused, nothing to watch: wait exits at once by design
+
+
+def test_db_on_hdd_check_only_on_listed_hosts(env, monkeypatch):
+    rules, tmp = env
+    (tmp / "D" / "newbuild" / "run" / "c01").mkdir(parents=True)
+    (tmp / "D" / "newbuild" / "run" / "c01" / "bad.db").write_bytes(b"x")
+    rules["ssd_only"]["hosts"] = ["Sumit"]
+    monkeypatch.setattr(og.socket, "gethostname", lambda: "Perfect_Machine")
+    assert og.ssd_lines(rules, dt.datetime.now()) == []
+    monkeypatch.setattr(og.socket, "gethostname", lambda: "Sumit")
+    assert og.ssd_lines(rules, dt.datetime.now())

@@ -69,7 +69,7 @@
    "reports",
    "ledger"
   ],
-  "source": "23 Nov: databases and builds on C: SSD; D: HDD holds raw docs only (hy4 output allowed on D: 24 Nov 02:15)",
+  "source": "23 Nov: databases and builds on C: SSD; D: HDD holds raw docs only (hy4 output allowed on D: 24 Nov 02:15); MSI only (its D: is a hard disk; on Perfect_Machine C: and D: are one SSD)",
   "skip_dirs": [
    "pdfs",
    "raw_docs_from_stores",
@@ -79,6 +79,21 @@
    "backups",
    "research"
   ],
-  "max_depth": 3
+  "max_depth": 3,
+  "hosts": [
+   "Sumit"
+  ]
+ },
+ "ssd_budget": {
+  "daily_gb": {
+   "Perfect_Machine": 120,
+   "Sumit": 164
+  },
+  "disk": {
+   "Perfect_Machine": "PhysicalDrive0",
+   "Sumit": "PhysicalDrive0"
+  },
+  "state_dir": ".tmp/ssd_budget",
+  "source": "3 Dec (Shivam, T-248): rated SSD writes over 5 years per day (P3 220 TBW, SN520 300 TBW); docs/SSD_WRITE_PROTOCOL.md"
  }
 }

@@ -44,12 +44,20 @@ MASS_KILL_RE = re.compile(r"(\btaskkill\b[^;&|\n]*/IM\s+\"?(python|node|bash|cla
                           r"\b(Stop-Process|spps|kill)\b[^;&|\n]*-Name\s+\"?(python|node|bash|claude)\b|"
                           r"\b(pkill|killall)\b[^;&|\n]*\b(python|node|bash|claude)\b)", re.I)
 
+# SSD wear (T-248, docs/SSD_WRITE_PROTOCOL.md): whole-DB rewrites typed straight into a shell. `ssd-ok` in the
+# command (with a reason) marks a deliberate case, e.g. a protocol-A swap.
+SSD_VACUUM_RE = re.compile(r"\bvacuum\b(?!\s+into)(?=\s*[;\\\"')]|\s*$)", re.I | re.M)
+SSD_COPY_RE = re.compile(r"(?:^|[;&|(\n])\s*(?:cp|copy|Copy-Item|cpi|robocopy|xcopy)\b[^;&|\n]*\.(?:db|duckdb|sqlite)\b",
+                         re.I)
+
 RULES = {
     "private": "D:\\Shivam_Private\\Manual Dumps is never read or sent anywhere (RULINGS: Never).",
     "telegram": "Downloads\\Telegram Desktop is his brother's: never touch it (RULINGS: Data and machines).",
     "secrets": "Never print or copy keys or credential files (RULINGS: Never).",
     "push": "No git push without Shivam's OK; only merged main is pre-approved (3 Nov).",
     "paid_model": "Free models only: this model id is paid (DeepInfra / Zen MiMo or hy4 / paid Kilo-OpenRouter routes).",
+    "ssd_write": "SSD wear (docs/SSD_WRITE_PROTOCOL.md): no VACUUM and no local copy of a .db/.duckdb store from the "
+                 "shell; scope the work or rename. A deliberate case carries `ssd-ok <reason>` in the command.",
     "mass_kill": "Never kill processes by name (python/node/bash/claude): it kills both accounts' workers, readers and MCP "
                  "servers. Find the PID (Get-CimInstance Win32_Process with its CommandLine) and stop that PID only.",
 }
@@ -98,6 +106,8 @@ def breaches(call: dict) -> list[str]:
         if mid in PAID_FREE or (PAID_PREFIX_RE.search(mid) and not re.search(r"(:free|-free)$", mid)):
             out.append("paid_model")
             break
+    if cmd and "ssd-ok" not in cmd.lower() and (SSD_VACUUM_RE.search(cmd) or SSD_COPY_RE.search(cmd)):
+        out.append("ssd_write")
     if MASS_KILL_RE.search(cmd):
         out.append("mass_kill")
     return out

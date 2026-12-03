@@ -70,6 +70,23 @@ rebuild. Scoped updates are almost free.
     go on its hard disk (D:). On the PC, a cheap second drive used as a scratch disk for downloads,
     staging and rebuild copies would take most of the wear off the main SSD (Shivam to decide).
 
+## Enforcement (hooks, 3 Dec 2026)
+| Layer | Where | What it stops | Applies to |
+|---|---|---|---|
+| Commit gate | `reality_engine/scripts/ssd_write_lint.py`, called by `reality_engine/scripts/doc_gate.py` from `.git/hooks/pre-commit` on `main` (install on a machine: `python reality_engine/scripts/doc_gate.py --install`) | New or touched code with SSD-INDEX-FIRST, SSD-ROW-COMMIT, SSD-VACUUM or SSD-STORE-COPY (AST checks; only findings on lines the commit adds or changes, so legacy code does not block unrelated work) | Every agent and person committing to `main` (Claude, OpenCode, agy, dsh merges) |
+| Shell guard | `reality_engine/scripts/rule_guard.py` rule `ssd_write` (PreToolUse hook) | `VACUUM` or a local copy of a `.db`/`.duckdb`/`.sqlite` file typed into Bash/PowerShell | Claude Code sessions |
+| Daily budget | `reality_engine/scripts/ops_gate.py` `ssd_budget_lines` (Stop hook), limits in `reality_engine/scripts/ops_rules.json` `ssd_budget` | Bytes written to the SSD today above the daily budget (PC 120 GB, MSI 164 GB); reported once a day | Every Claude session; the daily `RE-DiskHealth` log covers the rest |
+| Health log | `reality_engine/scripts/disk_health.py` (`docs/DISK_HEALTH.md`) | Wear, writes, temperature, unsafe shutdowns, free space | Every machine, daily |
+
+**Waiver.** A deliberate case carries `# ssd-ok: <reason>` on the flagged code line (or `ssd-ok <reason>` in a
+shell command). A waiver without a reason does not count. Test code is exempt.
+
+**Legacy code.** The first full audit (3 Dec) found 67 findings: 28 SSD-ROW-COMMIT, 21 SSD-INDEX-FIRST,
+18 SSD-STORE-COPY (list: `D:/RealityEngine/reports/2026-12-03_ssd_lint_audit.txt`; most in `store_repair.py`,
+`v2/observations.py`, `structured/universe_build.py`, `pilot/extract60.py`). They do not block unless touched;
+they are fixed worst-writer first under T-248. Re-run: `python -m reality_engine.scripts.ssd_write_lint <files>`.
+`ops_gate`'s older `ssd_only` rule (no databases on the hard disk) now runs on the MSI only, where D: is a hard disk.
+
 ## Next steps (T-248)
 - Audit the builders and loaders for pattern A (index first, small batches, WAL) and the volatile-column pattern;
   convert the worst writers first, measured by rule 17.
