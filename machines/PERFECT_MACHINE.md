@@ -36,6 +36,8 @@ Shivam, 3 Dec 2026: this PC is the main workstation. The MSI laptop (`Sumit`) an
 
 ## Workers
 - `dsh` 0.2.1-rc.2, `opencode` 2.1.1, `gemini` CLI 0.71.1 (bun global), matching the MSI.
+- Python package `mcp` must be 2.3.0, as on the MSI: the servers in `plugins/` import `mcp.server.MCPServer`, which
+  1.29 lacks (3 Dec: every MCP failed to connect until `pip install mcp==2.3.0`). Restart Claude/T3 sessions after.
 - agy: start agy sessions through T3 (`delegate_task`, provider `antigravity`: Gemini 4 Hydrogen/Neon/Carbon,
   `thought_level` option). This uses T3's own sign-in (kept in `~\.t3\userdata\providers\antigravity\...`);
   tested 3 Dec (Hydrogen low: "AGY OK"). The command-line `agy -p` (and so `plugins/agy-worker`) keeps a separate

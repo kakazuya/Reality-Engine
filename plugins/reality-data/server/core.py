@@ -158,7 +158,27 @@ def _cached_snapshot_path() -> Path:
     candidates = sorted((DATA / "snapshots").glob("truth_*.duckdb"))
     if not candidates:
         raise DataError("snapshot_missing", f"no truth_*.duckdb under {DATA / 'snapshots'}")
-    return max(candidates, key=lambda p: (p.name, p.stat().st_mtime))
+    ordered = sorted(candidates, key=lambda p: (p.name, p.stat().st_mtime), reverse=True)
+    # A --prices-only snapshot (truth_2026-11-09: 19 tables, no security_master) cannot serve resolve() and the
+    # identity joins, so take the newest snapshot that holds the identity table (3 Dec: the server picked the
+    # prices-only file and every resolve failed).
+    for path in ordered:
+        if _has_table(path, "security_master"):
+            return path
+    return ordered[0]
+
+
+def _has_table(path: Path, table: str) -> bool:
+    try:
+        import duckdb
+        con = duckdb.connect(str(path), read_only=True)
+        try:
+            return bool(con.execute("SELECT count(*) FROM information_schema.tables WHERE table_name = ?",
+                                    [table]).fetchone()[0])
+        finally:
+            con.close()
+    except Exception:
+        return False
 
 
 def db_path(key: str) -> Path:

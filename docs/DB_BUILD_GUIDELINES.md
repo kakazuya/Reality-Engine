@@ -77,6 +77,9 @@ Change a rule only with a measurement that supports the change, and note it in `
   (`truth_2026-11-09`, 19 tables) has no `corporate_actions` or `shp_index`, so a statement over those falls back to
   the newest older full snapshot (`truth_2026-11-04`) instead of failing `build --part stores` (it failed u8 on
   11 Nov). Test: `reality_engine/tests/test_prepare_snapshot_fallback.py`.
+  The reality-data server does the same (3 Dec): `plugins/reality-data/server/core.py` `_cached_snapshot_path` serves the
+  newest snapshot that holds `security_master`, so `resolve` no longer fails on the prices-only file. Test:
+  `plugins/reality-data/tests/test_snapshot_choice.py`.
 - Rebuild only what changed: one build part, one company (`python -m reality_engine.pilot3.build --part kpi --symbols KEC`); under a profile (`--profile <json>`, T-056) `--symbols` limits every part, so the same command builds one company of the profile; extraction cached by document hash + extractor version.
 - Fixed check pages per extractor run in seconds (`python -m reality_engine.pilot3.checkpages run`: 314 pages, about 6 s); a fix round is `pytest reality_engine/tests -q -k pilot3 -m "not slow"`.
 - The full rebuild and integration tests (marked `slow`, `-m slow`) run once, at merge. Heavy test suites run one file per process under a RAM cap.
