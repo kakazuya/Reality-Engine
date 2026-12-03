@@ -5163,8 +5163,9 @@ AR_M_CUR_RE = re.compile(r"(?:^|[_.:])(?:current|short_?term)(?:$|[_.:])", re.I)
 AR_T_NON_CUR_RE = re.compile(r"\b(?:non[\s-]*current|long[\s-]*term)\b", re.I)
 AR_T_CUR_RE = re.compile(r"(?<!non[\s-])(?<!non)\b(?:current|short[\s-]*term)\b", re.I)
 AR_T_CUR_NOISE_RE = re.compile(
-    r"\bcurrent\s+(?:maturities\s+of\s+long[\s-]*term|ratio|account|tax|service|year|period|capital)\b", re.I
-)
+    r"\bcurrent\s+(?:maturities\s+of\s+long[\s-]*term|ratio|account|tax|service|year|period|capital|"
+    r"quarter|half(?:[\s-]*year)?|(?:three|six|nine|twelve)\s+months?|months?)\b", re.I
+)   # T-242 r3h: a period header ('Current Quarter ended 30.09.2026') never sets a current/non-current section
 
 AR_SUB_COMPANY_SECTION_RE = re.compile(
     r"\b(?:shareholding\s+(?:pattern|of\s+promoters)|distribution\s+of\s+shareholding|demateriali[sz]ation|"
@@ -6118,9 +6119,26 @@ def _results_fragment_reason(row: dict[str, Any], page_text: str) -> str:
 RESULTS_CASH_FLOW_HEADING_RE = re.compile(r"\bcash\s*-?\s*flows?\b", re.I)
 RESULTS_CASH_FLOW_LINE_RE = re.compile(
     r"\bpayments?\s+of\b|\bproceeds?\s+from\b|\brepayments?\b"
-    r"|\b(?:increase|decrease)s?\)?\s*(?:/\s*\(?\s*(?:increase|decrease)\s*\)?)?\s+in\b"
-    r"|\b(?:changes?|movements?)\s+in\b",
+    r"|\b(?:increase|decrease)s?\)?\s*(?:/\s*\(?\s*(?:increase|decrease)\s*\)?)?\s+in\b",
     re.I)
+# T-242 r3h: 'Change(s) in / Movement(s) in' makes a cash-flow line only as a line label -- at the label's start,
+# or inside a short label (<= 8 words) with no note-prose cue before it; 'Deferred Tax created on changes in fair
+# value' (BAJAJ-AUTO p14, BAJAJHLDNG p11) is note prose, not a cash-flow line.
+RESULTS_CF_CHANGE_PHRASE_RE = re.compile(r"\b(?:changes?|movements?)\s+in\b", re.I)
+RESULTS_CF_PROSE_CUE_RE = re.compile(
+    r"\b(?:created|arising|due\s+to|on\s+account\s+of|resulting\s+from|relating\s+to|attributable\s+to|"
+    r"consequent|is|are|was|were|has|have|had|been|recogni[sz]ed|provided)\b", re.I)
+
+
+def _results_cf_change_label(label: str) -> bool:
+    """True when 'Change(s) in' / 'Movement(s) in' heads the row's own line label, not a phrase inside note prose."""
+    match = RESULTS_CF_CHANGE_PHRASE_RE.search(label)
+    if not match:
+        return False
+    if RESULTS_CF_PROSE_CUE_RE.search(label[:match.start()]) or re.search(r"[.;]\s+[A-Za-z]", label):
+        return False
+    head = re.sub(r"^(?:[\s(]*(?:[ivxlc]+|[a-z]|\d+)[).]\s*)*(?:[-•]\s*)?(?:net\s+)?", "", label, flags=re.I)
+    return RESULTS_CF_CHANGE_PHRASE_RE.match(head) is not None or len(label.split()) <= 8
 RESULTS_CASH_FLOW_PAID_RE = re.compile(r"\bpaid\b\s*(?:\(\s*net\s*\))?\s*[).]*$", re.I)
 RESULTS_CF_ADJUST_RE = re.compile(r"\badjust(?:ed|ments?)?\s+for\b|\bnon[\s-]*cash\s+adjustments?\b", re.I)
 RESULTS_CF_STOP_RE = re.compile(
@@ -6477,7 +6495,7 @@ def _results_cash_flow_reason(row: dict[str, Any], page_text: str, previous_page
     in_adj = _results_in_operating_adjustments(row, page_text)
     in_section = _results_in_cf_section(row, page_text) and measure in RESULTS_CF_SECTION_MEASURES
     statement_line = bool(RESULTS_CASH_FLOW_PAID_RE.search(label) or RESULTS_CASH_FLOW_LINE_RE.search(label)
-                          or in_adj or in_section)
+                          or _results_cf_change_label(label) or in_adj or in_section)
     if not statement_line and continuation and _MEASURE_NODE.get(measure, "") in RESULTS_FLOW_NODES \
             and measure in RESULTS_FLOW_MEASURES:
         # T-242 r3e: a P&L flow measure under a cash-flow statement's own title is the statement's line
@@ -7459,7 +7477,11 @@ RESULTS_PPE_BLOCK_MEASURES = frozenset({
 })
 RESULTS_PPE_TOTAL_LABEL_RE = re.compile(
     r"\b(?:total|gross\s+block|net\s+block|accumulated\s+dep|property\s*,?\s*plant|tangible\s+assets?|"
-    r"intangible\s+assets?|ppe)\b", re.I)
+    r"intangible\s+assets?|fixed\s+assets?|ppe)\b", re.I)    # r3h: 'Fixed Assets' (BANKBARODA p15) is the line
+# T-242 r3h: the working-capital subtotal printed before 'Cash generated from operations' under another name
+# ('Changes in operating assets and liabilities', BATAINDIA p24) is the total, not one working-capital line.
+RESULTS_WC_TOTAL_LABEL_RE = re.compile(
+    r"\bworking\s+capital\b|\b(?:operating\s+)?assets\s+(?:and|&)\s+liabilities\b", re.I)
 RESULTS_PPE_HEAD_RE = re.compile(
     r"\b(?:gross\s+block|tangible\s+assets|property\s*,?\s*plant|fixed\s+assets?)\b", re.I)
 RESULTS_OCI_COMPONENT_RE = re.compile(
@@ -7493,7 +7515,7 @@ def _results_component_not_total_reason(row: dict[str, Any], page_text: str) -> 
             return (f"results_component_not_total: {lbl!r} is a schedule component under a printed total, "
                     f"not {measure!r}")
     if measure == "changes_in_working_capital" and RESULTS_CF_MOVEMENT_START_RE.match(lbl) \
-            and not re.search(r"\bworking\s+capital\b", lbl, re.I):
+            and not RESULTS_WC_TOTAL_LABEL_RE.search(lbl):
         if re.search(r"\b(?:working\s+capital|cash\s*-?\s*flows?)\b", f"{ctx} {text}", re.I):
             if str(row.get("status") or "") == "verified":
                 row["status"] = "unverified"
@@ -7599,6 +7621,42 @@ def _results_note_entity_reason(row: dict[str, Any], page_text: str, company: st
     return ""
 
 
+# T-242 r3h: the entity an auditor's paragraph names next to a figure; a branch (branch auditors, branch offices)
+# is the company itself, and an audit firm's '& Associates' is no associate.
+RESULTS_AUDIT_ENTITY_RE = re.compile(
+    r"(?<!&)(?<!&\s)\b(subsidiar(?:y|ies)|associates?|joint\s+ventures?|branch(?:es)?)\b", re.I)
+RESULTS_SENTENCE_END_RE = re.compile(r"\.\s+(?=[A-Za-z(])")
+
+
+def _results_audit_nearest_entity(window: str, label_at: int, label_len: int) -> str:
+    """The scope of the entity named nearest the label: its own sentence first, else anywhere in the window.
+
+    Returns ``subsidiary``, ``associate``, ``company`` (a branch) or "" when the window names none.
+    """
+    if label_at < 0:
+        return ""
+    label_end = label_at + label_len
+    starts = [m.end() for m in RESULTS_SENTENCE_END_RE.finditer(window, 0, label_at)]
+    sent_start = starts[-1] if starts else 0
+    after = RESULTS_SENTENCE_END_RE.search(window, label_end)
+    sent_end = after.start() + 1 if after else len(window)
+    best: tuple[int, int, str] | None = None
+    for match in RESULTS_AUDIT_ENTITY_RE.finditer(window):
+        if match.end() <= label_at:
+            gap = label_at - match.end()
+        elif match.start() >= label_end:
+            gap = match.start() - label_end
+        else:
+            gap = 0
+        outside = 0 if sent_start <= match.start() and match.end() <= sent_end else 1
+        word = match.group(1).lower()
+        scope = ("company" if word.startswith("branch") else "subsidiary" if word.startswith("subsidiar")
+                 else "associate")
+        if best is None or (outside, gap) < best[:2]:
+            best = (outside, gap, scope)
+    return best[2] if best else ""
+
+
 def _results_audit_note_scope_reason(row: dict[str, Any], page_text: str) -> str:
     """T-242 r3g: a figure inside an auditor's paragraph about a subsidiary/JV is never entity_scope company."""
     if str(row.get("entity_scope") or "") != "company":
@@ -7617,9 +7675,12 @@ def _results_audit_note_scope_reason(row: dict[str, Any], page_text: str) -> str
     window = text[max(0, idx - 320): idx + len(label) + 260] if idx >= 0 else f"{ctx} {label}"
     if not RESULTS_AUDIT_SUBSIDIARY_TEXT_RE.search(f"{label} {window}"):
         return ""
-    is_assoc = bool(re.search(r"\b(?:associates?|joint\s+ventures?)\b", window, re.I)) \
-        and not re.search(r"\bsubsidiar(?:y|ies)\b", window, re.I)
-    scope = "associate" if is_assoc else "subsidiary"
+    label_at = (idx - max(0, idx - 320)) if idx >= 0 else len(ctx) + 1
+    # r3h: the entity named nearest the figure scopes it (ANSALBU p14: '1 Associate and 4 Joint Ventures' before
+    # a later subsidiary sentence is associate); a branch auditor's paragraph is the company's own (BHEL p9).
+    scope = _results_audit_nearest_entity(window, label_at, len(label)) or "subsidiary"
+    if scope == "company":
+        return ""
     row["entity_scope"], row["scope_source"] = scope, "auditor_note"
     if str(row.get("status") or "") == "verified":
         row["status"] = "unverified"

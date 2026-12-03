@@ -605,3 +605,47 @@ number rows, store `doc_page` context from `C:/RealityEngine/tg_build/universe_f
 Full `--recheck` deferred (operations stop 08:00 IST, T-245).
 Accept (`pytest -q <file>` each separately): `test_results_gates.py` 77 passed (5 new r3g tests),
 `test_observations.py` 177 passed, `test_ar_sections.py` 42 passed, `test_deck_guards.py` 37 passed.
+
+## results gates r3h (4 Dec 2026, T-242, review fixes to r3g)
+
+An independent review ran main's and the r3g branch's `apply_results_row_gates` on 1,500 random pages of
+`D:/RealityEngine/hy4_out/obs_results_fy27.db` (seed 11, read-only, in memory) and found five wrong downgrades.
+Fixed in `reality_engine/v2/observations.py`:
+
+1. **Fixed Assets is the PPE line** (`RESULTS_PPE_TOTAL_LABEL_RE` + `fixed assets`): BANKBARODA p15 `Fixed Assets 1213542`
+   (3 columns), AAPLUSTRAD p6 and AASHKA p9 `(a) Fixed Assets` stay verified on a BS with a `Total` line.
+2. **Working-capital total under another name** (`RESULTS_WC_TOTAL_LABEL_RE`): `Changes in operating assets and
+   liabilities` (BATAINDIA p24 `(125.02)` / `1,206.25`) keeps `changes_in_working_capital`.
+3. **`Change(s) in` only as a line label** (`_results_cf_change_label`, replacing the unanchored alternative in
+   `RESULTS_CASH_FLOW_LINE_RE`): at the label head (after numbering / `Net`) or in a label of <= 8 words, never after a
+   prose cue or a sentence break. BAJAJ-AUTO p14 and BAJAJHLDNG p11 `Deferred Tax created on changes in fair value`
+   keep `deferred_tax` / `deferred_tax_liabilities_net`.
+4. **Period headers set no section** (`AR_T_CUR_NOISE_RE` + quarter / half / half-year / N months): axis `Current
+   Quarter ended 30.09.2026` no longer maps `investments` -> `current_investments` or marks bare `borrowings` current.
+5. **Auditor scope by nearest entity** (`_results_audit_nearest_entity`): own sentence first, then nearest in the
+   window; branches / branch auditors are the company (BHEL p9 `6408`, `96`; BEEKAY p7) and stay verified;
+   ANSALBU p14 `1 (one) Associate and 4 (Four) Joint Ventures ...` is `associate`, not `subsidiary`.
+
+Item 7 of the review (no `long_term_borrowings` / `short_term_borrowings` / lease twins, about 60 verified rows in the
+review sample go `unverified` with `segment`) is **not done**: the dictionary aliases fold short/long-term borrowings
+into `borrowings`, so new twins would change every downstream debt sum; it needs its own ticket.
+
+**Re-measure** (same harness, `.tmp/r3h/compare.py`, deleted after; main module loaded via importlib; page text from
+`C:/RealityEngine/tg_build/universe_fy27` stores via `connect_ro`; 1,500 pages / 41,546 rows, seed 11):
+
+| rule (branch vs main) | r3g changed (verified lost) | r3h changed (verified lost) |
+|---|---:|---:|
+| sectioned BS (`results_current_mismatch`) | 1,201 (151) | 1,201 (151) |
+| component, not total | 40 (40) | 36 (36) |
+| auditor-note scope | 37 (21) | 35 (20) |
+| CF measure / change not balance | 19 (2) | 19 (2) |
+| other | 5 (0) | 5 (0) |
+
+The 6 rows that left the diff were all r3g errors (AASHKA p4 Fixed Assets x2, BATAINDIA p20 WC total x2, BEEKAY p7
+branch figures x2); no row was newly changed. The 8 named review pages, run directly: all five defects gone; what
+still differs from main there is item 7 (sectioned borrowings / provisions `segment`) and correct scopes (ANSALBU
+associate x2, BHEL p9 JV `total comprehensive income 11.48` -> associate). Hand judgement of 15 randomly sampled changed
+rows (seed 2026; all `results_current_mismatch`, value located on the page in its section): 15/15 right.
+
+Accept (`pytest -q <file>` each separately): `test_results_gates.py` 82 passed (5 new r3h tests),
+`test_observations.py` 177, `test_ar_sections.py` 42, `test_ar_row_guards.py` 28, `test_deck_guards.py` 37.
