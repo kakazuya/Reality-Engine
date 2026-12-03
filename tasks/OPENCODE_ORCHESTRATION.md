@@ -101,7 +101,7 @@ The answer goes to O.md and the reasoning and errors to O.md.log. Exit codes: 0 
 dsh is for DeepSeek models only (others run on OpenCode). deepseek-v4.1-flash always runs at max effort (xhigh until 2026-10-22), only off-peak, i.e. not in peak hours Mon-Fri 06:30-09:30 and 11:30-15:30 IST (weekends are all off-peak; otherwise `--peak-ok` after Shivam confirms), and is paid: it needs `--allow-paid` (approved for concall transcripts only). Default sandbox is read-only, so workers read and Claude writes. Account 1 hit "Go usage limit exceeded" for paid use on 2026-10-20.
 
 ## Free models on OpenCode Go, 26 Nov 2026 (T-242)
-- `GET https://opencode.ai/zen/go/v1/models` (Bearer `OPENCODE_GO_API_KEY`) lists exactly four ids ending `-free`:
+- `GET https://opencode.ai/zen/go/v1/models` (Bearer Go key; from 4 Dec `OPENCODE_GO_API_KEY_2`, T-234) lists exactly four ids ending `-free`:
   `hy4-flash-free`, `hungerg-free`, `beam-free`, `iceman-contributor-free`. `longcat-2.5-free` (listed 11-24 Nov) and
   the older `longcat-2.5-preview-free` are no longer listed; their registry entries are stale. Every other Go id is
   paid. Zen free models refuse direct API calls (OpenCode CLI only).

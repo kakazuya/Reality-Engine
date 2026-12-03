@@ -15,7 +15,7 @@ Inputs: the job (what the model reads and returns), N pages (default 15, >= 8 co
 
 ## 2. Gate each candidate with ONE call
 - One call on one page. Drop it if: it refuses images (for OCR jobs), errors 3 times in a row, or the call reports a non-zero cost (`opencode run --format json` / session stats). Record why it was dropped.
-- Never print or copy a key; use the key OpenCode is configured with. Go key 1 only (key 2 gone 14 Nov) unless Shivam says otherwise.
+- Never print or copy a key; use the key OpenCode is configured with. Go key 2 (`OPENCODE_GO_API_KEY_2`, Shivam 4 Dec, T-234; key 1 lapsed) unless Shivam says otherwise.
 
 ## 3. Ground truth first
 - Pick pages with a fixed seed (`random.Random(<seed>)`), render at 150 dpi with PyMuPDF if images are needed.

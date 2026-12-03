@@ -20,6 +20,7 @@ import requests
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).parent))
+from reality_engine.llm_go import go_headers  # noqa: E402
 from reality_engine.scripts.go_session import session_id  # noqa: E402
 from reality_engine.toolbelt.cost_ledger import record_usage  # noqa: E402
 from tasks.arch_v4.reader_test.beam_client import _registry_env  # noqa: E402
@@ -85,8 +86,7 @@ def ask(api_key: str, company: str, question: str, chunks: list, words: list) ->
     last = None
     for attempt in range(5):
         try:
-            r = requests.post(URL, json=body, timeout=400, headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json",
-                                                                    "x-opencode-session": session_id(JOB, MODEL, api_key)})
+            r = requests.post(URL, json=body, timeout=400, headers=go_headers(session_id(JOB, MODEL, api_key), api_key))
             if r.status_code == 429:
                 time.sleep(20 * (attempt + 1))
                 continue

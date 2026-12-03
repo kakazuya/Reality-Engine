@@ -18,6 +18,7 @@ import requests
 
 from reality_engine.scripts import ingest_annual_reports as ar
 from reality_engine.scripts.go_session import session_id   # stable x-opencode-session (Shivam's rule 2026-10-20)
+from reality_engine.llm_go import go_headers, go_key   # T-234: Go key 2 + session/User-Agent headers
 from reality_engine.toolbelt.cost_ledger import record_usage
 
 PILOT = Path(__file__).resolve().parents[1] / "data" / "concall_pilot"
@@ -28,7 +29,7 @@ GO = {"longcat-2.5-preview-free", "beam-free"}
 
 # reader name -> (model id, prompt file): round 2 (2026-10-18) adds rules learned from round 1's judged errors
 ALIASES = {"longcat-v2": ("longcat-2.5-preview-free", "prompt_v2.md"),
-           # round 3 (2026-10-18): paid Go models, prompt v2 (Go key 2 retired 14 Nov; key 1 only)
+           # round 3 (2026-10-18): paid Go models, prompt v2 (Go key 2 from 4 Dec, T-234; key 1 fallback)
            "mimo-v2.6-flash": ("mimo-v2.6-flash", "prompt_v2.md"),
            "deepseek-v4.1-flash": ("deepseek-v4.1-flash", "prompt_v2.md"),
            "muse-spark-1.3-contributor": ("muse-spark-1.3-contributor", "prompt_v2.md"),
@@ -95,7 +96,7 @@ MAX_OUT = 32000   # our own per-call output cap (reasoning + answer) on Go chat 
 def call_go(model, prompt, key, timeout=900):
     if model in RESPONSES_API:
         r = requests.post("https://opencode.ai/zen/go/v1/responses", timeout=timeout,
-                          headers={"Authorization": f"Bearer {key}", "x-opencode-session": session_id("concall", model, key)},
+                          headers=go_headers(session_id("concall", model, key), key),
                           json={"model": model, "input": prompt, "max_output_tokens": 32000})
         if r.status_code != 200:
             raise RuntimeError(f"HTTP {r.status_code}: {r.text[:200]}")
@@ -113,7 +114,7 @@ def call_go(model, prompt, key, timeout=900):
     if effort:
         body["reasoning_effort"] = effort
     r = requests.post("https://opencode.ai/zen/go/v1/chat/completions", timeout=timeout,
-                      headers={"Authorization": f"Bearer {key}", "x-opencode-session": session_id("concall", model, key)}, json=body)
+                      headers=go_headers(session_id("concall", model, key), key), json=body)
     if r.status_code != 200:
         raise RuntimeError(f"HTTP {r.status_code}: {r.text[:200]}")
     j = r.json(); u = j.get("usage", {})
@@ -188,7 +189,7 @@ def run(models, workers):
             elif resolve(m)[0] == "google":
                 key = gkeys[n % len(gkeys)]
             else:
-                key = env["OPENCODE_GO_API_KEY"]
+                key = go_key(env)
             jobs.append((m, item, key))
     # interleave models (transcript 1 of every model, then transcript 2 ...): one failing upstream (Nemotron Lightning
     # 502s, 2026-10-19) no longer holds every slot while the other models wait
@@ -370,7 +371,7 @@ def verify(reader, workers):
         for k in LISTS:
             for i, it in enumerate(data.get(k) or []):
                 iid = f"{k}:{i}"; ids[iid] = (k, it); lines.append(json.dumps({"id": iid, **it}, ensure_ascii=False))
-        key = env["OPENCODE_GO_API_KEY"]
+        key = go_key(env)
         p = VERIFY_PROMPT.replace("{items}", "\n".join(lines)).replace("{text}", text)
         for attempt in range(4):
             try:

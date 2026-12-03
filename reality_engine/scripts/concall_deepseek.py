@@ -14,7 +14,7 @@ Budget guard (Go per-model limits; DeepSeek V4.1 Flash $80/month on Go): never c
 7 days under WEEK_CAP (estimated from tokens at off-peak prices); an HTTP 429 limit answer benches the key for 30 min.
 Resumable: a doc with status ok/skip_* is never re-read.
 
-    python -m reality_engine.scripts.concall_deepseek [--workers 8] [--limit N] [--keys OPENCODE_GO_API_KEY] [--dry-run]
+    python -m reality_engine.scripts.concall_deepseek [--workers 8] [--limit N] [--keys OPENCODE_GO_API_KEY_2] [--dry-run]
 """
 import argparse
 import concurrent.futures as cf
@@ -26,6 +26,7 @@ import time
 from pathlib import Path
 
 from reality_engine.config import resolve_stored_path
+from reality_engine.llm_go import is_go_key_env, resolve_key
 from reality_engine.scripts import ingest_annual_reports as ar
 from reality_engine.scripts.concall_period import parse_period
 from reality_engine.scripts.concall_pilot import LISTS, PILOT, call_go, machine_check, parse_json
@@ -248,7 +249,7 @@ def work(item, keys, out_path):
         probe = lane_gate()
         t0 = time.time()
         try:
-            out, it, ot = call_go(MODEL, prompt(symbol, filed, text), env[kname])
+            out, it, ot = call_go(MODEL, prompt(symbol, filed, text), resolve_key(kname, env))
             lane_result(True, probe)
             cost = 0.0 if MODEL.split("~")[0] in FREE_MODELS else ((it or 0) * PRICE_IN + (ot or 0) * PRICE_OUT) / 1e6
             try:
@@ -302,7 +303,7 @@ def main():
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--sample", type=int, default=0, help="random validation batch of N docs (seeded by N)")
-    ap.add_argument("--keys", default="OPENCODE_GO_API_KEY")
+    ap.add_argument("--keys", default="OPENCODE_GO_API_KEY_2")   # T-234: Go key 2 (key 1 fallback)
     ap.add_argument("--week-cap", type=float, default=WEEK_CAP,
                     help="our own 7-day spend guard; Go's weekly limit resets on a fixed day, so set this high and let "
                          "Go's 429 (bench 30 min) enforce the week when a reset is due")
@@ -349,8 +350,8 @@ def main():
     if a.dry_run:
         return
     keys = [k.strip() for k in a.keys.split(",") if k.strip()]
-    if any(k.startswith("OPENCODE_GO_API_KEY") and k != "OPENCODE_GO_API_KEY" for k in keys):
-        sys.exit("Go key 2 retired 14 Nov")
+    if any(not is_go_key_env(k) for k in keys):   # T-234: Go keys only; each resolves key 2 first, key 1 fallback
+        sys.exit("--keys takes OPENCODE_GO_API_KEY_2 / OPENCODE_GO_API_KEY only")
     n = {}
     with cf.ThreadPoolExecutor(a.workers) as ex:
         for i, st in enumerate(ex.map(lambda t: work(t, keys, OUT_DB), todo), 1):

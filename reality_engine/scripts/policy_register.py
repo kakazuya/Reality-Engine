@@ -25,6 +25,7 @@ import re
 import sqlite3
 from pathlib import Path
 
+from reality_engine.llm_go import resolve_key
 from reality_engine.scripts import ingest_annual_reports as ar
 from reality_engine.scripts.concall_pilot import call_go, parse_json
 
@@ -138,11 +139,11 @@ def main():
     ap.add_argument("--doc-types", default="", help="raw_documents.source_type LIKE patterns, comma-separated "
                     "(SQL LIKE patterns, e.g. Union_Budget,Economic_Survey; use %% as wildcard); sections already done are skipped")
     ap.add_argument("--model", default="longcat-2.5-preview-free")
-    ap.add_argument("--key", default="OPENCODE_GO_API_KEY")
+    ap.add_argument("--key", default="OPENCODE_GO_API_KEY_2")   # T-234: Go key 2 (key 1 fallback)
     ap.add_argument("--workers", type=int, default=8)
     a = ap.parse_args()
     con = sqlite3.connect(DB, timeout=600)
-    con.executescript(DDL)
+    con.executescript(DDL)   # ssd-ok: existing small policy table, schema unchanged; only shifted by the T-234 import
     ids = [int(x) for x in a.doc_ids.split(",") if x]
     for pat in [x for x in a.doc_types.split(",") if x]:
         ids += [r[0] for r in con.execute("SELECT doc_id FROM raw_documents WHERE source_type LIKE ?", (pat,))]
@@ -150,7 +151,7 @@ def main():
     done = {(k, i, s) for k, i, s in con.execute("SELECT source_kind, source_id, section FROM policy_docs WHERE status='ok'")}
     items = [it for it in items if (it[0], it[1], it[5]) not in done]
     print(f"sections to read: {len(items)}", flush=True)
-    key = ar.user_env()[a.key]
+    key = resolve_key(a.key, ar.user_env())
     n_ev = 0
     with cf.ThreadPoolExecutor(a.workers) as ex:
         futs = [ex.submit(run_one, it, a.model, key, DB) for it in items]

@@ -9305,3 +9305,15 @@
 -- 26 Nov results gates r2-r3f merged (two-values-one-date, component/total, CF section, BS no duration, note scope, OCR brackets/split digits, garbled quarantine, change vs balance); full --recheck owed after cleanup (`tasks/t242_results_measure.md`).
 +- Results gates r2-r3h merged (r3g+r3h 4 Dec: sectioned BS, component totals, auditor scope, CF movement; 15/15 sample right); full --recheck owed (`tasks/t242_results_measure.md`); borrowings/lease twins need a ticket.
 ```
+
+## 2026-12-04T05:06:23 | kakazuya | branch main
+```diff
+-0. Roles (16 Nov): Claude writes store design and code; DeepSeek and Flash 3.8 medium boilerplate only; agy runs the model Shivam names. Go key 1 only.
++0. Roles (16 Nov): Claude writes store design and code; DeepSeek and Flash 3.8 medium boilerplate only; agy runs the model Shivam names. Go key 2 only (T-234).
+```
+
+## 2026-12-04T05:08:09 | kakazuya | branch main
+```diff
+-0. Roles (16 Nov): Claude writes store design and code; DeepSeek and Flash 3.8 medium boilerplate only; agy runs the model Shivam names. Go key 1 only.
++0. Roles (16 Nov): Claude writes store design and code; DeepSeek and Flash 3.8 medium boilerplate only; agy runs the model Shivam names. Go key 2 only (T-234).
+```

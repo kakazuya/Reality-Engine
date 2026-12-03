@@ -51,6 +51,7 @@ from reality_engine.scripts.series_common import (
     write_csv,
 )
 from reality_engine.toolbelt.cost_ledger import record_usage
+from reality_engine.llm_go import go_headers, go_key
 
 DEFAULT_OUT = r"D:\RealityEngine\raw\input_cost_series"
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -531,7 +532,7 @@ def deepseek_points(sentences_in: list[str], key: str, timeout: int = 90) -> lis
         import requests                                        # noqa: PLC0415
         resp = requests.post(
             f"{GO_BASE}/chat/completions", timeout=timeout,
-            headers={"Authorization": f"Bearer {key}"},
+            headers=go_headers(None, key),   # T-234: Go session + User-Agent
             json={"model": GO_MODEL, "max_tokens": 1500,
                   "messages": [{"role": "user", "content": prompt}]})
         if resp.status_code != 200:
@@ -792,7 +793,7 @@ def main(argv=None):
                     help="skip the sitemap walk (going-forward only)")
     ap.add_argument("--max-articles", type=int, default=400)
     ap.add_argument("--deepseek", action="store_true",
-                    help="run the residue pass when OPENCODE_GO_API_KEY is set")
+                    help="run the residue pass when OPENCODE_GO_API_KEY_2 (or OPENCODE_GO_API_KEY) is set")
     ap.add_argument("--dry-run", action="store_true", help="plan only: no network, no writes")
     args = ap.parse_args(argv)
 
@@ -803,9 +804,9 @@ def main(argv=None):
         print("dry-run: no request made")
         return 0
 
-    key = os.environ.get("OPENCODE_GO_API_KEY", "") if args.deepseek else ""
+    key = go_key() if args.deepseek else ""   # T-234: Go key 2, key 1 fallback
     if args.deepseek and not key:
-        print("deepseek: skipped (OPENCODE_GO_API_KEY not set) -- deterministic rows only")
+        print("deepseek: skipped (OPENCODE_GO_API_KEY_2 / OPENCODE_GO_API_KEY not set) -- deterministic rows only")
     stats = {"requests": 0, "feeds": [], "sitemaps": [], "articles_failed": [],
              "articles_no_known_at": [], "articles_parsed": 0}
     candidates = rss_articles(FEEDS, stats, args.max_articles)

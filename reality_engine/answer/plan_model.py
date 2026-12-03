@@ -26,10 +26,11 @@ import requests
 
 from reality_engine.answer import agy_call
 from reality_engine.scripts.go_session import session_id
+from reality_engine.llm_go import GO_KEY_ENVS, go_headers
 
 URL = "https://opencode.ai/zen/go/v1/chat/completions"
 MODEL = "beam-free"
-KEY_ENVS = ("OPENCODE_GO_API_KEY", "OPENCODE_GO_API_KEY_2")   # the _2 account has no Go subscription (403)
+KEY_ENVS = GO_KEY_ENVS   # T-234: Go key 2 first (Shivam 4 Dec), key 1 fallback
 JOB = "answer_plan"
 CALLER = "answer_plan"
 REASONING_EFFORT = "low"
@@ -179,8 +180,7 @@ def call_model(system: str, user: str, key: str, *, model: str = MODEL, timeout:
     for attempt in range(5):
         try:
             response = requests.post(URL, timeout=timeout,
-                                     headers={"Authorization": f"Bearer {key}",
-                                              "x-opencode-session": session_id(JOB, model, key)},
+                                     headers=go_headers(session_id(JOB, model, key), key),
                                      json=body)
         except requests.RequestException as exc:
             last = repr(exc)[:200]

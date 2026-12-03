@@ -14,8 +14,13 @@
             input:
               - text
               - image
-        apiKeyEnv: OPENCODE_GO_API_KEY
+        # T-234 (Shivam 4 Dec): Go key 2; Go refuses a call without x-opencode-session (400 MissingSessionID)
+        # and asks each client for its own User-Agent. Harness runs override the session per worker.
+        apiKeyEnv: OPENCODE_GO_API_KEY_2
         baseURL: https://opencode.ai/inference/go/openai/v1
+        headers:
+          x-opencode-session: re-dsh-headless-profile
+          User-Agent: reality-engine/1.0
 - id: agent-default-model
   name: "@deepseek-ai/dsh-agent-default-model"
   config:
