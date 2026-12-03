@@ -1291,3 +1291,8 @@
 ```diff
 +- T-247 | DOING Claude | P1 | Perfect_Machine becomes the main workstation: move live stores, workers and tools from the MSI | accept: python -m reality_engine.scripts.ops_gate | from: Shivam 2026-12-03 | opened 2026-12-03
 ```
+
+## 2026-12-03T20:24:30 | kakazuya | branch main
+```diff
++- T-248 | DOING Claude | P2 | SSD health: daily wear/writes/temperature/free-space log on every machine, monthly review, write-budget rules for the store workload | accept: python -m reality_engine.scripts.disk_health --show 30 | from: Shivam 2026-12-03 | opened 2026-12-03
+```
