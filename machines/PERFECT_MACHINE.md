@@ -27,6 +27,12 @@ Shivam, 3 Dec 2026: this PC is the main workstation. The MSI laptop (`Sumit`) an
   machines already hold the same key variable names.
 - Unmerged MSI worker branches (`dsh/20261127T002143Z-c59dbb00`, `Wolf-agy-20261127T012253Z-120563ac`,
   `Wolf-agy-20261127T014801Z-13e37148`) come over as `D:\RealityEngine\worker_branches.bundle` on the MSI.
+- **Result (3 Dec 22:23):** 1,413/1,413 items pulled, 0 failed. `PRAGMA quick_check` = ok on all 7 stores in
+  `reality_engine/data/` (equity_intelligence 57.0 GB, ar_facts, deck_figures, results_xbrl, results_notes,
+  concall_facts, bse_announcements). 5,893 junctions recreated from the push status `links` (3 targets were already
+  gone on the MSI). The PC's own run ledger (2 runs not on the MSI) was merged into `C:\RealityEngine\ledger\ledger.db`;
+  `D:\RealityEngine\ledger` is now a junction to it, as on the MSI. `reality_engine/scripts/run_ledger.py` now records
+  the machine's real name (`platform.node()`) as `host` for Claude sessions instead of a fixed `msi`.
 
 ## Workers
 - `dsh` 0.2.1-rc.2, `opencode` 2.1.1, `gemini` CLI 0.71.1 (bun global), matching the MSI.

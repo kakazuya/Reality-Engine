@@ -25,6 +25,7 @@ import argparse
 import csv
 import json
 import os
+import platform
 import re
 import sqlite3
 from collections import Counter
@@ -256,7 +257,7 @@ def ingest_claude(con: sqlite3.Connection, transcript: Path, run_id: str | None 
                     i = pending[str(part.get("tool_use_id"))]
                     calls[i] = (calls[i][0], "error" if part.get("is_error") else "completed", calls[i][2])
     _store_run(con, {"run_id": rid, "kind": "claude_session", "title": transcript.name,
-                     "model": model, "host": "msi", "started_at": first, "ended_at": last,
+                     "model": model, "host": platform.node(), "started_at": first, "ended_at": last,
                      "seconds": _seconds(first, last), "outcome": "session", "in_tok": tin, "out_tok": tout,
                      "source": str(transcript)}, calls)
     _save_pos(con, transcript, offset, {"pending": pending})
