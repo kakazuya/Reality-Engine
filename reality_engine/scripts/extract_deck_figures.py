@@ -107,6 +107,10 @@ MODELS = {
     # "low" read it in 65 s (50 rows, 40 verified).
     "beam-free": {"api": "chat", "price": (0.0, 0.0), "capped": False, "ceiling": 32,
                   "body": {"temperature": 0, "max_tokens": 16000, "reasoning_effort": "low"}},
+    # 4 Dec 2026 (T-234): beam-free is gone from Go; Beam Contributor is the same model free in exchange for training
+    # on our prompts (Shivam 4 Dec: "it's fine"). Text only, like beam-free.
+    "beam-contributor": {"api": "chat", "price": (0.0, 0.0), "capped": False, "ceiling": 32,
+                         "body": {"temperature": 0, "max_tokens": 16000, "reasoning_effort": "low"}},
     # HungerG is free on Go and takes images.  Its reasoning must be off: with it on, the reader's 16k cap is spent
     # thinking and 21 of 40 pages came back empty (p90 300 s); `reasoning_effort: "none"` reads a dense deck page in
     # 128 s (47 rows, 41 verified).

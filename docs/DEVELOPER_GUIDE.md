@@ -2582,6 +2582,13 @@ are in `tasks/handoff/T-214_TG_BUILD_PLAN.md`.
   per-model 30-row grade packs (20 verified + 10 unverified, built with `reality_engine.scripts.grade_pack`) go to
   `C:/RealityEngine/t242/go_bakeoff/` -- the worker stages the same tree in its worktree `.tmp/go_bakeoff_deliver/`
   because the sandbox cannot write outside the workspace.
+- **T-234: `beam-contributor` reader entry (4 Dec 2026).** `beam-free` and `hy4-flash-free` left the free Go list;
+  Beam Contributor (same model, free in exchange for training on our prompts, Shivam's OK 4 Dec) is added to
+  `reality_engine/scripts/extract_deck_figures.py` MODELS with beam-free's body (text only, `reasoning_effort`
+  low, 16k output). On the same 40-page T-242 sample: 34/40 pages with rows, 577 rows, 43.0% verified, 77.0% of hy4's
+  verified deck/results figures (179 of its 192 shared with beam-free's run), 6 parse failures, median 8.5 s, p90 18.7 s
+  (`.tmp/go_measure_dec4.py` reads the 26 Nov DBs in place; report
+  `D:/RealityEngine/reports/2026-12-04_reader_bakeoff_beam_contributor.html`).
 - **T-238: the OCR-routed pages (22 Nov 2026).** T-237 found hy4 reading only 56 of SOMANYCERA's 172 deck pages: 72
   pages were routed `needs_ocr` although the store's own `<stem>_ocr.db` already held their words, and Opus read
   2,005 numbers on them from the images; on the 91 set 5,338 deck pages (and 2,853 annual-report pages) sat in
