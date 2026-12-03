@@ -690,20 +690,34 @@
 +- Architecture (8 Nov): the author never checks own code. Every extracted row passes the independent `row_checks.py` layer: `verified` / `unverified` (served labelled) / `quarantined` (never served); unsure = no row. Score only on frozen sets (10 Nov); s20 exam set gives the reported number. Structural rules, not per-company. Never block reading (26 Nov): all doc types read and load; a graded sample >10% W+J loads unverified; block only if >10% of the database is corrupt; Claude reviews and improves. [check: read_gate] Rows store read_model/gateway/harness, prompt_fp, read_at.
 ```
 
-## 2026-11-26T16:01:52 | kakazuya (Wolf) | branch main
+## 2026-11-26T16:01:50+05:30 | kakazuya (Wolf) | f41c88cf T-242: full never-trimmed ledgers of capped files + RULINGS_FULL/VERBATIM, ruling add --quote, four 
 ```diff
 -New rulings via `ruling add`; `[check]` = enforced by code. Full wording `docs/rulings/RULINGS_full_2026-11-08.md`; `project_rules(topic)`.
 +New rulings via `ruling add`; `[check]` = enforced by code. Full wording `docs/rulings/RULINGS_FULL.md`; `project_rules(topic)`.
 ```
 
-## 2026-11-27T01:57:08 | kakazuya (Wolf) | branch main
+## 2026-11-27T01:57:08+05:30 | kakazuya (Wolf) | e13e13eb T-245: RULINGS - raw\user_research no longer kept local
 ```diff
 -- Raw files only on Drive (7 Nov): download, write the database, delete the copy after a Drive hash check; tests local till `raw_to_drive`. Kept local: `raw\user_research`. Tools/trackers (16 Nov): local, Drive or GitHub only; no cloud until deployed.
 +- Raw files only on Drive (7 Nov): download, write the database, delete the copy after a Drive hash check; tests local till `raw_to_drive`. `raw\user_research` goes to Drive too (27 Nov). Tools/trackers (16 Nov): local, Drive or GitHub only; no cloud until deployed.
 ```
 
-## 2026-11-27T11:19:49 | kakazuya (Wolf) | branch main
+## 2026-11-27T11:19:49+05:30 | kakazuya (Wolf) | b5c46403 T-246: grade steady hy4 outputs every 5th checkpoint; failing or just-fixed outputs every checkpoint
 ```diff
 -- Architecture (8 Nov): the author never checks own code. Every extracted row passes the independent `row_checks.py` layer: `verified` / `unverified` (served labelled) / `quarantined` (never served); unsure = no row. Score only on frozen sets (10 Nov); s20 exam set gives the reported number. Structural rules, not per-company. Never block reading (26 Nov): all doc types read and load; a graded sample >10% W+J loads unverified; block only if >10% of the database is corrupt; Claude reviews and improves. [check: read_gate] Rows store read_model/gateway/harness, prompt_fp, read_at.
 +- Architecture (8 Nov): authors never check own code. Every extracted row passes the independent `row_checks.py` layer: `verified` / `unverified` (served labelled) / `quarantined` (never served); unsure = no row; score only on frozen sets (10 Nov); s20 exam set gives the reported score. Structural rules only. Never block reading (26 Nov): all doc types read and load; graded sample >10% W+J loads unverified; block only if >10% of the DB is corrupt; Claude fixes. 2 passes = grade every 5th ckpt (27 Nov). [check: read_gate] Rows store read_model/gateway/harness, prompt_fp, read_at.
+```
+
+## 2026-12-03T19:54:48+05:30 | kakazuya | ab7faf8a T-247: Perfect_Machine is the main workstation; MSI and Vaibhav's laptop optional helpers; Go HY4 Fl
+```diff
+-# Shivam's rulings: loaded into every session, also after compaction. Max 8,000 characters.
+-New rulings via `ruling add`; `[check]` = enforced by code. Full wording `docs/rulings/RULINGS_FULL.md`; `project_rules(topic)`.
++# Shivam's rulings (every session; max 8,000 chars)
++Add via `ruling add`; `[check]` = enforced by code; full wording `docs/rulings/RULINGS_FULL.md`.
+-- DeepSeek on `dsh` at max effort, off-peak only (peak Mon-Fri 06:30-09:30, 11:30-15:30 IST; read the clock yourself). Routing (10 Nov): Beam (`beam-free`) writes plumbing code any hour and grades read-only in peak; extraction judged by row precision goes to DeepSeek. Every branch: read-only grader, then Claude's tests + sample. Beam only while free [check: free_model_check]. No headless Opus unless Shivam asks. Go key 1 only (14 Nov). Beam may settle KPI/guidance rows scripts cannot (separate step).
+-- Reasoning ladder (26 Nov, replaces 17-25 Nov routing): errands -> gemini-worker Gemma 4 31B/26B if quick; harder -> DeepSeek off-peak, `agy` Hydrogen in peak; DeepSeek weak or failing rounds -> Hydrogen high; higher reasoning/review -> Opus medium itself; hardest only -> Neon 4 high/xhigh, sparingly. Company question search: `agy` gemini-3.8-flash-medium while it lasts (no Argon).
++- DeepSeek on `dsh` at max effort, off-peak only (peak Mon-Fri 06:30-09:30, 11:30-15:30 IST; read the clock yourself). Routing (10 Nov): Beam (`beam-free`) writes plumbing code any hour and grades read-only in peak; extraction judged by row precision goes to DeepSeek. Every branch: read-only grader, then Claude's tests + sample. Beam only while free [check: free_model_check]. No headless Opus unless Shivam asks. Go key 1 only (14 Nov). Beam may settle KPI/guidance rows scripts cannot.
++- Reasoning ladder (26 Nov): errands -> gemini-worker Gemma 4 31B/26B if quick; harder -> DeepSeek off-peak, `agy` Hydrogen in peak; DeepSeek weak or failing rounds -> Hydrogen high; higher reasoning/review -> Opus medium itself; hardest only -> Neon 4 high/xhigh, sparingly. Company question search: `agy` gemini-3.8-flash-medium while it lasts (no Argon). Go HY4 Flash not free (3 Dec); Claude may run agy.
+-- HP gone (17 Nov): OCR (bad text layer only) by Kilo Dots on the page image, Haiku where Dots fails. No PostgreSQL. Stores on C: SSD (18 Nov). Never touch `Downloads\Telegram Desktop` (his brother's) or his personal Downloads folders.
++- Main (3 Dec): Perfect_Machine; MSI, Vaibhav's laptop optional when online. HP gone (17 Nov): OCR (bad text layer only) by Kilo Dots on the page image, Haiku where Dots fails. No PostgreSQL. Stores on C: SSD (18 Nov). Never touch `Downloads\Telegram Desktop` or his personal Downloads folders.
 ```

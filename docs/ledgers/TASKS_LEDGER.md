@@ -1282,7 +1282,12 @@
 +- T-244 | OPEN | P2 | dsh launcher: heartbeat control channel fails to bind at start (exit 126) | accept: python -m pytest plugins/dsh-worker/tests -q -k control_bind | from: manual | opened 2026-11-26
 ```
 
-## 2026-11-26T17:04:41 | kakazuya (Wolf) | branch main
+## 2026-11-26T17:04:37+05:30 | kakazuya (Wolf) | ecf74c38 T-242: merge events read provenance (dsh a2a487f8) - read_model/gateway/harness/prompt_fp on every e
 ```diff
-+- T-245 | OPEN Wolf | P1 | Lean MSI by Fri 27 Nov 10:00 IST: data-heavy files to Drive, laptop stays a cloud box over RDP | accept: python reality_engine/scripts/drive_upload_check.py reports every moved folder present on gdrive:InfoDiffusion_archive with matching hashes and the post-move disk inventory shows no data-heavy folder left local | from: manual | opened 2026-11-26
+++- T-245 | OPEN Wolf | P1 | Lean MSI by Fri 27 Nov 10:00 IST: data-heavy files to Drive, laptop stays a cloud box over RDP | accept: python reality_engine/scripts/drive_upload_check.py reports every moved folder present on gdrive:InfoDiffusion_archive with matching hashes and the post-move disk inventory shows no data-heavy folder left local | from: manual | opened 2026-11-26
+```
+
+## 2026-12-03T19:54:48+05:30 | kakazuya | ab7faf8a T-247: Perfect_Machine is the main workstation; MSI and Vaibhav's laptop optional helpers; Go HY4 Fl
+```diff
++- T-247 | DOING Claude | P1 | Perfect_Machine becomes the main workstation: move live stores, workers and tools from the MSI | accept: python -m reality_engine.scripts.ops_gate | from: Shivam 2026-12-03 | opened 2026-12-03
 ```
