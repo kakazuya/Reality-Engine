@@ -1215,3 +1215,308 @@ def test_r3f_own_statement_heading_wins_over_a_previous_page_mention():
     assert obs._results_own_statement_heading(ASTRONMULT_PAGE, "Astron Multigrain Limited")
     assert not obs._results_own_statement_heading(audit_note, "Adani Green Energy Limited")
     assert note["entity_scope"] == "subsidiary"
+
+
+# T-242 r3g -- results ckpt_0005 fix note (FAIL 45R/4P/11W/0J): sectioned BS measures, component not block total,
+# auditor-note scope, statute threshold %, and cash-flow movement lines.
+def test_r3g_sectioned_bs_line_never_takes_bare_total_while_total_and_unsectioned_keep_it():
+    abfrl_page = (
+        "Consolidated Statement of Assets and liabilities as at March 31, 2026\n"
+        "Non-current liabilities\n(a) Financial liabilities\n(i) Borrowings\n1,091.44\n"
+        "(ii) lease liabilities\n3,586.20\n(iii) Deposits\n38.29\nTotal - Non-current liabilities\n6,780.56\n"
+        "Current liabilities\n(a) Financial liabilities\n(i) Borrowings\n603.16\n(iv) Deposits\n15.47"
+    )
+    alkyl_page = (
+        "STATEMENT OF ASSETS AND LIABILITIES\nASSETS\nNon-Current Assets\n(e) Financial Assets\n(i) Loans\n0.04\n"
+        "Current Assets\n(b) Financial Assets\n(v)\nLoans\n0.03\n0.05\nTOTAL ASSETS\n2,034.40"
+    )
+    aeon_page = (
+        "Statement of Standalone & Consolidated Assets and Liabilities as at September 30, 2026\n"
+        "Non Current Liabilities\n(b)\nProvisions\n81.74\nTotal Non Current Liabilities\n170.24\n"
+        "Current Liabilities\n(c)\nProvisions\n16.68"
+    )
+    adjia_page = (
+        "BALANCE SHEET AS AT MARCH 31, 2026\n"
+        "(2) Non-current liabilities\n(a) Deferred tax liabilities (net)\n-\n"
+        "(3) Current liabilities\n(a)\nShort Term Borrowings\n5.40"
+    )
+    bansal_page = (
+        "Consolidated Balance Sheet as at 30 September 2026\n"
+        "LIABILITIES\nNon-current liabilities\n(a) Financial Liabilities\n(i) Borrowings\n112.66\n"
+        "(ii) Lease liabilities\n1.37\n1.75"
+    )
+    deposits = row(measure="deposits", printed_label="(iii) Deposits", value_text="38.29", value=38.29,
+                   unit="₹ in Crore", scale=10000000.0, period="As at March 31, 2026")
+    loans = row(measure="loans", printed_label="(v) Loans", value_text="0.05", value=0.05,
+                unit="Rs. in Crores", scale=10000000.0, period="As at March 31, 2026")
+    provisions = row(measure="provisions", printed_label="(b) Provisions", value_text="81.74", value=81.74,
+                     unit="₹ In Lakhs", scale=100000.0, period="As at 30th September, 2026")
+    st_borrow = row(measure="borrowings", printed_label="(a) Short Term Borrowings", value_text="5.40", value=5.4,
+                    unit="Lakhs", scale=100000.0, period="As at March 31, 2026")
+    lease = row(measure="lease_liabilities", printed_label="(ii) Lease liabilities", value_text="1.75", value=1.75,
+                unit="INR crores", scale=10000000.0, period="As at 31 March 2026")
+    total_borrow = row(measure="borrowings", printed_label="Total borrowings", value_text="1,694.60", value=1694.6,
+                       unit="₹ in Crore", scale=10000000.0, period="As at March 31, 2026")
+    unsectioned = row(measure="borrowings", printed_label="Borrowings", value_text="500.00", value=500.0,
+                      unit="Lakhs", scale=100000.0, period="As at March 31, 2026")
+
+    obs.apply_results_row_gates([deposits, total_borrow], abfrl_page)
+    obs.apply_results_row_gates([loans], alkyl_page)
+    obs.apply_results_row_gates([provisions], aeon_page)
+    obs.apply_results_row_gates([st_borrow], adjia_page)
+    obs.apply_results_row_gates([lease], bansal_page)
+    obs.apply_results_row_gates([unsectioned], "Key Financial Highlights\nBorrowings 500.00")
+
+    assert deposits["segment"] == "non_current" and deposits["status"] == "unverified"
+    assert loans["measure"] == "short_term_loans_and_advances" and loans["status"] == "verified"
+    assert provisions["measure"] == "long_term_provisions" and provisions["status"] == "verified"
+    assert st_borrow["segment"] == "current" and st_borrow["status"] == "unverified"
+    assert lease["segment"] == "non_current" and lease["status"] == "unverified"
+    assert total_borrow["measure"] == "borrowings" and total_borrow["status"] == "verified"
+    assert unsectioned["measure"] == "borrowings" and unsectioned["status"] == "verified"
+
+
+def test_r3g_component_line_never_takes_block_total_while_printed_total_keeps_it():
+    atharva_page = (
+        "12. Property, Plant & Equipments\nGross Block\nTangible Assets (A)\n"
+        "Land\n6,80,659.22\nFurniture & Fixtures\n4,750.03\nTotal (A)\n34,11,843.44\n"
+        "Grand Total (A+B)\n34,12,860.93"
+    )
+    aptus_page = (
+        "Standalone Cash flow statement\nParticulars\nYear ended\n31.03.2026\n31.03.2025\n"
+        "Movements in working capital:\nIncrease in Loans\n(63,341.56)\n(1,20,655.17)\n"
+        "Increase in Provisions\n817.48\n(8.83)\nCash flow from / (used in) operations\n63,992.88\n(7,624.84)"
+    )
+    ajant_page = (
+        "Statement of Consolidated Unaudited Financial Results for the quarter ended 30 June 2026\n"
+        "Other Comprehensive Income (OCI)\n"
+        "Items that will not be reclassified subsequently to profit or loss\n(5.11)\n"
+        "Other Comprehensive Income / (loss), net of tax\n(4.26)"
+    )
+    furniture = row(measure="gross_block", printed_label="Furniture & Fixtures", value_text="4,750.03",
+                    value=4750.03, unit="Indian Rupees in Hundred", scale=100.0, period="As At 1st April, 2025")
+    gross_tot = row(measure="gross_block", printed_label="Gross Block - Total (A)", value_text="34,11,843.44",
+                    value=3411843.44, unit="Indian Rupees in Hundred", scale=100.0, period="As At 1st April, 2025")
+    wc_item = row(measure="changes_in_working_capital", printed_label="Increase in Provisions", value_text="(8.83)",
+                  value=-8.83, unit="INR in lakhs", scale=100000.0, period="Year ended 31.03.2025")
+    wc_total = row(measure="changes_in_working_capital", printed_label="Movements in working capital",
+                   value_text="(393.47)", value=-393.47, unit="INR in lakhs", scale=100000.0,
+                   period="Year ended 31.03.2025")
+    oci_item = row(measure="other_comprehensive_income",
+                   printed_label="Items that will not be reclassified subsequently to profit or loss",
+                   value_text="(5.11)", value=-5.11, unit="₹ in Crores", scale=10000000.0,
+                   period="Three months ended 30-Jun-26")
+    oci_total = row(measure="other_comprehensive_income",
+                    printed_label="Other Comprehensive Income / (loss), net of tax",
+                    value_text="(4.26)", value=-4.26, unit="₹ in Crores", scale=10000000.0,
+                    period="Three months ended 30-Jun-26")
+
+    obs.apply_results_row_gates([furniture, gross_tot], atharva_page)
+    obs.apply_results_row_gates([wc_item, wc_total], aptus_page)
+    obs.apply_results_row_gates([oci_item, oci_total], ajant_page)
+
+    assert furniture["status"] == "unverified" and "results_component_not_total" in furniture["status_reason"]
+    assert gross_tot["measure"] == "gross_block" and gross_tot["status"] == "verified"
+    assert wc_item["status"] == "unverified" and "results_component_not_total" in wc_item["status_reason"]
+    assert wc_total["measure"] == "changes_in_working_capital" and wc_total["status"] == "verified"
+    assert oci_item["status"] == "unverified" and "results_component_not_total" in oci_item["status_reason"]
+    assert oci_total["measure"] == "other_comprehensive_income" and oci_total["status"] == "verified"
+
+
+def test_r3g_auditor_note_subsidiary_figure_is_never_company_scope():
+    atil_page = (
+        "OTHER MATTER\nThe consolidated Financial Results include the audited Financial Results of Apollo Techno "
+        "Equipments Limited, a subsidiary whose Financial Statements/Financial Results reflect Group’s share of "
+        "total assets of Rs. 2182.21 Lakhs as at 31st March, 2026.\nFor DIPAL R. SHAH & CO.\nChartered Accountants"
+    )
+    plural_audit = (
+        "Independent Auditor's Report\nThe financial statements of 3 subsidiaries included in the consolidated "
+        "results reflect total assets of Rs. 500 Lakhs as at March 31, 2026.\nChartered Accountants"
+    )
+    own_audit = (
+        "Independent Auditor's Report\nWe have audited the standalone financial results of Apollo Techno Industries "
+        "Limited, showing total assets of Rs. 9,500 Lakhs as at March 31, 2026.\nChartered Accountants"
+    )
+    atil = row(measure="total_assets", printed_label="Group’s share of total assets", value_text="2182.21",
+               value=2182.21, unit="Lakhs", scale=100000.0, period="As at 31st March, 2026", entity_scope="company")
+    plural = row(measure="total_assets", printed_label="total assets", value_text="500", value=500.0,
+                 unit="Lakhs", scale=100000.0, period="As at March 31, 2026", entity_scope="company")
+    own = row(measure="total_assets", printed_label="total assets", value_text="9,500", value=9500.0,
+              unit="Lakhs", scale=100000.0, period="As at March 31, 2026", entity_scope="company")
+    sub_count = row(measure="count.subsidiaries", printed_label="3 subsidiaries", value_text="3", value=3.0,
+                    unit="Number", unit_family="count", scale=1.0, period="As at March 31, 2026",
+                    entity_scope="company")
+
+    obs.apply_results_row_gates([atil], atil_page, company="Apollo Techno Industries Limited")
+    obs.apply_results_row_gates([plural, sub_count], plural_audit, company="Apollo Techno Industries Limited")
+    obs.apply_results_row_gates([own], own_audit, company="Apollo Techno Industries Limited")
+
+    assert atil["entity_scope"] == "subsidiary" and atil["status"] == "unverified"
+    assert plural["entity_scope"] == "subsidiary" and plural["status"] == "unverified"
+    assert "results_auditor_note_scope" in plural["status_reason"]
+    assert own["entity_scope"] == "company" and own["status"] == "verified"
+    assert sub_count["entity_scope"] == "company" and sub_count["status"] == "verified"
+
+
+def test_r3g_statute_threshold_percent_is_quarantined_while_actual_share_is_kept():
+    adven_page = (
+        "The maximum buy back size represents 9.99% and 5.09% of the aggregate of the total paid-up equity share "
+        "capital and free reserves of the Company, which is not more than 10% of the total paid-up capital and free "
+        "reserves of the Company in accordance with the proviso to the Regulation 5(i)(b) of the Buy-back Regulations."
+    )
+    limit = row(measure="shareholding_pct",
+                printed_label="which is not more than 10% of the total capital and free reserves of the Company",
+                value_text="10%", value=10.0, unit="%", unit_family="percent", scale=1.0,
+                period="September 30, 2026")
+    actual = row(measure="shareholding_pct",
+                 printed_label="Promoters hold 52.4% of the total paid-up equity share capital",
+                 value_text="52.4%", value=52.4, unit="%", unit_family="percent", scale=1.0,
+                 period="September 30, 2026")
+    obs.apply_results_row_gates([limit, actual], adven_page)
+    assert limit["status"] == "quarantined" and "statutory limit" in limit["status_reason"]
+    assert actual["status"] == "verified"
+
+
+def test_r3g_cf_movement_line_never_maps_to_balance_and_sets_value_kind_change():
+    arenterp_page = (
+        "STANDALONE CASH FLOW STATEMENT FOR THE PERIOD ENDED SEPTEMBER 30, 2026\n"
+        "B. CASH FLOW FROM INVESTING ACTIVITIES\n"
+        "Change in other bank balance and cash not available for immediate use\n27.49\n16.93"
+    )
+    cf_move = row(measure="other_bank_balances",
+                  printed_label="Change in other bank balance and cash not available for immediate use",
+                  value_text="27.49", value=27.49, unit="RUPEES IN LAKHS", scale=100000.0,
+                  period="Half year ended 30/09/2026")
+    cf_inc = row(measure="trade_receivables", printed_label="(Increase)/decrease in trade receivables",
+                 value_text="(24.71)", value=-24.71, unit="RUPEES IN LAKHS", scale=100000.0,
+                 period="Half year ended 30/09/2026")
+    bs_bal = row(measure="other_bank_balances", printed_label="Other bank balances",
+                 value_text="12.01", value=12.01, unit="Crores", scale=10000000.0,
+                 period="As at March 31, 2026")
+
+    obs.apply_results_row_gates([cf_move, cf_inc], arenterp_page)
+    obs.apply_results_row_gates([bs_bal], "Balance Sheet\nCurrent assets\nOther bank balances 12.01")
+
+    assert cf_move["measure"] != "other_bank_balances"
+    assert cf_move["value_kind"] == "change" and cf_move["status"] == "unverified"
+    assert cf_inc["measure"] != "trade_receivables"
+    assert cf_inc["value_kind"] == "change" and cf_inc["status"] == "unverified"
+    assert bs_bal["measure"] == "other_bank_balances" and bs_bal["status"] == "verified"
+    assert not bs_bal.get("value_kind")
+
+
+# T-242 r3h: the five wrong downgrades the independent review of r3g found on 1,500 random fy27 results pages.
+def test_r3h_fixed_assets_on_a_balance_sheet_with_a_total_line_stays_verified():
+    bankbaroda_page = (
+        "Standalone Balance Sheet as at 30th September 2026\nASSETS\nCash and Balances with Reserve Bank of India\n"
+        "Investments\nAdvances\nFixed Assets\n1213542\n1243488\n1219705\nOther Assets\nTotal\n182739512"
+    )
+    aashka_page = (
+        "STATEMENT OF ASSETS AND LIABILITIES\nB ASSETS\n1 Non-current assets\n(a) Fixed Assets\n4,166.76\n"
+        "(b) Non-current investments\n12.00\nTOTAL - ASSETS\n9,876.54"
+    )
+    bob = row(measure="property_plant_and_equipment", printed_label="Fixed Assets", value_text="1213542",
+              value=1213542.0, unit="Rs. in Lakhs", scale=100000.0, period="As at 30.09.2026")
+    aashka = row(measure="property_plant_and_equipment", printed_label="(a) Fixed Assets", value_text="4,166.76",
+                 value=4166.76, unit="Rs. in Lakhs", scale=100000.0, period="As at 30.09.2026")
+    obs.apply_results_row_gates([bob], bankbaroda_page)
+    obs.apply_results_row_gates([aashka], aashka_page)
+    assert bob["status"] == "verified" and "results_component_not_total" not in bob["status_reason"]
+    assert aashka["status"] == "verified" and "results_component_not_total" not in aashka["status_reason"]
+
+
+def test_r3h_changes_in_operating_assets_and_liabilities_is_the_working_capital_total():
+    bata_page = (
+        "Statement of Cash Flows for the half year ended 30 September 2026\n"
+        "Operating profit before working capital changes\n1,331.27\n"
+        "Changes in operating assets and liabilities\n(125.02)\n1,206.25\n"
+        "Cash generated from operations\n1,206.25"
+    )
+    total = row(measure="changes_in_working_capital", printed_label="Changes in operating assets and liabilities",
+                value_text="(125.02)", value=-125.02, unit="₹ in crore", scale=10000000.0,
+                period="Half year ended 30 September 2026")
+    item = row(measure="changes_in_working_capital", printed_label="Changes in trade receivables",
+               value_text="(20.00)", value=-20.0, unit="₹ in crore", scale=10000000.0,
+               period="Half year ended 30 September 2026")
+    obs.apply_results_row_gates([total, item], bata_page + "\nChanges in trade receivables\n(20.00)")
+    assert total["measure"] == "changes_in_working_capital" and total["status"] == "verified"
+    assert item["status"] == "unverified" and "results_component_not_total" in item["status_reason"]
+
+
+def test_r3h_changes_in_inside_note_prose_is_not_a_cash_flow_line():
+    bajaj_page = (
+        "Notes:\n3. The impairment assessment reviewed the long-term cash flow projections of KTM AG.\n"
+        "4. During the quarter, the Company has made an accounting provision for Deferred Tax created on "
+        "changes in fair value of investments of ₹ 75.80 crore."
+    )
+    note = row(measure="deferred_tax",
+               printed_label="accounting provision for Deferred Tax created on changes in fair value",
+               value_text="75.80", value=75.8, unit="₹ crore", scale=10000000.0,
+               period="Quarter ended 30 September 2026")
+    cf_line = row(measure="other_bank_balances", printed_label="Changes in other bank balances",
+                  value_text="(12.00)", value=-12.0, unit="₹ crore", scale=10000000.0,
+                  period="Half year ended 30 September 2026")
+    obs.apply_results_row_gates([note], bajaj_page)
+    obs.apply_results_row_gates([cf_line], "Cash Flow Statement\nB. Cash flow from investing activities\n"
+                                           "Changes in other bank balances\n(12.00)")
+    assert note["measure"] == "deferred_tax" and note["status"] == "verified"
+    assert "results_cash_flow_measure" not in note["status_reason"]
+    assert cf_line["measure"] != "other_bank_balances"
+    assert not obs._results_cf_change_label("deferred tax liability created on changes in fair value of investments")
+    assert obs._results_cf_change_label("(ii) Net changes in inventories")
+    assert obs._results_cf_change_label("Other changes in loans")
+
+
+def test_r3h_a_current_quarter_column_header_never_sets_the_section():
+    page = (
+        "Statement of Unaudited Financial Results for the Quarter ended 30.09.2026\n"
+        "Particulars\nCurrent Quarter ended 30.09.2026\nPrevious Quarter ended 30.06.2026\n"
+        "Investments\n120.00\nBorrowings\n500.00"
+    )
+    inv = row(measure="investments", printed_label="Investments", printed_axis="Current Quarter ended 30.09.2026",
+              value_text="120.00", value=120.0, unit="Lakhs", scale=100000.0, period="Quarter ended 30.09.2026")
+    bor = row(measure="borrowings", printed_label="Borrowings", printed_axis="Current Quarter ended 30.09.2026",
+              value_text="500.00", value=500.0, unit="Lakhs", scale=100000.0, period="Quarter ended 30.09.2026")
+    half = row(measure="borrowings", printed_label="Borrowings", printed_axis="Current Half Year ended 30.09.2026",
+               value_text="500.00", value=500.0, unit="Lakhs", scale=100000.0, period="Half year ended 30.09.2026")
+    obs.apply_results_row_gates([inv, bor, half], page)
+    assert inv["measure"] == "investments" and inv["status"] == "verified"
+    assert bor["measure"] == "borrowings" and bor["status"] == "verified" and not bor["segment"]
+    assert half["status"] == "verified" and not half["segment"]
+    assert obs._ar_text_polarity("Current Quarter ended 30.09.2026") == ""
+    assert obs._ar_text_polarity("Current liabilities") == "current"
+
+
+def test_r3h_branch_auditor_figure_is_the_company_and_nearest_entity_scopes_the_figure():
+    bhel_page = (
+        "6. Other Matters\na. The financial results of 19 branches included in the Statement of the company, have "
+        "been reviewed by the branch auditors whose reports have been furnished to us. These branches total revenue "
+        "from operations of Rs. 6408 Cr, total Loss before tax of Rs. 96 Cr for the quarter ended 30th June 2026, as "
+        "considered in the Statement of the company. b. the Statement also include the group's share of net profit "
+        "after tax of Rs. 11.46 Cr and total comprehensive income of Rs. 11.48 Cr for the quarter ended 30th June "
+        "2026, as considered in the Statement, in respect of joint ventures- BGGTS & BCGCL, whose financial results "
+        "have not been reviewed by us."
+    )
+    ansal_page = (
+        "Independent Auditor's Review Report\n(b) We did not review the interim financial information of 1 (one) "
+        "Associate and 4 (Four) Joint Ventures, whose interim financial information reflects total net profit/(loss) "
+        "after tax of Rs. (0.88) Lakh and Rs. 553.82 Lakh respectively for the period from 01st April, 2026 to 30th "
+        "September, 2026, and of 1 (one) Subsidiary (Ansal Crown Infrabuild Private Limited), whose interim financial "
+        "information reflects total net profit/(loss) after tax of Rs. (121.94) Lakh for the period."
+    )
+    revenue = row(measure="revenue_from_operations", printed_label="These branches total revenue from operations",
+                  value_text="6408", value=6408.0, unit="Cr", scale=10000000.0, period="Quarter ended 30th June 2026")
+    pbt = row(measure="profit_before_tax", printed_label="total Loss before tax", value_text="96", value=96.0,
+              unit="Cr", scale=10000000.0, period="Quarter ended 30th June 2026")
+    jv_tci = row(measure="total_comprehensive_income", printed_label="total comprehensive income",
+                 value_text="11.48", value=11.48, unit="Cr", scale=10000000.0, period="Quarter ended 30th June 2026")
+    assoc = row(measure="net_profit",
+                printed_label="1 (one) Associate and 4 (Four) Joint Ventures, whose interim financial",
+                value_text="553.82", value=553.82, unit="Lakh", scale=100000.0,
+                period="Half year ended 30th September, 2026")
+    obs.apply_results_row_gates([revenue, pbt, jv_tci], bhel_page)
+    obs.apply_results_row_gates([assoc], ansal_page)
+    assert revenue["entity_scope"] == "company" and revenue["status"] == "verified"
+    assert pbt["entity_scope"] == "company" and pbt["status"] == "verified"
+    assert jv_tci["entity_scope"] == "associate" and jv_tci["status"] == "unverified"
+    assert assoc["entity_scope"] == "associate" and assoc["status"] == "unverified"

@@ -9294,3 +9294,14 @@
 -- Tx statements r3-r8b merged (27 Nov): stored anchored 11,296 (r6 10,190); r9 failed; no reparse yet (detail `docs/state_history/STATE_2026-11-27_0950.md`).
 +- Tx statements r3-r9c merged (4 Dec; vs main on 4,548 real: 15 right, 0 wrong); no reparse yet (`tasks/t242_statement_r3_measure.md`).
 ```
+
+## 2026-12-04T04:51:50 | kakazuya | branch main
+```diff
++- Results gates r3g+r3h merged 4 Dec (sectioned BS, component totals, auditor scope, CF movement; 15/15 sample right; borrowings/lease twins need own ticket).
+```
+
+## 2026-12-04T04:51:56 | kakazuya | branch main
+```diff
+-- 26 Nov results gates r2-r3f merged (two-values-one-date, component/total, CF section, BS no duration, note scope, OCR brackets/split digits, garbled quarantine, change vs balance); full --recheck owed after cleanup (`tasks/t242_results_measure.md`).
++- Results gates r2-r3h merged (r3g+r3h 4 Dec: sectioned BS, component totals, auditor scope, CF movement; 15/15 sample right); full --recheck owed (`tasks/t242_results_measure.md`); borrowings/lease twins need a ticket.
+```

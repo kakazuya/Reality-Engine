@@ -5163,8 +5163,9 @@ AR_M_CUR_RE = re.compile(r"(?:^|[_.:])(?:current|short_?term)(?:$|[_.:])", re.I)
 AR_T_NON_CUR_RE = re.compile(r"\b(?:non[\s-]*current|long[\s-]*term)\b", re.I)
 AR_T_CUR_RE = re.compile(r"(?<!non[\s-])(?<!non)\b(?:current|short[\s-]*term)\b", re.I)
 AR_T_CUR_NOISE_RE = re.compile(
-    r"\bcurrent\s+(?:maturities\s+of\s+long[\s-]*term|ratio|account|tax|service|year|period|capital)\b", re.I
-)
+    r"\bcurrent\s+(?:maturities\s+of\s+long[\s-]*term|ratio|account|tax|service|year|period|capital|"
+    r"quarter|half(?:[\s-]*year)?|(?:three|six|nine|twelve)\s+months?|months?)\b", re.I
+)   # T-242 r3h: a period header ('Current Quarter ended 30.09.2026') never sets a current/non-current section
 
 AR_SUB_COMPANY_SECTION_RE = re.compile(
     r"\b(?:shareholding\s+(?:pattern|of\s+promoters)|distribution\s+of\s+shareholding|demateriali[sz]ation|"
@@ -5889,6 +5890,13 @@ RESULTS_HOLDING_RE = re.compile(
     r"\bshares?\s+of\s+[A-Z][A-Za-z&.()\- ]{2,60}?(?:limited|ltd|private|pvt)\b", re.I)
 RESULTS_NUMBER_TOKEN_RE = re.compile(r"\(?\d[\d,]*(?:\.\d+)?\)?")
 RESULTS_PERCENT_RE = re.compile(r"(\d+(?:\.\d+)?)\s*%")
+RESULTS_STATUTE_THRESHOLD_RE = re.compile(
+    r"\b(?:not\s+more\s+than|not\s+exceeding|shall\s+not\s+exceed|ceiling\s+of|"
+    r"(?:maximum|statutory|regulatory|permissible)\s+(?:limit|cap|threshold)\s+of)\s+"
+    r"(\d+(?:\.\d+)?)\s*%\s+of\s+(?:the\s+)?(?:total\s+|aggregate\s+of\s+(?:the\s+)?)?"
+    r"(?:paid[\s-]*up\s+(?:equity\s+|share\s+)?)?(?:capital|share\s+capital|free\s+reserves|net\s+worth|voting\s+power)\b",
+    re.I,
+)
 RESULTS_DATE_TEXT_RE = re.compile(
     r"^\s*\d{1,2}\s*[-/.]\s*(?:[A-Za-z]{3,9}|\d{1,2})\s*[-/.]\s*\d{2,4}\s*$"
     r"|^\s*(?:[A-Za-z]{3,9})\s+\d{1,2},?\s+\d{4}\s*$", re.I)
@@ -5916,7 +5924,7 @@ def results_scale_note(text: str) -> tuple[str, str, float] | None:
     return (unit, "money", factor) if unit else None
 
 
-def results_junk_reason(row: dict[str, Any]) -> str:
+def results_junk_reason(row: dict[str, Any], page_text: str = "") -> str:
     """T-242: a results-notes number that is a date part, a reference serial, a time or the label's own phrase."""
     value_text = norm_space(row.get("value_text"))
     if not value_text:
@@ -5942,6 +5950,28 @@ def results_junk_reason(row: dict[str, Any]) -> str:
         if (printed_in_label and RESULTS_REFERENCE_LABEL_RE.search(label)) or \
                 (RESULTS_REFERENCE_MEASURE_RE.search(measure) and RESULTS_REFERENCE_LABEL_RE.search(label)):
             return f"results_not_a_figure: {numeric} is a section/rule/serial reference, not a figure"
+    if unit_family == "percent" or "%" in value_text:
+        label = norm_space(row.get("printed_label"))
+        val_num: float | None = None
+        if row.get("value") is not None:
+            try:
+                val_num = float(row["value"])
+            except (TypeError, ValueError):
+                val_num = None
+        if val_num is not None:
+            limit_match = RESULTS_STATUTE_THRESHOLD_RE.search(label)
+            if not limit_match and page_text and label:
+                norm_page = norm_space(page_text)
+                idx = norm_page.lower().find(label.lower())
+                if idx >= 0:
+                    win = norm_page[max(0, idx - 120): idx + len(label) + 160]
+                    for m in RESULTS_STATUTE_THRESHOLD_RE.finditer(win):
+                        if label.lower() in m.group(0).lower() or m.group(0).lower() in label.lower():
+                            limit_match = m
+                            break
+            if limit_match and abs(float(limit_match.group(1)) - val_num) < 1e-6:
+                return (f"results_not_a_figure: {value_text!r} is a statutory limit/threshold "
+                        f"({limit_match.group(0)!r}), not a company figure")
     if unit_family == "percent" and not RESULTS_SHARE_MEASURE_RE.search(norm_space(row.get("measure"))):
         label = norm_space(row.get("printed_label"))
         echo = RESULTS_PERCENT_RE.search(label)
@@ -6091,6 +6121,24 @@ RESULTS_CASH_FLOW_LINE_RE = re.compile(
     r"\bpayments?\s+of\b|\bproceeds?\s+from\b|\brepayments?\b"
     r"|\b(?:increase|decrease)s?\)?\s*(?:/\s*\(?\s*(?:increase|decrease)\s*\)?)?\s+in\b",
     re.I)
+# T-242 r3h: 'Change(s) in / Movement(s) in' makes a cash-flow line only as a line label -- at the label's start,
+# or inside a short label (<= 8 words) with no note-prose cue before it; 'Deferred Tax created on changes in fair
+# value' (BAJAJ-AUTO p14, BAJAJHLDNG p11) is note prose, not a cash-flow line.
+RESULTS_CF_CHANGE_PHRASE_RE = re.compile(r"\b(?:changes?|movements?)\s+in\b", re.I)
+RESULTS_CF_PROSE_CUE_RE = re.compile(
+    r"\b(?:created|arising|due\s+to|on\s+account\s+of|resulting\s+from|relating\s+to|attributable\s+to|"
+    r"consequent|is|are|was|were|has|have|had|been|recogni[sz]ed|provided)\b", re.I)
+
+
+def _results_cf_change_label(label: str) -> bool:
+    """True when 'Change(s) in' / 'Movement(s) in' heads the row's own line label, not a phrase inside note prose."""
+    match = RESULTS_CF_CHANGE_PHRASE_RE.search(label)
+    if not match:
+        return False
+    if RESULTS_CF_PROSE_CUE_RE.search(label[:match.start()]) or re.search(r"[.;]\s+[A-Za-z]", label):
+        return False
+    head = re.sub(r"^(?:[\s(]*(?:[ivxlc]+|[a-z]|\d+)[).]\s*)*(?:[-•]\s*)?(?:net\s+)?", "", label, flags=re.I)
+    return RESULTS_CF_CHANGE_PHRASE_RE.match(head) is not None or len(label.split()) <= 8
 RESULTS_CASH_FLOW_PAID_RE = re.compile(r"\bpaid\b\s*(?:\(\s*net\s*\))?\s*[).]*$", re.I)
 RESULTS_CF_ADJUST_RE = re.compile(r"\badjust(?:ed|ments?)?\s+for\b|\bnon[\s-]*cash\s+adjustments?\b", re.I)
 RESULTS_CF_STOP_RE = re.compile(
@@ -6272,13 +6320,43 @@ RESULTS_PNL_CHARGE_RE = re.compile(
 RESULTS_CHANGE_CUE_RE = re.compile(
     r"\b(?:increased|decreased|rose|raised|declined|reduced|improved|grew|grown|fell|dropped|expanded)\s+by\b",
     re.I)
+RESULTS_CF_MOVEMENT_START_RE = re.compile(
+    r"^(?:[\s(]*(?:[ivxlc]+|[a-z]|\d+)[).]\s*)*(?:[-•]\s*)?"
+    r"(?:changes?\s+in|movements?\s+in|\(?\s*(?:increase|decrease)\s*\)?\s*/\s*\(?\s*(?:increase|decrease)\s*\)?\s+in|"
+    r"(?:increase|decrease)\s+in)\b",
+    re.I)
 RESULTS_BALANCE_NODES = RESULTS_STOCK_NODES | {"none: balance-sheet total", "none: tax liability"}
 # T-242 r3f: under a cash-flow section heading, only a balance-sheet measure (or an exceptional item) is a
 # misread line; an ordinary P&L flow measure (finance cost, depreciation, interest income) stays as stored.
 RESULTS_CF_SECTION_MEASURES = frozenset({"exceptional_items"}) | frozenset(
     mid for mid in _MEASURE_FAMILY if _MEASURE_NODE.get(mid) in RESULTS_BALANCE_NODES)
-# A balance-sheet line printed under a Current/Non-current section takes that section's twin measure.
+# T-242 r3f/r3g: a bare balance-sheet measure printed under a Current/Non-current section takes that section's
+# dictionary twin, or keeps the section in segment and goes unverified.
 RESULTS_GENERIC_TWINS = {"provisions": "long_term_provisions"}
+RESULTS_SECTIONED_TWINS: dict[str, dict[str, str]] = {
+    "investments": {"non_current": "non_current_investments", "current": "current_investments"},
+    "loans": {"non_current": "long_term_loans_and_advances", "current": "short_term_loans_and_advances"},
+    "provisions": {"non_current": "long_term_provisions"},
+    "other_assets": {"non_current": "other_non_current_assets", "current": "other_current_assets"},
+    "other_financial_assets": {"non_current": "other_non_current_financial_assets"},
+    "other_liabilities_and_provisions": {"non_current": "other_non_current_liabilities", "current": "other_current_liabilities"},
+    "borrowings": {},
+    "deposits": {},
+    "lease_liabilities": {},
+    "other_financial_liabilities": {},
+}
+RESULTS_SECTIONED_NOUNS: dict[str, tuple[str, ...]] = {
+    "investments": ("investment", "investments"),
+    "loans": ("loan", "loans"),
+    "provisions": ("provision", "provisions"),
+    "other_assets": ("other non-current asset", "other current asset", "other asset"),
+    "other_financial_assets": ("other financial asset",),
+    "other_liabilities_and_provisions": ("other non-current liabilit", "other current liabilit", "other liabilit"),
+    "borrowings": ("borrowing", "borrowings", "debt"),
+    "deposits": ("deposit", "deposits"),
+    "lease_liabilities": ("lease liabilit",),
+    "other_financial_liabilities": ("other financial liabilit",),
+}
 RESULTS_GEOGRAPHY_HEAD_RE = re.compile(
     r"\bgeographical\s+(?:information|segments?|revenue|analysis|location)\b|\bsegment\s+by\s+geograph", re.I)
 RESULTS_GEOGRAPHY_ROW_RE = re.compile(
@@ -6417,7 +6495,7 @@ def _results_cash_flow_reason(row: dict[str, Any], page_text: str, previous_page
     in_adj = _results_in_operating_adjustments(row, page_text)
     in_section = _results_in_cf_section(row, page_text) and measure in RESULTS_CF_SECTION_MEASURES
     statement_line = bool(RESULTS_CASH_FLOW_PAID_RE.search(label) or RESULTS_CASH_FLOW_LINE_RE.search(label)
-                          or in_adj or in_section)
+                          or _results_cf_change_label(label) or in_adj or in_section)
     if not statement_line and continuation and _MEASURE_NODE.get(measure, "") in RESULTS_FLOW_NODES \
             and measure in RESULTS_FLOW_MEASURES:
         # T-242 r3e: a P&L flow measure under a cash-flow statement's own title is the statement's line
@@ -6491,40 +6569,115 @@ def _results_measure_polarity(measure: str) -> str:
     return ""
 
 
+def _results_bs_line_matches(lines: list[str], lbl: str, value: Any) -> list[int]:
+    """Line indices matching ``lbl`` on a BS page, also when OCR splits the leading '(v)' onto the prior line."""
+    lbl_low = lbl.lower()
+    exact: list[int] = []
+    for i, ln in enumerate(lines):
+        low = ln.lower()
+        if lbl_low in low or (i > 0 and lbl_low in f"{lines[i - 1]} {ln}".lower()):
+            exact.append(i)
+    if not exact:
+        core = re.sub(r"^(?:[\s(]*(?:[ivxlc]+|[a-z]|\d+)[).]\s*|[-•]\s*)", "", lbl_low).strip()
+        if len(core) >= 4:
+            exact = [i for i, ln in enumerate(lines) if re.search(rf"(?<![a-z]){re.escape(core)}(?![a-z])", ln.lower())]
+    if len(exact) <= 1 or value is None:
+        return exact
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return exact
+    by_val = [i for i in exact if any(abs(v - num) <= 1e-5 * max(1.0, abs(num)) for v in _results_numbers_after(lines, i))]
+    return by_val or exact
+
+
+def _results_bs_side_has_both_and_single(lines: list[str], idx: int, pol: str, measure: str) -> bool:
+    """True when the page prints both Non-current and Current for this side and the noun appears only in ``pol``."""
+    nouns = RESULTS_SECTIONED_NOUNS.get(measure)
+    if not nouns:
+        return False
+    section_side = ""
+    for ln in reversed(lines[max(0, idx - 25):idx]):
+        if RESULTS_BS_STOP_LINE_RE.match(ln):
+            break
+        sec = RESULTS_BS_SECTION_LINE_RE.match(ln)
+        if sec:
+            section_side = "assets" if re.search(r"\bassets?\b", ln, re.I) else (
+                "liabilities" if re.search(r"\bliabilit", ln, re.I) else "")
+            break
+    if not section_side:
+        return False
+    other_pol = "current" if pol == "non_current" else "non_current"
+    cur_sec = ""
+    seen_sides: set[str] = set()
+    hits: dict[str, int] = {"non_current": 0, "current": 0}
+    for ln in lines:
+        if RESULTS_BS_STOP_LINE_RE.match(ln):
+            cur_sec = ""
+            continue
+        sec = RESULTS_BS_SECTION_LINE_RE.match(ln)
+        if sec:
+            ln_side = "assets" if re.search(r"\bassets?\b", ln, re.I) else (
+                "liabilities" if re.search(r"\bliabilit", ln, re.I) else "")
+            if ln_side == section_side:
+                cur_sec = "non_current" if "non" in sec.group(1).lower() else "current"
+                seen_sides.add(cur_sec)
+            else:
+                cur_sec = ""
+            continue
+        if cur_sec:
+            low = ln.lower()
+            if any(re.search(rf"\b{re.escape(n)}", low) for n in nouns):
+                hits[cur_sec] += 1
+    return seen_sides == {"non_current", "current"} and hits.get(pol, 0) > 0 and hits.get(other_pol, 0) == 0
+
+
 def _results_current_mismatch_reason(row: dict[str, Any], page_text: str) -> str:
-    """T-242 r3/r3f: section heading ('Non-current' vs 'Current') selects the measure or marks unverified."""
+    """T-242 r3/r3f/r3g: section heading ('Non-current' vs 'Current') selects the measure or marks unverified."""
     measure = norm_space(row.get("measure"))
     m_pol = _results_measure_polarity(measure)
-    generic_twin = norm_space(RESULTS_GENERIC_TWINS.get(measure, ""))
-    if not m_pol and not generic_twin:
+    sectioned_twins = RESULTS_SECTIONED_TWINS.get(measure)
+    if not m_pol and sectioned_twins is None:
         return ""
     lbl = norm_space(row.get("printed_label"))
     if re.search(r"(?:^|:)current_maturities", measure, re.I) and re.search(r"\bcurrent\s+maturities\b", lbl, re.I):
         return ""
+    if not m_pol and re.match(r"^(?:grand\s+)?total\b", lbl, re.I) and not _ar_text_polarity(lbl):
+        return ""
     pol = ""
+    explicit_label_pol = False
     for key in ("printed_label", "printed_axis", "group_path"):
         pol = _ar_text_polarity(norm_space(row.get(key)))
         if pol:
+            if key in ("printed_label", "printed_axis"):
+                explicit_label_pol = True
             break
-    if not pol and lbl and page_text and RESULTS_BS_HEAD_RE.search(norm_space(page_text)):
-        lines = [norm_space(ln) for ln in str(page_text).splitlines() if norm_space(ln)]
-        lbl_low = lbl.lower()
-        idx = next((i for i, ln in enumerate(lines) if lbl_low in ln.lower()), -1)
-        if idx > 0:
-            for ln in reversed(lines[max(0, idx - 25):idx]):
-                if RESULTS_BS_STOP_LINE_RE.match(ln):
-                    break
-                sec = RESULTS_BS_SECTION_LINE_RE.match(ln)
-                if sec:
-                    pol = "non_current" if "non" in sec.group(1).lower() else "current"
-                    break
+    lines = [norm_space(ln) for ln in str(page_text).splitlines() if norm_space(ln)] if page_text else []
+    bs_page = bool(page_text and RESULTS_BS_HEAD_RE.search(norm_space(page_text)))
+    matched_idx = -1
+    if lbl and lines and bs_page:
+        matches = _results_bs_line_matches(lines, lbl, row.get("value"))
+        if matches:
+            matched_idx = matches[0]
+            if not pol:
+                for ln in reversed(lines[max(0, matched_idx - 25):matched_idx]):
+                    if RESULTS_BS_STOP_LINE_RE.match(ln):
+                        break
+                    sec = RESULTS_BS_SECTION_LINE_RE.match(ln)
+                    if sec:
+                        pol = "non_current" if "non" in sec.group(1).lower() else "current"
+                        break
     if not pol:
         return ""
-    if not m_pol and generic_twin:
-        # T-242 r3f: a generic "Provisions" line under a section takes that section's twin (AAYUSH p17).
-        if pol == "non_current" and generic_twin in _MEASURE_FAMILY:
-            row["measure"] = generic_twin
-            return f"results_current_mismatch: section is {pol}, mapped {measure!r} -> {generic_twin!r}"
+    if not m_pol and sectioned_twins is not None:
+        if not explicit_label_pol and matched_idx > 0 and _results_bs_side_has_both_and_single(lines, matched_idx, pol, measure):
+            return ""
+        twin = norm_space(sectioned_twins.get(pol, ""))
+        if twin and twin in _MEASURE_FAMILY:
+            row["measure"] = twin
+            return f"results_current_mismatch: section is {pol}, mapped {measure!r} -> {twin!r}"
+        if not norm_space(row.get("segment")):
+            row["segment"] = pol
         if str(row.get("status") or "") == "verified":
             row["status"] = "unverified"
         return f"results_current_mismatch: section is {pol} under the generic {measure!r}"
@@ -7319,6 +7472,65 @@ def _results_component_total_reason(row: dict[str, Any], page_text: str) -> str:
             f"block's printed total, not a component")
 
 
+RESULTS_PPE_BLOCK_MEASURES = frozenset({
+    "gross_block", "net_block", "accumulated_depreciation", "property_plant_and_equipment", "intangible_assets",
+})
+RESULTS_PPE_TOTAL_LABEL_RE = re.compile(
+    r"\b(?:total|gross\s+block|net\s+block|accumulated\s+dep|property\s*,?\s*plant|tangible\s+assets?|"
+    r"intangible\s+assets?|fixed\s+assets?|ppe)\b", re.I)    # r3h: 'Fixed Assets' (BANKBARODA p15) is the line
+# T-242 r3h: the working-capital subtotal printed before 'Cash generated from operations' under another name
+# ('Changes in operating assets and liabilities', BATAINDIA p24) is the total, not one working-capital line.
+RESULTS_WC_TOTAL_LABEL_RE = re.compile(
+    r"\bworking\s+capital\b|\b(?:operating\s+)?assets\s+(?:and|&)\s+liabilities\b", re.I)
+RESULTS_PPE_HEAD_RE = re.compile(
+    r"\b(?:gross\s+block|tangible\s+assets|property\s*,?\s*plant|fixed\s+assets?)\b", re.I)
+RESULTS_OCI_COMPONENT_RE = re.compile(
+    r"\b(?:items?\s+that\s+will(?:\s+not)?\s+be\s+reclassified|income\s+tax\s+relating\s+to\s+items|"
+    r"tax\s+(?:benefit|expense)\s+on\s+items|remeasurement)\b", re.I)
+RESULTS_OCI_TOTAL_RE = re.compile(
+    r"\b(?:other\s+comprehensive\s+income|total\s+comprehensive\s+income|total\s+oci|oci)\b", re.I)
+RESULTS_AUDIT_SUBSIDIARY_TEXT_RE = re.compile(
+    r"\bgroup['’]s\s+share\s+of\s+(?:total\s+)?(?:assets|revenue|income|net\s+profit|loss|comprehensive)"
+    r"|\b(?:financial\s+(?:statements?|results?|information)|interim\s+financial\s+(?:statements?|results?|information))"
+    r"\s+of\s+[^.\n]{1,120}?\b(?:subsidiar(?:y|ies)|associates?|joint\s+ventures?)\b[^.\n]{0,120}?\breflect"
+    r"|\b(?:subsidiar(?:y|ies)|associates?|joint\s+ventures?)\b[^.\n]{0,100}?\bwhose\s+"
+    r"(?:financial|interim)[^.\n]{0,100}?\breflect(?:s)?\b", re.I)
+
+
+def _results_component_not_total_reason(row: dict[str, Any], page_text: str) -> str:
+    """T-242 r3g: a component line under a block whose total is printed never takes the block total measure."""
+    if row.get("is_total") or row.get("_is_total"):
+        return ""
+    measure = norm_space(row.get("measure"))
+    lbl = norm_space(row.get("printed_label"))
+    if not lbl or re.match(r"^(?:grand\s+|net\s+)?total\b", lbl, re.I):
+        return ""
+    ctx = " ".join(norm_space(row.get(k)) for k in ("series_title", "group_path"))
+    text = str(page_text or "")
+    has_printed_total = bool(re.search(r"(?:^|\n)\s*(?:grand\s+)?total\b", text, re.I))
+    if measure in RESULTS_PPE_BLOCK_MEASURES and not RESULTS_PPE_TOTAL_LABEL_RE.search(lbl):
+        if has_printed_total and RESULTS_PPE_HEAD_RE.search(f"{ctx} {text}"):
+            if str(row.get("status") or "") == "verified":
+                row["status"] = "unverified"
+            return (f"results_component_not_total: {lbl!r} is a schedule component under a printed total, "
+                    f"not {measure!r}")
+    if measure == "changes_in_working_capital" and RESULTS_CF_MOVEMENT_START_RE.match(lbl) \
+            and not RESULTS_WC_TOTAL_LABEL_RE.search(lbl):
+        if re.search(r"\b(?:working\s+capital|cash\s*-?\s*flows?)\b", f"{ctx} {text}", re.I):
+            if str(row.get("status") or "") == "verified":
+                row["status"] = "unverified"
+            return f"results_component_not_total: {lbl!r} is one working-capital line, not {measure!r}"
+    if measure in ("other_comprehensive_income", "total_comprehensive_income"):
+        if RESULTS_OCI_COMPONENT_RE.search(lbl) or (
+                not RESULTS_OCI_TOTAL_RE.search(lbl)
+                and re.search(r"\bother\s+comprehensive\s+income\b", f"{ctx} {text}", re.I)
+                and re.search(r"(?:^|\n)\s*(?:total\s+)?(?:other\s+)?comprehensive\s+income\b", text, re.I)):
+            if str(row.get("status") or "") == "verified":
+                row["status"] = "unverified"
+            return f"results_component_not_total: {lbl!r} is an OCI component, not {measure!r}"
+    return ""
+
+
 def _results_printed_as_at(page_text: str, key: tuple[int, int, int]) -> str:
     """The date a column header prints under 'As at' for ``key``, preferring a header line over a statement title."""
     text = str(page_text or "")
@@ -7407,6 +7619,72 @@ def _results_note_entity_reason(row: dict[str, Any], page_text: str, company: st
             return (f"results_note_entity: {label!r} is a note figure of {name!r} ({scope}), not the "
                     f"company's")
     return ""
+
+
+# T-242 r3h: the entity an auditor's paragraph names next to a figure; a branch (branch auditors, branch offices)
+# is the company itself, and an audit firm's '& Associates' is no associate.
+RESULTS_AUDIT_ENTITY_RE = re.compile(
+    r"(?<!&)(?<!&\s)\b(subsidiar(?:y|ies)|associates?|joint\s+ventures?|branch(?:es)?)\b", re.I)
+RESULTS_SENTENCE_END_RE = re.compile(r"\.\s+(?=[A-Za-z(])")
+
+
+def _results_audit_nearest_entity(window: str, label_at: int, label_len: int) -> str:
+    """The scope of the entity named nearest the label: its own sentence first, else anywhere in the window.
+
+    Returns ``subsidiary``, ``associate``, ``company`` (a branch) or "" when the window names none.
+    """
+    if label_at < 0:
+        return ""
+    label_end = label_at + label_len
+    starts = [m.end() for m in RESULTS_SENTENCE_END_RE.finditer(window, 0, label_at)]
+    sent_start = starts[-1] if starts else 0
+    after = RESULTS_SENTENCE_END_RE.search(window, label_end)
+    sent_end = after.start() + 1 if after else len(window)
+    best: tuple[int, int, str] | None = None
+    for match in RESULTS_AUDIT_ENTITY_RE.finditer(window):
+        if match.end() <= label_at:
+            gap = label_at - match.end()
+        elif match.start() >= label_end:
+            gap = match.start() - label_end
+        else:
+            gap = 0
+        outside = 0 if sent_start <= match.start() and match.end() <= sent_end else 1
+        word = match.group(1).lower()
+        scope = ("company" if word.startswith("branch") else "subsidiary" if word.startswith("subsidiar")
+                 else "associate")
+        if best is None or (outside, gap) < best[:2]:
+            best = (outside, gap, scope)
+    return best[2] if best else ""
+
+
+def _results_audit_note_scope_reason(row: dict[str, Any], page_text: str) -> str:
+    """T-242 r3g: a figure inside an auditor's paragraph about a subsidiary/JV is never entity_scope company."""
+    if str(row.get("entity_scope") or "") != "company":
+        return ""
+    measure = norm_space(row.get("measure"))
+    if measure.startswith("count.") or RESULTS_NOTE_SKIP_MEASURE_RE.search(measure):
+        return ""
+    label = norm_space(row.get("printed_label"))
+    text = norm_space(page_text)
+    if not label or not text:
+        return ""
+    ctx = " ".join(norm_space(row.get(k)) for k in ("series_title", "group_path"))
+    if not RESULTS_AUDIT_SUBSIDIARY_RE.search(f"{ctx} {text}"):
+        return ""
+    idx = text.lower().find(label.lower())
+    window = text[max(0, idx - 320): idx + len(label) + 260] if idx >= 0 else f"{ctx} {label}"
+    if not RESULTS_AUDIT_SUBSIDIARY_TEXT_RE.search(f"{label} {window}"):
+        return ""
+    label_at = (idx - max(0, idx - 320)) if idx >= 0 else len(ctx) + 1
+    # r3h: the entity named nearest the figure scopes it (ANSALBU p14: '1 Associate and 4 Joint Ventures' before
+    # a later subsidiary sentence is associate); a branch auditor's paragraph is the company's own (BHEL p9).
+    scope = _results_audit_nearest_entity(window, label_at, len(label)) or "subsidiary"
+    if scope == "company":
+        return ""
+    row["entity_scope"], row["scope_source"] = scope, "auditor_note"
+    if str(row.get("status") or "") == "verified":
+        row["status"] = "unverified"
+    return f"results_auditor_note_scope: {label!r} is an auditor-note figure for {scope}, not company"
 
 
 def _results_join_digits(run: str) -> float | None:
@@ -7589,18 +7867,28 @@ def _results_pnl_charge_reason(row: dict[str, Any], page_text: str) -> str:
             f"{measure!r}")
 
 
-def _results_change_not_balance_reason(row: dict[str, Any]) -> str:
-    """T-242 r3f: 'increased by / decreased by / rose by <amount>' prints a movement, never the balance."""
+def _results_change_not_balance_reason(row: dict[str, Any], page_text: str = "",
+                                       previous_page_text: str = "") -> str:
+    """T-242 r3f/r3g: 'increased/decreased by' or CF 'Change in / (Increase)/decrease in / Movement in' is change."""
     measure = norm_space(row.get("measure"))
-    if measure not in RESULTS_STOCK_MEASURES:
+    if measure not in RESULTS_STOCK_MEASURES and measure not in AR_BALANCE_MEASURES:
         return ""
     label = norm_space(row.get("printed_label"))
-    if not RESULTS_CHANGE_CUE_RE.search(label):
+    by_cue = bool(RESULTS_CHANGE_CUE_RE.search(label))
+    cf_move = False
+    if not by_cue and RESULTS_CF_MOVEMENT_START_RE.match(label):
+        head_ctx = " ".join((norm_space(page_text)[:1500], norm_space(previous_page_text)[:600],
+                             norm_space(previous_page_text)[-800:],
+                             norm_space(row.get("series_title")), norm_space(row.get("group_path"))))
+        cf_move = bool(RESULTS_CASH_FLOW_HEADING_RE.search(head_ctx)
+                       or _results_cf_title_before(page_text, label)
+                       or _results_cf_title_in_tail(previous_page_text))
+    if not by_cue and not cf_move:
         return ""
     row["value_kind"] = "change"
     if str(row.get("status") or "") == "verified":
         row["status"] = "unverified"
-    return (f"results_change_not_balance: {label!r} prints a movement ('... by ...'), not the balance; "
+    return (f"results_change_not_balance: {label!r} prints a movement, not the balance; "
             f"value_kind change")
 
 
@@ -7863,6 +8151,21 @@ def apply_results_row_gates(rows: list[dict[str, Any]], page_text: str = "", com
         (``India``) of the segment disclosure carries its segment and is ``unverified``;
     21. a page whose own header names the company and a statement title is the company's statement, even when the
         page before mentions another ``Limited``.
+
+    T-242 r3g (results ckpt_0005 fix note):
+    22. a line under a printed ``Non-current`` / ``Current`` (or ``Long-term`` / ``Short-term``) heading never takes a
+        bare total measure (``deposits``, ``borrowings``, ``loans``, ``provisions``, ``lease_liabilities``,
+        ``investments``, ``other_*``): it maps to the dictionary's sectioned twin or keeps the section in ``segment``
+        and goes ``unverified`` (unless the label is ``Total ...`` or the page prints both sections and the item
+        appears only in that one);
+    23. a component line under a PPE/gross-block schedule, a working-capital movement block, or an OCI block whose
+        total is printed never takes the block total's measure (``gross_block``, ``changes_in_working_capital``,
+        ``other_comprehensive_income``) -> ``unverified``;
+    24. a figure inside an auditor's paragraph about a subsidiary/JV is scoped to ``subsidiary``/``associate`` and
+        ``unverified`` (sparing ``count.*`` counts);
+    25. a statutory threshold percent (``not more than 10% of the total paid-up capital ...``) is ``quarantined``;
+    26. a cash-flow movement line starting ``Change in`` / ``(Increase)/decrease in`` / ``Movement in`` never keeps a
+        balance measure -> ``unverified`` with ``value_kind='change'``.
     """
     note = results_scale_note(page_text)
     note_source = "page"
@@ -7879,7 +8182,7 @@ def apply_results_row_gates(rows: list[dict[str, Any]], page_text: str = "", com
         if norm_space(row.get("record_type") or "number") != "number":
             kept.append(row)
             continue
-        junk = results_junk_reason(row)
+        junk = results_junk_reason(row, page_text=page_text)
         if junk:
             kept.append(row)
             row["status"] = "quarantined"
@@ -7929,7 +8232,7 @@ def apply_results_row_gates(rows: list[dict[str, Any]], page_text: str = "", com
             row["status_reason"] = "; ".join(p for p in (row.get("status_reason") or "", pnl_charge) if p)
             if stats is not None:
                 stats["results_pnl_charge"] = int(stats.get("results_pnl_charge", 0)) + 1
-        movement = _results_change_not_balance_reason(row)
+        movement = _results_change_not_balance_reason(row, page_text, previous_page_text)
         if movement:
             row["status_reason"] = "; ".join(p for p in (row.get("status_reason") or "", movement) if p)
             if stats is not None:
@@ -7949,11 +8252,21 @@ def apply_results_row_gates(rows: list[dict[str, Any]], page_text: str = "", com
             row["status_reason"] = "; ".join(p for p in (row.get("status_reason") or "", component_total) if p)
             if stats is not None:
                 stats["results_component_total"] = int(stats.get("results_component_total", 0)) + 1
+        component_block = _results_component_not_total_reason(row, page_text)
+        if component_block:
+            row["status_reason"] = "; ".join(p for p in (row.get("status_reason") or "", component_block) if p)
+            if stats is not None:
+                stats["results_component_not_total"] = int(stats.get("results_component_not_total", 0)) + 1
         note_entity = _results_note_entity_reason(row, page_text, company)
         if note_entity:
             row["status_reason"] = "; ".join(p for p in (row.get("status_reason") or "", note_entity) if p)
             if stats is not None:
                 stats["results_note_entity"] = int(stats.get("results_note_entity", 0)) + 1
+        audit_scope = _results_audit_note_scope_reason(row, page_text)
+        if audit_scope:
+            row["status_reason"] = "; ".join(p for p in (row.get("status_reason") or "", audit_scope) if p)
+            if stats is not None:
+                stats["results_auditor_note_scope"] = int(stats.get("results_auditor_note_scope", 0)) + 1
         cash_flow = _results_cash_flow_reason(row, page_text, previous_page_text)
         if cash_flow:
             row["status_reason"] = "; ".join(p for p in (row.get("status_reason") or "", cash_flow) if p)
