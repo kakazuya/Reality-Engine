@@ -5,7 +5,7 @@ History `docs/state_history/` (previous: `STATE_2026-11-27_0950.md`); method `do
 - 26 Nov Shivam: never block reading; XBRL (`v2/xbrl_crosscheck.py`) + arithmetic (`v2/arith_checks.py`) check layers move status at load; provenance columns; ledgers `docs/ledgers/`. `docs/CONTINUOUS_STORE_ARCHITECTURE.md`.
 - Extraction: `v2/page_words.py`->`page_layout.py`->`page_route.py`->`reference_geom.py` (T-185)->`page_reader.py` -> `page_cell` verified/unverified/quarantined, served by `pilot3_cells`. T-199 atoms (`page_atom` v10): `PILOT3_BLUEPRINT.md`.
 - Retrieval audits 4-10 (`docs/grading/`); audit10 (26 Nov, first after results/AR loads, 48 q): 34R/2P/4W/7M, statements 16/16; next: asked-duration match, AR NEW-code reach, auditor-note scope (`C:/RealityEngine/t242/retrieval_audit10/report.md`).
-- Tx statements r3-r8b merged (27 Nov): stored anchored 11,296 (r6 10,190); r9 failed; no reparse yet (detail `docs/state_history/STATE_2026-11-27_0950.md`).
+- Tx statements r3-r9c merged (4 Dec; vs main on 4,548 real: 15 right, 0 wrong); no reparse yet (`tasks/t242_statement_r3_measure.md`).
 - 26 Nov results gates r2-r3f merged (two-values-one-date, component/total, CF section, BS no duration, note scope, OCR brackets/split digits, garbled quarantine, change vs balance); full --recheck owed after cleanup (`tasks/t242_results_measure.md`).
 - AR gates r4 swapped; r5+r6 merged (subset-as-total, related-party scope, other-entity blocks, column periods); live AR DB not rechecked (6 h) - swap after a fresh recheck; r7 for ckpt_0004 kinds.
 - XBRL check covers `fin_quarter_xbrl` + `fin_annual_line`; match only at the printed digit (`xbrl_near` otherwise).

@@ -9282,3 +9282,15 @@
 -0000000. T-247 (3 Dec): PC is main (`machines/PERFECT_MACHINE.md`); handoff 1,406/1,413 on PC, 7 big DBs still uploading; then junctions, store checks, MCPs. Go HY4 Flash not free: pick a reader before hy4 restarts. T-248: `docs/SSD_WRITE_PROTOCOL.md` enforced (commit lint, shell guard, budget); next: 67 legacy findings worst-first, MSI cleanup after PC check + Shivam OK.
 +0000000. T-247 (3 Dec): PC is main (`machines/PERFECT_MACHINE.md`); handoff done and checked (1,413 items, 7 stores ok, MCPs up, 3 worker branches restored for review). Go HY4 Flash not free: pick a reader before hy4 restarts (OPS_PAUSED kept). T-248: `docs/SSD_WRITE_PROTOCOL.md` enforced (commit lint, shell guard, budget); next: 67 legacy findings worst-first, MSI cleanup after PC check + Shivam OK.
 ```
+
+## 2026-12-04T04:45:51 | kakazuya | branch main
+```diff
+-- Tx statements r3-r8b merged (27 Nov): stored anchored 11,296 (r6 10,190); r9 failed; no reparse yet (detail `docs/state_history/STATE_2026-11-27_0950.md`).
++- Tx statements r3-r9c merged (27 Nov / 4 Dec): stored anchored 11,296 (r6 10,190); r9 reported-year vs guidance-year, r9b past recaps, r9c review fixes (bare participle forward, reported speech, base-year cue; 4,548 real statements vs main: 15 right, 0 wrong, 1 unclear); no reparse yet (`tasks/t242_statement_r3_measure.md`).
+```
+
+## 2026-12-04T04:45:57 | kakazuya | branch main
+```diff
+-- Tx statements r3-r8b merged (27 Nov): stored anchored 11,296 (r6 10,190); r9 failed; no reparse yet (detail `docs/state_history/STATE_2026-11-27_0950.md`).
++- Tx statements r3-r9c merged (4 Dec; vs main on 4,548 real: 15 right, 0 wrong); no reparse yet (`tasks/t242_statement_r3_measure.md`).
+```

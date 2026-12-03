@@ -1744,3 +1744,141 @@ def test_r8b_review_reported_year_with_later_forward_word_is_not_guidance_year()
     assert anchored_period("For the year we expect 18% growth.", "Q4 FY26") == "FY27"
     assert anchored_period("This compares with 15% in the same period last year; for the year we expect 18%",
                            "Q2 FY27") == "FY27"
+
+
+# ------------------------------------------------ T-242 r9: reported "for the year" vs the guidance year
+
+
+def test_r9_reported_for_the_year_before_a_forward_word_is_the_q4_call_year():
+    """Eagle r9: a reported "for the year" figure stays the call's FY on a Q4 call, even with a later forward word."""
+    cases = [
+        ("Revenue for the year was INR 1,200 crores and we expect 15% growth next year.", "Q4 FY26", "FY26"),
+        ("EBITDA for the year stood at INR 300 crores, and we will continue to invest.", "Q4 FY26", "FY26"),
+        ("Revenue for the year was INR 1,200 crores against INR 1,000 crores last year", "Q4 FY26", "FY26"),
+        ("EBITDA for the year grew 20% over the previous year to INR 300 crores", "Q4 FY26", "FY26"),
+        ("Finance costs for the year stood at 562 million.", "Q2 FY27", "FY27"),
+        # on a Q1-Q3 call the same wording is a year-to-date figure: never the call's own FY
+        ("Revenue for the year was INR 1,200 crores and we expect 15% growth next year.", "Q2 FY27", ""),
+        ("Revenue for the year was INR 1,200 crores.", "Q2 FY27", "FY27"),   # r3-r8b's own-year fallback
+        # a base cue bound to "for the year" itself still blocks the call year
+        ("Revenue for the year a year ago was 900 crores.", "Q4 FY26", ""),
+    ]
+    for stmt, call, want in cases:
+        assert ospeaker.anchored_period(stmt, call) == want, (call, stmt)
+
+
+def test_r9_forward_word_before_for_the_year_takes_the_guidance_year():
+    """Eagle r9: a forward word before "for the year" in its clause makes the phrase name the guidance year."""
+    hindzinc = ("In line with Board approved growth projects, our growth capex guidance for the year would be in "
+                "the range of $350 million to $400 million.")
+    cases = [
+        ("We expect revenue for the year to be around INR 1,500 crores.", "Q4 FY26", "FY27"),
+        ("We expect revenue for the year to be around INR 1,500 crores.", "Q2 FY27", "FY27"),
+        ("For the year we expect 18% growth.", "Q4 FY26", "FY27"),
+        ("This compares with 15% in the same period last year; for the year we expect 18%", "Q2 FY27", "FY27"),
+        (hindzinc, "Q4 FY26", "FY27"),
+    ]
+    for stmt, call, want in cases:
+        assert ospeaker.anchored_period(stmt, call) == want, (call, stmt)
+
+
+def test_r9b_past_tense_forward_verb_recap_never_takes_guidance_year():
+    """T-242 r9b: past-tense forward verbs and 'had' + participle are recaps, never guidance-year cues."""
+    assert ospeaker.anchored_period(
+        "We expected revenue for the year to be INR 1,100 crores, and it came in at INR 1,200 crores.",
+        "Q4 FY26") == "FY26"
+    assert ospeaker.anchored_period(
+        "We expect revenue for the year to be INR 1,100 crores.", "Q4 FY26") == "FY27"
+    assert ospeaker.anchored_period(
+        "We had targeted EBITDA for the year of INR 300 crores and delivered INR 320 crores.",
+        "Q4 FY26") == "FY26"
+    # Present passive and present/future forms keep the guidance year; past passive/had-guided do not.
+    assert ospeaker.anchored_period(
+        "Revenue for the year is expected to be around INR 1,500 crores.", "Q4 FY26") == "FY27"
+    assert ospeaker.anchored_period(
+        "Revenue for the year was expected to be INR 1,100 crores.", "Q4 FY26") == "FY26"
+    assert ospeaker.anchored_period(
+        "We had guided EBITDA for the year of INR 300 crores and delivered INR 320 crores.",
+        "Q4 FY26") == "FY26"
+
+
+# ------------------------------------------------ T-242 r9c: review defects of r9/r9b (empty beats wrong)
+
+
+def test_r9c_bare_participle_is_forward_unless_a_subject_or_past_auxiliary_precedes_it():
+    """r9c defect 1: a bare "expected/targeted/projected" defaults to forward; a recap needs "we"/"had"/"was"."""
+    balramchin = ("This phased market development approach is helping us establish strong early customer "
+                  "relationships and ensure market readiness for a smooth transition to in-house production, "
+                  "targeted for commissioning in Q3 FY27, which is October 2026.")
+    cipla = "In North America, as expected, we delivered a quarterly revenue of $226 million."
+    edelweiss = ("It is what we expected, it is as per the model because in August when the moratorium ended, "
+                 "we expected a spike in this quarter and hence we have very conservatively provided for that.")
+    cases = [
+        ("Capex targeted for the year is INR 500 crores.", "Q4 FY26", "FY27"),
+        ("Margins for the year should be around 20%, as expected.", "Q4 FY26", ""),
+        (balramchin, "Q1 FY26", "Q3 FY27"),
+        (cipla, "Q1 FY26", "Q1 FY26"),
+        (edelweiss, "Q3 FY21", "Q3 FY21"),
+        ("This quarter, I believe, has turned out as expected.", "Q2 FY25", "Q2 FY25"),            # ULTRACEMCO
+        ("During the quarter, we strengthened our portfolio through targeted launches across key therapies.",
+         "Q2 FY27", "Q2 FY27"),                                                                     # CIPLA
+        # "as we expected" with no past reporting verb stays forward: a month figure never takes the FY (KIMS)
+        ("This year, we are able to achieve -- this month, we are able to achieve INR18 crores of revenue and "
+         "20%, as we expected, the EBITDA growth is there.", "Q4 FY24", ""),
+        # a prenominal participle ("a projected consumption") never names the guidance year (BALRAMCHIN sugar year)
+        ("Considering an opening stock of 5.6 million tonnes and a projected consumption of 28.7 million tonnes, "
+         "we anticipate the closing stock for the year to be about 8.9 million tonnes.", "Q4 FY24", ""),
+    ]
+    for stmt, call, want in cases:
+        assert ospeaker.anchored_period(stmt, call) == want, (call, stmt)
+
+
+def test_r9c_year_and_quarter_ended_is_never_the_guidance_year():
+    """r9c defect 2: "for the year and quarter ended <date>" is the reported year (PIDILITIND Q4 FY22)."""
+    pidilit = ("Now I will begin with a summary of the financial performance for the year and quarter ended "
+               "March 31, 2022.")
+    assert ospeaker.anchored_period(pidilit, "Q4 FY22") == ""
+    assert ospeaker.anchored_period(
+        "We will discuss the results for the year and the quarter ended March 31, 2026 with revenue of 500 crores.",
+        "Q4 FY26") == ""
+
+
+def test_r9c_forward_word_in_reported_speech_is_not_the_guidance_year():
+    """r9c defect 3: "said/mentioned/guided ... will" recaps an earlier view, never the coming FY."""
+    assert ospeaker.anchored_period("We said we will grow 20% for the year and we delivered 22%.", "Q4 FY26") == ""
+    assert ospeaker.anchored_period(
+        "We said we will grow revenue for the year by 20% and we delivered 22%.", "Q4 FY26") == ""
+    assert ospeaker.anchored_period(
+        "We had mentioned that we will grow revenue for the year by 20%.", "Q4 FY26") == ""
+    assert ospeaker.anchored_period("We will grow revenue for the year by 20%.", "Q4 FY26") == "FY27"
+
+
+def test_r9c_base_cue_tied_to_a_reported_year_figure_blocks_the_call_year():
+    """r9c defect 4: a leading "Last year," or a base cue before the next clause break reports the base year."""
+    cases = [
+        ("Last year, revenue for the year was INR 1,000 crores and we expect 15% growth.", "Q4 FY26", ""),
+        ("Revenue for the year was INR 1,000 crores last year and we expect 15% growth.", "Q4 FY26", ""),
+        ("Revenue for the year was INR 1,000 crores in the previous year, and we expect 15% growth.", "Q4 FY26", ""),
+        # a base after a clause break compares the own figure: the r9 reported year stays
+        ("Revenue for the year was INR 1,200 crores, up from INR 1,000 crores last year, and we expect 15% growth.",
+         "Q4 FY26", "FY26"),
+    ]
+    for stmt, call, want in cases:
+        assert ospeaker.anchored_period(stmt, call) == want, (call, stmt)
+
+
+def test_r9c_real_guidance_year_positives_stay_right():
+    """r9c: real transcript lines the review graded right (PERSISTENT, APOLLOHOSP, SAIL, INDHOTEL)."""
+    cases = [
+        ("Based on our revised estimates, we expect our overall ETR for the year to remain in the range of "
+         "23%-23.5%.", "Q3 FY25", "FY25"),
+        ("So we expect our growth for the year to be in the range of 20% to 22% for the off- line networks.",
+         "Q1 FY23", "FY23"),
+        ("Actually I am not too sure that how we are going to achieve it but then yes our target for the year are "
+         "8000 Crores and some major schemes have are in the pipeline for which the major expenditures will also "
+         "take place.", "Q4 FY22", "FY23"),
+        ("So, they are comfortably above 40% and for the full year, we expected to be in high 40s only.",
+         "Q3 FY26", "FY26"),
+    ]
+    for stmt, call, want in cases:
+        assert ospeaker.anchored_period(stmt, call) == want, (call, stmt)
