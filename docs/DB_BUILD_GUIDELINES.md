@@ -569,3 +569,6 @@ Change a rule only with a measurement that supports the change, and note it in `
   never migrates: it falls back to the older rule and its provenance reports `schema_version`, with a `schema_note`
   when the store is older than the server.
 
+
+## 17. SSD writes (T-248, 3 Dec 2026)
+Every builder, loader, recheck and computation follows `docs/SSD_WRITE_PROTOCOL.md`: new-file builds with journal off, rows sorted, indexes after the load (measured x1 disk writes against x42 for index-first small-batch WAL), scoped repairs, volatile status in side tables, no routine VACUUM, write estimates before jobs over 20 GB.

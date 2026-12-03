@@ -22,6 +22,7 @@ The PC averaged ~8 GB per powered hour so far, which is inside budget. `disk_hea
     `Register-ScheduledTask RE-DiskHealth -Action (New-ScheduledTaskAction -Execute python -Argument '-m reality_engine.scripts.disk_health' -WorkingDirectory 'C:\Users\warri\Downloads\Info_Diffusion_Model') -Trigger (New-ScheduledTaskTrigger -Daily -At 9am) -RunLevel Highest -Force`
 
 ## How the work keeps the disk healthy
+The binding rules for builds, repairs and computations, with measurements, are in `docs/SSD_WRITE_PROTOCOL.md`; the list below is the short form.
 Reads cost no wear; only writes do. Queries through `connect_ro` / the reality-data tools are free. The rules
 below are about what we write.
 1. **Fix in place, scoped.** Repairs use the fix loop (`--only selector.json` into a copy, `docs/FIX_LOOP.md`), never a

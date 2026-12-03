@@ -695,3 +695,8 @@
 ```diff
 +**T3 Code first (Shivam, 3 Dec 2026).** Work runs in T3 Code on Perfect_Machine (the main PC; MSI and Vaibhav's laptop are optional helpers, `machines/PERFECT_MACHINE.md`). Claude, OpenCode and Antigravity (agy) are signed in there: start workers and child sessions with T3's tools (`delegate_task`, threads), not raw PowerShell or CLI calls, wherever T3 can do the job. T3 has no agent memory of its own; this file and `tasks/RULINGS.md` are the shared memory for every agent.
 ```
+
+## 2026-12-03T20:47:38 | kakazuya | branch main
+```diff
++Before any store build, rebuild, recheck or large computation: `docs/SSD_WRITE_PROTOCOL.md` (SSD wear rules, measured).
+```
