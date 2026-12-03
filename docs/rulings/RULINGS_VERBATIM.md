@@ -80,3 +80,4 @@ Wolf's recommendation he answered: "grade every 5th checkpoint for transcripts a
 ## 2026-12-04 (Models and keys: Go key 2)
 - "use the other opencode go key that is there" (Go key 1's subscription ended: payment method needs authorization)
 - "I will sign in to kilo tomorrow"
+- (4 Dec, on Beam Contributor / Iceman Contributor being free in exchange for training on our prompts and outputs) "it's fine"
