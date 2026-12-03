@@ -6,6 +6,9 @@ Shivam, 3 Dec 2026: this PC is the main workstation. The MSI laptop (`Sumit`) an
 ## Hardware and disks
 - Hostname `Perfect_Machine`, Tailscale `perfect-machine` (100.127.167.79).
 - One 1 TB NVMe SSD (Crucial P3) split into C: and D:. Both are SSD, so stores may live on either.
+- Intel i5-12400F (6 cores, 12 threads), 16 GB DDR4-3400 in ONE stick (single channel), AMD Radeon RX 6700 XT
+  (12 GB; ONNX Runtime DirectML works), no NPU. Wi-Fi Intel AC7265 (set to Prefer 5GHz band, 4 Dec); 2.5 GbE port.
+- Speeds and job routing against Vaibhav's laptop: `machines/VAIBHAV_LAPTOP.md`.
 
 ## Layout (same paths as the MSI, so scripts and `.mcp.json` work unchanged)
 - Repo: `C:\Users\warri\Downloads\Info_Diffusion_Model` (canonical checkout, `main`). A second clone at
