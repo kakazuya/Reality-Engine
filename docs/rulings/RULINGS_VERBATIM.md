@@ -75,3 +75,4 @@ Wolf's recommendation he answered: "grade every 5th checkpoint for transcripts a
 - "Start it and treat the laptop(s) MSI and Vaibhav as optional boxes that can be used whenever online"
 - "Also you can use AGY's Quota as well Since I believe you can start new sessions by your own and Orchestrate"
 - "Opencode go has stopped serving HY4 Flash as free now"
+- "Going forward, we will use T3 Code directly wherever possible instead of Powershell commands straight ... we have Claude, Opencode and Agy authentications handy on T3"

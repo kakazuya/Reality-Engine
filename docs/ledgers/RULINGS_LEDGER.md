@@ -721,3 +721,19 @@
 -- HP gone (17 Nov): OCR (bad text layer only) by Kilo Dots on the page image, Haiku where Dots fails. No PostgreSQL. Stores on C: SSD (18 Nov). Never touch `Downloads\Telegram Desktop` (his brother's) or his personal Downloads folders.
 +- Main (3 Dec): Perfect_Machine; MSI, Vaibhav's laptop optional when online. HP gone (17 Nov): OCR (bad text layer only) by Kilo Dots on the page image, Haiku where Dots fails. No PostgreSQL. Stores on C: SSD (18 Nov). Never touch `Downloads\Telegram Desktop` or his personal Downloads folders.
 ```
+
+## 2026-12-03T20:05:25 | kakazuya | branch main
+```diff
+-# Shivam's rulings (every session; max 8,000 chars)
+-Add via `ruling add`; `[check]` = enforced by code; full wording `docs/rulings/RULINGS_FULL.md`.
++# Shivam's rulings (max 8,000 chars)
++`[check]` = enforced by code; full wording `docs/rulings/RULINGS_FULL.md`.
+-- Reasoning ladder (26 Nov): errands -> gemini-worker Gemma 4 31B/26B if quick; harder -> DeepSeek off-peak, `agy` Hydrogen in peak; DeepSeek weak or failing rounds -> Hydrogen high; higher reasoning/review -> Opus medium itself; hardest only -> Neon 4 high/xhigh, sparingly. Company question search: `agy` gemini-3.8-flash-medium while it lasts (no Argon). Go HY4 Flash not free (3 Dec); Claude may run agy.
++- Reasoning ladder (26 Nov): errands -> gemini-worker Gemma 4 31B/26B if quick; harder -> DeepSeek off-peak, `agy` Hydrogen in peak; DeepSeek weak or failing rounds -> Hydrogen high; higher reasoning/review -> Opus medium itself; hardest only -> Neon 4 high/xhigh, sparingly. Company question search: `agy` gemini-3.8-flash-medium while it lasts (no Argon). Go HY4 Flash not free (3 Dec).
+-- Run ledger (11 Nov): log every run of every model (DEVELOPER_GUIDE s7); answers say why raw SQL was used; report overfit at once.
++- Run ledger (11 Nov): log every run of every model; answers say why raw SQL was used; report overfit at once.
+-- Main (3 Dec): Perfect_Machine; MSI, Vaibhav's laptop optional when online. HP gone (17 Nov): OCR (bad text layer only) by Kilo Dots on the page image, Haiku where Dots fails. No PostgreSQL. Stores on C: SSD (18 Nov). Never touch `Downloads\Telegram Desktop` or his personal Downloads folders.
++- Main (3 Dec): Perfect_Machine; MSI, Vaibhav's laptop optional when online. Use T3 Code (Claude/OpenCode/agy signed in, `delegate_task`) over raw shell where possible. HP gone (17 Nov): OCR (bad text layer only) by Kilo Dots on the page image, Haiku where Dots fails. No PostgreSQL. Stores on C: SSD (18 Nov). Never touch `Downloads\Telegram Desktop` or his personal Downloads folders.
+-- Replies always in proper Indian English, never Roman Hinglish or Devanagari (10 Nov). Reports as HTML (or Mermaid) in `D:\RealityEngine\reports\YYYY-MM-DD_<topic>.<ext>`; lists in Excel/PDF/DOCX/RTF; explain with real questions, not codes. State failures plainly with sample sizes. Ticket truth: `reports\ticket_board.xlsx` (+ `.html`), synced on every change (8 Nov). [check: task_board + post-commit hook] After every answer run: Excel + CSV in reports (`answer_run_report.py`, 8 Nov). Rules sheet `reports\standing_rules.xlsx` (+ `.html`). No spend reports: work until he says stop.
++- Replies always in proper Indian English, never Roman Hinglish or Devanagari (10 Nov). Reports as HTML (or Mermaid) in `D:\RealityEngine\reports\YYYY-MM-DD_<topic>.<ext>`; lists in Excel/PDF/DOCX/RTF; explain with real questions, not codes. State failures plainly with sample sizes. Ticket truth: `reports\ticket_board.xlsx` /`.html`, synced on every change (8 Nov). [check: task_board + post-commit hook] After every answer run: Excel + CSV in reports (`answer_run_report.py`, 8 Nov). Rules sheet `reports\standing_rules.xlsx`/`.html`. No spend reports: work until he says stop.
+```

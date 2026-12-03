@@ -4,8 +4,8 @@
 
 ## In force (as in tasks/RULINGS.md)
 
-# Shivam's rulings (every session; max 8,000 chars)
-Add via `ruling add`; `[check]` = enforced by code; full wording `docs/rulings/RULINGS_FULL.md`.
+# Shivam's rulings (max 8,000 chars)
+`[check]` = enforced by code; full wording `docs/rulings/RULINGS_FULL.md`.
 ## Goal and scope
 - Ultimate goal (8 Nov): predict any stock 6m/1y/2y ahead from reliably held data, least information that does it; few heavyweight factors; more data is not the goal. Factor rewards aren't fixed laws (10 Nov): re-run every month-end, ongoing (14 Nov), per stock, sector and regime; report the statistical mode of rewarded factors and shifts.
 - Store facts so a cheap model gets Opus-quality answers through the `reality-data` MCP (raw reads only when needed); tables, extractors, tools must scale unchanged to all NSE+BSE; pilot companies teach the build. Scripts first; AI/OCR only where scripts fail, within 1-2 months of subscription, with his OK.
@@ -19,7 +19,7 @@ Add via `ruling add`; `[check]` = enforced by code; full wording `docs/rulings/R
 
 ## Models and keys
 - DeepSeek on `dsh` at max effort, off-peak only (peak Mon-Fri 06:30-09:30, 11:30-15:30 IST; read the clock yourself). Routing (10 Nov): Beam (`beam-free`) writes plumbing code any hour and grades read-only in peak; extraction judged by row precision goes to DeepSeek. Every branch: read-only grader, then Claude's tests + sample. Beam only while free [check: free_model_check]. No headless Opus unless Shivam asks. Go key 1 only (14 Nov). Beam may settle KPI/guidance rows scripts cannot.
-- Reasoning ladder (26 Nov): errands -> gemini-worker Gemma 4 31B/26B if quick; harder -> DeepSeek off-peak, `agy` Hydrogen in peak; DeepSeek weak or failing rounds -> Hydrogen high; higher reasoning/review -> Opus medium itself; hardest only -> Neon 4 high/xhigh, sparingly. Company question search: `agy` gemini-3.8-flash-medium while it lasts (no Argon). Go HY4 Flash not free (3 Dec); Claude may run agy.
+- Reasoning ladder (26 Nov): errands -> gemini-worker Gemma 4 31B/26B if quick; harder -> DeepSeek off-peak, `agy` Hydrogen in peak; DeepSeek weak or failing rounds -> Hydrogen high; higher reasoning/review -> Opus medium itself; hardest only -> Neon 4 high/xhigh, sparingly. Company question search: `agy` gemini-3.8-flash-medium while it lasts (no Argon). Go HY4 Flash not free (3 Dec).
 
 ## How we work
 - Claude reviews, workers build; Opus writes ~20-25% (design, tests, review, one working example). Briefs carry evidence (rows, file:line, a fast check), numbered steps, limits, pitfalls, budget and a stop rule; unknown method -> Opus prototypes first. Check a finished worker on Opus's own tests and sample, log, merge [check: worker_review] [check: merge_tests]. No pilot bank reasoning to workers. Page-reading subagents: batches of 8 pages, under 100k context, Haiku medium.
@@ -32,18 +32,18 @@ Add via `ruling add`; `[check]` = enforced by code; full wording `docs/rulings/R
 - Watch every running job (finish, stall, errors); check real progress before reporting; review a finished worker at once. [check: T-050 stop hook]
 - A new task from Shivam becomes a ticket first (`task_board add`); commits on `main` name a ticket. [check: commit-msg]
 - Log every worker (`tasks/efficiency/worker_reviews.jsonl` -> `WORKER_REVIEW_LOG.xlsx`) and apply lessons to the next brief. [check: worker_review] Bring ranked ideas from measurements unprompted. RAM <90% or CPU <70% used = start useful work. Report compute waste. Decide what you can; never argue rulings.
-- Run ledger (11 Nov): log every run of every model (DEVELOPER_GUIDE s7); answers say why raw SQL was used; report overfit at once.
+- Run ledger (11 Nov): log every run of every model; answers say why raw SQL was used; report overfit at once.
 - Journal (13 Nov): add a tasks/JOURNAL.md entry (work, worked, failed and why, fixes) at 400k context and at wrap-up; read the latest at start.
 
 ## Data and machines
 - Raw files only on Drive (7 Nov): download, write the database, delete the copy after a Drive hash check; tests local till `raw_to_drive`. `raw\user_research` goes to Drive too (27 Nov). Tools/trackers (16 Nov): local, Drive or GitHub only; no cloud until deployed.
-- Main (3 Dec): Perfect_Machine; MSI, Vaibhav's laptop optional when online. HP gone (17 Nov): OCR (bad text layer only) by Kilo Dots on the page image, Haiku where Dots fails. No PostgreSQL. Stores on C: SSD (18 Nov). Never touch `Downloads\Telegram Desktop` or his personal Downloads folders.
+- Main (3 Dec): Perfect_Machine; MSI, Vaibhav's laptop optional when online. Use T3 Code (Claude/OpenCode/agy signed in, `delegate_task`) over raw shell where possible. HP gone (17 Nov): OCR (bad text layer only) by Kilo Dots on the page image, Haiku where Dots fails. No PostgreSQL. Stores on C: SSD (18 Nov). Never touch `Downloads\Telegram Desktop` or his personal Downloads folders.
 
 ## Never
 - Print or copy keys; read `D:\Shivam_Private\Manual Dumps` or send it anywhere; put amounts in the repo or decision log. Push without his OK (given for merged main, 3 Nov). Use paid models (DeepInfra, Haiku beyond an approved run) without his OK.
 
 ## Telling Shivam
-- Replies always in proper Indian English, never Roman Hinglish or Devanagari (10 Nov). Reports as HTML (or Mermaid) in `D:\RealityEngine\reports\YYYY-MM-DD_<topic>.<ext>`; lists in Excel/PDF/DOCX/RTF; explain with real questions, not codes. State failures plainly with sample sizes. Ticket truth: `reports\ticket_board.xlsx` (+ `.html`), synced on every change (8 Nov). [check: task_board + post-commit hook] After every answer run: Excel + CSV in reports (`answer_run_report.py`, 8 Nov). Rules sheet `reports\standing_rules.xlsx` (+ `.html`). No spend reports: work until he says stop.
+- Replies always in proper Indian English, never Roman Hinglish or Devanagari (10 Nov). Reports as HTML (or Mermaid) in `D:\RealityEngine\reports\YYYY-MM-DD_<topic>.<ext>`; lists in Excel/PDF/DOCX/RTF; explain with real questions, not codes. State failures plainly with sample sizes. Ticket truth: `reports\ticket_board.xlsx` /`.html`, synced on every change (8 Nov). [check: task_board + post-commit hook] After every answer run: Excel + CSV in reports (`answer_run_report.py`, 8 Nov). Rules sheet `reports\standing_rules.xlsx`/`.html`. No spend reports: work until he says stop.
 
 ## Earlier wording, condensed or replaced (newest first; check the live rule before applying)
 
