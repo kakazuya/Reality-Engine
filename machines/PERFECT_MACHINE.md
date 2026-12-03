@@ -30,8 +30,10 @@ Shivam, 3 Dec 2026: this PC is the main workstation. The MSI laptop (`Sumit`) an
 
 ## Workers
 - `dsh` 0.2.1-rc.2, `opencode` 2.1.1, `gemini` CLI 0.71.1 (bun global), matching the MSI.
-- agy ships with T3 Code: `~\.t3\tools\antigravity-acp\win32-x64\versions\<hash>\agy.exe`. The user variable
-  `AGY_BIN` points `plugins/agy-worker` at it. After a T3 update changes the hash, reset `AGY_BIN`.
-  agy needs a one-time sign-in on this PC (`& $env:AGY_BIN`, then finish in the browser).
+- agy: start agy sessions through T3 (`delegate_task`, provider `antigravity`: Gemini 4 Hydrogen/Neon/Carbon,
+  `thought_level` option). This uses T3's own sign-in (kept in `~\.t3\userdata\providers\antigravity\...`);
+  tested 3 Dec (Hydrogen low: "AGY OK"). The command-line `agy -p` (and so `plugins/agy-worker`) keeps a separate
+  sign-in under `~\.gemini\antigravity-cli` and is not signed in here; `AGY_BIN` points at T3's `agy.exe`
+  (`~\.t3\tools\antigravity-acp\win32-x64\versions\<hash>\agy.exe`) in case that sign-in is ever wanted.
 - Scheduled tasks `RealityEngine-*` are disabled since 21 Oct; enable them only on Shivam's word.
 - `D:\RealityEngine\hy4_out\OPS_PAUSED.txt` holds operations paused until the handoff is checked.
