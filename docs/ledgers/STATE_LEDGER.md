@@ -9252,3 +9252,27 @@
 +0000000. T-247 (3 Dec): Perfect_Machine is now main (`machines/PERFECT_MACHINE.md`); MSI data moving via Drive packs (RE-HandoffPush/Pull), then check stores, MCPs, agy sign-in. Go HY4 Flash no longer free: pick a free reader before hy4 restarts.
 +000000. T-245 done 27 Nov (~128 GB to Drive). Keep reading AND fixing AR (ckpt3-5 W+J 20/27/30%, unverified). T-246: steady outputs graded every 5th ckpt (read_gate.grade_needed). Operations STOPPED 27 Nov 07:45 (loops; `hy4_ctl start` resumes with --resume, then delete `D:/RealityEngine/hy4_out/OPS_PAUSED.txt`). Waiting review after cleanup (Eagle): results r3g `Wolf-agy-20261127T012253Z-120563ac`, tx r9b `Wolf-agy-20261127T014801Z-13e37148`; grades AR+results ckpt_0006 (packs `C:/RealityEngine/t242/{ar_grade_ckpt6,results_ckpt6}`). Then: results/AR --recheck + swap, tx reparse with r8b+ (count FY20-type span misreads), load.
 ```
+
+## 2026-12-03T21:20:20 | kakazuya | branch main
+```diff
+-# STATE: the one live state. Max 4,000 characters, overwrite in place. Last updated 2026-12-03 20:30 IST (Claude on Perfect_Machine, T-247)
++# STATE: the one live state. Max 4,000 characters, overwrite in place. Last updated 2026-12-03 21:20 IST (Claude on Perfect_Machine, T-247/T-248)
+-- 26 Nov AR gates r4 swapped; r5+r6 code merged (subset-as-total, related-party scope, other-entity blocks, column periods); live AR DB not rechecked (6 h) - swap after a fresh recheck; r7 for ckpt_0004 kinds.
++- AR gates r4 swapped; r5+r6 merged (subset-as-total, related-party scope, other-entity blocks, column periods); live AR DB not rechecked (6 h) - swap after a fresh recheck; r7 for ckpt_0004 kinds.
+-0000000. T-247 (3 Dec): Perfect_Machine is now main (`machines/PERFECT_MACHINE.md`); MSI data moving via Drive packs (RE-HandoffPush/Pull), then check stores, MCPs, agy sign-in. Go HY4 Flash no longer free: pick a free reader before hy4 restarts.
++0000000. T-247 (3 Dec): PC is main (`machines/PERFECT_MACHINE.md`); handoff 1,406/1,413 on PC, 7 big DBs still uploading; then junctions, store checks, MCPs. Go HY4 Flash not free: pick a reader before hy4 restarts. T-248: `docs/SSD_WRITE_PROTOCOL.md` enforced (commit lint, shell guard, budget); next: 67 legacy findings worst-first, MSI cleanup after PC check + Shivam OK.
+```
+
+## 2026-12-03T21:20:25 | kakazuya | branch main
+```diff
+-# STATE: the one live state. Max 4,000 characters, overwrite in place. Last updated 2026-12-03 20:30 IST (Claude on Perfect_Machine, T-247)
+-History `docs/state_history/` (previous: `STATE_2026-11-27_0950.md`); method `docs/PILOT3_BLUEPRINT.md`; v2 `docs/V2_SCHEMA_CONTRACT.md` (sections 12-15); Fable tests `tasks/FABLE_TESTS_2026-11-10.md`; run ledger `D:/RealityEngine/ledger/ledger.db`.
++# STATE: the one live state. Max 4,000 characters, overwrite in place. Last updated 2026-12-03 21:20 IST (Claude on Perfect_Machine, T-247/T-248)
++History `docs/state_history/` (previous: `STATE_2026-11-27_0950.md`); method `docs/PILOT3_BLUEPRINT.md`; v2 `docs/V2_SCHEMA_CONTRACT.md` (sections 12-15); run ledger `D:/RealityEngine/ledger/ledger.db`.
+-- 26 Nov AR gates r4 swapped; r5+r6 code merged (subset-as-total, related-party scope, other-entity blocks, column periods); live AR DB not rechecked (6 h) - swap after a fresh recheck; r7 for ckpt_0004 kinds.
++- AR gates r4 swapped; r5+r6 merged (subset-as-total, related-party scope, other-entity blocks, column periods); live AR DB not rechecked (6 h) - swap after a fresh recheck; r7 for ckpt_0004 kinds.
+-0000000. T-247 (3 Dec): Perfect_Machine is now main (`machines/PERFECT_MACHINE.md`); MSI data moving via Drive packs (RE-HandoffPush/Pull), then check stores, MCPs, agy sign-in. Go HY4 Flash no longer free: pick a free reader before hy4 restarts.
++0000000. T-247 (3 Dec): PC is main (`machines/PERFECT_MACHINE.md`); handoff 1,406/1,413 on PC, 7 big DBs still uploading; then junctions, store checks, MCPs. Go HY4 Flash not free: pick a reader before hy4 restarts. T-248: `docs/SSD_WRITE_PROTOCOL.md` enforced (commit lint, shell guard, budget); next: 67 legacy findings worst-first, MSI cleanup after PC check + Shivam OK.
+-Store copy: checkpoint -> copy to D:/RealityEngine/<set>/ -> `PRAGMA journal_mode=DELETE`. Merge: grader row first; merge_worker; drop root PROGRESS_NOTES.md; tests per file; docs; remove worktree; log in worker_reviews.jsonl. Store diff: `reality_engine.scripts.store_diff`.
++Store copy: checkpoint -> copy to D:/RealityEngine/<set>/ -> `PRAGMA journal_mode=DELETE`. Merge: grader row first; merge_worker; drop root PROGRESS_NOTES.md; tests per file; docs; remove worktree; log in worker_reviews.jsonl. 
+```
