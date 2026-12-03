@@ -12,7 +12,7 @@
 - Unpublished data (9 Nov): the answer says 'data not found' with what was searched, plus the nearest supporting point labelled as such; graded right when the search holds up.
 
 ## Models and keys
-- DeepSeek on `dsh` at max effort, off-peak only (peak Mon-Fri 06:30-09:30, 11:30-15:30 IST; read the clock yourself). Routing (10 Nov): Beam (`beam-free`) writes plumbing code any hour and grades read-only in peak; extraction judged by row precision goes to DeepSeek. Every branch: read-only grader, then Claude's tests + sample. Beam only while free [check: free_model_check]. No headless Opus unless Shivam asks. Go key 1 only (14 Nov). Beam may settle KPI/guidance rows scripts cannot.
+- DeepSeek on `dsh` at max effort, off-peak only (peak Mon-Fri 06:30-09:30, 11:30-15:30 IST; read the clock yourself). Routing (10 Nov): Beam (`beam-free`) writes plumbing code any hour and grades read-only in peak; extraction judged by row precision goes to DeepSeek. Every branch: read-only grader, then Claude's tests + sample. Beam only while free [check: free_model_check]. No headless Opus unless Shivam asks. Go key 2 only (4 Dec). Beam may settle KPI/guidance rows scripts cannot.
 - Reasoning ladder (26 Nov): errands -> gemini-worker Gemma 4 31B/26B if quick; harder -> DeepSeek off-peak, `agy` Hydrogen in peak; DeepSeek weak or failing rounds -> Hydrogen high; higher reasoning/review -> Opus medium itself; hardest only -> Neon 4 high/xhigh, sparingly. Company question search: `agy` gemini-3.8-flash-medium while it lasts (no Argon). Go HY4 Flash not free (3 Dec).
 
 ## How we work
