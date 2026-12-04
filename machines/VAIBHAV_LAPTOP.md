@@ -8,6 +8,11 @@ Optional helper, as `machines/PERFECT_MACHINE.md` says: use it when online, neve
   `C:\Users\agarw\delegation-scratch`); only the Claude provider is installed there (no OpenCode, no agy).
 - The T3 background service (port 3773) holds the default T3 home and starts at boot; the desktop app uses
   `T3CODE_HOME=%USERPROFILE%\.t3-app`. Do not run `t3 service uninstall`: that cuts the link.
+- The two homes keep separate project lists. The link (and so this PC) sees only the service's projects:
+  `delegation-scratch` and, from 4 Dec, `Reality-Engine` (id `mcp:6a2124cb-e0a1-4251-8688-046a8defb808`, the same
+  folder the desktop app uses: `C:\Users\agarw\OneDrive\Documents\T3 Info Diffusion\Reality-Engine`). Start a native
+  laptop thread from the PC with `t3_thread_launch` (environmentId + that projectId). The PC app's project picker
+  lists only this PC's projects.
 - Not an administrator session: firewall rules cannot be added from a delegate. The PC accepts inbound TCP 1234
   (rule `llama-server`, all profiles); use that port for PC-side listeners.
 - Power on AC (set 4 Dec): lid close = do nothing, sleep/hibernate never, power mode Best performance.
