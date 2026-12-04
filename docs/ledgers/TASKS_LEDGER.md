@@ -1311,3 +1311,13 @@
 ```diff
 -- T-249 | OPEN Claude | P1 | Switch beam-free defaults to beam-contributor (judge, plan, second read, vocab, concall, dsh) and test against local Bonsai 2.5 27B | accept: python -m pytest -q reality_engine/tests/test_observations.py | from: Shivam 4 Dec | opened 2026-12-04
 ```
+
+## 2026-12-04T14:50:37 | kakazuya | branch main
+```diff
++- T-250 | OPEN Claude | P2 | Speech-to-text bake-off on Vaibhav's laptop (CPU, iGPU, NPU) for English, Hindi and Hinglish call audio | accept: python -m pytest -q reality_engine/tests/test_free_model_check.py | from: Shivam 4 Dec | opened 2026-12-04
+```
+
+## 2026-12-04T14:50:48 | kakazuya | branch main
+```diff
++- T-250 | OPEN Claude | P2 | Speech-to-text bake-off on Vaibhav's laptop (CPU, iGPU, NPU) for English, Hindi and Hinglish call audio | accept: python -m pytest -q reality_engine/tests/test_free_model_check.py | from: Shivam 4 Dec | opened 2026-12-04
+```

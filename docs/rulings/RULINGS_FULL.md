@@ -37,7 +37,7 @@
 
 ## Data and machines
 - Raw files only on Drive (7 Nov): download, write the database, delete the copy after a Drive hash check; tests local till `raw_to_drive`. `raw\user_research` goes to Drive too (27 Nov). Tools/trackers (16 Nov): local, Drive or GitHub only; no cloud until deployed.
-- Main (3 Dec): Perfect_Machine; MSI, Vaibhav's laptop optional when online. Use T3 Code (Claude/OpenCode/agy signed in, `delegate_task`) over raw shell where possible. HP gone (17 Nov): OCR (bad text layer only) by Kilo Dots on the page image, Haiku where Dots fails. No PostgreSQL. Stores on C: SSD (18 Nov). Never touch `Downloads\Telegram Desktop` or his personal Downloads folders.
+- Main (3 Dec): Perfect_Machine; MSI, Vaibhav's laptop optional when online. T3 (`delegate_task`) over raw shell. PC: no big local LLM, small OCR/speech ok (4 Dec). Bad-text-layer OCR: Kilo Dots, else Haiku (17 Nov). Speech (4 Dec): Hindi/Hinglish in Roman Hinglish; call audio from company sites. No PostgreSQL. Never touch `Downloads\Telegram Desktop` or his personal Downloads folders.
 
 ## Never
 - Print or copy keys; read `D:\Shivam_Private\Manual Dumps` or send it anywhere; put amounts in the repo or decision log. Push without his OK (given for merged main, 3 Nov). Use paid models (DeepInfra, Haiku beyond an approved run) without his OK.
@@ -47,6 +47,7 @@
 
 ## Earlier wording, condensed or replaced (newest first; check the live rule before applying)
 
+- [2026-12-04] DeepSeek on `dsh` at max effort, off-peak only (peak Mon-Fri 06:30-09:30, 11:30-15:30 IST; read the clock yourself). Routing (10 Nov): Beam (`beam-free`) writes plumbing code any hour and grades read-only in peak; extraction judged by row precision goes to DeepSeek. Every branch: read-only grader, then Claude's tests + sample. Beam only while free [check: free_model_check]. No headless Opus unless Shivam asks. Go key 2 only (4 Dec). Beam may settle KPI/guidance rows scripts cannot.
 - [2026-12-04] DeepSeek on `dsh` at max effort, off-peak only (peak Mon-Fri 06:30-09:30, 11:30-15:30 IST; read the clock yourself). Routing (10 Nov): Beam (`beam-free`) writes plumbing code any hour and grades read-only in peak; extraction judged by row precision goes to DeepSeek. Every branch: read-only grader, then Claude's tests + sample. Beam only while free [check: free_model_check]. No headless Opus unless Shivam asks. Go key 1 only (14 Nov). Beam may settle KPI/guidance rows scripts cannot.
 - [2026-12-03] Reasoning ladder (26 Nov): errands -> gemini-worker Gemma 4 31B/26B if quick; harder -> DeepSeek off-peak, `agy` Hydrogen in peak; DeepSeek weak or failing rounds -> Hydrogen high; higher reasoning/review -> Opus medium itself; hardest only -> Neon 4 high/xhigh, sparingly. Company question search: `agy` gemini-3.8-flash-medium while it lasts (no Argon). Go HY4 Flash not free (3 Dec); Claude may run agy.
 - [2026-12-03] Run ledger (11 Nov): log every run of every model (DEVELOPER_GUIDE s7); answers say why raw SQL was used; report overfit at once.

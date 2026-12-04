@@ -761,3 +761,15 @@
 -- DeepSeek on `dsh` at max effort, off-peak only (peak Mon-Fri 06:30-09:30, 11:30-15:30 IST; read the clock yourself). Routing (10 Nov): Beam (`beam-free`) writes plumbing code any hour and grades read-only in peak; extraction judged by row precision goes to DeepSeek. Every branch: read-only grader, then Claude's tests + sample. Beam only while free [check: free_model_check]. No headless Opus unless Shivam asks. Go key 2 only (4 Dec). Beam may settle KPI/guidance rows scripts cannot.
 +- DeepSeek on `dsh` at max effort, off-peak only (peak Mon-Fri 06:30-09:30, 11:30-15:30 IST; read the clock). Routing (10 Nov): Beam (`beam-contributor`) writes plumbing code any hour and grades read-only in peak; extraction judged by row precision goes to DeepSeek. Every branch: read-only grader, then Claude's tests + sample. Beam only while free [check: free_model_check]. No headless Opus unless Shivam asks. Go key 2 only (4 Dec). Beam may settle KPI/guidance rows scripts cannot.
 ```
+
+## 2026-12-04T14:50:37 | kakazuya | branch main
+```diff
+-- Main (3 Dec): Perfect_Machine; MSI, Vaibhav's laptop optional when online. Use T3 Code (Claude/OpenCode/agy signed in, `delegate_task`) over raw shell where possible. HP gone (17 Nov): OCR (bad text layer only) by Kilo Dots on the page image, Haiku where Dots fails. No PostgreSQL. Stores on C: SSD (18 Nov). Never touch `Downloads\Telegram Desktop` or his personal Downloads folders.
++- Main (3 Dec): Perfect_Machine; MSI, Vaibhav's laptop optional when online. T3 Code (`delegate_task`) over raw shell. PC: no big local LLM, small OCR/speech ok (4 Dec). Bad-text-layer OCR: Kilo Dots, else Haiku (17 Nov). Speech (4 Dec): Hindi/Hinglish in Roman Hinglish; call audio from company sites. No PostgreSQL. Never touch `Downloads\Telegram Desktop` or his personal Downloads folders.
+```
+
+## 2026-12-04T14:50:48 | kakazuya | branch main
+```diff
+-- Main (3 Dec): Perfect_Machine; MSI, Vaibhav's laptop optional when online. Use T3 Code (Claude/OpenCode/agy signed in, `delegate_task`) over raw shell where possible. HP gone (17 Nov): OCR (bad text layer only) by Kilo Dots on the page image, Haiku where Dots fails. No PostgreSQL. Stores on C: SSD (18 Nov). Never touch `Downloads\Telegram Desktop` or his personal Downloads folders.
++- Main (3 Dec): Perfect_Machine; MSI, Vaibhav's laptop optional when online. T3 (`delegate_task`) over raw shell. PC: no big local LLM, small OCR/speech ok (4 Dec). Bad-text-layer OCR: Kilo Dots, else Haiku (17 Nov). Speech (4 Dec): Hindi/Hinglish in Roman Hinglish; call audio from company sites. No PostgreSQL. Never touch `Downloads\Telegram Desktop` or his personal Downloads folders.
+```

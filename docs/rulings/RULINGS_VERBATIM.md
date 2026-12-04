@@ -81,3 +81,10 @@ Wolf's recommendation he answered: "grade every 5th checkpoint for transcripts a
 - "use the other opencode go key that is there" (Go key 1's subscription ended: payment method needs authorization)
 - "I will sign in to kilo tomorrow"
 - (4 Dec, on Beam Contributor / Iceman Contributor being free in exchange for training on our prompts and outputs) "it's fine"
+
+## 2026-12-04 (Data and machines: local models, speech)
+- "No, let the Bonsai thing rest as it eats a hell lot of RAM of this PC ... it is drawing a lot of power, prompting my UPS to shut down ... my PC goes into force shutdown"
+- "We can run smaller models perhaps only the image to text or speech to text models"
+- "there would be other speech to text models as well, I mainly need, Hindi, English and Hinglish"
+- (asked where Hindi/Hinglish audio should come from) "mp3 audio recordings bhi toh padi rehti hai company websites par khi khi, waha se nikal le"
+- (asked how Hindi words should be written) "Roman Hinglish"

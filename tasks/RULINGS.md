@@ -31,7 +31,7 @@
 
 ## Data and machines
 - Raw files only on Drive (7 Nov): download, write the database, delete the copy after a Drive hash check; tests local till `raw_to_drive`. `raw\user_research` goes to Drive too (27 Nov). Tools/trackers (16 Nov): local, Drive or GitHub only; no cloud until deployed.
-- Main (3 Dec): Perfect_Machine; MSI, Vaibhav's laptop optional when online. Use T3 Code (Claude/OpenCode/agy signed in, `delegate_task`) over raw shell where possible. HP gone (17 Nov): OCR (bad text layer only) by Kilo Dots on the page image, Haiku where Dots fails. No PostgreSQL. Stores on C: SSD (18 Nov). Never touch `Downloads\Telegram Desktop` or his personal Downloads folders.
+- Main (3 Dec): Perfect_Machine; MSI, Vaibhav's laptop optional when online. T3 (`delegate_task`) over raw shell. PC: no big local LLM, small OCR/speech ok (4 Dec). Bad-text-layer OCR: Kilo Dots, else Haiku (17 Nov). Speech (4 Dec): Hindi/Hinglish in Roman Hinglish; call audio from company sites. No PostgreSQL. Never touch `Downloads\Telegram Desktop` or his personal Downloads folders.
 
 ## Never
 - Print or copy keys; read `D:\Shivam_Private\Manual Dumps` or send it anywhere; put amounts in the repo or decision log. Push without his OK (given for merged main, 3 Nov). Use paid models (DeepInfra, Haiku beyond an approved run) without his OK.
