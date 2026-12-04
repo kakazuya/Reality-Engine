@@ -52,8 +52,6 @@ Tailscale names may still route over Wi-Fi. Ping is blocked by the laptop's fire
 
 ## OCR by device, 4 Dec 2026 (T-251)
 Report: `D:/RealityEngine/reports/2026-12-04_laptop_ocr_devices.html`. Harness `reality_engine/scripts/ocr_device_bench.py`
-eports6-12-04_laptop_ocr_devices.html`. Harness `reality_engine/scripts/ocr_device_bench.py`
-eports6-12-04_laptop_ocr_devices.html`. Harness `reality_engine/scripts/ocr_device_bench.py`
 (`pack` on the PC from the tg_build `needs_ocr` pages, `serve` on 10.77.0.1:1234, `run` + `compare` on the laptop; the run
 step imports nothing from the repo). Sample: 20 pages (7 deck, 7 results, 6 AR) from 18 companies, seed 20261204, 300 DPI
 grayscale, max side 2,400, RapidOCR 3.9.2 with PP-OCRv6 small models; the CPU baseline found 2,301 words, 306 with digits.
