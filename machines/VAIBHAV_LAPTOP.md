@@ -41,8 +41,8 @@ under hours of load, so time a real job before planning on the burst numbers. Th
 
 Network between the two: home Wi-Fi 1-4 MB/s (the router is slow between clients, even with both on 5 GHz);
 phone hotspot 18-22 MB/s; direct Cat6 cable (4 Dec 2026): 1 Gbps link, 108-112 MB/s measured (1 GB TCP twice,
-laptop to PC). Over the cable the machines use self-assigned addresses (PC 169.254.81.42, laptop 169.254.146.195;
-these can change after a reboot until fixed IPs are set, which needs admin on both). Address the cable IP directly:
+laptop to PC). Fixed cable addresses (4 Dec, no gateway, no DNS): PC 10.77.0.1, laptop 10.77.0.2 (adapter
+"Ethernet" on both). Address the cable IP directly:
 Tailscale names may still route over Wi-Fi. Ping is blocked by the laptop's firewall; TCP works.
 
 ## Job routing
