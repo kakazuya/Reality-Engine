@@ -61,6 +61,8 @@ PIPELINES: dict[str, Pipeline] = {
             "symbol", "doc_key", "page", "measure", "printed_label", "value_text", "unit", "scale",
             "period", "period_kind", "entity_scope", "stage", "basis", "adjusted", "geography",
             "printed_axis", "series_title", "status",
+            # T-233 gap close (5 Dec): hy4 checkpoint grades also hold statement and guidance rows
+            "record_type", "speaker", "statement_head", "segment", "direction",
         })),
     "claims": Pipeline(
         name="claims", table="claim", group="node",
@@ -81,7 +83,7 @@ PIPELINES: dict[str, Pipeline] = {
 }
 
 # A pseudo-field is not a column: match the row's printed identity in SQL.
-SQL_FIELD: dict[str, str] = {"quote": "substr(quote_span, 1, 160)"}
+SQL_FIELD: dict[str, str] = {"quote": "substr(quote_span, 1, 160)", "statement_head": "substr(statement, 1, 160)"}
 
 
 # ------------------------------------------------------------------ matching
@@ -297,20 +299,23 @@ def diff_against(con: sqlite3.Connection, pipeline: Pipeline, baseline: str | Pa
 
 # ------------------------------------------------------------------ report
 def _load_golden(pipeline: str, golden_dir: str | Path = DEFAULT_GOLDEN) -> list[dict[str, Any]]:
+    """``<pipeline>.jsonl`` plus every ``<pipeline>.<set>.jsonl`` beside it (grade packs converted by
+    ``golden_from_grades``, one file per pack family, so a hand read never edits another read's file)."""
     path = Path(golden_dir) / f"{pipeline}.jsonl"
     if not path.is_file():
         raise SystemExit(f"golden set not found: {path}")
     entries: list[dict[str, Any]] = []
-    for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        try:
-            entry = json.loads(line)
-        except ValueError as exc:
-            raise SystemExit(f"{path}:{number}: not JSON: {exc}") from exc
-        entry["_line"] = number
-        entries.append(entry)
+    for part in [path, *sorted(Path(golden_dir).glob(f"{pipeline}.*.jsonl"))]:
+        for number, line in enumerate(part.read_text(encoding="utf-8").splitlines(), 1):
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            try:
+                entry = json.loads(line)
+            except ValueError as exc:
+                raise SystemExit(f"{part}:{number}: not JSON: {exc}") from exc
+            entry["_line"] = number if part == path else f"{part.name}:{number}"
+            entries.append(entry)
     return entries
 
 

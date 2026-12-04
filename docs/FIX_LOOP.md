@@ -115,6 +115,29 @@ The annual-report gate therefore grades exactly its 24 hand-read rows (`docs/V2_
 still right 10, fixed 10 (all four WRONG rows), still wrong 2, changed 1, newly broken 1 -- NELCAST, whose RIGHT value
 was verified only by an all-zero parts sum the stage-L rule removes (the row is still stored; see 17.z).
 
+### Grade packs become golden lines (T-233 gap close, 5 Dec 2026)
+
+The T-242 non-author grades (AR / results / transcript checkpoints built by `scripts/grade_pack.py`, and the
+`order_win` / `fund_raise` event packs) are hand reads too, but they lived only in `C:/RealityEngine/t242/<pack>/`
+(`pack.jsonl` + the grader's `id,grade,reason` CSV), so a later fix could break a row a grade called right unseen.
+`reality_engine/scripts/golden_from_grades.py` turns one pack into golden lines:
+
+```bash
+python -m reality_engine.scripts.golden_from_grades observations --pack <pack>/pack.jsonl     --grades <pack>/grades.csv --source t242/ar_grade_ckpt6 --set t242 --write
+python -m reality_engine.scripts.golden_from_grades events --pack <pack>/pack.jsonl     --grades <pack>/grades.csv --source t242/audit_orderwin_fresh10 --set t242 --write
+```
+
+R -> RIGHT (`expect` = the graded fields as stored: measure, unit, scale, period, basis, entity_scope, segment for a
+number; record_type, speaker, measure, period, entity_scope, direction for a statement/guidance row; kind, amounts,
+order_kind, customer for an event), P -> MINOR, W -> WRONG, J -> WRONG with a `junk:` defect (`wrong` = the graded
+fields; no stated fix, so `regress` reports still wrong / changed / gone). Keys are printed content (a statement row
+is keyed on its first 160 characters, pseudo-field `statement_head`); status is never in `expect` because packs are
+graded as if verified. Without `--write` it only prints counts and problems (ungraded rows, grade ids not in the
+pack). `--write` appends to `reality_engine/tests/golden/<pipeline>.<set>.jsonl` and skips a (key, source) already
+there. `regress` now reads `<pipeline>.jsonl` plus every `<pipeline>.*.jsonl` beside it, so each pack family keeps
+its own file and the per-document skip keeps the AR, results and transcript lines out of each other's DBs.
+Tests: `reality_engine/tests/test_golden_from_grades.py` (5).
+
 ## Costs and tests
 
 - The gate is model-free and reads one SQLite file: 0.03–0.2 s per pipeline on the 91-store outputs; adding
