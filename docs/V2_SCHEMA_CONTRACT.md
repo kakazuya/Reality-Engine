@@ -1901,8 +1901,19 @@ box, eval scripts `.tmp/sf/eval2.py` + `.tmp/sf/regate.py` (Eagle's checkout):
 - Drive-only PDFs (5 Dec): on Perfect_Machine none of the 1,259 results PDFs of the 91 stores is local, and
   `read_store` downloaded the whole PDF again for every page (~16 s a page, ~67 h a pass). `_page_words` now holds
   one `raw_store.keep()` per document (the `page_route` idiom). `REALITY_RAW_FETCH=0` is no substitute: c01 read
-  offline gave 18 verified / 6 unverified against 182 / 203 from the text layer. The 10 measured stores already
-  hold rule set `t227-r32` (written 20 Nov 15:53-16:33; 3,544 verified, 1,701 unverified).
+  offline gave 18 verified / 6 unverified against 182 / 203 from the text layer. With the fix c01 reads in 367 s
+  (21 downloads, was ~56 min) and gives exactly 182 / 203, 0 errors. All 91 `measure10/cNN` stores already hold
+  rule set `t227-r32` (written 20 Nov 15:53-16:36): 23,758 verified, 15,573 unverified, 15,137 pages, 0 errors,
+  7 stores serving nothing.
+- Measured 5 Dec against the model cells (`D:/RealityEngine/t226_measure/measure_pairs*.json` on Perfect_Machine):
+  40 reader DBs with `page_cell` match 20 stores (T-225 blend c01-c05, c09, c31, c61, c87, c88: Dots, HY4, Beam,
+  LongCat; T-225 Haiku c09-c19: Haiku, Dots, HY4; every match 100% of the reader's documents). Totals are per
+  store-reader pair (a store with three readers counts three times). Verified script cells: 1,873 agree with a
+  model-verified cell on the same box, **0 disagree**; coverage of the model-verified cells 7.4%. All served cells
+  (verified + unverified): 2,537 agree, 2 disagree (one unverified c16 KRYSTAL cell, page 9, against two readers),
+  precision against the model 99.9%, coverage 10.1%. 98.5% of pairs were made on the box (`paired_by_box`), so the
+  model boxes and the script boxes share one coordinate space. Coverage stays the script reader's limit: most
+  model-verified cells sit in single-filing columns the cross-filing gate cannot witness.
 - SSD protocol (T-248, 5 Dec): `write_store` loads the rows sorted by (symbol, period_end, basis) and builds the
   two `script_cell` indexes after the load (`INDEXES`), as `ssd_write_lint` requires.
 - Recurrence (`.tmp/sf/recur.py`, every run's passed/verified cells by the signature of each class found wrong): ID
