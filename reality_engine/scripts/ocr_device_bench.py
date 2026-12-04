@@ -55,11 +55,12 @@ DPI = 300
 MAX_SIDE = 2400                     # pilot3/ocr.py default (--max-side 2400)
 DET_BUCKETS = [(2400, 1728), (1728, 2400), (2400, 2400)]   # portrait A4, landscape slide, square fallback
 REC_WIDTHS = [320, 480, 640, 960, 1280, 1920, 2560, 3840]
+THREADS = int(os.environ.get("OCRB_THREADS", "0") or 0)   # 0 = the engine's default (all cores)
 CONFIGS = ["cpu_ort", "dml", "ov_cpu", "ov_gpu", "ov_gpu_f32", "ov_gpu_f32_static", "ov_npu", "ov_gpu_npu", "cpu_ort_end"]
 
 
 # --------------------------------------------------------------------------------------------------- pack (PC)
-def pack(out: Path, n: int, stores_glob: str, quotas: dict[str, int]) -> None:
+def pack(out: Path, n: int, stores_glob: str, quotas: dict[str, int], per_company: int = 2) -> None:
     import glob
 
     import pymupdf as fitz
@@ -83,38 +84,51 @@ def pack(out: Path, n: int, stores_glob: str, quotas: dict[str, int]) -> None:
     out.mkdir(parents=True, exist_ok=True)
     (out / "pages").mkdir(exist_ok=True)
     picked, per_sym, per_type, skipped = [], Counter(), Counter(), []
-    for sym, doc_type, doc_key, page, src in rows:
-        if len(picked) >= n:
+    # Pre-select with 20% spare (blank or missing pages are skipped below), then fetch every Drive-only PDF in one
+    # rclone batch (raw_store.prefetch) instead of one download per page.
+    pre_sel, ps, pt = [], Counter(), Counter()
+    for r in rows:
+        if len(pre_sel) >= int(n * 1.2) + 2:
             break
-        if per_type[doc_type] >= quotas.get(doc_type, 0) or per_sym[sym] >= 2:
+        if pt[r[1]] >= int(quotas.get(r[1], 0) * 1.2) + 1 or ps[r[0]] >= per_company + 1:
             continue
-        try:
-            with store.local(src) as local:
-                with fitz.open(str(local)) as pdf:
-                    pg = pdf[page - 1]
-                    layer = len(pg.get_text("text").strip())
-                    pix = pg.get_pixmap(dpi=DPI, colorspace=fitz.csGRAY, alpha=False)
-                    import numpy as np
-                    a = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width)
-                    if float(a.std()) < 8.0:          # a blank page tests nothing
-                        skipped.append([sym, doc_key, page, "blank"])
-                        continue
-                    name = f"p{len(picked) + 1:02d}_{sym}_{doc_type}_{page}.png"
-                    pix.save(str(out / "pages" / name))
-        except Exception as ex:  # raw file missing on this machine and on Drive: skip, record
-            skipped.append([sym, doc_key, page, f"{type(ex).__name__}: {ex}"[:120]])
-            continue
-        picked.append({"file": name, "symbol": sym, "doc_type": doc_type, "doc_key": doc_key, "page": page,
-                       "width": pix.width, "height": pix.height, "text_layer_chars": layer})
-        per_sym[sym] += 1
-        per_type[doc_type] += 1
+        pre_sel.append(r)
+        ps[r[0]] += 1
+        pt[r[1]] += 1
+    n_candidates, rows = len(rows), pre_sel
+    with store.prefetch(sorted({r[4] for r in rows})):
+        for sym, doc_type, doc_key, page, src in rows:
+            if len(picked) >= n:
+                break
+            if per_type[doc_type] >= quotas.get(doc_type, 0) or per_sym[sym] >= per_company:
+                continue
+            try:
+                with store.local(src) as local:
+                    with fitz.open(str(local)) as pdf:
+                        pg = pdf[page - 1]
+                        layer = len(pg.get_text("text").strip())
+                        pix = pg.get_pixmap(dpi=DPI, colorspace=fitz.csGRAY, alpha=False)
+                        import numpy as np
+                        a = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width)
+                        if float(a.std()) < 8.0:          # a blank page tests nothing
+                            skipped.append([sym, doc_key, page, "blank"])
+                            continue
+                        name = f"p{len(picked) + 1:02d}_{sym}_{doc_type}_{page}.png"
+                        pix.save(str(out / "pages" / name))
+            except Exception as ex:  # raw file missing on this machine and on Drive: skip, record
+                skipped.append([sym, doc_key, page, f"{type(ex).__name__}: {ex}"[:120]])
+                continue
+            picked.append({"file": name, "symbol": sym, "doc_type": doc_type, "doc_key": doc_key, "page": page,
+                           "width": pix.width, "height": pix.height, "text_layer_chars": layer})
+            per_sym[sym] += 1
+            per_type[doc_type] += 1
     import rapidocr
     mdir = Path(rapidocr.__file__).parent / "models"
     (out / "models").mkdir(exist_ok=True)
     for f in mdir.glob("*.onnx"):
         shutil.copy2(f, out / "models" / f.name)
     man = {"seed": SEED, "dpi": DPI, "max_side": MAX_SIDE, "rapidocr": rapidocr.__version__ if hasattr(rapidocr, "__version__") else "",
-           "candidates": len(rows), "pages": picked, "skipped": skipped,
+           "candidates": n_candidates, "preselected": len(rows), "pages": picked, "skipped": skipped,
            "companies": len(per_sym), "by_type": dict(per_type), "models": sorted(f.name for f in mdir.glob("*.onnx"))}
     (out / "manifest.json").write_text(json.dumps(man, indent=1), encoding="utf-8")
     print(f"pack: {len(picked)} pages, {len(per_sym)} companies, {dict(per_type)}, skipped {len(skipped)} -> {out}")
@@ -308,6 +322,8 @@ def build_engine(config: str, models: Path, cache: Path, log: dict):
               "Det.model_path": str(det), "Rec.model_path": str(rec), "Cls.model_path": str(cls)}
     if config == "dml":
         params["EngineConfig.onnxruntime.use_dml"] = True
+    if THREADS:
+        params["EngineConfig.onnxruntime.intra_op_num_threads"] = THREADS
     eng = RapidOCR(params=params)
     if config == "dml":
         log["providers"] = {k: getattr(getattr(eng, k).session, "session").get_providers()
@@ -330,7 +346,8 @@ def build_engine(config: str, models: Path, cache: Path, log: dict):
     runners = {}
     for kind, path, attr in (("det", det, "text_det"), ("cls", cls, "text_cls"), ("rec", rec, "text_rec")):
         dev, static = plan[kind]
-        r = OVRunner(core, path, dev, kind, static, props if dev == "GPU" else {}, log)
+        dprops = props if dev == "GPU" else ({"INFERENCE_NUM_THREADS": THREADS} if dev == "CPU" and THREADS else {})
+        r = OVRunner(core, path, dev, kind, static, dprops, log)
         runners[kind] = r
         obj = getattr(eng, attr)
         obj.session = _Proxy(obj.session, r)
@@ -344,12 +361,17 @@ def build_engine(config: str, models: Path, cache: Path, log: dict):
     return eng
 
 
-def run_one(config: str, pack_dir: Path, out: Path, cache: Path, repeat: int) -> dict:
+def run_one(config: str, pack_dir: Path, out: Path, cache: Path, repeat: int, duration: float = 0,
+            shard: tuple[int, int] = (0, 1)) -> dict:
+    """``duration`` > 0: loop over the pages until that many seconds have passed (sustained-rate test); texts are kept
+    for the first pass only, later passes keep their time stamps.  ``shard`` (i, n): this process reads pages i::n."""
     import cv2
     import numpy as np
 
     man = json.loads((pack_dir / "manifest.json").read_text(encoding="utf-8"))
-    log: dict = {"config": config, "host": os.environ.get("COMPUTERNAME", "")}
+    log: dict = {"config": config, "host": os.environ.get("COMPUTERNAME", ""), "threads": THREADS,
+                 "duration": duration, "shard": list(shard)}
+    plist = man["pages"][shard[0]::shard[1]]
     mon = Monitor()
     t0 = time.time()
     p0 = time.process_time()
@@ -359,14 +381,14 @@ def run_one(config: str, pack_dir: Path, out: Path, cache: Path, repeat: int) ->
         log["error"] = f"build: {type(ex).__name__}: {ex}"[:2000]
         return log
     log["build_s"] = round(time.time() - t0, 2)
-    imgs = []
-    for p in man["pages"]:
+    def load(p):      # read per page: 300 decoded pages would not fit in RAM
         a = cv2.imread(str(pack_dir / "pages" / p["file"]), cv2.IMREAD_GRAYSCALE)
-        imgs.append(np.repeat(a[:, :, None], 3, axis=2))
+        return np.repeat(a[:, :, None], 3, axis=2)
+
     # warm-up on page 1 (first-call costs, NPU/GPU compiles of the shapes page 1 needs), timed apart
     t = time.time()
     try:
-        eng(imgs[0])
+        eng(load(plist[0]))
     except Exception as ex:  # noqa: BLE001
         log["error"] = f"warmup: {type(ex).__name__}: {ex}"[:2000]
         return log
@@ -374,8 +396,16 @@ def run_one(config: str, pack_dir: Path, out: Path, cache: Path, repeat: int) ->
     pages = []
     mon.active = True
     w0, c0 = time.time(), time.process_time()
-    for rep in range(repeat):
-        for p, img in zip(man["pages"], imgs):
+    rep = 0
+    while True:
+        if duration <= 0 and rep >= repeat:
+            break
+        if duration > 0 and time.time() - w0 >= duration:
+            break
+        for p in plist:
+            if duration > 0 and time.time() - w0 >= duration:
+                break
+            img = load(p)
             t = time.time()
             try:
                 res = eng(img)
@@ -383,9 +413,14 @@ def run_one(config: str, pack_dir: Path, out: Path, cache: Path, repeat: int) ->
                 pages.append({"file": p["file"], "rep": rep, "error": f"{type(ex).__name__}: {ex}"[:500]})
                 continue
             dt = time.time() - t
+            if rep > 0 and duration > 0:
+                pages.append({"file": p["file"], "rep": rep, "seconds": round(dt, 3), "t": round(t - w0, 1),
+                              "n": len(res.txts or ())})
+                continue
             boxes = [] if res.boxes is None else [[[round(float(v), 1) for v in pt] for pt in b] for b in res.boxes]
-            pages.append({"file": p["file"], "rep": rep, "seconds": round(dt, 3), "boxes": boxes,
+            pages.append({"file": p["file"], "rep": rep, "seconds": round(dt, 3), "t": round(t - w0, 1), "boxes": boxes,
                           "txts": list(res.txts or ()), "scores": [round(float(s), 4) for s in (res.scores or ())]})
+        rep += 1
     wall, cpu = time.time() - w0, time.process_time() - c0
     mon.active = False
     mon.stop()
@@ -399,6 +434,8 @@ def run_one(config: str, pack_dir: Path, out: Path, cache: Path, repeat: int) ->
     log["sys_cpu_mean"] = round(sum(mon.cpu) / len(mon.cpu), 1) if mon.cpu else None
     log["sys_cpu_p90"] = round(sorted(mon.cpu)[int(0.9 * (len(mon.cpu) - 1))], 1) if mon.cpu else None
     log["sys_ram_pct_max"] = max(mon.ram_pct) if mon.ram_pct else None
+    log["cpu_timeline"] = [round(sum(mon.cpu[i:i + 120]) / len(mon.cpu[i:i + 120]), 1) for i in range(0, len(mon.cpu), 120)]
+    log["pages_done"] = sum(1 for q in pages if "seconds" in q)
     log["proc_peak_ws_gb"] = round(peak / 2**30, 2)
     log["proc_private_gb"] = round(priv / 2**30, 2)
     log["total_s"] = round(time.time() - t0, 2)
@@ -406,13 +443,29 @@ def run_one(config: str, pack_dir: Path, out: Path, cache: Path, repeat: int) ->
     return log
 
 
-def run(pack_dir: Path, out: Path, configs: list[str], cache: Path, repeat: int) -> None:
+def run(pack_dir: Path, out: Path, configs: list[str], cache: Path, repeat: int, duration: float = 0,
+        procs: int = 1, tag: str = "") -> None:
     out.mkdir(parents=True, exist_ok=True)
     for cfg in configs:
-        dest = out / f"result_{cfg}.json"
         t = time.time()
+        if procs > 1:      # N processes in parallel, each on pages i::N; results result_<cfg><tag>_p<i>.json
+            ps = [subprocess.Popen([sys.executable, __file__, "_one", "--pack", str(pack_dir),
+                                    "--out", str(out / f"result_{cfg}{tag}_p{i}.json"), "--config", cfg, "--cache", str(cache),
+                                    "--repeat", str(repeat), "--duration", str(duration), "--shard", f"{i}/{procs}"],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True) for i in range(procs)]
+            errs = [pp.communicate()[1] for pp in ps]
+            done = 0
+            for i in range(procs):
+                f = out / f"result_{cfg}{tag}_p{i}.json"
+                if f.is_file():
+                    done += json.loads(f.read_text(encoding="utf-8")).get("pages_done", 0)
+            el = time.time() - t
+            print(f"{cfg}{tag} x{procs}: {round(el)}s, {done} pages, {3600 * done / el:.0f} pages/hour "
+                  f"{[e[-300:] for e in errs if e]}", flush=True)
+            continue
+        dest = out / f"result_{cfg}{tag}.json"
         cp = subprocess.run([sys.executable, __file__, "_one", "--pack", str(pack_dir), "--out", str(dest),
-                             "--config", cfg, "--cache", str(cache), "--repeat", str(repeat)],
+                             "--config", cfg, "--cache", str(cache), "--repeat", str(repeat), "--duration", str(duration)],
                             capture_output=True, text=True)
         ok = dest.is_file()
         summ = ""
@@ -476,6 +529,17 @@ def compare(results: Path, base: str = "cpu_ort") -> dict:
             "compile_s": r.get("compile_s"), "pad_stats": r.get("pad_stats"), "precision": r.get("precision"),
             "providers": r.get("providers"), "examples": examples, "per_page": per_page,
         }
+        timed = [q for q in r["pages"] if "seconds" in q and "t" in q]
+        if r.get("timed_wall_s"):
+            out[cfg]["pages_done"] = len(timed)
+            out[cfg]["pages_per_hour"] = round(3600 * len(timed) / r["timed_wall_s"])
+        if r.get("duration"):          # sustained run: rate and median per 10-minute window
+            win = {}
+            for q in timed:
+                win.setdefault(int(q["t"] // 600), []).append(q["seconds"])
+            out[cfg]["windows_10min"] = [{"from_min": 10 * k, "pages": len(v), "median_s": sorted(v)[len(v) // 2]}
+                                         for k, v in sorted(win.items())]
+            out[cfg]["cpu_timeline_per_min"] = r.get("cpu_timeline")
     (results / "compare.json").write_text(json.dumps(out, indent=1, ensure_ascii=False), encoding="utf-8")
     for cfg, s in out.items():
         if "error" in s:
@@ -495,6 +559,7 @@ def main() -> None:
     a.add_argument("--n", type=int, default=20)
     a.add_argument("--stores", default="C:/RealityEngine/tg_build/measure10/c*/pages.db")
     a.add_argument("--quotas", default="deck=7,results=7,annual_report=6")
+    a.add_argument("--per-company", type=int, default=2)
     a = sub.add_parser("serve")
     a.add_argument("--dir", required=True)
     a.add_argument("--bind", default="10.77.0.1")
@@ -505,27 +570,33 @@ def main() -> None:
     a.add_argument("--configs", default=",".join(CONFIGS))
     a.add_argument("--cache", default="")
     a.add_argument("--repeat", type=int, default=1)
+    a.add_argument("--duration", type=float, default=0, help="seconds: loop over the pages until then (sustained rate)")
+    a.add_argument("--procs", type=int, default=1, help="processes in parallel, each on its own share of the pages")
+    a.add_argument("--tag", default="", help="suffix for result file names")
     a = sub.add_parser("_one")
     a.add_argument("--pack", required=True)
     a.add_argument("--out", required=True)
     a.add_argument("--config", required=True)
     a.add_argument("--cache", required=True)
     a.add_argument("--repeat", type=int, default=1)
+    a.add_argument("--duration", type=float, default=0)
+    a.add_argument("--shard", default="0/1")
     a = sub.add_parser("compare")
     a.add_argument("--results", required=True)
     a.add_argument("--base", default="cpu_ort")
     x = ap.parse_args()
     if x.cmd == "pack":
         q = {k: int(v) for k, v in (kv.split("=") for kv in x.quotas.split(","))}
-        pack(Path(x.out), x.n, x.stores, q)
+        pack(Path(x.out), x.n, x.stores, q, x.per_company)
     elif x.cmd == "serve":
         serve(Path(x.dir), x.bind, x.port)
     elif x.cmd == "run":
         cache = Path(x.cache) if x.cache else Path(x.out) / "ov_cache"
-        run(Path(x.pack), Path(x.out), [c for c in x.configs.split(",") if c], cache, x.repeat)
+        run(Path(x.pack), Path(x.out), [c for c in x.configs.split(",") if c], cache, x.repeat, x.duration, x.procs, x.tag)
     elif x.cmd == "_one":
         cfg = "cpu_ort" if x.config == "cpu_ort_end" else x.config
-        r = run_one(cfg, Path(x.pack), Path(x.out), Path(x.cache), x.repeat)
+        i, n = (int(v) for v in x.shard.split("/"))
+        r = run_one(cfg, Path(x.pack), Path(x.out), Path(x.cache), x.repeat, x.duration, (i, n))
         r["config"] = x.config
         Path(x.out).write_text(json.dumps(r, ensure_ascii=False), encoding="utf-8")
     elif x.cmd == "compare":

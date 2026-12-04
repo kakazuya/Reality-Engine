@@ -76,6 +76,18 @@ Clean run, two passes each:
   runs, so time a long job before planning on burst figures.
 - Packages added 4 Dec: rapidocr 3.9.2 (user install). onnxruntime-directml 1.24.4 was reinstalled after it.
 
+## Sustained OCR, 4 Dec 2026 (T-252)
+291 pages (100 deck, 100 results, 91 AR; 81 companies; 48,360 words, 7,498 with digits), same harness with `--duration`
+and `--procs`. Another session's Whisper jobs used about one core throughout, so these are slightly low.
+- onnxruntime CPU, one pass: 5.50 s/page median, **539 pages/hour**.
+- OpenVINO CPU, one process for one hour: 1.31 s/page median, **1,456 pages/hour** (2.7x). The rate rose from 180 pages in
+  the first 10 minutes to a steady 260-270 per 10 minutes (about 1,600/hour) from minute 20; no thermal fall-off.
+  CPU 47% of the machine, peak RAM 5.0 GB. Words: 1 of 48,360 differed ("Marshalls." lost its full stop); 0 numbers.
+- Two OpenVINO processes with 6 threads each (`OCRB_THREADS=6`), 10 minutes: **1,828 pages/hour** (+25%), 0 numbers lost.
+- Pipeline: `python -m reality_engine.pilot3.ocr --device ov` (`reality_engine/pilot3/ocr.py`; test
+  `reality_engine/tests/test_pilot3_ocr_engine.py`). Laptop needs `pip install --user openvino` beside rapidocr.
+- rclone is **not installed** on the laptop (4 Dec): raw PDFs reach it only as packs from the PC.
+
 ## Job routing
 - **PC:** anything that touches the live SQLite stores (they live here and are never shared over the network),
   store builds and rechecks, GPU work (local models through llama-server, embeddings or OCR on DirectML), and

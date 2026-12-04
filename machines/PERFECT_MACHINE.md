@@ -54,3 +54,17 @@ Shivam, 3 Dec 2026: this PC is the main workstation. The MSI laptop (`Sumit`) an
   (`~\.t3\tools\antigravity-acp\win32-x64\versions\<hash>\agy.exe`) in case that sign-in is ever wanted.
 - Scheduled tasks `RealityEngine-*` are disabled since 21 Oct; enable them only on Shivam's word.
 - `D:\RealityEngine\hy4_out\OPS_PAUSED.txt` holds operations paused until the handoff is checked.
+
+## OCR speed by device (T-252, 4 Dec 2026)
+Same 20-page pack as `machines/VAIBHAV_LAPTOP.md` (18 companies, 2,301 words, 306 with digits), RapidOCR 3.9.2, two passes,
+harness `reality_engine/scripts/ocr_device_bench.py`. The PC was already at about 51% CPU from other work at the start.
+
+| Device | Median s/page | Mean s/page | Pages/hour | Words / numbers lost |
+|---|---|---|---|---|
+| onnxruntime CPU (`pilot3.ocr --device cpu`) | 2.65 | 3.05 | 1,136 | baseline |
+| OpenVINO CPU (`--device ov`) | 0.90 | 1.23 | 2,803 | 0 / 0 |
+| **DirectML on the RX 6700 XT (`--device dml`)** | **0.33** | **0.61** | **5,426** | **0 / 0** |
+| OpenVINO GPU on the RX 6700 XT | crashed at start (access violation); OpenVINO's GPU plugin is for Intel graphics | | | |
+
+OCR on this PC: `--device dml` (same choices in `reality_engine/pilot3/doc_canary.py --device`). OpenVINO CPU is for machines without a strong GPU (the laptop). openvino 2026.5 is
+installed here (user install, 4 Dec). rclone v1.75.1 is installed (remotes `gdrive`, `gdrive_ro`).

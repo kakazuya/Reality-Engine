@@ -2,7 +2,7 @@
 
 CLI: python -m reality_engine.pilot3.ocr --out <ocr.db> [--symbols KEC,BAJFINANCE,HINDALCO] [--max-seconds 540] [--limit N]
                                           [--pages-db D:\\RealityEngine\\pilot3\\pages.db] [--dpi 300] [--max-side 2400]
-                                          [--device cpu|dml] [--reverse]
+                                          [--device cpu|dml|ov|ov_gpu] [--reverse]
 
 Pages come from three places: (1) the real collection ``pages.db`` (``docs_collect.py``) -- its ``doc_page`` rows
 with method ``needs_ocr`` for the symbol, PDF path from ``doc.source_path``, the doc_key kept exactly as build.py
@@ -12,7 +12,8 @@ deck_figures cites but docs does not hold, for pages whose text layer is empty. 
 that names the same document (a sandbox ``doc_alias`` key or the decks_full sha key) is skipped, so no page is read
 twice.  ``--pages-db ''`` disables source (1).  The sandbox sources (2) and (3) are skipped when the sandbox loop database is not on this machine, so
 a run from ``pages.db`` alone works for any company (T-121: a profile build has no sandbox at all).
-Each page is rendered at 300 DPI in grayscale (PyMuPDF), read by RapidOCR, and stored with the page text, the
+Each page is rendered at 300 DPI in grayscale (PyMuPDF), read by RapidOCR (``--device ov`` runs the same models through
+OpenVINO on the CPU: identical words on the T-251 pack, about 3x faster on the laptop; T-252), and stored with the page text, the
 word boxes in PDF points (so kpi.py's row/column tolerances behave as on a text layer) and the mean OCR confidence.
 The run is resumable: pages already in ``ocr_page`` are skipped, ``--max-seconds`` stops cleanly between pages.
 ``method`` is ``ocr_rapid`` (``hp_ocr.py`` writes the same table with ``ocr_textrec``); kpi.py copies
@@ -137,15 +138,51 @@ def pending(sym: str, sandbox: Path | None, raw_root: Path | None, done: set,
 
 
 _ENG: list = []
+DEVICES = ("cpu", "dml", "ov", "ov_gpu")
+
+
+class _OVSession:
+    """Stands in for a RapidOCR onnxruntime session: same attributes (character list, names), but ``__call__`` runs
+    the same ONNX model through OpenVINO with dynamic shapes, so RapidOCR's pre- and post-processing are untouched."""
+
+    def __init__(self, orig, req):
+        self._orig, self._req = orig, req
+
+    def __getattr__(self, k):
+        return getattr(self._orig, k)
+
+    def __call__(self, x):
+        import numpy as np
+        self._req.infer([x])
+        return np.array(self._req.get_output_tensor(0).data)
+
+
+def _to_openvino(eng, device: str) -> None:
+    """T-252: move det, cls and rec of a built RapidOCR onto OpenVINO.  ``ov`` = CPU plugin (T-251: same words and
+    numbers as onnxruntime CPU on 20 pages, about 3x faster on the laptop); ``ov_gpu`` = iGPU forced to f32 (the
+    GPU's default FP16 changed numbers, e.g. (9965) -> (965))."""
+    import openvino as ov
+    core = ov.Core()
+    dev, props = ("GPU", {"INFERENCE_PRECISION_HINT": "f32"}) if device == "ov_gpu" else ("CPU", {})
+    for attr in ("text_det", "text_cls", "text_rec"):
+        obj = getattr(eng, attr)
+        path = obj.session.session._model_path          # the ONNX file onnxruntime loaded
+        req = core.compile_model(core.read_model(str(path)), dev, props).create_infer_request()
+        obj.session = _OVSession(obj.session, req)
 
 
 def engine(device: str = "cpu", max_side: int = 2400):
     if not _ENG:
         from rapidocr import RapidOCR
+        if device not in DEVICES:
+            raise ValueError(f"device must be one of {DEVICES}")
         params = {"Global.log_level": "ERROR", "Global.max_side_len": max_side}
         if device == "dml":
             params["EngineConfig.onnxruntime.use_dml"] = True
-        _ENG.append(RapidOCR(params=params))
+        eng = RapidOCR(params=params)
+        if device.startswith("ov"):
+            _to_openvino(eng, device)
+        _ENG.append(eng)
     return _ENG[0]
 
 
@@ -280,7 +317,9 @@ def main(argv=None):
     ap.add_argument("--dpi", type=int, default=300)
     ap.add_argument("--max-side", type=int, default=2400, help="longest side RapidOCR works at (the 300 DPI render is scaled down to it)")
     ap.add_argument("--reverse", action="store_true", help="work from the end of the pending list (second worker)")
-    ap.add_argument("--device", choices=["cpu", "dml"], default="cpu")
+    ap.add_argument("--device", choices=DEVICES, default="cpu",
+                    help="cpu = onnxruntime CPU; dml = DirectML; ov = OpenVINO CPU (same words, ~3x faster, T-251/T-252); "
+                         "ov_gpu = OpenVINO iGPU in f32")
     a = ap.parse_args(argv)
     stats = run(a.out, [s.strip().upper() for s in (a.symbols or ",".join(profile.symbols())).split(",") if s.strip()],
                 Path(a.sandbox_root),
