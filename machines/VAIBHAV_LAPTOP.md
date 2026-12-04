@@ -40,7 +40,10 @@ RX 6700 XT (12 GB VRAM, about 10x the iGPU on paper). The laptop's figures are s
 under hours of load, so time a real job before planning on the burst numbers. The laptop SSD reads hit the OS cache.
 
 Network between the two: home Wi-Fi 1-4 MB/s (the router is slow between clients, even with both on 5 GHz);
-phone hotspot 18-22 MB/s; a direct Cat6 cable (1 GbE, about 110 MB/s) is the planned fix.
+phone hotspot 18-22 MB/s; direct Cat6 cable (4 Dec 2026): 1 Gbps link, 108-112 MB/s measured (1 GB TCP twice,
+laptop to PC). Over the cable the machines use self-assigned addresses (PC 169.254.81.42, laptop 169.254.146.195;
+these can change after a reboot until fixed IPs are set, which needs admin on both). Address the cable IP directly:
+Tailscale names may still route over Wi-Fi. Ping is blocked by the laptop's firewall; TCP works.
 
 ## Job routing
 - **PC:** anything that touches the live SQLite stores (they live here and are never shared over the network),
