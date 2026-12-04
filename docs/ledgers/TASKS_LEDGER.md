@@ -1326,3 +1326,8 @@
 ```diff
 +- T-251 | DOING Claude | P2 | Laptop OCR on NPU / iGPU vs CPU: speed and word loss on 20 pages | accept: python -c "import pathlib,sys; sys.exit(0 if pathlib.Path('D:/RealityEngine/reports/2026-12-04_laptop_ocr_devices.html').is_file() and 'ocr_device_bench' in pathlib.Path('machines/VAIBHAV_LAPTOP.md').read_text(encoding='utf-8') else 1)" | from: Shivam 4 Dec 2026 | opened 2026-12-04
 ```
+
+## 2026-12-04T15:47:18 | kakazuya | branch main
+```diff
+-- T-251 | DOING Claude | P2 | Laptop OCR on NPU / iGPU vs CPU: speed and word loss on 20 pages | accept: python -c "import pathlib,sys; sys.exit(0 if pathlib.Path('D:/RealityEngine/reports/2026-12-04_laptop_ocr_devices.html').is_file() and 'ocr_device_bench' in pathlib.Path('machines/VAIBHAV_LAPTOP.md').read_text(encoding='utf-8') else 1)" | from: Shivam 4 Dec 2026 | opened 2026-12-04
+```
