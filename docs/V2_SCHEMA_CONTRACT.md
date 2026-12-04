@@ -1887,6 +1887,17 @@ box, eval scripts `.tmp/sf/eval2.py` + `.tmp/sf/regate.py` (Eagle's checkout):
   section (c44, 15 cells) -> the segment-balance test reads section and row label. Round 31 on the measured 10 =
   round 30. Rule set `t227-r32`. 79 tests. Round 26 =
   round 25. 71 tests.
+- Measurement in the repo (5 Dec 2026, T-226/T-227 close-out): the 19-20 Nov eval scripts lived in
+  `.tmp/sf/` of a checkout that is gone, so `reality_engine/v2/script_measure.py` (tests
+  `reality_engine/tests/test_v2_script_measure.py`) now scores any store read-only: each served `script_cell` is paired
+  with the model `page_cell` row (`status='verified'`, results documents) printed on the same box (centre of one box
+  inside the other, 2 pt slack), else with the one model cell on that page printing the same figure (unique on both
+  sides; `paired_by_box` counts the box pairs). It reports `agree`, `disagree` (listed for a hand read; either side
+  may be wrong), `script_only`, `model_only`, `precision_vs_model` = agree / (agree + disagree) and
+  `coverage_of_model` = agree / model-verified cells; `--status verified` scores the verified cells alone.
+  `python -m reality_engine.v2.script_measure <store.db> ... --json out.json`.
+- SSD protocol (T-248, 5 Dec): `write_store` loads the rows sorted by (symbol, period_end, basis) and builds the
+  two `script_cell` indexes after the load (`INDEXES`), as `ssd_write_lint` requires.
 - Recurrence (`.tmp/sf/recur.py`, every run's passed/verified cells by the signature of each class found wrong): ID
   numbers, half-years as years, unbalanced brackets, wrapped "(Including" fragments, bare "Total", note references
   and per-share figures without a decimal each fell to 0 from the run after their rule and stayed 0 through round
