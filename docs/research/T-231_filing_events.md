@@ -717,3 +717,22 @@ Two findings:
   run needs a guard in-process (the run used `C:/RealityEngine/t242/fresh10_r3/run_guarded.py`, which blocks
   sockets and stubs `Client.chat`).
 
+### 11.1 fund_raise gated (5 Dec 2026)
+
+Non-author grade of the fresh10 fund_raise pack (agy gemini-4-hydrogen high, grades
+`C:/RealityEngine/t242/events_grade_fundraise_fresh10/grades.csv`): **55 R / 2 P / 3 W / 0 J** (91.7% R, W+J 5.0%):
+PASS against >=90% R and <=5% W+J. Claude's own check of 10 rows (#2, 15, 22, 26, 34, 37, 38, 40, 46, 54) from the
+printed pages (`owncheck_pages.md` beside the pack) agreed on all 9 it could read (#34 had no page text in the dump).
+`VERIFIED_KINDS` is now `{order_win, fund_raise}`. The two amount W kinds are fixed in the same change:
+
+| row | defect | rule |
+|---|---|---|
+| #37 JSWINFRA | "up to 25,00,00,000 (Twenty-Five Crore) Equity Shares" stored as Rs 25 crore | `_is_security_count`: a span with no currency whose number is followed (in the span or right after it on the page) by equity shares / shares / warrants / debentures / NCDs / bonds / units is refused ("a count of securities, not a rupee amount") |
+| #40 JSWINFRA | QIP offer total Rs 7,502.69 cr (fresh issue + promoter offer for sale) stored as the raise | `_fresh_issue_amount`: on a page that prints an offer for sale, a script-verified "Fresh Issue aggregating to Rs X" replaces a larger stored amount, with a note |
+
+The third W (#15 ARMANFIN, a notice that a Finance & Investment Committee *will consider* NCDs) stores no amount
+and is left for the next veto round. Tests: `test_a_count_of_shares_in_crore_is_not_a_rupee_amount`,
+`test_a_qip_with_an_offer_for_sale_raises_only_its_fresh_issue`, and the live-gate test now expects a gated
+fund_raise row to be `verified`. Rows already built stay `unverified` until their DB is rebuilt (cache-only, as
+in section 11); `load_observations` only ever lowers a status, never raises it.
+

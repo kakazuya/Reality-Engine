@@ -261,7 +261,11 @@ _RAISE_FOREIGN_ISSUE_VETO = re.compile(
 # 26 Nov: ``order_win`` passed on the model-first r2 code (4a3c41b3), fresh9 = 40 full394 stores no round saw:
 # Hydrogen 55/3/1/1, Wolf's own check 52 R / 3 W+J (a BOOT concession revenue stored as an order, row 47).
 # ``fund_raise`` failed the same round (49/5/4/2: double counts, one tranche, a 100% warrant price) and stays out.
-VERIFIED_KINDS: frozenset[str] = frozenset({"order_win"})
+# 5 Dec: ``fund_raise`` passed on r3 code (main 2eeb693f) on fresh10 (40 full394 stores no round saw, rebuilt from
+# cached replies): agy Hydrogen high 55/2/3/0; Claude's own check of 10 rows agreed 9/9 read. The two amount W
+# kinds it found (a share count read as crore rupees; a QIP total that includes the promoter's offer for sale) are
+# fixed by ``_is_security_count`` and ``_fresh_issue_amount``.
+VERIFIED_KINDS: frozenset[str] = frozenset({"order_win", "fund_raise"})
 # a title naming the company's own QIP/NCD/preferential/rights issue is never vetoed by the agreement words below
 # (the annexure of a genuine issuance also prints "sanction letter" / "facility" boilerplate).
 _OWN_ISSUE_TITLE = re.compile(
@@ -4224,6 +4228,29 @@ def _norm_scale(raw: Any) -> str:
     return "unit" if val in ("", "unit", "units", "rupees", "rupee", "inr", "usd", "dollar", "dollars", "full", "none") else val
 
 
+# T-242 fresh10 (5 Dec 2026): "up to 25,00,00,000 (Twenty-Five Crore) Equity Shares" was stored as Rs 25 crore. A
+# span with no currency marker whose number is followed by a securities noun (in the span or right after it on the
+# page) counts shares / warrants / debentures; it is never an amount.
+_SECURITY_NOUN_RX = re.compile(
+    r"^[\s)\-–]*(?:\((?:[^()]{0,60})\)\s*)?(?:fully\s+paid(?:[\s-]+up)?\s+|partly\s+paid(?:[\s-]+up)?\s+)?"
+    r"(?:equity\s+shares?|shares|warrants?|debentures?|ncds?|bonds?|units)\b", re.I)
+
+
+def _is_security_count(span: str, page_text: str) -> bool:
+    """True when ``span`` (no currency) is a number of securities: its own tail or the page text after it names them."""
+    flat = _flat(span)
+    if not flat or _INR_CUR_RX.search(flat) or _USD_CUR_RX.search(flat):
+        return False
+    numbers = list(re.finditer(r"\d[\d,]*(?:\.\d+)?", flat))
+    if not numbers:
+        return False
+    if _SECURITY_NOUN_RX.search(flat[numbers[-1].end():]):
+        return True
+    page = _flat(page_text)
+    at = page.find(flat)
+    return at >= 0 and bool(_SECURITY_NOUN_RX.search(page[at + len(flat): at + len(flat) + 90]))
+
+
 def _parse_printed_amount(amt: Mapping[str, Any], pages: dict[int, str], title: str) -> dict[str, Any]:
     """Verify one model amount dict against the printed pages: substring, number, unit, and currency."""
     raw_vt = _flat(amt.get("value_text"))
@@ -4233,6 +4260,9 @@ def _parse_printed_amount(amt: Mapping[str, Any], pages: dict[int, str], title: 
     matched_span, page = _find_printed_span(pages, title, raw_vt)
     if matched_span is None or page is None:
         return {"ok": False, "role": role, "reason": "value_text not printed on page", "value_text": raw_vt}
+    if _is_security_count(matched_span, pages.get(page, "") or title):
+        return {"ok": False, "role": role, "reason": "a count of securities, not a rupee amount",
+                "value_text": matched_span}
 
     # Extract numbers printed inside matched_span (plus OCR-spaced decimals like "43. 50")
     num_tokens = re.findall(r"\d[\d,]*(?:\.\d+)?", matched_span)
@@ -4377,6 +4407,34 @@ def _parse_printed_amount(amt: Mapping[str, Any], pages: dict[int, str], title: 
         "inr_cr": inr_cr,
         "usd_mn": usd_mn,
     }
+
+
+# T-242 fresh10 (5 Dec 2026): a QIP/IPO outcome printing "Fresh Issue aggregating to Rs X" beside an "Offer for Sale"
+# stored the offer total (fresh + OFS, JSWINFRA 7,502.69 cr) as the company's raise; the company raises X only.
+_FRESH_ISSUE_RX = re.compile(
+    r"Fresh\s+Issue\s+(?:of\s+[^.;]{0,80}?\s+)?aggregating\s+(?:to\s+|up\s+to\s+)?"
+    r"((?:₹|Rs\.?|INR)\s*\d[\d,]*(?:\.\d+)?(?:\s*(?:crores?|lakhs?|million))?)", re.I)
+_OFS_RX = re.compile(r"\boffer\s+for\s+sale\b", re.I)
+
+
+def _fresh_issue_amount(pages: dict[int, str], title: str) -> dict[str, Any] | None:
+    """The printed fresh-issue amount on a page that also prints an offer for sale, script-verified, else None."""
+    for pg in sorted(pages):
+        text = _flat(pages[pg])
+        if not _OFS_RX.search(text):
+            continue
+        for match in _FRESH_ISSUE_RX.finditer(text):
+            value_text = match.group(1).strip()
+            number = re.search(r"\d[\d,]*(?:\.\d+)?", value_text)
+            scale = re.search(r"(crores?|lakhs?|million)", value_text, re.I)
+            if not number:
+                continue
+            parsed = _parse_printed_amount({"value_text": value_text, "number": number.group(0).replace(",", ""),
+                                            "unit": scale.group(1) if scale else "unit", "currency": "INR",
+                                            "role": "total_issue"}, pages, title)
+            if parsed["ok"] and parsed.get("inr_cr"):
+                return parsed
+    return None
 
 
 def _awardee_printed(awardee: str, pages: dict[int, str], title: str) -> bool:
@@ -5208,6 +5266,16 @@ def model_rows(doc: dict[str, Any], kinds: list[str], raw: str, *,
                             force_unverified = True
             elif rejected_relevant:
                 quarantined_reason = rejected_relevant[0]["reason"]
+
+        if etype == "fund_raise" and row.get("amount_inr_cr") is not None:
+            fresh = _fresh_issue_amount(pages, title)
+            if fresh is not None and fresh["inr_cr"] < float(row["amount_inr_cr"]) - 0.01:
+                notes.append(f"fresh issue only ({fresh['value_text']}); the offer for sale is the seller's, "
+                             f"not the company's raise (was {row['amount_inr_cr']} cr)")
+                row["amount_inr_cr"] = fresh["inr_cr"]
+                row["value_text"] = fresh["value_text"]
+                row["page"] = fresh["page"]
+                row["_amt_legs"] = [(fresh["inr_cr"], fresh["value_text"], row.get("instrument"), "total_issue")]
 
         # Awardee / entity_scope check
         parent = bool(_PARENT_SCOPE.search(_flat(f"{title} {text[:1500]}")))

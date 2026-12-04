@@ -1419,3 +1419,33 @@ def test_report_lists_a_verified_event_with_no_amount_or_capacity():
     finally:
         import shutil
         shutil.rmtree(base, ignore_errors=True)
+
+
+# ---- 5 Dec 2026 fresh10 fund_raise W kinds (agy Hydrogen grade, rows 37 and 40) ------------------------------------
+def test_a_count_of_shares_in_crore_is_not_a_rupee_amount():
+    pages = {1: "the Board of Directors of the Company have approved raising of funds through issuance of up to "
+                "25,00,00,000 (Twenty-Five Crore) Equity Shares of face value of Rs. 2/- each, through one or more "
+                "of following modes viz. Qualified Institutional Placement"}
+    for vt in ("up to 25,00,00,000 (Twenty-Five Crore) Equity Shares", "25,00,00,000 (Twenty-Five Crore)"):
+        got = fe._parse_printed_amount({"value_text": vt, "number": "25", "unit": "crore", "currency": "INR",
+                                        "role": "total_issue"}, pages, "t")
+        assert not got["ok"] and "count of securities" in got["reason"]
+    money = {1: "approved raising up to 500 crore through NCDs; allotted NCDs aggregating to Rs. 900 crores"}
+    for vt, cr in (("500 crore", 500.0), ("Rs. 900 crores", 900.0)):
+        got = fe._parse_printed_amount({"value_text": vt, "number": str(int(cr)), "unit": "crore",
+                                        "currency": "INR", "role": "total_issue"}, money, "t")
+        assert got["ok"] and got["inr_cr"] == cr
+
+
+def test_a_qip_with_an_offer_for_sale_raises_only_its_fresh_issue():
+    pages = {1: "allotment of 23,00,00,000 Equity Shares pursuant to Fresh Issue and transfer of 3,32,52,427 Equity "
+                "Shares pursuant to an Offer for Sale by the Promoter Selling Shareholder at the Offer Price of "
+                "\u20b9 285 per Equity Share aggregating to \u20b9 75,02,69,41,695 (Rupees Seven Thousand Five Hundred "
+                "and Two Crore Sixty Nine Lakh Forty One Thousand Six Hundred and Ninety Five Only), pursuant to the "
+                "Offer which includes Fresh Issue aggregating to \u20b9 6555,00,00,000 (Rupees Six Thousand Five "
+                "Hundred and Fifty Five Crore Only) and Offer for Sale by the Promoter Selling Shareholder "
+                "aggregating to \u20b9 947,69,41,695."}
+    fresh = fe._fresh_issue_amount(pages, "Outcome of QIP")
+    assert fresh is not None and fresh["inr_cr"] == 6555.0
+    no_ofs = {1: "Fresh Issue aggregating to \u20b9 500,00,00,000 by way of QIP."}
+    assert fe._fresh_issue_amount(no_ofs, "t") is None

@@ -28,9 +28,10 @@ def _order_win_checks_as_gated(request: pytest.FixtureRequest, monkeypatch: pyte
         monkeypatch.setattr(fe, "VERIFIED_KINDS", frozenset({"order_win"}))
 
 
-def test_live_gate_holds_order_win_only_after_its_fresh9_pass() -> None:
-    """26 Nov 2026: order_win passed fresh9 (55/3/1/1); fund_raise failed it (49/5/4/2) and stays unverified."""
-    assert fe.VERIFIED_KINDS == frozenset({"order_win"})
+def test_live_gate_holds_order_win_and_fund_raise_after_their_fresh_passes() -> None:
+    """26 Nov 2026: order_win passed fresh9 (55/3/1/1). 5 Dec 2026: fund_raise passed fresh10 on r3 code
+    (55/2/3/0, Hydrogen high; own check 9/9)."""
+    assert fe.VERIFIED_KINDS == frozenset({"order_win", "fund_raise"})
     order = _doc("New orders worth Rs. 816 Crores",
                  "The Company has secured new orders of Rs. 816 crores across its various businesses.")
     assert _row(fe.event_rows(order)[0], "order_win")["status"] == "verified"
@@ -38,7 +39,7 @@ def test_live_gate_holds_order_win_only_after_its_fresh9_pass() -> None:
                 "The Board of Directors of the Company at its meeting held today has approved the issuance of 2,50,000 "
                 "listed, rated, secured, redeemable non-convertible debentures aggregating up to INR 250,00,00,000.")
     row = _row(fe.event_rows(fund)[0], "fund_raise")
-    assert row["status"] == "unverified" and "kind_not_gated: fund_raise" in row["detail"]
+    assert row["status"] == "verified" and "kind_not_gated" not in (row["detail"] or "")
 
 
 def _doc(title: str, text: str, *, symbol: str = "ACME", doc_key: str = "doc-1",
@@ -1518,7 +1519,7 @@ def test_t242_r2_fix6_main_prints_rupee_safely_on_cp1252(monkeypatch: pytest.Mon
 
 # ---- T-242 round 3: per-kind gate, fund-raise vetoes, raise stage, amendment, capacity, capex, customers -------
 def test_t242_r3_fix1_only_a_graded_kind_is_verified() -> None:
-    assert fe.VERIFIED_KINDS == frozenset({"order_win"})
+    assert "capex_approval" not in fe.VERIFIED_KINDS and "capacity_commissioned" not in fe.VERIFIED_KINDS
     fund = _doc(
         "Outcome of Board Meeting - Issue of listed, rated, secured, redeemable non-convertible debentures",
         "The Board of Directors of the Company at its meeting held today has approved the issuance of 2,50,000 "
