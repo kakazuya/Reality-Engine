@@ -13,7 +13,7 @@ what the page prints (never the observation / event id, which a rebuild renumber
 
 Grades: R -> RIGHT (``expect`` = the graded fields as stored), P -> MINOR, W -> WRONG, J -> WRONG with a
 ``junk`` defect (``wrong`` = the graded fields, no stated fix: ``regress`` reports them still wrong / changed /
-gone).  The grade CSV needs ``id`` and ``grade`` columns (``reason`` is kept as the defect / note); ``id`` is the
+gone).  A pack where more than 10% of rows carry no usable grade (``ERR``, missing) is refused.  The grade CSV needs ``id`` and ``grade`` columns (``reason`` is kept as the defect / note); ``id`` is the
 pack row's ``id`` field, else its 1-based line number.  Without ``--write`` it prints counts only.  ``--write``
 appends to the set file and skips a line whose (key, source) is already there, so a re-run is idempotent.  A
 row graded twice with different grades (a re-grade) keeps both lines: the later read is the newer evidence and
@@ -104,8 +104,16 @@ def read_pack(path: str | Path) -> list[dict[str, Any]]:
 
 
 def read_grades(path: str | Path) -> dict[str, tuple[str, str]]:
-    """``{id: (grade, reason)}`` from a CSV with ``id,grade[,reason]`` (header required)."""
+    """``{id: (grade, reason)}`` from a CSV with ``id,grade[,reason]`` (header required) or a JSONL of
+    ``{"id", "grade", "reason"}`` objects (the gemini-worker grader's ``grade_*.jsonl``)."""
     out: dict[str, tuple[str, str]] = {}
+    if str(path).lower().endswith(".jsonl"):
+        for text in Path(path).read_text(encoding="utf-8-sig").splitlines():
+            if text.strip():
+                rec = json.loads(text)
+                if rec.get("id") not in (None, "") and rec.get("grade"):
+                    out[str(rec["id"]).strip()] = (str(rec["grade"]).strip(), str(rec.get("reason") or "").strip())
+        return out
     with open(path, encoding="utf-8-sig", newline="") as handle:
         for rec in csv.DictReader(handle):
             norm = {str(k or "").strip().lower(): (v or "") for k, v in rec.items()}
@@ -129,6 +137,9 @@ def convert(pipeline: str, pack: str | Path, grades: str | Path, source: str) ->
             problems.append(f"pack row {rid}: no grade")
             continue
         grade, reason = graded[rid]
+        if grade.strip().upper() not in GRADES:     # ERR / "no valid reply": the grader gave no grade
+            problems.append(f"pack row {rid}: grade {grade!r} is not a grade ({reason[:60]})")
+            continue
         try:
             lines.append(line_for(pipeline, row, grade, reason, f"{source}#{rid}"))
         except ValueError as exc:
@@ -171,6 +182,10 @@ def main(argv: list[str] | None = None) -> int:
     print(f"{args.source}: {len(lines)} lines " + " ".join(f"{k} {v}" for k, v in sorted(counts.items())))
     for problem in problems:
         print("  " + problem)
+    if lines and len(problems) > 0.1 * (len(lines) + len(problems)):
+        print(f"REFUSED: {len(problems)} of {len(lines) + len(problems)} rows lack a usable grade (>10%);"
+              " this pack is not a graded read")
+        return 1
     if args.write:
         target = Path(args.golden) / f"{args.pipeline}.{args.set}.jsonl"
         written = append(lines, target)

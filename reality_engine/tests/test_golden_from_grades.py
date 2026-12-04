@@ -139,3 +139,15 @@ def test_event_pack_lines_gate_amount_and_customer(tmp_path):
 def test_unknown_grade_is_refused():
     with pytest.raises(ValueError):
         gfg.line_for("observations", NUMBER, "X", "", "s#1")
+
+
+def test_jsonl_grades_and_err_rows(tmp_path):
+    pack, _ = _pack(tmp_path, [NUMBER, STATEMENT], "")
+    grades = tmp_path / "grade_gemma.jsonl"
+    grades.write_text(json.dumps({"id": 1, "grade": "R", "reason": "ok"}) + "\n"
+                      + json.dumps({"id": 2, "grade": "ERR", "reason": "no valid reply"}) + "\n", encoding="utf-8")
+    lines, problems = gfg.convert("observations", pack, grades, "s")
+    assert len(lines) == 1 and problems and "not a grade" in problems[0]
+    code = gfg.main(["observations", "--pack", str(pack), "--grades", str(grades), "--source", "s",
+                     "--golden", str(_golden(tmp_path)), "--write"])
+    assert code == 1 and not (tmp_path / "golden" / "observations.t242.jsonl").exists()   # 50% ungraded: refused

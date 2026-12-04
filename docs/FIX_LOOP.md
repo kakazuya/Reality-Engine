@@ -136,7 +136,7 @@ graded as if verified. Without `--write` it only prints counts and problems (ung
 pack). `--write` appends to `reality_engine/tests/golden/<pipeline>.<set>.jsonl` and skips a (key, source) already
 there. `regress` now reads `<pipeline>.jsonl` plus every `<pipeline>.*.jsonl` beside it, so each pack family keeps
 its own file and the per-document skip keeps the AR, results and transcript lines out of each other's DBs.
-Tests: `reality_engine/tests/test_golden_from_grades.py` (5).
+A pack where more than 10% of rows carry no usable grade (`ERR`, "no valid reply", missing) is refused: the fresh9 Gemma grades (56-58 of 60 `ERR`) are not a graded read. Grades may be a CSV or a `grade_*.jsonl`. Tests: `reality_engine/tests/test_golden_from_grades.py` (6).
 
 ## Costs and tests
 
