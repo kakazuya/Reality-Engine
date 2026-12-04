@@ -1306,3 +1306,8 @@
 ```diff
 +- T-249 | OPEN Claude | P1 | Switch beam-free defaults to beam-contributor (judge, plan, second read, vocab, concall, dsh) and test against local Bonsai 2.5 27B | accept: python -m pytest -q reality_engine/tests/test_observations.py | from: Shivam 4 Dec | opened 2026-12-04
 ```
+
+## 2026-12-04T14:32:42 | kakazuya | branch main
+```diff
+-- T-249 | OPEN Claude | P1 | Switch beam-free defaults to beam-contributor (judge, plan, second read, vocab, concall, dsh) and test against local Bonsai 2.5 27B | accept: python -m pytest -q reality_engine/tests/test_observations.py | from: Shivam 4 Dec | opened 2026-12-04
+```

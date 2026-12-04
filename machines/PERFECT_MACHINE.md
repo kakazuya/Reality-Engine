@@ -9,6 +9,11 @@ Shivam, 3 Dec 2026: this PC is the main workstation. The MSI laptop (`Sumit`) an
 - Intel i5-12400F (6 cores, 12 threads), 16 GB DDR4-3400 in ONE stick (single channel), AMD Radeon RX 6700 XT
   (12 GB; ONNX Runtime DirectML works), no NPU. Wi-Fi Intel AC7265 (set to Prefer 5GHz band, 4 Dec); 2.5 GbE port.
 - Speeds and job routing against Vaibhav's laptop: `machines/VAIBHAV_LAPTOP.md`.
+- **No local LLM on this PC (Shivam, 4 Dec 2026).** Running Bonsai 2.5 27B on the RX 6700 XT drew more power than
+  the UPS can supply: it alarmed, cut out and the PC force-shut down (twice that day), and the model took most of
+  the 16 GB RAM. Do not start `llama-server` or any sustained full-GPU job here; model work goes to API models.
+  Short DirectML/ONNX jobs (OCR) are fine. The `bonsai-2.5-27b` registry entry stays, unused.
+- Cable to Vaibhav's laptop: PC 10.77.0.1, laptop 10.77.0.2 (1 Gbps, ~110 MB/s).
 
 ## Layout (same paths as the MSI, so scripts and `.mcp.json` work unchanged)
 - Repo: `C:\Users\warri\Downloads\Info_Diffusion_Model` (canonical checkout, `main`). A second clone at
