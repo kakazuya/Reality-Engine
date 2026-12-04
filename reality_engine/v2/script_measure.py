@@ -48,7 +48,8 @@ def _inside(a: dict[str, Any], b: dict[str, Any]) -> bool:
 
 
 def pair_page(script: list[dict[str, Any]], model: list[dict[str, Any]]) -> tuple[list[tuple], list[dict], list[dict]]:
-    """(pairs, script_unpaired, model_unpaired) for one page; each model cell pairs at most once."""
+    """(pairs as (script, model, "box"|"figure"), script_unpaired, model_unpaired) for one page; each model cell
+    pairs at most once."""
     used: set[int] = set()
     pairs: list[tuple] = []
     left: list[dict[str, Any]] = []
@@ -63,7 +64,7 @@ def pair_page(script: list[dict[str, Any]], model: list[dict[str, Any]]) -> tupl
             left.append(s)
         else:
             used.add(hit)
-            pairs.append((s, model[hit]))
+            pairs.append((s, model[hit], "box"))
     # figure fallback: a figure printed once among the leftovers on each side
     s_by: dict[Any, list[dict]] = defaultdict(list)
     m_by: dict[Any, list[int]] = defaultdict(list)
@@ -77,7 +78,7 @@ def pair_page(script: list[dict[str, Any]], model: list[dict[str, Any]]) -> tupl
     for f, ss in s_by.items():
         if len(ss) == 1 and len(m_by.get(f, ())) == 1:
             used.add(m_by[f][0])
-            pairs.append((ss[0], model[m_by[f][0]]))
+            pairs.append((ss[0], model[m_by[f][0]], "figure"))
             paired_fallback.add(id(ss[0]))
     s_left = [s for s in left if id(s) not in paired_fallback]
     return pairs, s_left, [m for j, m in enumerate(model) if j not in used]
@@ -109,12 +110,13 @@ def measure_store(store_db: str | Path, status: str | None = None, samples: int 
         by_page[(s["doc_key"], s["page"])][0].append(s)
     for m in model:
         by_page[(m["doc_key"], m["page"])][1].append(m)
-    agree = disagree = script_only = model_only = 0
+    agree = disagree = script_only = model_only = by_box = 0
     by_status: dict[str, dict[str, int]] = defaultdict(lambda: defaultdict(int))
     dis_rows: list[dict[str, Any]] = []
     for (doc, pg), (ss, mm) in sorted(by_page.items()):
         pairs, s_left, m_left = pair_page(ss, mm)
-        for s, m in pairs:
+        for s, m, how in pairs:
+            by_box += how == "box"
             same = _fig(s["value_text"]) is not None and _fig(s["value_text"]) == _fig(m["value_text"])
             if same:
                 agree += 1
@@ -133,7 +135,7 @@ def measure_store(store_db: str | Path, status: str | None = None, samples: int 
             by_status[s["status"]]["script_only"] += 1
         model_only += len(m_left)
     out.update(script_served=len(script), model_verified=len(model), agree=agree, disagree=disagree,
-               script_only=script_only, model_only=model_only,
+               script_only=script_only, model_only=model_only, paired_by_box=by_box,
                precision_vs_model=round(agree / (agree + disagree), 4) if agree + disagree else None,
                coverage_of_model=round(agree / len(model), 4) if model else None,
                by_status={k: dict(v) for k, v in by_status.items()}, disagree_rows=dis_rows)
@@ -148,7 +150,7 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     res = [measure_store(s, a.status) for s in a.stores]
     tot = {k: sum(r.get(k, 0) for r in res) for k in
-           ("script_served", "model_verified", "agree", "disagree", "script_only", "model_only")}
+           ("script_served", "model_verified", "agree", "disagree", "script_only", "model_only", "paired_by_box")}
     tot["precision_vs_model"] = round(tot["agree"] / (tot["agree"] + tot["disagree"]), 4) \
         if tot["agree"] + tot["disagree"] else None
     tot["coverage_of_model"] = round(tot["agree"] / tot["model_verified"], 4) if tot["model_verified"] else None

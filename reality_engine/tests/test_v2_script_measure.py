@@ -48,6 +48,7 @@ def test_measure_counts(tmp_path):
     r = sm.measure_store(p)
     assert (r["script_served"], r["model_verified"]) == (4, 4)
     assert (r["agree"], r["disagree"], r["script_only"], r["model_only"]) == (2, 1, 1, 1)
+    assert r["paired_by_box"] == 2
     assert r["precision_vs_model"] == round(2 / 3, 4)
     assert r["coverage_of_model"] == 0.5
     assert r["disagree_rows"][0]["script_value"] == "(19.59)"
