@@ -13,7 +13,11 @@ model cell on that page printing the same figure (unique on both sides).  Counts
 ``precision_vs_model`` = agree / (agree + disagree): an upper bound on wrong, not a grade, since a disagreement may
 be the model's error (19 Nov: all 27 were).  ``coverage_of_model`` = agree / model-verified cells on results pages.
 
-    python -m reality_engine.v2.script_measure <store.db> [<store.db> ...] [--json out.json] [--status verified]
+The model cells may sit in a separate reader database (the T-225 blend runs wrote ``page_cell`` to scratch DBs such
+as ``D:/RealityEngine/t225_blend/c09``): pass ``<store.db>::<reader.db>`` and ``page_cell`` is read from the reader
+DB, document types still from the store's ``doc`` table.
+
+    python -m reality_engine.v2.script_measure <store.db>[::<reader.db>] ... [--json out.json] [--status verified]
 """
 from __future__ import annotations
 
@@ -84,12 +88,25 @@ def pair_page(script: list[dict[str, Any]], model: list[dict[str, Any]]) -> tupl
     return pairs, s_left, [m for j, m in enumerate(model) if j not in used]
 
 
-def measure_store(store_db: str | Path, status: str | None = None, samples: int = 25) -> dict[str, Any]:
+def measure_store(store_db: str | Path, status: str | None = None, samples: int = 25,
+                  model_db: str | Path | None = None) -> dict[str, Any]:
     con = sqlite3.connect(f"file:{Path(store_db).as_posix()}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
     try:
         tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         out: dict[str, Any] = {"store": str(store_db)}
+        pc = "page_cell"
+        if model_db and not Path(model_db).is_file():
+            out["error"] = f"missing reader db {model_db}"
+            return out
+        if model_db:
+            con.execute("ATTACH DATABASE ? AS m", (f"file:{Path(model_db).as_posix()}?mode=ro",))
+            out["model_db"] = str(model_db)
+            if "page_cell" in {r[0] for r in con.execute("SELECT name FROM m.sqlite_master WHERE type='table'")}:
+                tables.add("page_cell")
+            else:
+                tables.discard("page_cell")
+            pc = "m.page_cell"
         if "script_cell" not in tables or "page_cell" not in tables:
             out["error"] = "missing " + " and ".join(t for t in ("script_cell", "page_cell") if t not in tables)
             return out
@@ -101,7 +118,7 @@ def measure_store(store_db: str | Path, status: str | None = None, samples: int 
             f"FROM script_cell WHERE status IN ('verified','unverified'){st}", (status,) if status else ())]
         model = [dict(r) for r in con.execute(
             "SELECT c.doc_key, c.page, c.reader, c.row_label, c.col_header, c.value_text, c.x0, c.y0, c.x1, c.y1 "
-            "FROM page_cell c JOIN doc d ON d.doc_key=c.doc_key "
+            f"FROM {pc} c JOIN main.doc d ON d.doc_key=c.doc_key "
             "WHERE c.status='verified' AND d.doc_type='results'")]
     finally:
         con.close()
@@ -148,7 +165,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--status", choices=["verified", "unverified"])
     ap.add_argument("--json")
     a = ap.parse_args(argv)
-    res = [measure_store(s, a.status) for s in a.stores]
+    res = [measure_store(s.split("::")[0], a.status, model_db=(s.split("::") + [None])[1]) for s in a.stores]
     tot = {k: sum(r.get(k, 0) for r in res) for k in
            ("script_served", "model_verified", "agree", "disagree", "script_only", "model_only", "paired_by_box")}
     tot["precision_vs_model"] = round(tot["agree"] / (tot["agree"] + tot["disagree"]), 4) \

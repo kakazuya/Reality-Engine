@@ -1895,7 +1895,14 @@ box, eval scripts `.tmp/sf/eval2.py` + `.tmp/sf/regate.py` (Eagle's checkout):
   sides; `paired_by_box` counts the box pairs). It reports `agree`, `disagree` (listed for a hand read; either side
   may be wrong), `script_only`, `model_only`, `precision_vs_model` = agree / (agree + disagree) and
   `coverage_of_model` = agree / model-verified cells; `--status verified` scores the verified cells alone.
-  `python -m reality_engine.v2.script_measure <store.db> ... --json out.json`.
+  `python -m reality_engine.v2.script_measure <store.db>[::<reader.db>] ... --json out.json`. The stores hold no
+  `page_cell` (checked 5 Dec on Perfect_Machine: none of the 91 `measure10/cNN/cNN.db`); the model cells sit in the
+  T-225 reader DBs (`D:/RealityEngine/t225_blend/<cNN>`), so pass `store::reader`.
+- Drive-only PDFs (5 Dec): on Perfect_Machine none of the 1,259 results PDFs of the 91 stores is local, and
+  `read_store` downloaded the whole PDF again for every page (~16 s a page, ~67 h a pass). `_page_words` now holds
+  one `raw_store.keep()` per document (the `page_route` idiom). `REALITY_RAW_FETCH=0` is no substitute: c01 read
+  offline gave 18 verified / 6 unverified against 182 / 203 from the text layer. The 10 measured stores already
+  hold rule set `t227-r32` (written 20 Nov 15:53-16:33; 3,544 verified, 1,701 unverified).
 - SSD protocol (T-248, 5 Dec): `write_store` loads the rows sorted by (symbol, period_end, basis) and builds the
   two `script_cell` indexes after the load (`INDEXES`), as `ssd_write_lint` requires.
 - Recurrence (`.tmp/sf/recur.py`, every run's passed/verified cells by the signature of each class found wrong): ID

@@ -18,6 +18,7 @@ the table for that store; nothing else in the store is touched.  ``script_cell_r
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as _dt
 import json
 import sqlite3
@@ -70,12 +71,11 @@ def read_store(store_db: str | Path, ocr_dbs: list[str] | None = None) -> tuple[
     fy = sr.fy_end_month(xbrl)
     cells: list[dict[str, Any]] = []
     errors = 0
-    for doc, pg in pages:
-        pw = page_words.words_for(store_db, doc, pg, ocr_dbs or [])
-        if not pw.words:
+    for doc, pg, words in _page_words(store_db, pages, ocr_dbs or []):
+        if not words:
             continue
         try:
-            got = sr.settled(pw.words, dunit[doc], fy)
+            got = sr.settled(words, dunit[doc], fy)
             sr.arith_witness(got)
         except Exception:  # noqa: BLE001 - one bad page must not stop the store; counted in the run row
             errors += 1
@@ -95,6 +95,23 @@ def read_store(store_db: str | Path, ocr_dbs: list[str] | None = None) -> tuple[
              "unverified": sum(c["status"] == "unverified" for c in cells)}
     stats["refused"] = stats["cells_read"] - stats["verified"] - stats["unverified"]
     return cells, stats
+
+
+def _page_words(store_db: str | Path, pages: list[tuple[str, int]], ocr_dbs: list[str]):
+    """(doc_key, page, words) for pages ordered by doc_key, inside one raw-store ``keep()`` per document: a store
+    whose results PDFs moved to Drive downloaded the whole PDF again for every page (5 Dec, Perfect_Machine: ~16 s a
+    page, ~67 h for the 91 stores).  Same idiom as ``page_route._pages_prefetched``; a local PDF is never fetched."""
+    from reality_engine import raw_store
+
+    store = raw_store.default_store()
+    current, stack = None, contextlib.ExitStack()
+    with stack:
+        for doc, pg in pages:
+            if doc != current:
+                stack.close()
+                current = doc
+                stack.enter_context(store.keep())
+            yield doc, pg, page_words.words_for(store_db, doc, pg, ocr_dbs).words
 
 
 def fiscal_period(period_end: str, kind: str, fy_end: int | None) -> str:

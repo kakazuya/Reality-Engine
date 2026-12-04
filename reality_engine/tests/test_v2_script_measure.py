@@ -70,3 +70,20 @@ def test_fallback_needs_unique_figure():
     m = [{"value_text": "10", "x0": 0, "y0": 0, "x1": 0, "y1": 0}]
     pairs, s_left, m_left = sm.pair_page([a, b], m)
     assert pairs == [] and len(s_left) == 2 and len(m_left) == 1
+
+
+def test_model_cells_from_a_separate_reader_db(tmp_path):
+    """The T-225 blend runs kept page_cell in scratch reader DBs, not in the stores (5 Dec, Perfect_Machine)."""
+    full = tmp_path / "full.db"
+    _store(full)
+    store = tmp_path / "store.db"
+    con = sqlite3.connect(store)
+    con.execute("ATTACH DATABASE ? AS f", (str(full),))
+    con.executescript("CREATE TABLE doc AS SELECT * FROM f.doc; CREATE TABLE script_cell AS SELECT * FROM f.script_cell;")
+    con.commit()
+    con.close()
+    assert "missing" in sm.measure_store(store)["error"]
+    r = sm.measure_store(store, model_db=full)
+    assert (r["agree"], r["disagree"], r["model_verified"]) == (2, 1, 4)
+    assert "missing" in sm.measure_store(store, model_db=tmp_path / "none.db")["error"]
+    assert sm.main([f"{store}::{full}", "--json", str(tmp_path / "o.json")]) == 0
