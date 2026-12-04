@@ -42,12 +42,15 @@ CREATE TABLE IF NOT EXISTS script_cell (
     x0 REAL, y0 REAL, x1 REAL, y1 REAL,
     line_item TEXT, line_source TEXT, fiscal_period TEXT
 );
-CREATE INDEX IF NOT EXISTS script_cell_lookup ON script_cell(symbol, period_end, basis);
-CREATE INDEX IF NOT EXISTS script_cell_line ON script_cell(symbol, line_item, fiscal_period, basis);
 CREATE TABLE IF NOT EXISTS script_cell_run (
     run_at TEXT, version TEXT, pages INTEGER, cells_read INTEGER, verified INTEGER, unverified INTEGER,
     refused INTEGER, seconds REAL, errors INTEGER, note TEXT
 );
+"""
+# Built after the rows are loaded, sorted by the first index's key (docs/SSD_WRITE_PROTOCOL.md, T-248).
+INDEXES = """
+CREATE INDEX IF NOT EXISTS script_cell_lookup ON script_cell(symbol, period_end, basis);
+CREATE INDEX IF NOT EXISTS script_cell_line ON script_cell(symbol, line_item, fiscal_period, basis);
 """
 
 
@@ -140,12 +143,14 @@ def write_store(store_db: str | Path, cells: list[dict[str, Any]], stats: dict[s
     try:
         con.execute("DROP TABLE IF EXISTS script_cell")        # the schema grows with the rule set: rebuild whole
         con.executescript(SCHEMA)
+        rows = sorted((_row(c) for c in served), key=lambda r: (r[2], r[13], r[15], r[0], r[1]))
         with con:
-            con.executemany(f"INSERT INTO script_cell VALUES ({','.join('?' * 28)})", [_row(c) for c in served])
+            con.executemany(f"INSERT INTO script_cell VALUES ({','.join('?' * 28)})", rows)
             con.execute("INSERT INTO script_cell_run VALUES (?,?,?,?,?,?,?,?,?,?)",
                         (_dt.datetime.now().isoformat(timespec="seconds"), VERSION, stats["pages"],
                          stats["cells_read"], stats["verified"], stats["unverified"], stats["refused"],
                          round(seconds, 1), stats["errors"], ""))
+        con.executescript(INDEXES)
     finally:
         con.close()
     return len(served)
