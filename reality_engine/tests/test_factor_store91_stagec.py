@@ -309,3 +309,17 @@ def test_rank_residual_is_orthogonal_to_the_controls_on_every_date():
             dot = float(np.dot(group["residual"].to_numpy(float),
                                (group[control].rank() - group[control].rank().mean()).to_numpy(float)))
             assert abs(dot) < 1e-8
+
+
+def test_events_admit_unverified_only_when_asked(tmp_path):
+    db = tmp_path / "events_status.db"
+    unverified = _event(2, "order_win", 50.0)[:-2] + ("unverified", "company")
+    quarantined = _event(3, "order_win", 70.0)[:-2] + ("quarantined", "company")
+    _events_db(db, [_event(1, "order_win", 100.0), unverified, quarantined])
+    sessions = pd.DatetimeIndex(pd.to_datetime(["2024-06-28"]))
+    default, _ = load_events(db, sessions)
+    assert set(default["event_id"]) == {1}
+    labelled, stats = load_events(db, sessions, ("verified", "unverified"))
+    assert set(labelled["event_id"]) == {1, 2} and stats["statuses"] == ["verified", "unverified"]
+    with pytest.raises(ValueError):
+        load_events(db, sessions, ("quarantined",))

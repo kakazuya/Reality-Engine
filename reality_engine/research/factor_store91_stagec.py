@@ -224,22 +224,36 @@ def load_observations(path: Path, sessions: pd.DatetimeIndex) -> tuple[pd.DataFr
     return frame.reset_index(drop=True), stats
 
 
-def load_events(path: Path, sessions: pd.DatetimeIndex) -> tuple[pd.DataFrame, dict[str, Any]]:
-    """Verified, company-scope T-231 filing events with their PIT availability session."""
-    stats: dict[str, Any] = {"rows": 0, "missing_known_at": 0}
+EVENT_STATUSES = ("verified", "unverified")
+
+
+def load_events(path: Path, sessions: pd.DatetimeIndex,
+                statuses: tuple[str, ...] = ("verified",)) -> tuple[pd.DataFrame, dict[str, Any]]:
+    """Company-scope T-231 filing events with their PIT availability session.
+
+    ``statuses`` defaults to verified only (the stage-D rule).  T-229 D2 (5 Dec 2026): while no event kind is in
+    ``VERIFIED_KINDS`` the model-first rows are all ``unverified``; ``--event-status verified,unverified`` admits
+    them for a run that is reported apart and labelled, never as the stage-D result.  Quarantined rows never enter.
+    """
+    bad = [status for status in statuses if status not in EVENT_STATUSES]
+    if bad or not statuses:
+        raise ValueError(f"event statuses must be from {EVENT_STATUSES}: {statuses}")
+    stats: dict[str, Any] = {"rows": 0, "missing_known_at": 0, "statuses": list(statuses)}
+    marks = ",".join("?" * len(statuses))
     con = sqlite3.connect(f"file:{Path(path).resolve().as_posix()}?mode=ro", uri=True)
     try:
         raw = pd.read_sql_query(
-            """SELECT event_id, symbol, known_at, kind, order_kind, amount_inr_cr, share_pct,
+            f"""SELECT event_id, symbol, known_at, kind, order_kind, amount_inr_cr, share_pct,
                       value_total, raise_id, raise_primary, detail
                FROM event
-               WHERE status = 'verified' AND entity_scope = 'company'""",
-            con,
+               WHERE status IN ({marks}) AND entity_scope = 'company'""",
+            con, params=list(statuses),
         )
         frame = cast(pd.DataFrame, raw)
         stats["missing_known_at"] = int(pd.read_sql_query(
-            "SELECT COUNT(*) AS n FROM event WHERE status = 'verified' "
-            "AND entity_scope = 'company' AND (known_at IS NULL OR known_at = '')", con)["n"].iloc[0])
+            f"SELECT COUNT(*) AS n FROM event WHERE status IN ({marks}) "
+            "AND entity_scope = 'company' AND (known_at IS NULL OR known_at = '')", con,
+            params=list(statuses))["n"].iloc[0])
     finally:
         con.close()
     if frame.empty:
@@ -781,10 +795,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--obs", default=str(OBS_DEFAULT), help="T-230 deck observations database")
     parser.add_argument("--events", default=None,
                         help="T-231 filing events database (adds the ev_* factors when given)")
+    parser.add_argument("--event-status", default="verified",
+                        help="comma list of event statuses that enter the ev_* factors (default verified; "
+                             "'verified,unverified' is the labelled D2 run while VERIFIED_KINDS is empty)")
     parser.add_argument("--stores", default=STORE_ROOT)
     parser.add_argument("--out", default=str(OUT_DEFAULT))
     parser.add_argument("--permutations", type=int, default=200)
     args = parser.parse_args(argv)
+    event_statuses = tuple(part.strip() for part in str(args.event_status).split(",") if part.strip())
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -831,10 +849,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.events:
         event_path = snapshot_copy(Path(args.events), out, "events_snapshot.db")
         if event_path is not None:
-            events, event_stats = load_events(event_path, sessions)
+            events, event_stats = load_events(event_path, sessions, event_statuses)
+            if event_statuses != ("verified",):
+                print(f"NOTE: ev_* factors include event statuses {'/'.join(event_statuses)}; "
+                      "report this run apart from the verified-only stage D", flush=True)
             if event_stats["rows"] and event_stats["missing_known_at"] > 0.05 * event_stats["rows"]:
-                print(f"STOP: {event_stats['missing_known_at']} of {event_stats['rows']} verified "
-                      "events have no known_at (>5%)", flush=True)
+                print(f"STOP: {event_stats['missing_known_at']} of {event_stats['rows']} "
+                      f"{'/'.join(event_statuses)} events have no known_at (>5%)", flush=True)
                 return 2
             ev_df, ev_stats = event_factors(panel, events)
             if not ev_df.empty:

@@ -641,3 +641,13 @@ covers 52 companies.
   any event factor; every number is conditional on "91 companies picked in Nov 2026".
 - Outputs: `.tmp/t229d/{coverage_c,ic_c,placebo_c,power_c,incremental_c}.csv` and
   `.tmp/t229d/stage_c.md`.
+
+### 11.5 D2: model-first events (planned 5 Dec 2026)
+
+Stage D read the script-only `t231/events.db`. The model-first filing events (T-231 section 9-10) keep every
+row `unverified` until a kind's fresh grade passes (`VERIFIED_KINDS` is empty), so a verified-only run sees none
+of them. `load_events(..., statuses)` and `--event-status` (default `verified`, unchanged) let D2 admit
+`verified,unverified` rows; the run prints a NOTE and is reported apart from stage D, never as its result;
+quarantined rows never enter. Test `test_events_admit_unverified_only_when_asked` (10 tests in
+`test_factor_store91_stagec.py`). Run order and commands: `tasks/handoff/T-239_T-229_T-228_runmap_2026-12-05.md`.
+
