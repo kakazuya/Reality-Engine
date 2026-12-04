@@ -50,11 +50,39 @@ laptop to PC). Fixed cable addresses (4 Dec, no gateway, no DNS): PC 10.77.0.1, 
 "Ethernet" on both). Address the cable IP directly:
 Tailscale names may still route over Wi-Fi. Ping is blocked by the laptop's firewall; TCP works.
 
+## OCR by device, 4 Dec 2026 (T-251)
+Report: `D:/RealityEngine/reports/2026-12-04_laptop_ocr_devices.html`. Harness `reality_engine/scripts/ocr_device_bench.py`
+eports6-12-04_laptop_ocr_devices.html`. Harness `reality_engine/scripts/ocr_device_bench.py`
+eports6-12-04_laptop_ocr_devices.html`. Harness `reality_engine/scripts/ocr_device_bench.py`
+(`pack` on the PC from the tg_build `needs_ocr` pages, `serve` on 10.77.0.1:1234, `run` + `compare` on the laptop; the run
+step imports nothing from the repo). Sample: 20 pages (7 deck, 7 results, 6 AR) from 18 companies, seed 20261204, 300 DPI
+grayscale, max side 2,400, RapidOCR 3.9.2 with PP-OCRv6 small models; the CPU baseline found 2,301 words, 306 with digits.
+Clean run, two passes each:
+
+| Device | Median s/page (mean) | Words lost / numbers lost vs CPU | Cores used | Peak RAM |
+|---|---|---|---|---|
+| onnxruntime CPU (today's pipeline) | 3.32 (3.60) | baseline | 10.5 | 1.4 GB |
+| **OpenVINO CPU** | **0.83 (1.22)** | **0 / 0** | 5.8 | 3.4 GB |
+| OpenVINO iGPU FP32 (`INFERENCE_PRECISION_HINT=f32`) | 1.64 (1.96) | 0 / 0 | 1.8 | 6.2 GB |
+| DirectML iGPU | 2.96 (3.74) | 0 / 0 | 0.7 | 4.9 GB |
+| OpenVINO iGPU FP16 (default) | 1.04 (1.37) | 12 / 2, e.g. (9965) read as (965) | 1.8 | 4.6 GB |
+| NPU, static padded shapes | 0.68 (1.11) | 81 / 6 | 0.6 | 5.3 GB |
+| iGPU FP32 on the NPU's padded shapes (control) | 1.21 (2.40) | 80 / 7 | 1.6 | 9.6 GB |
+
+- Bulk OCR here: OpenVINO on the CPU (identical output, about 3x faster). Never the iGPU in FP16.
+- NPU: the loss comes from the static padded shapes (the FP32 control loses the same words), not from FP16. It drops
+  spaces inside lines and misreads some digits. Shapes used: det padded with white to 2400x1728 / 1728x2400 / 2400x2400,
+  cls/rec batch padded to 6, rec width padded to 320..3840 and the CTC output cut back. 12 shapes took 134 s to
+  compile once (cached after that). Not worth using until finer buckets reach zero lost numbers.
+- Output is identical run to run; only speed varies. The first CPU run on a cool chip was about 24% faster than later
+  runs, so time a long job before planning on burst figures.
+- Packages added 4 Dec: rapidocr 3.9.2 (user install). onnxruntime-directml 1.24.4 was reinstalled after it.
+
 ## Job routing
 - **PC:** anything that touches the live SQLite stores (they live here and are never shared over the network),
   store builds and rechecks, GPU work (local models through llama-server, embeddings or OCR on DirectML), and
   jobs needing the 1 TB disk.
-- **Laptop:** CPU-parallel work that takes small inputs and returns small outputs: OCR of page images (faster
-  per page on CPU, and the NPU/iGPU are available through OpenVINO), page parsing, test suites, model-API workers
+- **Laptop:** CPU-parallel work that takes small inputs and returns small outputs: OCR of page images (OpenVINO on
+  the CPU: 0.83 s/page, lossless; the NPU loses words, see the OCR section), page parsing, test suites, model-API workers
   (DeepSeek, Gemini) whose speed is set by the internet. Its 32 GB RAM suits jobs that do not fit the PC's 16 GB.
 - Move inputs and outputs as files (zstd packs); never open a store across the network.

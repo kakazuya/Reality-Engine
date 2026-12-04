@@ -1321,3 +1321,8 @@
 ```diff
 +- T-250 | OPEN Claude | P2 | Speech-to-text bake-off on Vaibhav's laptop (CPU, iGPU, NPU) for English, Hindi and Hinglish call audio | accept: python -m pytest -q reality_engine/tests/test_free_model_check.py | from: Shivam 4 Dec | opened 2026-12-04
 ```
+
+## 2026-12-04T15:46:55 | kakazuya | branch main
+```diff
++- T-251 | DOING Claude | P2 | Laptop OCR on NPU / iGPU vs CPU: speed and word loss on 20 pages | accept: python -c "import pathlib,sys; sys.exit(0 if pathlib.Path('D:/RealityEngine/reports/2026-12-04_laptop_ocr_devices.html').is_file() and 'ocr_device_bench' in pathlib.Path('machines/VAIBHAV_LAPTOP.md').read_text(encoding='utf-8') else 1)" | from: Shivam 4 Dec 2026 | opened 2026-12-04
+```
