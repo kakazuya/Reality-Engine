@@ -5917,7 +5917,8 @@ def _report_lines(db: Path, seed: int = 7) -> list[str]:
             r = con.execute("SELECT * FROM event WHERE event_id=?", (event_id,)).fetchone()
             amount = (f"{r['amount_inr_cr']:g} cr" if r["amount_inr_cr"] is not None else
                       f"USD {r['amount_usd_mn']:g} mn" if r["amount_usd_mn"] is not None else
-                      f"{r['capacity_value']:g} {r['capacity_unit'] or ''}".strip())
+                      f"{r['capacity_value']:g} {r['capacity_unit'] or ''}".strip()
+                      if r["capacity_value"] is not None else "no amount printed")
             lines.append(f"### {event_id} {r['symbol']} {r['kind']} {r['filing_date']} -- {amount}")
             lines.append(f"doc: {r['doc_key']} p{r['page']}")
             lines.append(f"value_text: {r['value_text']}")

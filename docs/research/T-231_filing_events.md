@@ -698,3 +698,22 @@ Live `hy4` requests across all 4 sets (160 stores): **`0`** (`0` errors; `model_
 - `2` merged multi-leg filings (Step 3b): `MOTHERSON #43` (`4937.6 -> 6437.6` QIP + CCD) and `TDPOWERSYS #24` (`600.0 -> 675.0` preferential + QIP).
 - `4` duplicate filings folded cleanly (`1` copy kept in `event`): `SPANDANA #13`, `REFEX #13`, `STEELXIND #5`, `BETA #27`.
 - `1` explicit `+` band floor cleared (Step 5c): `COFORGE #32` (`$230.0M -> None`, `$230+ million`).
+
+## 11. fresh10 rebuilt on main (T-242, 5 Dec 2026)
+
+The fresh10 DB (`C:/RealityEngine/t242/fresh10/events_mf_fresh10.db`) was built before the fund_raise r3 merge
+(`e8cd0a60`) and the order_win gate (`2a0cfc0c`), so a grade of it would measure old code. It was rebuilt at main
+`2eeb693f` from the cached hy4 replies only (`C:/RealityEngine/t242/fresh10_r3/`: model_cached 994, 3 new r3
+candidates (pages 5-12) uncached and blocked, 0 live requests). Result: 627 events; order_win 258 verified / 31
+unverified / 3 quarantined; fund_raise 289 unverified / 2 quarantined (ungated). The fund_raise fresh10 pack
+(`C:/RealityEngine/t242/events_grade_fundraise_fresh10/pack.jsonl`, seed 1010, 60 rows, 26 stores) is graded by a
+non-author against the >=90% R, <=5% W+J bar.
+
+Two findings:
+- `_report_lines` crashed on a verified event with no amount and no capacity (`capacity_value` None formatted with
+  `:g`); fixed to print "no amount printed" (test `test_report_lists_a_verified_event_with_no_amount_or_capacity`).
+- `driver_claims.Client` reads `OPENCODE_GO_API_KEY` through `resource_watchdog.user_env()`, which overwrites
+  `os.environ` with the registry values: setting the variable in the shell does NOT stop live calls. A cache-only
+  run needs a guard in-process (the run used `C:/RealityEngine/t242/fresh10_r3/run_guarded.py`, which blocks
+  sockets and stubs `Client.chat`).
+

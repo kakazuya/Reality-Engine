@@ -1397,3 +1397,25 @@ def test_old_event_db_is_migrated_with_the_four_columns(tmp_path: Path) -> None:
     row = con.execute("SELECT read_model, read_gateway, read_harness, prompt_fp FROM event").fetchone()
     con.close()
     assert row == ("script", "", "reality_engine.research.filing_events", "")
+
+
+def test_report_lists_a_verified_event_with_no_amount_or_capacity():
+    """5 Dec 2026: the fresh10 r3 rebuild crashed in _report_lines on a verified order_win with no amount
+    (``capacity_value`` None formatted with :g); the DB was fine, the report was not written."""
+    import uuid
+    from pathlib import Path as _P
+    base = _P(__file__).resolve().parents[2] / ".tmp" / f"fe_report_{uuid.uuid4().hex}"
+    base.mkdir(parents=True, exist_ok=True)
+    db = base / "events.db"
+    try:
+        con = sqlite3.connect(db)
+        con.executescript(fe.SCHEMA)
+        con.execute("INSERT INTO event (store, symbol, doc_key, kind, method, status, filing_date, page) "
+                    "VALUES ('c01', 'AAA', 'D:/x.pdf', 'order_win', 'model', 'verified', '2026-10-01', 1)")
+        con.commit()
+        con.close()
+        lines = fe._report_lines(db)
+        assert any("no amount printed" in line for line in lines)
+    finally:
+        import shutil
+        shutil.rmtree(base, ignore_errors=True)
