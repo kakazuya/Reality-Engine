@@ -9359,3 +9359,9 @@
 -0. Roles (16 Nov): Claude writes store design and code; DeepSeek and Flash 3.8 medium boilerplate only; agy runs the model Shivam names. Go key 2 only (T-234).
 +0. Roles (16 Nov): Claude designs and codes stores; workers boilerplate only. Go key 2 only (T-234).
 ```
+
+## 2026-12-04T20:12:02 | kakazuya | branch main
+```diff
+-0000000. T-247 (3 Dec): PC is main, handoff checked (`machines/PERFECT_MACHINE.md`). hy4 paid: reader choice with Shivam (beam-contributor ~ beam-free; `reports/2026-12-04_reader*`); Kilo VL after his sign-in (OPS_PAUSED kept). T-249 done (defaults -> beam-contributor; `driver_claims.MODEL` still hy4). T-251 done (laptop OCR: OpenVINO CPU). T-250 running on the laptop: English STT run (4 models, `stt\eval\results.json`), then BHARATCOAL AGM Hinglish run (Roman output), then HTML report. T-248: `docs/SSD_WRITE_PROTOCOL.md` enforced (commit lint, shell guard, budget); next: 67 legacy findings worst-first, MSI cleanup after PC check + Shivam OK.
++0000000. T-247 (3 Dec): PC is main, handoff checked (`machines/PERFECT_MACHINE.md`). hy4 paid: reader choice with Shivam (beam-contributor ~ beam-free; `reports/2026-12-04_reader*`); Kilo VL after his sign-in (OPS_PAUSED kept). T-249 done (defaults -> beam-contributor; `driver_claims.MODEL` still hy4). T-251 done (laptop OCR: OpenVINO CPU). T-250 done: speech = turbo (English), Trelis + `processing/roman_hinglish.py` (Hindi) (`reports/2026-12-04_laptop_stt*`). T-248: `docs/SSD_WRITE_PROTOCOL.md` enforced (commit lint, shell guard, budget); next: 67 legacy findings worst-first, MSI cleanup after PC check + Shivam OK.
+```

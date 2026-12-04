@@ -88,11 +88,24 @@ and `--procs`. Another session's Whisper jobs used about one core throughout, so
   `reality_engine/tests/test_pilot3_ocr_engine.py`). Laptop needs `pip install --user openvino` beside rapidocr.
 - rclone is **not installed** on the laptop (4 Dec): raw PDFs reach it only as packs from the PC.
 
+## Speech to text, 4 Dec 2026 (T-250)
+Report: `D:/RealityEngine/reports/2026-12-04_laptop_stt_models.html`; scripts and results archived in
+`D:/RealityEngine/stt_t250/` (`run_stt.py`, `eval/score.py`, `eval/run_hinglish.py`, results JSON, transcripts).
+Models (int8 OpenVINO, `C:\Users\agarw\delegation-scratch\stt\models`, 4.2 GB; Python 3.14, openvino-genai 2026.5,
+`WhisperPipeline`, which supports `initial_prompt`): Whisper large-v3-turbo, Trelis whisper-hinglish, Shunya zero-stt-hinglish, Whisper small.
+- English calls: turbo on the iGPU, language auto: 18.2% word errors, 96% of numbers, no loops, 0.14 of real time, 2.1 GB.
+- Hindi/Hinglish: Trelis on the iGPU, language auto (forcing `hi` loses numbers on mixed speech), then
+  `reality_engine/processing/roman_hinglish.py` (no model writes Roman script, even with a Roman prompt). 0.47 of real
+  time, 3.7 GB; numbers come out as words. English speech inside a Hindi recording defeats every model (loops, or
+  phonetic Devanagari): route by per-piece language next.
+- NPU: 3-5 min compile, 2-3 s with a cache dir; slower than the iGPU and turbo crashed it (device lost) on a 10-min clip. Use the iGPU.
+- Whisper small loops on silence/music ("hello" x103). Hugging Face cache and sources deleted after the test (16.2 GB freed).
+
 ## Job routing
 - **PC:** anything that touches the live SQLite stores (they live here and are never shared over the network),
   store builds and rechecks, GPU work (local models through llama-server, embeddings or OCR on DirectML), and
   jobs needing the 1 TB disk.
 - **Laptop:** CPU-parallel work that takes small inputs and returns small outputs: OCR of page images (OpenVINO on
-  the CPU: 0.83 s/page, lossless; the NPU loses words, see the OCR section), page parsing, test suites, model-API workers
+  the CPU: 0.83 s/page, lossless; the NPU loses words, see the OCR section), speech to text (iGPU, see above), page parsing, test suites, model-API workers
   (DeepSeek, Gemini) whose speed is set by the internet. Its 32 GB RAM suits jobs that do not fit the PC's 16 GB.
 - Move inputs and outputs as files (zstd packs); never open a store across the network.

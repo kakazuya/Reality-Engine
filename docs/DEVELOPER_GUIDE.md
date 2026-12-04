@@ -2603,6 +2603,12 @@ are in `tasks/handoff/T-214_TG_BUILD_PLAN.md`.
   `base` is `http://127.0.0.1` or `http://localhost` gets no key header (`v2/reference_pages.py`,
   `v2/observations.py` `post_once`); `bonsai-2.5-27b` (Bonsai 2.5 27B PQ2_0-mtp + mmproj on the RX 6700 XT, port
   8080, one slot, thinking off) is in the MODELS registry for the 40-page test.
+- **T-250: speech to text and Roman Hinglish (4 Dec 2026).** Bake-off of four int8 OpenVINO Whisper models on
+  Vaibhav's laptop iGPU (`machines/VAIBHAV_LAPTOP.md`, report `D:/RealityEngine/reports/2026-12-04_laptop_stt_models.html`,
+  scripts/results `D:/RealityEngine/stt_t250/`): turbo for English calls, Trelis whisper-hinglish for Hindi/Hinglish.
+  No model writes Roman script, so `reality_engine/processing/roman_hinglish.py` `to_roman(text)` converts Devanagari
+  runs to typed-style Roman Hinglish (schwa deletion, a short common-word table, nukta forms, Devanagari digits);
+  Latin words and digits pass through unchanged. Tests: `reality_engine/tests/test_roman_hinglish.py`.
 - **T-238: the OCR-routed pages (22 Nov 2026).** T-237 found hy4 reading only 56 of SOMANYCERA's 172 deck pages: 72
   pages were routed `needs_ocr` although the store's own `<stem>_ocr.db` already held their words, and Opus read
   2,005 numbers on them from the images; on the 91 set 5,338 deck pages (and 2,853 annual-report pages) sat in
