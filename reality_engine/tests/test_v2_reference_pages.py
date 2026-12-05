@@ -215,3 +215,15 @@ def test_transcribe_layout_built_from_ocr_words(monkeypatch):
     assert [r["value"] for r in rows] == ["1,234"]
     # A page with no OCR words falls back to the page image (empty here: no pdf and no store PDF).
     assert rp._layout_for(None, "absent", words) == ""
+
+
+def test_is_free_refuses_entries_marked_paid():
+    """T-253: a zero price with "free" in the id is not enough when the entry is marked paid (hy4 on Go, 3 Dec)."""
+    rp.MODELS["t253-x-free"] = {"api": "chat", "price": (0.0, 0.0)}
+    rp.MODELS["t253-y-free"] = {"api": "chat", "price": (0.0, 0.0), "paid": True}
+    try:
+        assert rp._is_free("t253-x-free")
+        assert not rp._is_free("t253-y-free")
+        assert not rp._is_free("hy4-flash-free")
+    finally:
+        rp.MODELS.pop("t253-x-free"); rp.MODELS.pop("t253-y-free")

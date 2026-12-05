@@ -50,7 +50,7 @@ from reality_engine.toolbelt.cost_ledger import record_usage
 
 URL = "https://opencode.ai/zen/go/v1/chat/completions"
 MODEL = "beam-contributor"   # T-249 (4 Dec): beam-free left Go
-KEY_ENVS = GO_KEY_ENVS   # T-234: Go key 2 first (Shivam 4 Dec), key 1 fallback
+KEY_ENVS = GO_KEY_ENVS   # T-253: the Go key names; llm_go picks whichever answers now
 JOB = "pilot3_second_read"
 CALLER = "pilot3_second_read"
 REASONING_EFFORT = "low"

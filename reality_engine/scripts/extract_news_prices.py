@@ -804,7 +804,7 @@ def main(argv=None):
         print("dry-run: no request made")
         return 0
 
-    key = go_key() if args.deepseek else ""   # T-234: Go key 2, key 1 fallback
+    key = go_key() if args.deepseek else ""   # T-253: whichever Go key answers now
     if args.deepseek and not key:
         print("deepseek: skipped (OPENCODE_GO_API_KEY_2 / OPENCODE_GO_API_KEY not set) -- deterministic rows only")
     stats = {"requests": 0, "feeds": [], "sitemaps": [], "articles_failed": [],

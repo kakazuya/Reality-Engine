@@ -41,7 +41,7 @@ from reality_engine.llm_go import GO_KEY_ENVS, go_headers
 API_BASE = "https://opencode.ai/zen/go/v1/chat/completions"
 MODEL = "deepseek-v4.1-flash"      # Shivam 13 Nov: paid DeepSeek approved while Beam is rate limited; beam-free selectable
 URL = API_BASE
-KEY_ENVS = GO_KEY_ENVS   # T-234: Go key 2 first (Shivam 4 Dec), key 1 fallback
+KEY_ENVS = GO_KEY_ENVS   # T-253: the Go key names; llm_go picks whichever answers now
 JOB = "answer_step"
 CALLER = "answer_step"
 REASONING_EFFORT = "low"

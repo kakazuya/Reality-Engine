@@ -22,7 +22,10 @@ SMARTCTL = Path("C:/Program Files/smartmontools/bin/smartctl.exe")
 LEDGER = Path("C:/RealityEngine/ledger/disk_health.jsonl")  # real folder; D:/RealityEngine/ledger is a junction to it
 
 # Rated endurance (TB written) from the maker's datasheet, by model prefix.
-RATED_TBW = {"CT1000P3SSD8": 220, "WDC PC SN520 SDAPNUW-512G": 300}
+# PM9C1b 512 GB (laptop agavaibh, T-253): no Samsung datasheet figure found; retailers list 300 TBW. ASSUMED half,
+# 150 TB, until a maker figure is found (docs/DISK_HEALTH.md). Windows reports the model as "PM9C1b Samsung 512GB".
+RATED_TBW = {"CT1000P3SSD8": 220, "WDC PC SN520 SDAPNUW-512G": 300,
+             "PM9C1b Samsung 512GB": 150, "SAMSUNG MZVL8512HFLU": 150}
 YEARS_BUDGET = 5          # spread the rated writes over this many years -> daily write budget
 LIMITS = {"free_pct_min": 20, "wear_pct_max": 80, "temp_c_max": 70, "spare_pct_min": 50}
 

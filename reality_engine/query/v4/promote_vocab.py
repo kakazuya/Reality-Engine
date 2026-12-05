@@ -1479,7 +1479,7 @@ def main(argv=None) -> int:
         env = user_env()
         from reality_engine.llm_go import go_key
 
-        key = go_key(env)   # T-234: Go key 2, key 1 fallback
+        key = go_key(env)   # T-253: whichever Go key answers now
         if not key:
             print("no OPENCODE_GO_API_KEY_2 / OPENCODE_GO_API_KEY in the environment",
                   file=sys.stderr)

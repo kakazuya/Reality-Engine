@@ -1775,7 +1775,7 @@ class Reader:
             from reality_engine.scripts.resource_watchdog import user_env
             env = user_env()
             from reality_engine.llm_go import go_key
-            # T-234 (Shivam 4 Dec): Go key 2 for every Go call, key 1 only as the fallback.
+            # T-253 (Shivam 5 Dec): whichever Go key answers now (llm_go remembers it per process).
             self._keys = [k for k in (go_key(env),) if k]
         except Exception:  # noqa: BLE001 - a missing key is "no free model path", not a crash
             self._keys = []

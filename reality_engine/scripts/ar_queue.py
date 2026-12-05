@@ -336,7 +336,7 @@ def read_piece_kilo(model, prompt_file, key_env="KILO_API_KEY", timeout=900, url
     import requests
     from reality_engine.scripts.resource_watchdog import user_env
     from reality_engine.llm_go import go_headers, is_go_url, resolve_key
-    if is_go_url(url):   # T-234: Go key 2 (key 1 fallback), session id and our own User-Agent
+    if is_go_url(url):   # T-253: the Go key that answers now, session id and our own User-Agent
         key = resolve_key(key_env, user_env())
         hdr = go_headers(session_id("ar_queue", model, key), key)
     else:
@@ -403,7 +403,7 @@ def drive(runs, workers):
                 if model.startswith("gemini:"):   # "gemini:<model id>@KEY_A,KEY_B,..."
                     mid, _, kenvs = model[7:].partition("@")
                     out, rc, err = read_piece_gemini(mid, prompt_file, kenvs or "GEMINI_API_KEY")
-                elif model.startswith("go:"):   # "go:<model id>" = OpenCode Go API (key 2, key 1 fallback; T-234)
+                elif model.startswith("go:"):   # "go:<model id>" = OpenCode Go API (whichever Go key answers; T-253)
                     out, rc, err = read_piece_kilo(model[3:], prompt_file, "OPENCODE_GO_API_KEY_2",
                                                    url="https://opencode.ai/zen/go/v1/chat/completions")
                 elif model.startswith("th:"):   # "th:<model id>" = Token Harbor (TOKENHARBOR_API_KEY)

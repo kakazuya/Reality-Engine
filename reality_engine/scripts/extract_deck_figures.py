@@ -120,13 +120,15 @@ MODELS = {
     # cells placed right; T-225). Daily free ceiling not yet measured: run until 429 and log it (Shivam 18 Nov).
     # reasoning_effort "none" is required: with "low" or no setting it spends all 8,000 tokens thinking and returns an
     # empty answer (c09 results page: none -> 7.7 s, 122 rows; low / thinking-disabled -> 43 s, 0 rows).
-    "hy4-flash-free": {"api": "chat", "price": (0.0, 0.0), "capped": False, "ceiling": 30,
+    # PAID since 3 Dec 2026 (Shivam) despite the "-free" id: "paid" True and price None (Go bills it on the
+    # subscription; no per-token price on our sheet), so reference_pages._is_free refuses it (T-253).
+    "hy4-flash-free": {"api": "chat", "price": None, "paid": True, "capped": False, "ceiling": 30,
                        "body": {"temperature": 0, "max_tokens": 8000, "reasoning_effort": "none"}},
     # Same model with low reasoning and room to think (Shivam 18 Nov: test whether reasoning improves its figures).
-    "hy4-flash-free@low": {"api": "chat", "id": "hy4-flash-free", "price": (0.0, 0.0), "capped": False, "ceiling": 30,
+    "hy4-flash-free@low": {"api": "chat", "id": "hy4-flash-free", "price": None, "paid": True, "capped": False, "ceiling": 30,
                            "body": {"temperature": 0, "max_tokens": 32000, "reasoning_effort": "low"}},
     # T-238 (22 Nov 2026, Shivam): DeepSeek V4.1 Flash as the transcript second reader on the same Go base.
-    # Go model id deepseek-v4.1-flash, Go key 2 (OPENCODE_GO_API_KEY_2, key 1 fallback, T-234: the default for BASE), paid per Go's
+    # Go model id deepseek-v4.1-flash, the Go key in use (llm_go, T-253: whichever answers), paid per Go's
     # sheet ($0.15/$0.60 per M tokens, $80/month cap); read text-only by
     # `v2.observations --reader deepseek-v4.1-flash --text-only`.  effort "none" is required: with thinking on
     # (default or "low") a 6k-token transcript prompt returns reasoning_content only and an empty content (probe
@@ -498,7 +500,7 @@ class SpendLedger:
         return all(self._spent(model, w, now) + self.inflight[model] * self.est < cap * self.margin for w, cap in CAPS.items())
 
     def record(self, model, in_tok, out_tok):
-        pi, po = MODELS[model]["price"]
+        pi, po = MODELS[model]["price"] or (float("nan"), float("nan"))   # None: paid, price not on our sheet
         usd = in_tok / 1e6 * pi + out_tok / 1e6 * po
         if not MODELS[model]["capped"]:
             return usd
@@ -742,7 +744,7 @@ class Client:
 
     def _post(self, model, jpeg_b64, prompt):
         env = MODELS[model].get("key_env", GO_KEY_ENV)
-        if is_go_key_env(env):   # T-234: Go key 2, key 1 fallback; Go session + our User-Agent
+        if is_go_key_env(env):   # T-253: the Go key in use (fixed for the run); Go session + our User-Agent
             key = self.keys.setdefault(GO_KEY_ENV, go_key())
             hdr = go_headers(self.session_id, key)
         else:
@@ -1194,7 +1196,7 @@ def main():
                         n_pages += 1; n_vision += page_task(d, page, k + 1)["route"] == "vision"
             except Exception:
                 bad += 1
-        pi, po = MODELS[PRIMARY]["price"]
+        pi, po = MODELS[PRIMARY]["price"] or (float("nan"), float("nan"))   # None: paid, price unknown
         est = n_vision * 3000 / 1e6 * pi + n_vision * 1000 / 1e6 * po   # prompt + text layer ~3k in, ~1k out (quality test means)
         log.info("dry run: %d pages, %d to vision, %d skipped, %d unreadable PDFs; est. primary cost $%.2f",
                  n_pages, n_vision, n_pages - n_vision, bad, est)

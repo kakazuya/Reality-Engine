@@ -96,8 +96,17 @@ from reality_engine.v2 import ar_sections as _ar_sections
 from reality_engine.v2 import obs_speaker, page_layout, page_reader, page_words
 from reality_engine.v2 import reference_pages as rp
 
-READER = "hy4-flash-free"
+# T-253 (Shivam 5 Dec 2026): HY4 Flash is paid since 3 Dec and no free Kilo model has passed for transcript, results,
+# annual-report or deck pages, so a reading run must name ``--reader`` (main() refuses without one; NO_READER_MESSAGE).
+# LEGACY_READER stays the module value only so replays of existing outputs (--reparse, --recheck, read_gate
+# fingerprints, read provenance of old rows) keep the keys those outputs were written with; it is never a default.
+LEGACY_READER = "hy4-flash-free"
+READER = LEGACY_READER
 OBS_READER = "hy4-flash-free@obs"      # same model, more room for a page of JSONL observations
+NO_READER_MESSAGE = (
+    "no --reader given: HY4 Flash (hy4-flash-free) is paid since 3 Dec 2026, and no free Kilo model has passed the "
+    "reader test for transcript, results, annual-report or deck pages yet (Shivam 5 Dec: read with free Kilo models "
+    "that passed). Name a MODELS entry with --reader once Shivam approves one; --reparse and --recheck need none.")
 TEXT_LAYER_CHARS = 6000
 PARSE_STOP = 0.20                      # brief: stop when >20% of pilot pages give empty / non-JSON
 QUARANTINE_STOP = 0.10                 # brief: stop when >10% of observations are quarantined
@@ -125,7 +134,7 @@ def reader_entry(name: str) -> str:
 
 
 def set_reader(name: str) -> None:
-    """T-234 ``--reader``: read with another MODELS entry; the default (hy4-flash-free) is unchanged."""
+    """T-234 ``--reader``: read with this MODELS entry (T-253: a reading run must name one; no default)."""
     global READER, OBS_READER
     READER, OBS_READER = name, reader_entry(name)
 
@@ -10482,9 +10491,9 @@ def set_quota(seconds: float) -> None:
 def post_once(prompt: str, image_b64: str | None) -> dict[str, Any]:
     """One chat request to the configured reader, keeping the Retry-After header the shared client drops."""
     cfg = rp.MODELS[OBS_READER]
-    from reality_engine.llm_go import GO_BASE, go_headers, is_go_url, resolve_key
+    from reality_engine.llm_go import GO_BASE, go_headers, go_post, is_go_url, resolve_key
 
-    key = resolve_key(cfg.get("key_env"))   # T-234: a Go key_env (or none) resolves to Go key 2, key 1 fallback
+    key = resolve_key(cfg.get("key_env"))   # T-253: a Go key_env (or none) resolves to whichever Go key answers now
     base = cfg.get("base", GO_BASE)
     session = rp._session_id("observations", OBS_READER, "", 0)
     if is_go_url(base):
@@ -10503,10 +10512,11 @@ def post_once(prompt: str, image_b64: str | None) -> dict[str, Any]:
             "messages": [{"role": "user", "content": content}]}
     t0 = time.time()
     try:
-        response = requests.post(
-            base.rstrip("/") + "/chat/completions",
-            headers=headers,
-            json=body, timeout=float(cfg.get("timeout", 300)))
+        url = base.rstrip("/") + "/chat/completions"
+        if is_go_url(base):   # T-253: the Go key that answers; one retry with the other key on 401/403
+            response = go_post(url, json=body, session=session, timeout=float(cfg.get("timeout", 300)))
+        else:
+            response = requests.post(url, headers=headers, json=body, timeout=float(cfg.get("timeout", 300)))
     except Exception as exc:
         return {"output": "", "error": f"{type(exc).__name__}: {exc}", "retry_after": None,
                 "seconds": time.time() - t0, "in_tok": 0, "out_tok": 0}
@@ -12035,8 +12045,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="T-233 selector JSON: re-process only these stores/doc_keys/pages")
     parser.add_argument("--baseline", default="",
                         help="with --only: copy this DB to --out first, then patch the copy")
-    parser.add_argument("--reader", default=READER,
-                        help="MODELS registry entry to read with (default hy4-flash-free; T-234 bake-off)")
+    parser.add_argument("--reader", default=None,
+                        help="MODELS registry entry to read with; REQUIRED for a reading run (T-253: no default, "
+                             "hy4-flash-free is paid); --reparse/--recheck keep the legacy key")
     parser.add_argument("--reparse", action="store_true",
                         help="T-241: copy --baseline to --out and rebuild its transcript/annual-report rows "
                              "from page_reply (no model)")
@@ -12048,8 +12059,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="send the stored text layer only, no page image (T-234 text readers; transcript "
                              "pages are text-only already)")
     args = parser.parse_args(argv)
+    if args.reader is None and not (args.reparse or args.recheck):
+        parser.error(NO_READER_MESSAGE)
     try:
-        set_reader(args.reader)
+        set_reader(args.reader or LEGACY_READER)
     except KeyError:
         parser.error(f"unknown --reader {args.reader!r}; known: {', '.join(sorted(rp.MODELS))}")
     apply_prompt_choice(args.transcript_prompt)

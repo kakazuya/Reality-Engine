@@ -1,4 +1,4 @@
-"""T-241 ops gate: Shivam's 24 Nov operating rules as checks."""
+"""T-241 ops gate: Shivam's operating rules as checks (T-253: only rules a script can really check)."""
 from __future__ import annotations
 
 import datetime as dt
@@ -13,22 +13,20 @@ from reality_engine.scripts import session_hooks
 @pytest.fixture()
 def env(monkeypatch, tmp_path):
     rules = og.load_rules()
-    rules["hy4"]["out_globs"] = [str(tmp_path / "*.db")]
+    rules["readers"]["out_globs"] = [str(tmp_path / "*.db")]
     rules["ssd_only"]["root"] = str(tmp_path / "D")
     rules["ssd_only"].pop("hosts", None)   # host gating (MSI only) is tested apart; here the check runs anywhere
     rules.pop("ssd_budget", None)          # the live disk counter never leaks into tests (test_ssd_write_lint.Budget)
-    for acc in rules["quota"]["accounts"]:
-        acc["config"] = str(tmp_path / acc["name"])
     monkeypatch.setattr(og.job_watch, "waiter_alive", lambda **kw: True)
-    monkeypatch.setattr(og, "running_dsh", lambda: 1)
-    monkeypatch.setattr(og, "running_agy", lambda: 0)
+    monkeypatch.setattr(og.job_watch, "live_jobs", lambda *a, **kw: [])
+    monkeypatch.setattr(og.job_watch, "live_registered", lambda *a, **kw: False)
     monkeypatch.setattr(og, "PAUSE_FILE", tmp_path / "OPS_PAUSED.txt")   # the live pause file never leaks into tests
     return rules, tmp_path
 
 
 WED_NIGHT = dt.datetime(2026, 11, 25, 22, 0)     # off-peak
 TUE_NOON = dt.datetime(2026, 11, 24, 12, 0)      # DeepSeek peak
-LOOP = ["bash .tmp/hy4_always.sh"]
+LOOP: list[str] = []     # T-253: no always-on loop is required any more
 
 
 def test_all_quiet_is_ok(env):
@@ -36,24 +34,26 @@ def test_all_quiet_is_ok(env):
     assert og.check(WED_NIGHT, rules, LOOP) == []
 
 
-def test_heartbeat_and_hy4_loop_breaches(env, monkeypatch):
+def test_heartbeat_only_when_job_watch_sees_live_work(env, monkeypatch):
+    """T-253: no waiter and nothing live is not a breach (T3 runs are invisible); live work with no waiter is."""
     rules, _ = env
     monkeypatch.setattr(og.job_watch, "waiter_alive", lambda **kw: False)
-    lines = og.check(WED_NIGHT, rules, [])
-    assert any(line.startswith("RULE heartbeat") for line in lines)
-    assert any(line.startswith("RULE hy4") for line in lines)
+    assert og.check(WED_NIGHT, rules, []) == []
+    monkeypatch.setattr(og.job_watch, "live_registered", lambda *a, **kw: True)
+    assert any(line.startswith("RULE heartbeat") for line in og.check(WED_NIGHT, rules, []))
+    monkeypatch.setattr(og.job_watch, "waiter_alive", lambda **kw: True)
+    assert og.check(WED_NIGHT, rules, []) == []
 
 
-def test_reportee_by_hour(env, monkeypatch):
+def test_no_loop_idle_or_worker_rules_and_no_quota_accounts(env):
+    """T-253: the hy4-loop, DeepSeek/Hydrogen-idle and worker-count rules are gone; the dead quota windows too."""
     rules, _ = env
-    monkeypatch.setattr(og, "running_dsh", lambda: 0)
-    assert any("DeepSeek has no running job" in line for line in og.check(WED_NIGHT, rules, LOOP))
-    assert any("Hydrogen has no running job" in line for line in og.check(TUE_NOON, rules, LOOP))
-    monkeypatch.setattr(og, "running_agy", lambda: 1)
-    assert not any("Hydrogen" in line for line in og.check(TUE_NOON, rules, LOOP))
-    assert any("off-peak" in line for line in og.check(dt.datetime(2026, 11, 24, 10, 0), rules, LOOP) +
-               og.check(WED_NIGHT, rules, LOOP))
-    assert not og.in_peak(dt.datetime(2026, 11, 28, 12, 0), rules)        # Saturday
+    for now in (WED_NIGHT, TUE_NOON):
+        assert og.check(now, rules, []) == []
+    live = og.load_rules()
+    assert "hy4" not in live and "reportees" not in live and "max_code_workers" not in live
+    assert live["quota"]["accounts"] == []
+    assert not hasattr(og, "running_dsh") and not hasattr(og, "running_agy")
 
 
 def test_ungraded_or_failed_checkpoint_is_a_breach(env):
@@ -103,12 +103,14 @@ def test_running_reader_out_is_watched_even_outside_the_globs(env, tmp_path):
     rules, _ = env
     other = tmp_path / "elsewhere" / "obs_394.db"
     cmds = LOOP + [f"python -m reality_engine.v2.observations --resume --out {other.as_posix()} --workers 30"]
-    assert other.as_posix() in og.hy4_outputs(rules, cmds)
+    assert other.as_posix() in og.reader_outputs(rules, cmds)
 
 
 def test_quota_pace_and_five_hour(env, monkeypatch):
     from reality_engine.scripts import quota_pace
     rules, tmp = env
+    rules["quota"]["accounts"] = [{"name": "Wolf", "config": str(tmp / "Wolf"), "from": "2026-11-24T11:50",
+                                   "from_pct": 0, "target_pct": 95, "by": "2026-11-25T23:59", "source": "test"}]
     monkeypatch.setattr(quota_pace, "SAMPLES", tmp / "samples.jsonl")
     (tmp / "Wolf").mkdir()
     reset = int((WED_NIGHT + dt.timedelta(hours=1)).timestamp())      # 4 of 5 hours of the window gone
@@ -149,9 +151,9 @@ def test_db_on_hdd_outside_allowed_dirs(env):
 
 
 def test_stop_hook_blocks_on_ops_lines():
-    out = session_hooks.stop_output({}, [], ops=["RULE idle: x"])
+    out = session_hooks.stop_output({}, [], ops=["RULE readers: x"])
     assert json.loads(out)["decision"] == "block"
-    assert session_hooks.stop_output({"stop_hook_active": True}, [], ops=["RULE idle: x"]) == ""
+    assert session_hooks.stop_output({"stop_hook_active": True}, [], ops=["RULE readers: x"]) == ""
 
 
 def test_cached_check_reuses_recent_result(tmp_path, monkeypatch):
@@ -173,15 +175,6 @@ def test_waiter_owner_separates_accounts(tmp_path):
     assert og.job_watch.waiter_alive(wait, owner="c:/users/x/.claude-neo")
     assert not og.job_watch.waiter_alive(wait, owner="c:/users/x/.claude")
     assert og.job_watch.waiter_alive(wait)
-
-
-def test_data_jobs_are_not_code_workers(tmp_path, monkeypatch):
-    for name, kind in (("a", "data_job"), ("b", None)):
-        (tmp_path / name).mkdir()
-        (tmp_path / name / "status.json").write_text(json.dumps({"phase": "running", "kind": kind}), encoding="utf-8")
-    monkeypatch.setattr(og.job_watch, "_recent_job_dirs", lambda root, now: [tmp_path / "a", tmp_path / "b"])
-    monkeypatch.setattr(og.job_watch, "ACTIVE_PHASES", {"running"})
-    assert og.running_dsh() == 1
 
 
 def test_junction_to_the_ssd_is_not_an_hdd_write(env, tmp_path):
@@ -209,25 +202,23 @@ def test_two_readers_on_one_output_is_a_breach(env):
     assert not any("readers write" in line for line in og.check(WED_NIGHT, rules, LOOP + [reader]))
 
 
-def test_pause_file_quiets_loop_grade_and_idle_rules(env, monkeypatch):
-    """T-245: a stop Shivam ordered is not a breach; heartbeat and worker limit still run."""
+def test_pause_file_quiets_the_grade_rule_only(env, monkeypatch):
+    """T-245: a stop Shivam ordered is not a breach; heartbeat and two-readers still run."""
     from reality_engine.v2 import read_gate
     rules, tmp = env
-    monkeypatch.setattr(og, "running_dsh", lambda: 0)
     (tmp / "obs.db").write_bytes(b"")
     d = read_gate.audit_dir(tmp / "obs.db")
     d.mkdir()
     (d / "ckpt_0001.jsonl").write_text("{}\n", encoding="utf-8")
-    assert og.check(WED_NIGHT, rules, [])                  # loop, grade and idle breaches
+    assert og.check(WED_NIGHT, rules, [])                  # grade breach
     (tmp / "OPS_PAUSED.txt").write_text("T-245 stop 27 Nov 08:00 (Shivam)\n", encoding="utf-8")
     assert og.paused_reason() == "T-245 stop 27 Nov 08:00 (Shivam)"
     assert og.check(WED_NIGHT, rules, []) == []
+    reader = "python -m reality_engine.v2.observations --out D:/x/obs_a.db"
+    assert any("2 readers" in line for line in og.check(WED_NIGHT, rules, [reader, reader]))
     monkeypatch.setattr(og.job_watch, "waiter_alive", lambda **kw: False)
     monkeypatch.setattr(og.job_watch, "live_jobs", lambda *a, **kw: ["job"])
     assert any(line.startswith("RULE heartbeat") for line in og.check(WED_NIGHT, rules, []))
-    monkeypatch.setattr(og.job_watch, "live_jobs", lambda *a, **kw: [])
-    monkeypatch.setattr(og.job_watch, "live_registered", lambda *a, **kw: False)
-    assert og.check(WED_NIGHT, rules, []) == []          # paused, nothing to watch: wait exits at once by design
 
 
 def test_db_on_hdd_check_only_on_listed_hosts(env, monkeypatch):
