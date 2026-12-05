@@ -1,6 +1,6 @@
 # Perfect_Machine (the PC): main workstation from 3 Dec 2026; helper from 5 Dec 2026
 
-**5 Dec 2026 (T-253, Shivam):** for one month the laptop `agavaibh` (`machines/VAIBHAV_LAPTOP.md`) is the main
+**5 Dec 2026 (T-253, Shivam):** until at least 10 Jan 2027 the laptop `agavaibh` (`machines/VAIBHAV_LAPTOP.md`) is the main
 workstation and this PC is a helper; agents run only through T3 Code. The master copy of the stores is on the laptop since 5 Dec: this PC works on
 copies and does not swap or load stores. The text below describes the 3-5 Dec setup.
 

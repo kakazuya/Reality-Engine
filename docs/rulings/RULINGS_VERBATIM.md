@@ -101,3 +101,4 @@ Wolf's recommendation he answered: "grade every 5th checkpoint for transcripts a
 - 2026-12-05 (T-253, DeepSeek hours): "let's keep the off-peak rule, we will use Antigravity through T3 on peak timings"
 - 2026-12-05 (T-247): "close"
 - 2026-12-05 (T-253, Antigravity Neo): "no, you can use hydrogen models as well on high, if it doesn't get the job done then use Neon at medium. This account has generous limits"
+- 2026-12-05 (T-253, how long the move lasts and stale docs): "update the documents in such a way that they remember this for at least a month. So let's say 10th of January, they remember where to run the shops ... The DSX workers say server failed to connect in this session, which I did not even need, and I have told you like couple of times earlier as well, but you still point, which means the docs are not updated" (voice-typed: "shops" = jobs, "DSX" = dsh)

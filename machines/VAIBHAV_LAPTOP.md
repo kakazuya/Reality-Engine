@@ -1,7 +1,7 @@
 # Vaibhav's laptop (`agavaibh`): main workstation from 5 Dec 2026 (helper from 4 Dec)
 
-**5 Dec 2026 (T-253, Shivam):** for one month this laptop is main and Perfect_Machine is a helper; agents
-(Claude, OpenCode, agy) run only through T3 Code. Repo: `C:/Users/warri/Downloads/Info_Diffusion_Model`; data copy
+**5 Dec 2026 (T-253, Shivam):** this laptop is main until at least 10 Jan 2027 and Perfect_Machine is a helper;
+agents (Claude, OpenCode, agy) run only through T3 Code. Repo: `C:/Users/warri/Downloads/Info_Diffusion_Model`; data copy
 from the PC: manifest `C:/RealityEngine/move_2026-12-05/`.
 
 Optional helper, as `machines/PERFECT_MACHINE.md` says: use it when online, never depend on it.
@@ -21,6 +21,15 @@ Optional helper, as `machines/PERFECT_MACHINE.md` says: use it when online, neve
   in the background; anyone on the LAN or tailnet can reach its port, with the pairing code as the only lock.
 - Tests must not run in the main checkout (T-255: they write to the live stores).
 - When the laptop is returned: remove the 51 moved key variables and the copied data (T-253).
+- Three clones of the repo sit on this laptop; only the one above is live. `C:/Users/agarw/OneDrive/Documents/T3 Info
+  Diffusion/Reality-Engine` (T3 project "Reality-Engine", no stores, old `.mcp.json` naming retired servers) and
+  `C:/Users/agarw/Reality-Engine` (old clone at `2eeb693f`) are stale. A session opened there loads old rules, so
+  `load_context.py` prints WRONG CHECKOUT (`CANONICAL`); open threads in "Reality-Engine (laptop main)".
+- End-to-end check, 5 Dec ~18:50-19:05 IST (Claude): junctions 5,894 of 5,894 resolve; D: subst is in the registry
+  (`DOS Devices`), so it survives a reboot; Python 3.14.7 imports `reality_engine`, duckdb, numpy; `gh` logged in;
+  rclone `gdrive:` lists; `reality-data` answers (pilot3_sql, price, search_docs, catalog on `truth_2026-12-05`);
+  git hooks pre-commit, commit-msg, post-commit installed. The PC's final T-242 outputs (`ar_full.db` 18:53,
+  `results_r3.db` 16:40, both REPORT.md) were copied to `C:/RealityEngine/t242/` and pass `quick_check`.
 - The Access notes below were written for the helper period (4 Dec) and have not been re-checked.
 
 ## Access

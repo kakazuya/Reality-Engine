@@ -110,3 +110,14 @@ def test_latest_journal_points_to_the_newest_entry():
     out = latest_journal(text, lines=1)
     assert "2026-11-13 Eagle: second" in out and "- b1" in out and "- b2" not in out and "a1" not in out
     assert latest_journal("no entries") == ""
+
+
+def test_wrong_checkout_warns_outside_the_laptop_master_repo():
+    """T-253 (Shivam, 5 Dec): on agavaibh only the laptop-main repo is live; a stale clone must say so first."""
+    from reality_engine.scripts.load_context import CANONICAL, wrong_checkout
+
+    want = Path(CANONICAL["AGAVAIBH"])
+    assert wrong_checkout(want, "agavaibh") == ""
+    stale = Path(r"C:\Users\agarw\OneDrive\Documents\T3 Info Diffusion\Reality-Engine")
+    assert "WRONG CHECKOUT" in wrong_checkout(stale, "AGAVAIBH")
+    assert wrong_checkout(stale, "PERFECT_MACHINE") == ""

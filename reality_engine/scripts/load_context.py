@@ -43,6 +43,25 @@ def _live_state() -> dict[str, Any]:
                 "card": f"project state unavailable: {exc}"[:600]}
 
 
+#: The one checkout to work in, per machine (T-253, Shivam 5 Dec 2026: laptop main until at least 10 Jan 2027).
+#: Sessions opened in a stale clone loaded old rules and retired MCP servers, so the hook says so first.
+CANONICAL = {"AGAVAIBH": r"C:\Users\warri\Downloads\Info_Diffusion_Model"}
+
+
+def wrong_checkout(root: Path = ROOT, host: str | None = None) -> str:
+    """A warning when this session runs outside the machine's canonical checkout; empty otherwise."""
+    import os
+    import platform
+
+    name = (host or os.environ.get("COMPUTERNAME") or platform.node()).upper()
+    want = CANONICAL.get(name)
+    if not want or os.path.normcase(str(root)) == os.path.normcase(want):
+        return ""
+    return (f"# WRONG CHECKOUT: this session runs in {root}. On {name} the master repo is {want} "
+            "(T3 project 'Reality-Engine (laptop main)'). This copy is stale: do no work here; tell Shivam "
+            "to open the thread in the laptop-main project.")
+
+
 def recent_decisions(text: str, count: int = 5) -> list[str]:
     """The last few decision headings; the entries stay in the log."""
     return re.findall(r"^## .*$", text, flags=re.M)[-count:]
@@ -92,6 +111,9 @@ def latest_journal(text: str, lines: int = JOURNAL_LINES) -> str:
 def build() -> str:
     rulings = _read(ROOT / "tasks" / "RULINGS.md")
     parts: list[str] = []
+    warning = wrong_checkout()
+    if warning:
+        parts.append(warning)
     ideas = due_ideas(_read(ROOT / "tasks" / "IDEA_BOX.md"))
     if ideas:
         parts.append("# Ideas due for review: read each in tasks/IDEA_BOX.md and propose promote / keep / drop "

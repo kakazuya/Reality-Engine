@@ -1,25 +1,23 @@
-# STATE: the one live state. Max 4,000 characters, overwrite in place. Last updated 2026-12-05 16:15 IST (Claude, agavaibh, T-253 switchover)
-History `docs/state_history/` (previous: laptop `STATE_2026-12-05_1313.md`, PC `STATE_2026-12-04_2012.md`); method `docs/PILOT3_BLUEPRINT.md`; v2 `docs/V2_SCHEMA_CONTRACT.md`; run ledger `D:/RealityEngine/ledger/ledger.db`.
+# STATE: the one live state. Max 4,000 characters, overwrite in place. Last updated 2026-12-05 19:10 IST (Claude, agavaibh, T-253)
+History `docs/state_history/` (previous: `STATE_2026-12-05_1615.md`); method `docs/PILOT3_BLUEPRINT.md`; v2 `docs/V2_SCHEMA_CONTRACT.md`; run ledger `D:/RealityEngine/ledger/ledger.db`.
 
 ## Now
-- T-253 (5 Dec, one month): laptop `agavaibh` is main, PC helper, agents only through T3 Code. Repo `C:/Users/warri/Downloads/Info_Diffusion_Model`; D: = `C:/RealityEngine_D`. Data, links (5,894), keys copied; DBs checked; both MCPs answer. Move scripts `C:/RealityEngine/move_2026-12-05/`.
-- 5 Dec: dsh/agy/gemini plugins retired (`plugins/dsh-worker` stays, data-gather imports it). Merged: ops_gate checkable rules only, SSD budget 82 GB/day (assumed), no default or paid-by-accident hy4 reader, Go calls use whichever key answers. Keys (51) moved; remove them and the data when the laptop is returned.
-- Results gates: the PC's and the laptop's r3h rounds are merged. The laptop r3h governs; the PC fixes kept are Fixed Assets, period headers and nearest-entity auditor scope (`docs/DEVELOPER_GUIDE.md`). The merged code has not been regressed on the 487-page selector yet.
-- Tx statements r3-r9c on main (r9c from the PC: 15 right / 0 wrong on 4,548 real statements); no reparse yet.
+- T-253: laptop `agavaibh` is main until at least 10 Jan 2027, PC helper, agents only through T3. Work ONLY in `C:/Users/warri/Downloads/Info_Diffusion_Model` (T3 "Reality-Engine (laptop main)"); OneDrive and `C:/Users/agarw/Reality-Engine` clones are stale (hook prints WRONG CHECKOUT). D: = subst `C:/RealityEngine_D`. MCPs: reality-data, code-tools.
+- End-to-end check 5 Dec 19:00 passed (`machines/VAIBHAV_LAPTOP.md`): junctions, D:, Python, gh, rclone, reality-data, git hooks. PC's final T-242 outputs copied to `C:/RealityEngine/t242/` (`ar_full.db`, `results_r3.db`, REPORTs), quick_check ok.
+- Results gates: laptop r3h governs; merged code not yet regressed on the 487-page selector. Tx statements r3-r9c on main; no reparse yet.
 - T-233 fast fix loop: 1,675 golden lines; `regress --baseline` gates only lines the baseline held right (`docs/FIX_LOOP.md`).
-- Grades 5 Dec: results ckpt6 PASS 47/10/3/0; AR ckpt6 FAIL 40/8/10/2 -> r7; fund_raise fresh10 PASS -> `VERIFIED_KINDS` = order_win + fund_raise.
-- PC, 4 Dec: T-249 beam-contributor defaults (`driver_claims.MODEL` still hy4). T-251/T-252 OpenVINO OCR: laptop 1,456 pages/h, PC DirectML 5,426/h. T-250 speech: turbo for English; Trelis + `processing/roman_hinglish.py` for Hindi.
-- Readers: Go HY4 Flash is not free. Reading uses Kilo free models that passed the bake-off (5 Dec). DeepSeek jobs may start when needed. `OPS_PAUSED.txt` is still set. read_gate: transcript BLOCKED; deck, AR, results pass.
+- Grades 5 Dec: results ckpt6 PASS 47/10/3/0; AR ckpt6 FAIL 40/8/10/2 -> r7 (branch `t3/t242-ar-r7`, worktree `C:/Users/warri/Downloads/wt_ar_r7`, gate pass 0 newly broken, NOT merged); fund_raise PASS -> `VERIFIED_KINDS` = order_win + fund_raise.
+- Readers: Go HY4 Flash not free; reading uses Kilo free models that passed the bake-off; both Kilo keys hit the free limit 5 Dec. `OPS_PAUSED.txt` set. read_gate: transcript BLOCKED; deck, AR, results pass.
 
 ## Next action
-1. Switchover tail: after the PC swap worker stops, rerun `move_2026-12-05/final.py`; same after the PC AR recheck (~19:30, `ar_full.db`); then stop the PC rclone servers (14:31, 14:35) and delete the PC key bundle. Then T-255 (tests write live DB) before any test run here. New reader rows load unverified until graded.
-2. Results recheck r2 clean on the golden gate (only disputed r5#31/#33; `tasks/t242_results_measure.md`). Swap + load_symbols: run on the LAPTOP, not the PC (asked thread T-242/T-233 5 Dec). AR full recheck running on PC (copies only, ~19:30) -> regress -> swap; AR r7 for ckpt6 kinds; transcript full reparse -> fresh grade.
-3. Events: ultra-550b free read 672 of 673 (81/90 RIGHT; 3 minor breaks; `docs/research/T-231_filing_events.md` s12); D2 rerun shows no signal (`T-229_factor_store91.md` 11.5). Kilo keys hit the free limit. Next: trial 3 (T-239).
-4. Golden drift: re-grade or re-key the `broken_before` lines. T-254 (fill printed gaps from script_cell) is Shivam's call.
+1. Switchover tail: stop the PC's two rclone servers (port 8765 still answers) and confirm the PC key bundle is gone; T-255 (tests write live DB) before any test run in the main checkout. Main is 41+ commits ahead of GitHub: push (merged main is pre-approved, 3 Nov).
+2. Merge AR r7 (`t3/t242-ar-r7`). Results: scoped r3 gate pass 97 right / 2 disputed (r5#31, #33) -> swap + load_symbols on the LAPTOP from `C:/RealityEngine/t242/results_swap_2026-12-05/results_r3.db`. AR full r2: not swap-ready, 8 newly broken (`full_recheck_r2_2026-12-05/REPORT.md`) -> fix -> regress. Transcript full reparse -> fresh grade.
+3. Events: ultra-550b free read 672/673 (81/90 RIGHT); D2 rerun no signal (`docs/research/T-229_factor_store91.md` 11.5). Next: trial 3 (T-239).
+4. Golden drift: re-grade or re-key `broken_before` lines. T-254 (fill printed gaps from script_cell) is Shivam's call.
 5. T-248 SSD: 67 legacy findings, worst first; MSI cleanup after Shivam's OK.
 
 ## Standing pointers
-Telegram build T-214/T-218: `tasks/handoff/T-214_TG_BUILD_PLAN.md`, queue `D:/RealityEngine/tg_build/build_queue.csv`, repairs `tasks/store_repair/INDEX.md`. Laptop main, PC helper (`machines/PERFECT_MACHINE.md`, `machines/VAIBHAV_LAPTOP.md`). Run map `tasks/handoff/T-239_T-229_T-228_runmap_2026-12-05.md`.
+Telegram build T-214/T-218: `tasks/handoff/T-214_TG_BUILD_PLAN.md`, queue `D:/RealityEngine/tg_build/build_queue.csv`, repairs `tasks/store_repair/INDEX.md`. Machines: `machines/VAIBHAV_LAPTOP.md` (main), `machines/PERFECT_MACHINE.md` (helper). Run map `tasks/handoff/T-239_T-229_T-228_runmap_2026-12-05.md`.
 
 ## Recipes
-Tests: until T-255, run only from a worktree with `REALITY_DATA_ROOT` set to an empty folder. Store copy: checkpoint -> copy -> `PRAGMA journal_mode=DELETE` (copy_db refuses a live `-wal`; use sqlite backup). Merge: grader row first; tests per file; docs; log in worker_reviews.jsonl. PC workers: no `isolation: worktree` on the linked PC.
+Tests: until T-255, only from a worktree with `REALITY_DATA_ROOT` set to an empty folder. Store copy: checkpoint -> copy -> `PRAGMA journal_mode=DELETE` (use sqlite backup for a live `-wal`). Merge: grader row first; tests per file; docs; log in worker_reviews.jsonl. PC workers: no `isolation: worktree` on the linked PC.
