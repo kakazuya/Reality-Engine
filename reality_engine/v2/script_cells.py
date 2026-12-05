@@ -18,6 +18,7 @@ the table for that store; nothing else in the store is touched.  ``script_cell_r
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as _dt
 import json
 import sqlite3
@@ -42,12 +43,15 @@ CREATE TABLE IF NOT EXISTS script_cell (
     x0 REAL, y0 REAL, x1 REAL, y1 REAL,
     line_item TEXT, line_source TEXT, fiscal_period TEXT
 );
-CREATE INDEX IF NOT EXISTS script_cell_lookup ON script_cell(symbol, period_end, basis);
-CREATE INDEX IF NOT EXISTS script_cell_line ON script_cell(symbol, line_item, fiscal_period, basis);
 CREATE TABLE IF NOT EXISTS script_cell_run (
     run_at TEXT, version TEXT, pages INTEGER, cells_read INTEGER, verified INTEGER, unverified INTEGER,
     refused INTEGER, seconds REAL, errors INTEGER, note TEXT
 );
+"""
+# Built after the rows are loaded, sorted by the first index's key (docs/SSD_WRITE_PROTOCOL.md, T-248).
+INDEXES = """
+CREATE INDEX IF NOT EXISTS script_cell_lookup ON script_cell(symbol, period_end, basis);
+CREATE INDEX IF NOT EXISTS script_cell_line ON script_cell(symbol, line_item, fiscal_period, basis);
 """
 
 
@@ -67,12 +71,11 @@ def read_store(store_db: str | Path, ocr_dbs: list[str] | None = None) -> tuple[
     fy = sr.fy_end_month(xbrl)
     cells: list[dict[str, Any]] = []
     errors = 0
-    for doc, pg in pages:
-        pw = page_words.words_for(store_db, doc, pg, ocr_dbs or [])
-        if not pw.words:
+    for doc, pg, words in _page_words(store_db, pages, ocr_dbs or []):
+        if not words:
             continue
         try:
-            got = sr.settled(pw.words, dunit[doc], fy)
+            got = sr.settled(words, dunit[doc], fy)
             sr.arith_witness(got)
         except Exception:  # noqa: BLE001 - one bad page must not stop the store; counted in the run row
             errors += 1
@@ -92,6 +95,23 @@ def read_store(store_db: str | Path, ocr_dbs: list[str] | None = None) -> tuple[
              "unverified": sum(c["status"] == "unverified" for c in cells)}
     stats["refused"] = stats["cells_read"] - stats["verified"] - stats["unverified"]
     return cells, stats
+
+
+def _page_words(store_db: str | Path, pages: list[tuple[str, int]], ocr_dbs: list[str]):
+    """(doc_key, page, words) for pages ordered by doc_key, inside one raw-store ``keep()`` per document: a store
+    whose results PDFs moved to Drive downloaded the whole PDF again for every page (5 Dec, Perfect_Machine: ~16 s a
+    page, ~67 h for the 91 stores).  Same idiom as ``page_route._pages_prefetched``; a local PDF is never fetched."""
+    from reality_engine import raw_store
+
+    store = raw_store.default_store()
+    current, stack = None, contextlib.ExitStack()
+    with stack:
+        for doc, pg in pages:
+            if doc != current:
+                stack.close()
+                current = doc
+                stack.enter_context(store.keep())
+            yield doc, pg, page_words.words_for(store_db, doc, pg, ocr_dbs).words
 
 
 def fiscal_period(period_end: str, kind: str, fy_end: int | None) -> str:
@@ -140,12 +160,14 @@ def write_store(store_db: str | Path, cells: list[dict[str, Any]], stats: dict[s
     try:
         con.execute("DROP TABLE IF EXISTS script_cell")        # the schema grows with the rule set: rebuild whole
         con.executescript(SCHEMA)
+        rows = sorted((_row(c) for c in served), key=lambda r: (r[2], r[13], r[15], r[0], r[1]))
         with con:
-            con.executemany(f"INSERT INTO script_cell VALUES ({','.join('?' * 28)})", [_row(c) for c in served])
+            con.executemany(f"INSERT INTO script_cell VALUES ({','.join('?' * 28)})", rows)
             con.execute("INSERT INTO script_cell_run VALUES (?,?,?,?,?,?,?,?,?,?)",
                         (_dt.datetime.now().isoformat(timespec="seconds"), VERSION, stats["pages"],
                          stats["cells_read"], stats["verified"], stats["unverified"], stats["refused"],
                          round(seconds, 1), stats["errors"], ""))
+        con.executescript(INDEXES)
     finally:
         con.close()
     return len(served)

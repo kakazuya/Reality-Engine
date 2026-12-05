@@ -1,13 +1,12 @@
-# STATE: the one live state. Max 4,000 characters, overwrite in place. Last updated 2026-12-03 21:20 IST (Claude on Perfect_Machine, T-247/T-248)
-History `docs/state_history/` (previous: `STATE_2026-11-27_0950.md`); method `docs/PILOT3_BLUEPRINT.md`; v2 `docs/V2_SCHEMA_CONTRACT.md` (sections 12-15); run ledger `D:/RealityEngine/ledger/ledger.db`.
+# STATE: the one live state. Max 4,000 characters, overwrite in place. Last updated 2026-12-05 05:40 IST (Claude on agavaibh, T-226/T-227)
+History `docs/state_history/` (previous: `STATE_2026-12-05_0534.md`); method `docs/PILOT3_BLUEPRINT.md`; v2 `docs/V2_SCHEMA_CONTRACT.md` (sections 12-16); run ledger `D:/RealityEngine/ledger/ledger.db`.
 
 ## Now (Shivam 11 Nov: settle extraction for every page; DeepSeek ~USD 100-200/month, free models first)
 - 26 Nov Shivam: never block reading; XBRL (`v2/xbrl_crosscheck.py`) + arithmetic (`v2/arith_checks.py`) check layers move status at load; provenance columns; ledgers `docs/ledgers/`. `docs/CONTINUOUS_STORE_ARCHITECTURE.md`.
 - Extraction: `v2/page_words.py`->`page_layout.py`->`page_route.py`->`reference_geom.py` (T-185)->`page_reader.py` -> `page_cell` verified/unverified/quarantined, served by `pilot3_cells`. T-199 atoms (`page_atom` v10): `PILOT3_BLUEPRINT.md`.
 - Retrieval audits 4-10 (`docs/grading/`); audit10 (26 Nov, first after results/AR loads, 48 q): 34R/2P/4W/7M, statements 16/16; next: asked-duration match, AR NEW-code reach, auditor-note scope (`C:/RealityEngine/t242/retrieval_audit10/report.md`).
-- Tx statements r3-r8b merged (27 Nov): stored anchored 11,296 (r6 10,190); r9 failed; no reparse yet (detail `docs/state_history/STATE_2026-11-27_0950.md`).
-- 26 Nov results gates r2-r3f merged (two-values-one-date, component/total, CF section, BS no duration, note scope, OCR brackets/split digits, garbled quarantine, change vs balance); full --recheck owed after cleanup (`tasks/t242_results_measure.md`).
-- AR gates r4 swapped; r5+r6 merged (subset-as-total, related-party scope, other-entity blocks, column periods); live AR DB not rechecked (6 h) - swap after a fresh recheck; r7 for ckpt_0004 kinds.
+- Tx statements r3-r8b, results gates r2-r3f, AR gates r4-r6 merged; rechecks and reparse owed (detail `docs/state_history/STATE_2026-12-05_0534.md`, `tasks/t242_results_measure.md`).
+- T-226/T-227 DONE 5 Dec: script reader + `script_cell` on all 91 tg_build stores (`t227-r32`, 23,758 verified / 15,573 unverified, no model). Vs model-verified cells (40 reader DBs, 20 stores, `v2/script_measure.py`): 1,873 verified agree, 0 disagree; coverage 7.4%. Drive-only PDFs fetched once per doc (c01 56 min -> 6 min). Option 2 (fill printed gaps) = T-249, Shivam's call. V2 s16.
 - XBRL check covers `fin_quarter_xbrl` + `fin_annual_line`; match only at the printed digit (`xbrl_near` otherwise).
 
 ## Next action (Shivam 15 Nov: Telegram companies first, on-demand build; fix known issues in 1-2 days, then build)

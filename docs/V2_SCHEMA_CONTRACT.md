@@ -1887,6 +1887,39 @@ box, eval scripts `.tmp/sf/eval2.py` + `.tmp/sf/regate.py` (Eagle's checkout):
   section (c44, 15 cells) -> the segment-balance test reads section and row label. Round 31 on the measured 10 =
   round 30. Rule set `t227-r32`. 79 tests. Round 26 =
   round 25. 71 tests.
+- Measurement in the repo (5 Dec 2026, T-226/T-227 close-out): the 19-20 Nov eval scripts lived in
+  `.tmp/sf/` of a checkout that is gone, so `reality_engine/v2/script_measure.py` (tests
+  `reality_engine/tests/test_v2_script_measure.py`) now scores any store read-only: each served `script_cell` is paired
+  with the model `page_cell` row (`status='verified'`, results documents) printed on the same box (centre of one box
+  inside the other, 2 pt slack), else with the one model cell on that page printing the same figure (unique on both
+  sides; `paired_by_box` counts the box pairs). It reports `agree`, `disagree` (listed for a hand read; either side
+  may be wrong), `script_only`, `model_only`, `precision_vs_model` = agree / (agree + disagree) and
+  `coverage_of_model` = agree / model-verified cells; `--status verified` scores the verified cells alone.
+  `python -m reality_engine.v2.script_measure <store.db>[::<reader.db>] ... --json out.json`. The stores hold no
+  `page_cell` (checked 5 Dec on Perfect_Machine: none of the 91 `measure10/cNN/cNN.db`); the model cells sit in the
+  T-225 reader DBs (`D:/RealityEngine/t225_blend/<cNN>`), so pass `store::reader`.
+- Drive-only PDFs (5 Dec): on Perfect_Machine none of the 1,259 results PDFs of the 91 stores is local, and
+  `read_store` downloaded the whole PDF again for every page (~16 s a page, ~67 h a pass). `_page_words` now holds
+  one `raw_store.keep()` per document (the `page_route` idiom). `REALITY_RAW_FETCH=0` is no substitute: c01 read
+  offline gave 18 verified / 6 unverified against 182 / 203 from the text layer. With the fix c01 reads in 367 s
+  (21 downloads, was ~56 min) and gives exactly 182 / 203, 0 errors. All 91 `measure10/cNN` stores already hold
+  rule set `t227-r32` (written 20 Nov 15:53-16:36): 23,758 verified, 15,573 unverified, 15,137 pages, 0 errors,
+  7 stores serving nothing.
+- Measured 5 Dec against the model cells (`D:/RealityEngine/t226_measure/measure_pairs*.json` on Perfect_Machine):
+  40 reader DBs with `page_cell` match 20 stores (T-225 blend c01-c05, c09, c31, c61, c87, c88: Dots, HY4, Beam,
+  LongCat; T-225 Haiku c09-c19: Haiku, Dots, HY4; every match 100% of the reader's documents). Totals are per
+  store-reader pair (a store with three readers counts three times). Verified script cells: 1,873 agree with a
+  model-verified cell on the same box, **0 disagree**; coverage of the model-verified cells 7.4%. All served cells
+  (verified + unverified): 2,537 agree, 2 "disagree", coverage 10.1%. The 2 were one unverified c16 KRYSTAL cell
+  (page 9, "(c) Catering and Related services" 337.43, Q2FY26) against two readers; a hand read of the word
+  positions found the script cell right (2,453.40 + 45.07 + 337.43 - 1.90 = the printed 2,834.00) and both models
+  holding the same 337.43 on the identical box. The tool had paired it with the first box touching it, the 45.07
+  line above (a 12 pt glyph box reaches 2 pt into it); `pair_page` now takes the largest shared area. So no
+  script cell, verified or unverified, disagrees with a model-verified cell. 98.5% of pairs were made on the box (`paired_by_box`), so the
+  model boxes and the script boxes share one coordinate space. Coverage stays the script reader's limit: most
+  model-verified cells sit in single-filing columns the cross-filing gate cannot witness.
+- SSD protocol (T-248, 5 Dec): `write_store` loads the rows sorted by (symbol, period_end, basis) and builds the
+  two `script_cell` indexes after the load (`INDEXES`), as `ssd_write_lint` requires.
 - Recurrence (`.tmp/sf/recur.py`, every run's passed/verified cells by the signature of each class found wrong): ID
   numbers, half-years as years, unbalanced brackets, wrapped "(Including" fragments, bare "Total", note references
   and per-share figures without a decimal each fell to 0 from the run after their rule and stayed 0 through round
