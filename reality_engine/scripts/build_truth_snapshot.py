@@ -117,8 +117,24 @@ def nearest_clean_ratio(r: float, tol: float = 0.06):
     return best if abs(math.log(r / best)) < tol else None
 
 
+# Raw inputs read by glob: an empty folder would build an empty bse_master or, worse, unadjusted SME/BSE-only
+# prices without any error. Raw lives on Drive (Shivam 7 Nov), so a machine without a restore must stop here
+# (T-211, 5 Dec 2026: Perfect_Machine's raw tree was empty and the build died one step later on an empty frame).
+RAW_REQUIRED = {"masters": ("bse_scrips_*.json", "nse_EQUITY_L.csv", "nse_SME_EQUITY_L.csv"),
+                "nse_corpact_sme": ("*.json",), "bse_corpact": ("*.json",)}
+
+
+def missing_raw_inputs(raw: Path = RAW) -> list[str]:
+    """Raw patterns the build needs that match no file under ``raw`` (empty = all present)."""
+    return [f"{folder}/{pat}" for folder, pats in RAW_REQUIRED.items() for pat in pats
+            if not glob.glob(str(raw / folder / pat))]
+
+
 # ----------------------------------------------------------------------------
 def build(out_path: Path):
+    missing = missing_raw_inputs()
+    if missing:
+        raise SystemExit(f"raw inputs missing under {RAW} (restore them from Drive first): {', '.join(missing)}")
     con = duckdb.connect(str(out_path))
     con.execute("INSTALL sqlite; LOAD sqlite;")
     con.execute(f"ATTACH '{cfg.DB_PATH.as_posix()}' AS re (TYPE sqlite, READ_ONLY)")

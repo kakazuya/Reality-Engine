@@ -399,6 +399,29 @@ sector-relative multiple are computed from those same inputs plus the held indus
 - `python -c "import pathlib,sys;sys.exit(0 if pathlib.Path('docs/research/T-207_factor_rewards.md').exists() else 1)"`
   (the ticket's accept command).
 
+### 12.1 Standing monthly run (T-211, from 5 Dec 2026)
+
+Shivam (14 Nov): rewards are not fixed laws, so this study is re-run after every month-end and the new
+month's rewarded set, mode and shifts go into `docs/research/FACTOR_REWARDS_MONTHLY.md` (generated,
+newest section last). Steps, on the machine that holds the stores (Perfect_Machine):
+
+1. Prices current: the EOD job (`run_eod_market.py`, scheduled task `RealityEngine-EODMarket`, disabled on
+   the PC as of 5 Dec) or the same fetch/load steps with an explicit `--start/--end` window.
+2. Full snapshot `build_truth_snapshot --date <today>` (never `--prices-only`); it now stops when its raw
+   masters / corporate-action folders are missing (`missing_raw_inputs`, restore them from Drive).
+3. `factor_rewards --snapshot <truth_today.duckdb> --end <month-end> --rebuild-panel --out
+   D:/RealityEngine/factor_monthly/<YYYY-MM>/t207` (~4 min); T-118 must reproduce or the run stops.
+   `factor_weights.SNAPSHOT_NAME` stays pinned to `truth_2026-11-04` for the older studies, so pass `--snapshot`.
+4. `factor_rewards_monthly --run-dir <that folder> --snapshot <name>` writes the section
+   (`reality_engine/research/factor_rewards_monthly.py`, tests `test_factor_rewards_monthly.py`). The mode in
+   a section is recomputed from month-ends up to that date only, so an earlier `--month-end` never sees
+   later months. Optional: `factor_deep` (T-210) on the same snapshot, ~60 min.
+5. Copy the run folder to `gdrive:InfoDiffusion_archive/research/factor_monthly/<YYYY-MM>/`.
+
+First run, 5 Dec (month-end 2026-11-30, snapshot `truth_2026-12-05`, px to 2026-12-04): panel 96,565
+rows x 2,300 companies, 90 rebalances 2019-06-28..2026-11-30; T-118 reproduced (max diff +0.0035);
+3.6 min. The October section in the monthly file was computed from the same run (point in time).
+
 ---
 
 # Round 2 (declared after round 1 was seen)
