@@ -10,7 +10,7 @@ History `docs/state_history/` (previous: `STATE_2026-12-03_2120.md`); method `do
 
 ## Next action
 1. Merge branch `t3/t242-t233-fast-fix-loop-unblock` to main on the PC; merge r9b (`Wolf-agy-20261127T014801Z-13e37148`, conflicts only in `tasks/`).
-2. Run map `tasks/handoff/T-239_T-229_T-228_runmap_2026-12-05.md`: full results recheck on a copy with the r3h code -> regress -> swap -> load_symbols; AR recheck copy (r5/r6 never applied live) -> regress -> swap; AR r7 for the ckpt6 kinds; transcript full reparse -> fresh grade.
+2. Run map `tasks/handoff/T-239_T-229_T-228_runmap_2026-12-05.md`: full results + AR rechecks on copies RUNNING on PC (`C:/RealityEngine/t242/full_recheck_2026-12-05/`, no swap until this branch is on main) -> regress -> swap -> load_symbols; AR r7 for the ckpt6 kinds; transcript full reparse -> fresh grade.
 3. Events: rebuild fresh5-10 and the 91 (`T228_STORE_ROOT=D:/RealityEngine/tg_build/measure10`) cache-only with the new gate (`C:/RealityEngine/t242/fresh10_r3/run_guarded.py` blocks live calls); T-229 D2 ran 5 Dec: inconclusive, 673 of 1,096 candidates uncached (needs a reader: free or paid with Shivam's OK), no ev_* factor reaches coverage (`docs/research/T-229_factor_store91.md` 11.5), then trial 3 (T-239).
 4. Golden drift: re-grade/re-key `broken_before` lines so the strict count falls toward 0.
 5. T-248 SSD: 67 legacy findings worst-first; MSI cleanup after Shivam OK.
