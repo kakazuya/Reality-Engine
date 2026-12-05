@@ -3612,6 +3612,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-workers", type=int, default=256)
     ap.add_argument("--max-items", type=int, default=0, help="cap model items (0 = no cap)")
     ap.add_argument("--dry-run", action="store_true", help="build items and print the filter counts, no model call")
+    ap.add_argument("--allow-paid-hy4", action="store_true",
+                    help="required for extraction: the extraction model hy4 is paid since 3 Dec")
     ap.add_argument("--judge-only", action="store_true",
                     help="re-run only the judge phase on the existing DB (also re-queues judge_error claims)")
     ap.add_argument("--report", action="store_true", help="build the DB report and the seeded samples")
@@ -3657,6 +3659,8 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print("\n".join(lines))
         return 0
+    if not (args.dry_run or args.judge_only or args.allow_paid_hy4):
+        ap.error("extraction calls hy4, paid since 3 Dec: pass --allow-paid-hy4, --dry-run or --judge-only")
     return run(args)
 
 

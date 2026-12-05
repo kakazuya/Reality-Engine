@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 LOGS = ROOT / "reality_engine/data/logs"
 HOT = ROOT / "reality_engine/data/hotline"
 PY = sys.executable.replace("pythonw.exe", "python.exe")
-KEYS = "OPENCODE_GO_API_KEY_2"   # T-234: Go key 2 (concall_deepseek falls back to key 1)
+KEYS = "OPENCODE_GO_API_KEY_2"   # T-253: a Go name; llm_go resolves it to whichever key answers
 READERS = {   # name: (model, args, reader log)
     # Beam 2026-10-20 20:05 (Shivam): upstream 429 on every call since 11:52 -> 6 workers, not 32 (ramp by bisection
     # while 429s stay ~0). While the lane is rate-limited the reader itself sends ONE tap call every 15 min

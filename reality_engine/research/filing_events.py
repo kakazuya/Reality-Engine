@@ -6036,7 +6036,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", default=str(DEFAULT_OUT))
     ap.add_argument("--no-model", action="store_true", help="script parse only; no hy4 call")
     ap.add_argument("--reader", default=os.environ.get("REALITY_EVENT_READER", ""),
-                    help="model reader: hy4-flash-free (default, OpenCode Go, paid since 3 Dec) or kilo:<model id>")
+                    help="model reader, required unless --no-model: kilo:<model id>, or hy4-flash-free (paid since 3 Dec)")
     ap.add_argument("--cache", default=str(DEFAULT_CACHE), help="model reply cache (never re-spends a reply)")
     ap.add_argument("--report", default=None, help="write the report for an existing --out DB and exit")
     ap.add_argument("--report-file", default=str(DEFAULT_REPORT))
@@ -6045,6 +6045,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="T-233 selector JSON: re-read only these stores/doc_keys (with --baseline, patch a copy)")
     ap.add_argument("--baseline", default="", help="with --only: copy this DB to --out and replace those filings")
     args = ap.parse_args(argv)
+    if not (args.reader or args.no_model or args.report):
+        ap.error("name --reader (kilo:<model id>; hy4-flash-free is paid since 3 Dec) or pass --no-model")
     set_reader(args.reader)
     if args.report:
         lines = _report_lines(Path(args.report), args.seed)

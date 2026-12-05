@@ -18,7 +18,7 @@ import requests
 
 from reality_engine.scripts import ingest_annual_reports as ar
 from reality_engine.scripts.go_session import session_id   # stable x-opencode-session (Shivam's rule 2026-10-20)
-from reality_engine.llm_go import go_headers, go_key   # T-234: Go key 2 + session/User-Agent headers
+from reality_engine.llm_go import go_headers, go_key   # T-253: the Go key in use + session/User-Agent headers
 from reality_engine.toolbelt.cost_ledger import record_usage
 
 PILOT = Path(__file__).resolve().parents[1] / "data" / "concall_pilot"
@@ -29,7 +29,7 @@ GO = {"longcat-2.5-preview-free", "beam-free", "beam-contributor"}
 
 # reader name -> (model id, prompt file): round 2 (2026-10-18) adds rules learned from round 1's judged errors
 ALIASES = {"longcat-v2": ("longcat-2.5-preview-free", "prompt_v2.md"),
-           # round 3 (2026-10-18): paid Go models, prompt v2 (Go key 2 from 4 Dec, T-234; key 1 fallback)
+           # round 3 (2026-10-18): paid Go models, prompt v2 (whichever Go key answers, T-253)
            "mimo-v2.6-flash": ("mimo-v2.6-flash", "prompt_v2.md"),
            "deepseek-v4.1-flash": ("deepseek-v4.1-flash", "prompt_v2.md"),
            "muse-spark-1.3-contributor": ("muse-spark-1.3-contributor", "prompt_v2.md"),

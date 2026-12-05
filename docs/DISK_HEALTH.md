@@ -5,9 +5,14 @@
 |---|---|---|---|---|---|
 | Perfect_Machine (main) | Crucial P3 1 TB NVMe (QLC, no DRAM), C: + D: on the same drive | 220 TB | 27.5 TB | 9% | 103 |
 | MSI (helper) | WD PC SN520 512 GB NVMe (C:) + Toshiba 1 TB hard disk (D:) | 300 TB | 50.2 TB | 8% | 59 |
+| agavaibh laptop (main from 5 Dec, T-253) | Samsung PM9C1b 512 GB NVMe (OEM, TLC), one disk: C:, and D: is a mapping to `C:\RealityEngine_D` | 150 TB **assumed** (see below) | not read yet | | |
 | Vaibhav's laptop | not read yet (SSH not reachable) | | | | |
 
-**Write budget.** Rated writes spread over 5 years: about **120 GB/day** on the PC and 164 GB/day on the MSI.
+**Write budget.** Rated writes spread over 5 years: about **120 GB/day** on the PC, 164 GB/day on the MSI and
+**82 GB/day** on the laptop `agavaibh`. The laptop figure is an ASSUMPTION (T-253, 5 Dec): Samsung publishes no datasheet
+for the OEM PM9C1b; retailer listings give 300 TBW for 512 GB, unconfirmed, so the budget uses half of it (150 TB)
+until a maker figure is found. Every write on that laptop (Windows included) lands on the one disk, since D: maps to C:.
+smartctl is not installed there yet, so `disk_health.py` has no reading for it.
 The PC averaged ~8 GB per powered hour so far, which is inside budget. `disk_health.py` flags any day above budget.
 
 ## Daily log, monthly review

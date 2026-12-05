@@ -1,63 +1,14 @@
 {
- "_doc": "T-241 ops gate rules (Shivam, 24 Nov 2026). Read by reality_engine/scripts/ops_gate.py; every rule names its source. Edit only on Shivam's word.",
+ "_doc": "T-241 ops gate rules (Shivam, 24 Nov 2026; T-253, 5 Dec 2026: only rules a script on this machine can really check). Read by reality_engine/scripts/ops_gate.py; every rule names its source. Edit only on Shivam's word.",
  "heartbeat": {
   "max_timeout_s": 1500,
-  "source": "24 Nov 12:05: heartbeats every 25 min for Wolf and Eagle"
+  "source": "24 Nov 12:05: heartbeats every 25 min; T-253 (5 Dec): only while job_watch sees live work (T3 delegate runs are not visible to job_watch)"
  },
- "hy4": {
-  "loop_pattern": "hy4_always.sh",
-  "source": "24 Nov 11:50: the build can stop, hy4 reading must not; 12:35 maker-checker-verifier",
-  "out_globs": [
-   "D:/RealityEngine/hy4_out/*.db",
-   "D:/RealityEngine/t241/obs_*.db"
-  ]
- },
- "reportees": {
-  "peak_ist": [
-   "06:30-09:30",
-   "11:30-15:30"
-  ],
-  "peak_days": [
-   0,
-   1,
-   2,
-   3,
-   4
-  ],
-  "deepseek": {
-   "when": "offpeak",
-   "source": "DeepSeek off-peak only; 24 Nov ~12:20: no reportee idle"
-  },
-  "hydrogen": {
-   "when": "peak",
-   "source": "18 Nov: agy in DeepSeek peak hours; 24 Nov ~12:20: no reportee idle"
-  },
-  "source": "24 Nov ~12:20: Wolf and Eagle are managers of hy4, DeepSeek and Hydrogen; nobody idle unless they must"
- },
- "max_code_workers": 4,
  "quota": {
   "five_hour_handoff_pct": 90,
-  "accounts": [
-   {
-    "name": "Wolf",
-    "config": "C:/Users/warri/.claude-neo",
-    "from": "2026-11-24T11:50",
-    "from_pct": 0,
-    "target_pct": 95,
-    "by": "2026-11-25T23:59",
-    "source": "24 Nov 11:50: use Wolf's weekly quota by 25 Nov 23:59 IST"
-   },
-   {
-    "name": "Eagle",
-    "config": "C:/Users/warri/.claude",
-    "from": "2026-11-24T11:50",
-    "from_pct": 16,
-    "target_pct": 85,
-    "by": "2026-11-26T23:59",
-    "source": "24 Nov 11:55: Eagle weekly to >=85% by Thu EOD"
-   }
-  ],
-  "slack_pct": 10
+  "accounts": [],
+  "slack_pct": 10,
+  "source": "T-253 (5 Dec): the Wolf/Eagle windows of 24-26 Nov ended; add an account here only on Shivam's word"
  },
  "ssd_only": {
   "root": "D:/RealityEngine",
@@ -87,13 +38,22 @@
  "ssd_budget": {
   "daily_gb": {
    "Perfect_Machine": 120,
-   "Sumit": 164
+   "Sumit": 164,
+   "agavaibh": 82
   },
   "disk": {
    "Perfect_Machine": "PhysicalDrive0",
-   "Sumit": "PhysicalDrive0"
+   "Sumit": "PhysicalDrive0",
+   "agavaibh": "PhysicalDrive0"
   },
   "state_dir": ".tmp/ssd_budget",
-  "source": "3 Dec (Shivam, T-248): rated SSD writes over 5 years per day (P3 220 TBW, SN520 300 TBW); docs/SSD_WRITE_PROTOCOL.md"
+  "source": "3 Dec (Shivam, T-248): rated SSD writes over 5 years per day (P3 220 TBW, SN520 300 TBW); agavaibh (T-253, 5 Dec): PM9C1b 512 GB has no Samsung datasheet figure, retailers list 300 TBW, ASSUMED half (150 TBW) = 82 GB/day; docs/SSD_WRITE_PROTOCOL.md"
+ },
+ "readers": {
+  "out_globs": [
+   "D:/RealityEngine/hy4_out/*.db",
+   "D:/RealityEngine/t241/obs_*.db"
+  ],
+  "source": "24 Nov 12:35 maker-checker-verifier (read gate); T-253 (5 Dec): the always-on hy4 loop rule is gone (HY4 Flash is paid, 3 Dec)"
  }
 }

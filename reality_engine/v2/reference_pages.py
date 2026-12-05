@@ -21,7 +21,7 @@ from typing import Any
 import pymupdf
 
 from reality_engine.db.readonly import connect_ro
-from reality_engine.llm_go import GO_BASE, go_headers, is_go_url, resolve_key
+from reality_engine.llm_go import GO_BASE, go_headers, go_post, is_go_url, resolve_key
 from reality_engine.scripts.go_session import session_id as _session_id
 
 # Reuse free-model client pieces by import (do not copy).
@@ -313,8 +313,10 @@ def sample(args) -> int:
 # ---------- transcribe ----------
 
 def _is_free(reader: str) -> bool:
+    """A zero price AND "free" in the name or id AND not marked ``paid``: an id ending "-free" can be billed
+    (hy4-flash-free on Go since 3 Dec 2026, T-253), so its entry carries ``paid`` and no zero price."""
     cfg = MODELS.get(reader, {})
-    if cfg.get("price") != (0.0, 0.0):
+    if cfg.get("paid") or cfg.get("price") != (0.0, 0.0):
         return False
     name = reader
     ident = cfg.get("id", reader)
@@ -361,7 +363,7 @@ def _model_call(reader: str, prompt: str, image_b64: str | None) -> dict[str, An
                 return {"output": "", "seconds": time.time() - t0, "in_tok": 0, "out_tok": 0,
                         "error": err[-300:]}
             return {"output": out, "seconds": time.time() - t0, "in_tok": 0, "out_tok": 0, "error": None}
-        # T-234 (Shivam 4 Dec): a Go key_env (or none) resolves to Go key 2, key 1 only as the fallback
+        # T-253 (Shivam 5 Dec): a Go key_env (or none) resolves to whichever Go key answers now
         key = resolve_key(cfg.get("key_env"))
         base = cfg.get("base", GO_BASE)
         if cfg.get("api") == "gemini_native":
@@ -413,7 +415,10 @@ def _model_call(reader: str, prompt: str, image_b64: str | None) -> dict[str, An
         else:
             headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json",
                        "x-opencode-session": session, "User-Agent": "reality-engine/1.0"}
-        r = requests.post(url, headers=headers, json=body, timeout=300)
+        if is_go_url(url):   # T-253: one retry with the other Go key on 401/403
+            r = go_post(url, json=body, session=session, timeout=300)
+        else:
+            r = requests.post(url, headers=headers, json=body, timeout=300)
         if r.status_code != 200:
             return {"output": "", "seconds": time.time() - t0, "in_tok": 0, "out_tok": 0,
                     "error": f"HTTP {r.status_code}: {r.text[:300]}"}

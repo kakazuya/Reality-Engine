@@ -303,7 +303,7 @@ def main():
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--sample", type=int, default=0, help="random validation batch of N docs (seeded by N)")
-    ap.add_argument("--keys", default="OPENCODE_GO_API_KEY_2")   # T-234: Go key 2 (key 1 fallback)
+    ap.add_argument("--keys", default="OPENCODE_GO_API_KEY_2")   # T-253: a Go name resolves to whichever key answers
     ap.add_argument("--week-cap", type=float, default=WEEK_CAP,
                     help="our own 7-day spend guard; Go's weekly limit resets on a fixed day, so set this high and let "
                          "Go's 429 (bench 30 min) enforce the week when a reset is due")
@@ -350,7 +350,7 @@ def main():
     if a.dry_run:
         return
     keys = [k.strip() for k in a.keys.split(",") if k.strip()]
-    if any(not is_go_key_env(k) for k in keys):   # T-234: Go keys only; each resolves key 2 first, key 1 fallback
+    if any(not is_go_key_env(k) for k in keys):   # T-234: Go keys only; each resolves to whichever Go key answers (T-253)
         sys.exit("--keys takes OPENCODE_GO_API_KEY_2 / OPENCODE_GO_API_KEY only")
     n = {}
     with cf.ThreadPoolExecutor(a.workers) as ex:

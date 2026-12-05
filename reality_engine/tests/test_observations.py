@@ -2684,3 +2684,56 @@ def test_hungerg_free_reader_entry():
     finally:
         obs.set_reader(before.split("@")[0])
     assert obs.OBS_READER == before
+
+
+def test_reading_run_without_reader_refuses(capsys):
+    """T-253 (Shivam 5 Dec): hy4-flash-free is paid and no free reader has passed for page reading, so a reading
+    run with no --reader refuses before touching any store or the network."""
+    import pytest
+    with pytest.raises(SystemExit) as exc:
+        obs.main(["--stores", "nowhere_store", "--out", "unused.db"])
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert "no --reader given" in err and "paid" in err
+    assert not Path("unused.db").exists()
+
+
+def test_paid_hy4_is_never_free():
+    """T-253: the hy4 ids end in -free but are billed on Go since 3 Dec; the free check must refuse them."""
+    from reality_engine.v2 import reference_pages as rp
+    for name in ("hy4-flash-free", "hy4-flash-free@low", obs.reader_entry("hy4-flash-free")):
+        assert rp.MODELS[name].get("paid") is True
+        assert not rp._is_free(name), name
+    assert rp._is_free("hungerg-free")
+
+
+def test_post_once_retries_go_401_with_the_other_key(monkeypatch):
+    """T-253: whichever Go key answers; a 401 on one key is retried once with the other (requests patched)."""
+    from reality_engine import llm_go
+    from reality_engine.v2 import reference_pages as rp
+
+    llm_go.reset_memory()
+    monkeypatch.setenv("OPENCODE_GO_API_KEY_2", "kx2")
+    monkeypatch.setenv("OPENCODE_GO_API_KEY", "kx1")
+    calls = []
+
+    class Resp:
+        def __init__(self, status):
+            self.status_code, self.headers, self.text = status, {}, ""
+
+        def json(self):
+            return {"choices": [{"message": {"content": "ok"}}], "usage": {}}
+
+    def fake_post(url, headers, json, timeout):
+        calls.append(headers["Authorization"])
+        return Resp(401 if headers["Authorization"].endswith("kx2") else 200)
+
+    monkeypatch.setattr(obs.requests, "post", fake_post)
+    monkeypatch.setitem(rp.MODELS, "t253-go@obs", {"api": "chat", "price": (0.0, 0.0), "id": "m"})
+    monkeypatch.setattr(obs, "OBS_READER", "t253-go@obs")
+    try:
+        out = obs.post_once("p", None)
+    finally:
+        llm_go.reset_memory()
+    assert out["error"] is None and out["output"] == "ok"
+    assert calls == ["Bearer kx2", "Bearer kx1"]

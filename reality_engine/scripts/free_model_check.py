@@ -33,7 +33,7 @@ MAX_AGE_HOURS = 30
 WATCHED = {"beam-free": "Beam Free"}
 # T-249 (4 Dec 2026): beam-free left the lists; Beam Contributor is free on OpenCode Go (Shivam 4 Dec: training on
 # our prompts is fine).  The Zen table no longer prints Beam, so Go ids are checked against the Go model list's own
-# cost block (every price 0 = free), fetched with Go key 2.
+# cost block (every price 0 = free), fetched with the Go key in use (T-253).
 GO_MODELS_URL = "https://opencode.ai/zen/go/v1/models"
 GO_WATCHED = {"beam-contributor"}
 

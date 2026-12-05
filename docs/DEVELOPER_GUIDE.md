@@ -562,29 +562,36 @@ value as the header, so both are computed by one shared function. The plugin pas
 started by hand derives it from the resolved `--out-file` path, so repeating a command repeats its id and a different
 out-file gets a different one. HP jobs (`reality_engine/scripts/hp_worker.py`) do not call `go_session` directly;
 their out-file is `jobs\<job_id>\result.md`, so the harness fallback gives each HP job its own stable id.
-`session_id(job, model, key, lane)` keeps its signature for every other caller. Go accounts: see L2a (T-234, 4 Dec: account `'2'` = `OPENCODE_GO_API_KEY_2` is the default everywhere; `'1'` is only the fallback key). Tests, one file per process and no
+`session_id(job, model, key, lane)` keeps its signature for every other caller. Go accounts: see L2a (T-253, 5 Dec: whichever Go key answers; `OPENCODE_GO_API_KEY_2` is tried first only when the process knows nothing yet). Tests, one file per process and no
 model run: `python -m pytest reality_engine/tests/test_dsh_worker_plugin.py -q` and
 `python -m pytest reality_engine/tests/test_deepseek_harness_controls.py -q`.
 
-### L2a. OpenCode Go calls: key 2, session header, User-Agent (T-234)
+### L2a. OpenCode Go calls: whichever key answers, session header, User-Agent (T-234, T-253)
 
-Shivam, 4 Dec 2026: every OpenCode Go call uses **key 2**, `OPENCODE_GO_API_KEY_2`; key 1 (`OPENCODE_GO_API_KEY`)
-lapsed (HTTP 403 "payment method needs authorization") and is read only when key 2 is unset. Go also refuses a chat
-call without `x-opencode-session` (HTTP 400 MissingSessionID) and asks each client to send its own User-Agent.
-`reality_engine/llm_go.py` holds all of it: `GO_KEY_ENV` / `GO_KEY_ENV_FALLBACK`, `go_key(env=None)` (key 2, else
-key 1; never printed), `resolve_key(key_env, env)` (a Go key name, or none, resolves to key 2 first; any other name is
-read as is), `go_headers(session=None, key=None)` (Authorization, Content-Type, `x-opencode-session`: the caller's
-stable `go_session.session_id`, else one `re-<uuid4 hex>` per process, and `User-Agent: reality-engine/1.0`) and
-`is_go_url(url)` (`opencode.ai/zen/go`, `opencode.ai/inference/go`). Verified 4 Dec: key 2 + session + User-Agent
-answers on both Go bases.
+Shivam, 5 Dec 2026 (T-253, replaces the 4 Dec "key 2 only" rule): the Go keys rotate monthly, so every OpenCode Go call
+uses **whichever key answers now**. The two names are `OPENCODE_GO_API_KEY_2` and `OPENCODE_GO_API_KEY`; with nothing
+known yet they are tried in that order. `reality_engine/llm_go.py` remembers, per process and for
+`KEY_MEMORY_SECONDS` (30 min), the NAME of the key that last answered 2xx and of a key refused with 401/403 (never a
+key value; nothing on disk; `reset_memory()` forgets). `go_key(env=None)` / `go_key_env(env=None)` give the key in
+use (never printed), `resolve_key(key_env, env)` maps a Go key name (or none) to it and reads any other name as is,
+`note_status(name, status)` records how a key fared, `other_key_env(name, env)` names the other set key with a
+different value, and `go_post(url, json=..., session=..., timeout=..., env=None, post=None)` sends with the key in use
+and on 401/403 retries ONCE with the other key (no retry on 429/5xx, nor when only one key is set or both names hold
+the same value). Go also refuses a chat call without `x-opencode-session` (HTTP 400 MissingSessionID) and asks each
+client to send its own User-Agent: `go_headers(session=None, key=None)` (Authorization, Content-Type,
+`x-opencode-session`: the caller's stable `go_session.session_id`, else one `re-<uuid4 hex>` per process, and
+`User-Agent: reality-engine/1.0`) and `is_go_url(url)` (`opencode.ai/zen/go`, `opencode.ai/inference/go`).
 
-Callers on it: the shared model post in `reality_engine/v2/reference_pages.py` (`MODELS[...]["key_env"]` defaults to Go
-key 2; Go URLs get `go_headers`) and `reality_engine/v2/observations.py` `post_once`; `answer_step`, `plan_model`,
-`second_read`, `map_vocab_beam`, `promote_vocab`, `driver_claims`, `extract60`, `ar_queue` (`go:` readers),
-`concall_pilot`, `concall_deepseek` (`--keys`, default `OPENCODE_GO_API_KEY_2`), `deepseek_heartbeat`,
+Callers on it: the shared model post in `reality_engine/v2/reference_pages.py` `_model_call` and
+`reality_engine/v2/observations.py` `post_once` post Go URLs through `go_post` (the one retry; T-253); the rest build
+their own request from `go_headers`/`go_key`/`resolve_key`, so they use the key that answered last in the process.
+`answer/answer_step.py`, `answer/plan_model.py`, `pilot3/second_read.py` and `query/v4/map_vocab_beam.py` take their
+key from `go_key(stored_env())` (environment plus registry), and in each attempt use `current_key(key)` and
+`note_key(key, status)`, so a 401/403 moves them to the other key. These do not retry yet: `promote_vocab`, `driver_claims`, `extract60`, `ar_queue` (`go:` readers),
+`concall_pilot`, `concall_deepseek` (`--keys`, default `OPENCODE_GO_API_KEY_2`, resolved to the key in use), `deepseek_heartbeat`,
 `extract_deck_figures`, `extract_news_prices` (its residue pass sent no session header before), `ingest_annual_reports`
-(`go_keys` in `reality_engine/scripts/reader_profiles.json` now name key 2; one reader per distinct key),
-`new_reader_check`, `policy_register` (`--key`, default key 2), and the one-off scripts `tasks/answer_bench/truth_judge.py`,
+(`go_keys` in `reality_engine/scripts/reader_profiles.json` name `OPENCODE_GO_API_KEY_2`, which resolves to the key in use; one reader per distinct key),
+`new_reader_check`, `policy_register` (`--key`, a Go name resolves to the key in use), and the one-off scripts `tasks/answer_bench/truth_judge.py`,
 `tasks/arch_v4/analyst_test/beam.py`, `tasks/arch_v4/reader_test/beam_client.py`, `tasks/arch_v4/nid_beam_preread.py`,
 `tasks/pilot60/pilot_bank/reads.py`. Not changed: `tasks/ar_study/free_test/free_reader_test.py` (old multi-gateway
 study, uuid4 session per call) and `tasks/pilot60/gate_run.py` (message text only).
@@ -2385,22 +2392,27 @@ are in `tasks/handoff/T-214_TG_BUILD_PLAN.md`.
   upload, delete only when md5 and size are on Drive. It never touches stores or `to_drive.db`; a later build reads the
   files back from Drive through `raw_store`. First pass 24 Nov 13:46: 676 files, 1.2 GB. Log
   `C:/RealityEngine/tg_build/raw_only/raw_only.log`. Tests `reality_engine/tests/test_raw_only_to_drive.py`.
-- **Ops gate: Shivam's operating rules as checks (T-241, 24 Nov 2026).** `reality_engine/scripts/ops_gate.py` reads
-  `ops_rules.json` (each rule carries its source; edit only on Shivam's word) and prints one `RULE <name>: ...` line per
-  breach (exit 1) or `ops_gate: ok`: `heartbeat` (no live `job_watch wait` of THIS account - waiter files record
-  `owner`, the account's config folder - 25-minute heartbeats), `hy4` (the `hy4_always.sh` loop is not running, or
-  `read_gate.pending_checkpoints` reports an ungraded checkpoint, or a failed one with no `ckpt_NNNN.fix.md` (under 24 h old) naming the fix and its owner for any output in `out_globs` or any `--out`
-  of a running `v2.observations`, or two running readers share one `--out`), `idle` (no running dsh job off-peak; no running agy job in DeepSeek peak, Mon-Fri 06:30-09:30 and
-  11:30-15:30 IST), `reportees` (more than 4 code workers; off-peak agy allowed since Shivam's 25 Nov ruling - `data_job` runs and read-only dsh jobs without a worktree, such as graders and audits, do not count, as in the dsh start gate, nor an agy job whose brief says `permission: read-only`; Eagle, 26 Nov), `quota` (an account's weekly use more than
-  10 points behind a straight-line pace to its target - Wolf 95% by 25 Nov 23:59, Eagle 85% by 26 Nov 23:59 - or a
-  5-hour reading at 90%: hand work over), `ssd_only` (a `.db` or `.db-wal` under `D:/RealityEngine`, up to 3 folders deep, changed in the last
-  hour outside the allowed and skipped folders; junctions such as `tg_build` -> C: are not followed). The Stop hook (`session_hooks.py stop`) blocks once
-  on these lines after its job checks; `cached_check` reuses a result for 5 minutes (`.tmp/ops_gate_<account>.json`); a
-  fresh check takes 1-7 s. Tests `reality_engine/tests/test_ops_gate.py`.
+- **Ops gate: Shivam's operating rules as checks (T-241, 24 Nov 2026; cut to what can be checked, T-253, 5 Dec 2026).**
+  `reality_engine/scripts/ops_gate.py` reads `ops_rules.json` (each rule carries its source; edit only on Shivam's word)
+  and prints one `RULE <name>: ...` line per breach (exit 1) or `ops_gate: ok`: `heartbeat` (job_watch sees live work -
+  a runtime job or a `job_watch add` registered process - and there is no live `job_watch wait` of THIS account; waiter
+  files record `owner`, the account's config folder; with nothing live, nothing is asked), `readers` (two running
+  `v2.observations` readers share one `--out`, or `read_gate.pending_checkpoints` reports an ungraded checkpoint, or a
+  failed one with no `ckpt_NNNN.fix.md` under 24 h old naming the fix and its owner, for any output in `out_globs` or any
+  `--out` of a running reader), `quota` (a listed account's weekly use more than 10 points behind a straight-line pace to
+  its target, or a 5-hour reading at 90%: hand work over; no account is listed since T-253), `ssd_only` (MSI only: a
+  `.db` or `.db-wal` under `D:/RealityEngine`, up to 3 folders deep, changed in the last hour outside the allowed and
+  skipped folders; junctions such as `tg_build` -> C: are not followed) and `ssd_budget` (T-248, below).
+  **Removed by T-253 (Shivam 5 Dec: laptop `agavaibh` is main, workers only through T3 Code, HY4 Flash paid):** the
+  always-on `hy4_always.sh` loop rule, the `idle` rules (no dsh job off-peak, no agy job in DeepSeek peak), the
+  `reportees` limit of 4 code workers (dsh/agy counts; `running_dsh`/`running_agy` are gone) and the Wolf/Eagle quota
+  windows of 24-26 Nov. T3 `delegate_task` runs are not visible to these scripts, so no rule pretends to count or watch
+  them; on the laptop they blocked every Stop. The Stop hook (`session_hooks.py stop`) blocks once on these lines after
+  its job checks; `cached_check` reuses a result for 5 minutes (`.tmp/ops_gate_<account>.json`). Tests
+  `reality_engine/tests/test_ops_gate.py`.
   **Pause (T-245, 27 Nov 2026):** while `D:/RealityEngine/hy4_out/OPS_PAUSED.txt` exists (`ops_gate.PAUSE_FILE`; first
-  line = reason, e.g. Shivam's 08:00 stop), `paused_reason()` makes `check` skip the hy4-loop, checkpoint-grade and idle
-  rules - a stop Shivam ordered is not a breach; heartbeat too when job_watch has nothing live (its `wait` exits at once by design); reportees, quota and ssd_only still run. Delete the file
-  when operations resume (`hy4_ctl.ps1 start`). Test `test_pause_file_quiets_loop_grade_and_idle_rules`.
+  line = reason), `paused_reason()` makes `check` skip the checkpoint-grade rule - a stop Shivam ordered is not a breach;
+  heartbeat, two-readers, quota, ssd_only and ssd_budget still run. Test `test_pause_file_quiets_the_grade_rule_only`.
 - **hy4 raw replies kept (`page_reply`, T-241, 24 Nov 2026).** Every page `observations.run` reads stores the reader's raw
   JSONL reply in `page_reply(doc_key, page, fingerprint, raw, read_at)` (`fingerprint` = `<doc_type>:<read_gate
   fingerprint>` of the prompt that wrote it), so a parse or row-guard fix is re-applied offline by re-parsing, not by
@@ -2582,6 +2594,22 @@ are in `tasks/handoff/T-214_TG_BUILD_PLAN.md`.
   per-model 30-row grade packs (20 verified + 10 unverified, built with `reality_engine.scripts.grade_pack`) go to
   `C:/RealityEngine/t242/go_bakeoff/` -- the worker stages the same tree in its worktree `.tmp/go_bakeoff_deliver/`
   because the sandbox cannot write outside the workspace.
+- **T-253: no default page reader; HY4 marked paid (5 Dec 2026, Shivam).** HY4 Flash is paid on Go since 3 Dec and no
+  free Kilo model has passed the reader test for transcript, results, annual-report or deck pages (Nemotron 3 Ultra
+  passed for event filings only: `research.filing_events --reader kilo:nvidia/nemotron-3-ultra-550b-a55b:free`). So
+  `reality_engine/v2/observations.py` has no `--reader` default: a reading run without one stops at argument parsing with
+  `NO_READER_MESSAGE` (exit 2, before any store or network access); `--reparse` and `--recheck` (no model) need none and
+  keep `LEGACY_READER` (`hy4-flash-free`) as the key that existing outputs, `read_gate` fingerprints and old rows'
+  provenance were written with. In `reality_engine/scripts/extract_deck_figures.py` MODELS, `hy4-flash-free` and
+  `hy4-flash-free@low` carry `"paid": True` and `price` None (Go bills them on the subscription; no per-token price on
+  our sheet; cost sums show NaN rather than $0), and `reality_engine/v2/reference_pages.py` `_is_free` refuses any entry
+  marked `paid` (so `v2/page_reader.py` and the reference transcriber refuse hy4). Not changed here, still defaulting to
+  hy4: `research/driver_claims.py` MODEL, which now needs `--allow-paid-hy4` for extraction (not for `--dry-run` or
+  `--judge-only`). `research/filing_events.py` `main` refuses a run without `--reader` unless `--no-model` or
+  `--report`; `REALITY_EVENT_READER` still counts as naming one. `v2/observations.py` treats an empty `--reader` as
+  missing. Tests: `test_reading_run_without_reader_refuses`, `test_paid_hy4_is_never_free`
+  (`reality_engine/tests/test_observations.py`), `test_is_free_refuses_entries_marked_paid`
+  (`reality_engine/tests/test_v2_reference_pages.py`).
 - **T-234: `beam-contributor` reader entry (4 Dec 2026).** `beam-free` and `hy4-flash-free` left the free Go list;
   Beam Contributor (same model, free in exchange for training on our prompts, Shivam's OK 4 Dec) is added to
   `reality_engine/scripts/extract_deck_figures.py` MODELS with beam-free's body (text only, `reasoning_effort`
@@ -2599,7 +2627,7 @@ are in `tasks/handoff/T-214_TG_BUILD_PLAN.md`.
   read Beam from the Zen price table (the row is gone), so `GO_WATCHED` ids are checked against the Go model list's
   own cost block (`go_cost_free`: every price 0 = free; absent from the list = not free) and
   `run_deepseek_harness.free_model_refusal` gates `beam-contributor` on it. `research/driver_claims.py` MODEL is
-  still `hy4-flash-free`, which is now paid: it waits for Shivam's reader choice. Local readers: an entry whose
+  still `hy4-flash-free`, which is now paid: extraction needs `--allow-paid-hy4` (T-253). Local readers: an entry whose
   `base` is `http://127.0.0.1` or `http://localhost` gets no key header (`v2/reference_pages.py`,
   `v2/observations.py` `post_once`); `bonsai-2.5-27b` (Bonsai 2.5 27B PQ2_0-mtp + mmproj on the RX 6700 XT, port
   8080, one slot, thinking off) is in the MODELS registry for the 40-page test.
@@ -2648,7 +2676,7 @@ are in `tasks/handoff/T-214_TG_BUILD_PLAN.md`.
   spells out T-237's force-fit traps (segment slice vs total, Total Liabilities incl. equity, pre-exceptional PBT,
   cash-flow change vs stock, combined Loans & Investments, industry growth vs volume, cash profit, JV PBT, PAT to
   owners). DeepSeek V4.1 Flash is the transcript second reader (`--reader deepseek-v4.1-flash --text-only`; MODELS
-  entry on the Go base, Go key 2 via `llm_go` (T-234), `reasoning_effort: "none"` is required or its reply is reasoning-only).
+  entry on the Go base, the Go key in use via `llm_go` (T-253), `reasoning_effort: "none"` is required or its reply is reasoning-only).
   Measured 22 Nov: hy4 240 transcript pages, 4,308 rows (2,190 numbers, 1,969 statements, 149 guidance), 175 s;
   DeepSeek 166 SOMANYCERA pages, 2,174 rows, 233 s; vs Opus's SOMANYCERA read hy4 reproduced 86.9% of his numbers and
   60.3% of his statements, DeepSeek 84.1% / 63.8%; on the 40 graded measure cases the new prompt keeps Opus's graded

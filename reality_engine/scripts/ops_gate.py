@@ -1,19 +1,22 @@
-"""T-241 ops gate: Shivam's 24 Nov operating rules as checks, so they are enforced, not remembered.
+"""T-241 ops gate: Shivam's operating rules as checks, so they are enforced, not remembered.
+
+T-253 (Shivam, 5 Dec 2026: laptop ``agavaibh`` is main, workers only through T3 Code, HY4 Flash is paid) keeps only the
+rules a script on this machine can really check. T3 ``delegate_task`` runs are not visible to these scripts, so the old
+dsh/agy rules (no idle DeepSeek off-peak or Hydrogen in peak, at most 4 code workers) and the always-on hy4 loop rule are
+gone rather than pretended; the Wolf/Eagle quota windows (24-26 Nov) ended and are dropped.
 
 Rules (``ops_rules.json``, each with its source):
-- heartbeat: a live ``job_watch wait`` (25-minute heartbeats for Wolf and Eagle);
-- hy4: the always-on hy4 loop is running, and no read-gate audit checkpoint waits for a grade;
-- reportees: DeepSeek has a running dsh job off-peak, Hydrogen a running agy job in DeepSeek peak hours (off-peak agy allowed,
-  25 Nov), and at most ``max_code_workers`` code workers in all;
-- quota: each account's weekly use is on pace for its target (and a 5-hour reading at the hand-off level says
-  delegate);
+- heartbeat: a live ``job_watch wait`` of this account, but only while job_watch sees live work (a running registered
+  job or runtime job); with nothing live there is nothing to watch;
+- readers: two running ``v2.observations`` readers on one ``--out``, or a read-gate audit checkpoint of a reader output
+  (``out_globs`` or a running ``--out``) that waits for a grade;
+- quota: each listed account's weekly use is on pace for its target (none listed since T-253);
 - ssd_only: no database under D:/RealityEngine changed in the last hour outside the allowed folders (MSI only);
 - ssd_budget: today's bytes written to the SSD stay within its daily write budget (T-248), reported once a day.
 
 ``python -m reality_engine.scripts.ops_gate`` prints one ``RULE <name>: ...`` line per breach (exit 1) or ``ok``.
-The Stop hook (``session_hooks.py stop``) blocks once on these lines (``cached_check``: reused for 5 minutes), so
-both managers meet a breach at the end of every turn.  Every check is fast and fails open (a broken check prints a ``RULE
-ops_gate`` line, never an exception).
+The Stop hook (``session_hooks.py stop``) blocks once on these lines (``cached_check``: reused for 5 minutes). Every
+check is fast and fails open (a broken check prints a ``RULE ops_gate`` line, never an exception).
 """
 from __future__ import annotations
 
@@ -40,14 +43,6 @@ def load_rules(path: Path | None = None) -> dict[str, Any]:
     return json.loads(Path(path or RULES).read_text(encoding="utf-8"))
 
 
-def in_peak(now: dt.datetime, rules: dict[str, Any]) -> bool:
-    rep = rules["reportees"]
-    if now.weekday() not in rep.get("peak_days", [0, 1, 2, 3, 4]):
-        return False
-    hm = now.strftime("%H:%M")
-    return any(a <= hm < b for a, b in (span.split("-") for span in rep["peak_ist"]))
-
-
 def _cmdlines() -> list[str]:
     import psutil
 
@@ -60,60 +55,15 @@ def _cmdlines() -> list[str]:
     return out
 
 
-def running_dsh() -> int:
-    """Active dsh code workers; ``start_job`` data jobs (kind ``data_job``) are not code workers.
-
-    26 Nov (Eagle): a read-only job without a worktree (a grader or an audit) holds no code slot, as in the dsh start
-    gate (core.py ``_running_code_workers``); counting it here flagged 5 workers when 3 were writing code.
-    """
-    now = dt.datetime.now(dt.timezone.utc)
-    n = 0
-    for job_dir in job_watch._recent_job_dirs(Path(job_watch.JOBS_DIR), now):
-        record = job_watch._read_json(job_dir / "status.json")
-        if (isinstance(record, dict) and str(record.get("phase") or "") in job_watch.ACTIVE_PHASES
-                and record.get("kind") != "data_job"):
-            job = job_watch._read_json(job_dir / "job.json")
-            job = job if isinstance(job, dict) else {}
-            worktree = job.get("worktree")
-            if job.get("permission") == "read-only" and not (isinstance(worktree, dict) and worktree.get("enabled")):
-                continue
-            n += 1
-    return n
-
-
-def hy4_outputs(rules: dict[str, Any], cmds: list[str]) -> set[str]:
-    """Output DBs of hy4 reads: the rules' globs plus every ``--out`` of a running ``v2.observations``."""
-    outs = {p for g in rules["hy4"]["out_globs"] for p in glob.glob(g)}
+def reader_outputs(rules: dict[str, Any], cmds: list[str]) -> set[str]:
+    """Output DBs of page reads: the rules' globs plus every ``--out`` of a running ``v2.observations``."""
+    outs = {p for g in rules["readers"]["out_globs"] for p in glob.glob(g)}
     for c in cmds:
         if "v2.observations" in c:
             m = re.search(r"--out[= ](\S+)", c)
             if m:
                 outs.add(m.group(1))
     return {Path(o).as_posix() for o in outs}
-
-
-AGY_JOBS = Path(__file__).resolve().parents[2] / "plugins" / "agy-worker" / "runtime" / "jobs"
-
-
-def running_agy() -> int:
-    """Running agy jobs that hold a code slot.
-
-    26 Nov (Eagle): agy has no permission flag, so a grader's brief says ``permission: read-only``; such a job writes no
-    code and, as in the dsh start gate, holds no code slot.
-    """
-    n = 0
-    for line in job_watch.agy_lines():
-        if not line.startswith("RUNNING agy"):
-            continue
-        m = re.search(r"(\d{8}T\d{6}Z-[0-9a-f]{8})", line)
-        brief = AGY_JOBS / m.group(1) / "brief.md" if m else None
-        try:
-            if brief and re.search(r"permission:\s*read-only", brief.read_text(encoding="utf-8")[:2000], re.I):
-                continue
-        except OSError:
-            pass
-        n += 1
-    return n
 
 
 def quota_lines(rules: dict[str, Any], now: dt.datetime) -> list[str]:
@@ -227,8 +177,8 @@ PAUSE_FILE = Path("D:/RealityEngine/hy4_out/OPS_PAUSED.txt")
 def paused_reason(pause_file: Path | None = None) -> str:
     """T-245 (Shivam 26 Nov: operations stop by 08:00 27 Nov, then cleanup only): the first line of the pause file.
 
-    While the file exists the hy4-loop, checkpoint-grade and reportee-idle rules stay quiet (a stop Shivam ordered
-    is not a breach); the heartbeat, worker-limit, quota and SSD rules still run. Delete the file to resume.
+    While the file exists the checkpoint-grade rule stays quiet (a stop Shivam ordered is not a breach); the heartbeat,
+    two-readers, quota and SSD rules still run. Delete the file to resume.
     """
     path = Path(pause_file or PAUSE_FILE)
     try:
@@ -244,14 +194,14 @@ def check(now: dt.datetime | None = None, rules: dict[str, Any] | None = None,
     rules = rules or load_rules()
     lines: list[str] = []
     paused = paused_reason(pause_file)
-    # paused with nothing to watch: `job_watch wait` exits at once by design, so no heartbeat can stay alive (T-245)
-    idle_pause = bool(paused) and not job_watch.live_jobs() and not job_watch.live_registered()
-    if not idle_pause and not job_watch.waiter_alive(owner=job_watch.waiter_owner()):
-        lines.append(f"RULE heartbeat: no live job_watch wait of this account ({job_watch.waiter_owner()}) - arm `python reality_engine/scripts/job_watch.py wait "
+    # T-253: a heartbeat only while job_watch sees live work; T3 delegate runs are invisible here, so not asked for
+    live = job_watch.live_jobs() or job_watch.live_registered()
+    if live and not job_watch.waiter_alive(owner=job_watch.waiter_owner()):
+        lines.append(f"RULE heartbeat: job_watch sees live work but no live job_watch wait of this account "
+                     f"({job_watch.waiter_owner()}) - arm `python reality_engine/scripts/job_watch.py wait "
                      f"--timeout-seconds {rules['heartbeat']['max_timeout_s']}` in the background "
                      f"({rules['heartbeat']['source']})")
     cmds = cmdlines if cmdlines is not None else _cmdlines()
-    hy4 = rules["hy4"]
     readers: dict[str, int] = {}
     for c in cmds:
         # only the interpreter itself counts: a "bash -c ..." wrapper or the py launcher would double one reader
@@ -262,11 +212,9 @@ def check(now: dt.datetime | None = None, rules: dict[str, Any] | None = None,
             readers[out] = readers.get(out, 0) + 1
     for out, n in sorted(readers.items()):
         if n > 1:   # a loop that survived TaskStop: two readers race on one output and lose pages (24 Nov, 3 times)
-            lines.append(f"RULE hy4: {n} readers write {out} at once - kill the older loop's bash and its reader")
-    if not paused and not any(hy4["loop_pattern"] in c for c in cmds):
-        lines.append(f"RULE hy4: the hy4 loop ({hy4['loop_pattern']}) is not running ({hy4['source']})")
+            lines.append(f"RULE readers: {n} readers write {out} at once - kill the older reader")
     from reality_engine.v2 import read_gate  # noqa: PLC0415
-    for out in ([] if paused else sorted(hy4_outputs(rules, cmds))):
+    for out in ([] if paused else sorted(reader_outputs(rules, cmds))):
         for bad in read_gate.pending_checkpoints(out):
             name = bad.split(":", 1)[0]
             fix = read_gate.audit_dir(out) / name.replace(".jsonl", ".fix.md")
@@ -275,19 +223,8 @@ def check(now: dt.datetime | None = None, rules: dict[str, Any] | None = None,
             grading = read_gate.audit_dir(out) / name.replace(".jsonl", ".grading.md")
             if bad.endswith("not graded") and grading.is_file() and now.timestamp() - grading.stat().st_mtime < 3 * 3600:
                 continue    # a named grader is on it (job id + owner in the note); stale after 3 h
-            lines.append(f"RULE hy4: audit checkpoint of {out} needs a passing grade ({bad}) - grade it (a manager who did "
-                         "not write its prompt), or for a fail write ckpt_NNNN.fix.md naming the fix and its owner")
-    peak = in_peak(now, rules)
-    dsh, agy = running_dsh(), running_agy()
-    rep = rules["reportees"]
-    if not paused and not peak and dsh == 0:
-        lines.append(f"RULE idle: DeepSeek has no running job off-peak - brief one ({rep['deepseek']['source']})")
-    if not paused and peak and agy == 0:
-        lines.append(f"RULE idle: Hydrogen has no running job in DeepSeek peak hours - brief one "
-                     f"({rep['hydrogen']['source']})")
-    # 25 Nov (Shivam): Hydrogen may also run off-peak, alongside DeepSeek; no off-peak agy rule any more
-    if dsh + agy > rules["max_code_workers"]:
-        lines.append(f"RULE reportees: {dsh + agy} code workers running, limit {rules['max_code_workers']}")
+            lines.append(f"RULE readers: audit checkpoint of {out} needs a passing grade ({bad}) - grade it (someone "
+                         "who did not write its prompt), or for a fail write ckpt_NNNN.fix.md naming the fix and its owner")
     lines += quota_lines(rules, now)
     lines += ssd_lines(rules, now)
     lines += ssd_budget_lines(rules, now)

@@ -36,12 +36,12 @@ import requests
 from reality_engine.answer import agy_call
 from reality_engine.answer import evidence_pack as ep
 from reality_engine.scripts.go_session import session_id
-from reality_engine.llm_go import GO_KEY_ENVS, go_headers
+from reality_engine.llm_go import GO_KEY_ENVS, REFUSED, current_key, go_headers, go_key, note_key, stored_env
 
 API_BASE = "https://opencode.ai/zen/go/v1/chat/completions"
 MODEL = "deepseek-v4.1-flash"      # Shivam 13 Nov: paid DeepSeek approved while Beam is rate limited; beam-free selectable
 URL = API_BASE
-KEY_ENVS = GO_KEY_ENVS   # T-234: Go key 2 first (Shivam 4 Dec), key 1 fallback
+KEY_ENVS = GO_KEY_ENVS   # T-253: the Go key names; llm_go picks whichever answers now
 JOB = "answer_step"
 CALLER = "answer_step"
 REASONING_EFFORT = "low"
@@ -94,12 +94,7 @@ class RateLimited(RuntimeError):
 
 # --- model call ---------------------------------------------------------------------------------------
 def resolve_key() -> str:
-    try:
-        from reality_engine.scripts.resource_watchdog import user_env
-        env = user_env()
-    except Exception:
-        env = dict(os.environ)
-    return next((env[name] for name in KEY_ENVS if env.get(name)), "")
+    return go_key(stored_env())
 
 
 def call_model(system: str, user: str, key: str, *, model: str = MODEL, timeout: int = 300) -> dict:
@@ -111,6 +106,7 @@ def call_model(system: str, user: str, key: str, *, model: str = MODEL, timeout:
     if REASONING_EFFORT:
         body["reasoning_effort"] = REASONING_EFFORT
     for attempt in range(5):
+        key = current_key(key)
         try:
             response = requests.post(URL, timeout=timeout,
                                      headers=go_headers(session_id(JOB, model, key), key),
@@ -120,6 +116,10 @@ def call_model(system: str, user: str, key: str, *, model: str = MODEL, timeout:
             time.sleep(3 * (attempt + 1))
             continue
         text = response.text or ""
+        note_key(key, response.status_code)
+        if response.status_code in REFUSED and current_key(key) != key:
+            last = f"HTTP {response.status_code}: key refused"
+            continue
         if response.status_code == 429:
             _RATE["429"] += 1
             if attempt < len(RATE_WAITS):

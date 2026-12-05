@@ -45,12 +45,12 @@ from typing import Any, Callable, Iterable
 import requests
 
 from reality_engine.scripts.go_session import session_id
-from reality_engine.llm_go import GO_KEY_ENVS, go_headers
+from reality_engine.llm_go import GO_KEY_ENVS, REFUSED, current_key, go_headers, go_key, note_key, stored_env
 from reality_engine.toolbelt.cost_ledger import record_usage
 
 URL = "https://opencode.ai/zen/go/v1/chat/completions"
 MODEL = "beam-contributor"   # T-249 (4 Dec): beam-free left Go
-KEY_ENVS = GO_KEY_ENVS   # T-234: Go key 2 first (Shivam 4 Dec), key 1 fallback
+KEY_ENVS = GO_KEY_ENVS   # T-253: the Go key names; llm_go picks whichever answers now
 JOB = "pilot3_second_read"
 CALLER = "pilot3_second_read"
 REASONING_EFFORT = "low"
@@ -294,12 +294,7 @@ def parse_reply(text: str) -> list | None:
 
 # --- model call ---------------------------------------------------------------
 def resolve_key() -> str:
-    try:
-        from reality_engine.scripts.resource_watchdog import user_env
-        env = user_env()
-    except Exception:                    # a non-Windows shell has no registry to read
-        env = dict(os.environ)
-    return next((env[name] for name in KEY_ENVS if env.get(name)), "")
+    return go_key(stored_env())
 
 
 def call_read(system: str, user: str, key: str, *, timeout: int = 240, job: str = JOB,
@@ -317,6 +312,7 @@ def call_read(system: str, user: str, key: str, *, timeout: int = 240, job: str 
     if REASONING_EFFORT:
         body["reasoning_effort"] = REASONING_EFFORT
     for attempt in range(3):
+        key = current_key(key)
         try:
             response = requests.post(
                 URL, timeout=timeout,
@@ -327,6 +323,10 @@ def call_read(system: str, user: str, key: str, *, timeout: int = 240, job: str 
             time.sleep(3 * (attempt + 1))
             continue
         text = response.text or ""
+        note_key(key, response.status_code)
+        if response.status_code in REFUSED and current_key(key) != key:
+            last = f"HTTP {response.status_code}: key refused"
+            continue
         if response.status_code == 429:
             raise RateLimited(text[:120])
         if response.status_code == 200:

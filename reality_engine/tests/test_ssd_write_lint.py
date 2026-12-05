@@ -141,6 +141,18 @@ class Budget(unittest.TestCase):
             self.assertEqual(self.run_at(now, 500e9, old_boot, d), [])
             self.assertEqual(len(self.run_at(now, 610e9, old_boot, d)), 1)
 
+    def test_laptop_agavaibh_has_a_budget(self):
+        """T-253: the laptop (main since 5 Dec) is checked; one NVMe, C: and D: on the same PhysicalDrive0."""
+        live = ops_gate.load_rules()["ssd_budget"]
+        self.assertEqual(live["disk"]["agavaibh"], "PhysicalDrive0")
+        self.assertEqual(live["daily_gb"]["agavaibh"], 82)
+        with tempfile.TemporaryDirectory() as d:
+            now, boot = dt.datetime(2026, 12, 5, 12), dt.datetime(2026, 12, 5, 8).timestamp()
+            rules = {"ssd_budget": dict(live, state_dir=d)}
+            run = lambda w: ops_gate.ssd_budget_lines(rules, now, host="agavaibh", written=w, boot=boot, state_dir=d)  # noqa: E731
+            self.assertEqual(run(80e9), [])
+            self.assertEqual(len(run(83e9)), 1)
+
     def test_unknown_host_skipped(self):
         self.assertEqual(ops_gate.ssd_budget_lines(self.RULES, dt.datetime.now(), host="other", written=1, boot=1), [])
 
