@@ -87,6 +87,7 @@ One row per line, kept in its section.
 - T-229 | DOING Wolf | P1 | Factor study on the 91 Telegram stores: store-derived point-in-time factors (financial lines, margins, valuation, debt, holdings, guidance, order book) against 3/6/12-month forward excess returns, with a store-vs-XBRL-panel check and a matched random control set to measure the selection bias of the 91 | accept: Shivam | from: Shivam 21 Nov | opened 2026-11-21
 - T-235 | OPEN Wolf | P1 | Capital-flow early warning: daily per-stock flow signals (delivery, insider/promoter, bulk/block, ownership, earnings, red flags) + event study (after-signal returns, before-big-move look-back, combinations), back-test 2010+ | accept: Shivam | from: Shivam 22 Nov | opened 2026-11-22
 - T-237 | OPEN Wolf | P1 | Opus deep-read case study: 2 companies (SOMANYCERA, RSWM) - ARs, transcripts, decks, ratings into dictionary facts (NEW ids allowed), then query with technicals: are fundamental factors recoverable? | accept: Shivam | from: Shivam 22 Nov | opened 2026-11-22
+- T-249 | OPEN | P2 | Flow vetoes V1 (bad quarter, 5 sessions) and V2 (20 sessions after volume spike up) applied to the H01/H02 long books, 2021-25 evidence + 2026 live, per H03 pre-registration | accept: Shivam | from: T-235 r3 (Claude, 5 Dec 2026) | opened 2026-12-05
 
 ## Machines
 

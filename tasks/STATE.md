@@ -6,7 +6,7 @@ History `docs/state_history/` (previous: `STATE_2026-12-03_2120.md`); method `do
 - Extraction: `v2/page_words.py`->`page_layout.py`->`page_route.py`->`reference_geom.py` (T-185)->`page_reader.py` -> `page_cell` verified/unverified/quarantined, served by `pilot3_cells`. T-199 atoms (`page_atom` v10): `PILOT3_BLUEPRINT.md`.
 - Retrieval audits 4-10 (`docs/grading/`); audit10 (26 Nov, first after results/AR loads, 48 q): 34R/2P/4W/7M, statements 16/16; next: asked-duration match, AR NEW-code reach, auditor-note scope (`C:/RealityEngine/t242/retrieval_audit10/report.md`).
 - Tx statements r3-r8b merged 27 Nov; r9 failed; no reparse yet (`docs/state_history/STATE_2026-11-27_0950.md`).
-- T-235 r3 (5 Dec, branch t3/t-235-capital-flow-signals): flow = vetoes only (V1 bad quarter 5s, V2 20s after volume spike up), no long trigger (`docs/research/T-235_capital_flow.md` s11). Next: V1/V2 on H01/H02 2021-25 books, 2026 live.
+- T-235 r3 (5 Dec, t3/t-235 branch): flow = vetoes only (V1 bad quarter 5s, V2 20s after volume spike up), no long trigger (`docs/research/T-235_capital_flow.md` s11). Next: T-249 H03 book run (`tasks/backtests/H03_*`).
 - Results gates r2-r3f merged 26 Nov; full --recheck owed after cleanup (`tasks/t242_results_measure.md`).
 - AR gates r4 swapped; r5+r6 merged (subset-as-total, related-party scope, other-entity blocks, column periods); live AR DB not rechecked (6 h) - swap after a fresh recheck; r7 for ckpt_0004 kinds.
 - XBRL check covers `fin_quarter_xbrl` + `fin_annual_line`; match only at the printed digit (`xbrl_near` otherwise).
