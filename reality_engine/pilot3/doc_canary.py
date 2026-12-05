@@ -310,7 +310,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--manifest", default=str(RAW_MANIFEST), help="pilot60_history manifest.csv")
     ap.add_argument("--profiles", default=str(PROFILE_DIR), help="folder of the pilot profile JSONs to exclude")
     ap.add_argument("--dpi", type=int, default=300)
-    ap.add_argument("--device", choices=["cpu", "dml"], default="cpu")
+    ap.add_argument("--device", choices=list(ocr.DEVICES), default="cpu")
     args = ap.parse_args(argv)
     result = run(Path(args.out), args.per_cell, args.seed, args.manifest, args.profiles, args.dpi, args.device)
     for row in result["summary"]:

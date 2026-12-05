@@ -9282,3 +9282,123 @@
 -0000000. T-247 (3 Dec): PC is main (`machines/PERFECT_MACHINE.md`); handoff 1,406/1,413 on PC, 7 big DBs still uploading; then junctions, store checks, MCPs. Go HY4 Flash not free: pick a reader before hy4 restarts. T-248: `docs/SSD_WRITE_PROTOCOL.md` enforced (commit lint, shell guard, budget); next: 67 legacy findings worst-first, MSI cleanup after PC check + Shivam OK.
 +0000000. T-247 (3 Dec): PC is main (`machines/PERFECT_MACHINE.md`); handoff done and checked (1,413 items, 7 stores ok, MCPs up, 3 worker branches restored for review). Go HY4 Flash not free: pick a reader before hy4 restarts (OPS_PAUSED kept). T-248: `docs/SSD_WRITE_PROTOCOL.md` enforced (commit lint, shell guard, budget); next: 67 legacy findings worst-first, MSI cleanup after PC check + Shivam OK.
 ```
+
+## 2026-12-04T04:45:51 | kakazuya | branch main
+```diff
+-- Tx statements r3-r8b merged (27 Nov): stored anchored 11,296 (r6 10,190); r9 failed; no reparse yet (detail `docs/state_history/STATE_2026-11-27_0950.md`).
++- Tx statements r3-r9c merged (27 Nov / 4 Dec): stored anchored 11,296 (r6 10,190); r9 reported-year vs guidance-year, r9b past recaps, r9c review fixes (bare participle forward, reported speech, base-year cue; 4,548 real statements vs main: 15 right, 0 wrong, 1 unclear); no reparse yet (`tasks/t242_statement_r3_measure.md`).
+```
+
+## 2026-12-04T04:45:57 | kakazuya | branch main
+```diff
+-- Tx statements r3-r8b merged (27 Nov): stored anchored 11,296 (r6 10,190); r9 failed; no reparse yet (detail `docs/state_history/STATE_2026-11-27_0950.md`).
++- Tx statements r3-r9c merged (4 Dec; vs main on 4,548 real: 15 right, 0 wrong); no reparse yet (`tasks/t242_statement_r3_measure.md`).
+```
+
+## 2026-12-04T04:51:50 | kakazuya | branch main
+```diff
++- Results gates r3g+r3h merged 4 Dec (sectioned BS, component totals, auditor scope, CF movement; 15/15 sample right; borrowings/lease twins need own ticket).
+```
+
+## 2026-12-04T04:51:56 | kakazuya | branch main
+```diff
+-- 26 Nov results gates r2-r3f merged (two-values-one-date, component/total, CF section, BS no duration, note scope, OCR brackets/split digits, garbled quarantine, change vs balance); full --recheck owed after cleanup (`tasks/t242_results_measure.md`).
++- Results gates r2-r3h merged (r3g+r3h 4 Dec: sectioned BS, component totals, auditor scope, CF movement; 15/15 sample right); full --recheck owed (`tasks/t242_results_measure.md`); borrowings/lease twins need a ticket.
+```
+
+## 2026-12-04T05:06:23 | kakazuya | branch main
+```diff
+-0. Roles (16 Nov): Claude writes store design and code; DeepSeek and Flash 3.8 medium boilerplate only; agy runs the model Shivam names. Go key 1 only.
++0. Roles (16 Nov): Claude writes store design and code; DeepSeek and Flash 3.8 medium boilerplate only; agy runs the model Shivam names. Go key 2 only (T-234).
+```
+
+## 2026-12-04T05:08:09 | kakazuya | branch main
+```diff
+-0. Roles (16 Nov): Claude writes store design and code; DeepSeek and Flash 3.8 medium boilerplate only; agy runs the model Shivam names. Go key 1 only.
++0. Roles (16 Nov): Claude writes store design and code; DeepSeek and Flash 3.8 medium boilerplate only; agy runs the model Shivam names. Go key 2 only (T-234).
+```
+
+## 2026-12-04T05:16:59 | kakazuya | branch main
+```diff
+-0000000. T-247 (3 Dec): PC is main (`machines/PERFECT_MACHINE.md`); handoff done and checked (1,413 items, 7 stores ok, MCPs up, 3 worker branches restored for review). Go HY4 Flash not free: pick a reader before hy4 restarts (OPS_PAUSED kept). T-248: `docs/SSD_WRITE_PROTOCOL.md` enforced (commit lint, shell guard, budget); next: 67 legacy findings worst-first, MSI cleanup after PC check + Shivam OK.
++0000000. T-247 (3 Dec): PC is main (`machines/PERFECT_MACHINE.md`); handoff done and checked (1,413 items, 7 stores ok, MCPs up, 3 worker branches restored for review). Go HY4 Flash not free: reader choice with Shivam (4 Dec 40-page bake-off: beam-contributor ~ beam-free, 8.5 s/page, text only; `reports/2026-12-04_reader_bakeoff_beam_contributor.html`); Kilo VL for image pages after his sign-in (OPS_PAUSED kept). T-248: `docs/SSD_WRITE_PROTOCOL.md` enforced (commit lint, shell guard, budget); next: 67 legacy findings worst-first, MSI cleanup after PC check + Shivam OK.
+```
+
+## 2026-12-04T05:17:05 | kakazuya | branch main
+```diff
+-0000000. T-247 (3 Dec): PC is main (`machines/PERFECT_MACHINE.md`); handoff done and checked (1,413 items, 7 stores ok, MCPs up, 3 worker branches restored for review). Go HY4 Flash not free: pick a reader before hy4 restarts (OPS_PAUSED kept). T-248: `docs/SSD_WRITE_PROTOCOL.md` enforced (commit lint, shell guard, budget); next: 67 legacy findings worst-first, MSI cleanup after PC check + Shivam OK.
++0000000. T-247 (3 Dec): PC is main (`machines/PERFECT_MACHINE.md`); handoff done and checked (1,413 items, 7 stores ok, MCPs up, 3 worker branches restored for review). hy4 paid: reader choice with Shivam (beam-contributor ~ beam-free, text only, `reports/2026-12-04_reader_bakeoff*`); Kilo VL after his sign-in (OPS_PAUSED kept). T-248: `docs/SSD_WRITE_PROTOCOL.md` enforced (commit lint, shell guard, budget); next: 67 legacy findings worst-first, MSI cleanup after PC check + Shivam OK.
+```
+
+## 2026-12-04T05:17:10 | kakazuya | branch main
+```diff
+-0000000. T-247 (3 Dec): PC is main (`machines/PERFECT_MACHINE.md`); handoff done and checked (1,413 items, 7 stores ok, MCPs up, 3 worker branches restored for review). Go HY4 Flash not free: pick a reader before hy4 restarts (OPS_PAUSED kept). T-248: `docs/SSD_WRITE_PROTOCOL.md` enforced (commit lint, shell guard, budget); next: 67 legacy findings worst-first, MSI cleanup after PC check + Shivam OK.
++0000000. T-247 (3 Dec): PC is main (`machines/PERFECT_MACHINE.md`); handoff done and checked (1,413 items, 7 stores ok, MCPs up, 3 worker branches restored for review). hy4 paid: reader choice with Shivam (beam-contributor ~ beam-free; `reports/2026-12-04_reader*`); Kilo VL after his sign-in (OPS_PAUSED kept). T-248: `docs/SSD_WRITE_PROTOCOL.md` enforced (commit lint, shell guard, budget); next: 67 legacy findings worst-first, MSI cleanup after PC check + Shivam OK.
+```
+
+## 2026-12-04T17:01:27 | kakazuya | branch main
+```diff
+-0000000. T-247 (3 Dec): PC is main (`machines/PERFECT_MACHINE.md`); handoff done and checked (1,413 items, 7 stores ok, MCPs up, 3 worker branches restored for review). hy4 paid: reader choice with Shivam (beam-contributor ~ beam-free; `reports/2026-12-04_reader*`); Kilo VL after his sign-in (OPS_PAUSED kept). T-248: `docs/SSD_WRITE_PROTOCOL.md` enforced (commit lint, shell guard, budget); next: 67 legacy findings worst-first, MSI cleanup after PC check + Shivam OK.
++0000000. T-247 (3 Dec): PC is main (`machines/PERFECT_MACHINE.md`); handoff done and checked (1,413 items, 7 stores ok, MCPs up, 3 worker branches restored for review). hy4 paid: reader choice with Shivam (beam-contributor ~ beam-free; `reports/2026-12-04_reader*`); Kilo VL after his sign-in (OPS_PAUSED kept). T-249 done (defaults -> beam-contributor; `driver_claims.MODEL` still hy4). T-251 done (laptop OCR: OpenVINO CPU). T-250 running on the laptop: English STT run (4 models, `stt\eval\results.json`), then BHARATCOAL AGM Hinglish run (Roman output), then report `reports/2026-12-04_laptop_stt_models.html`. T-248: `docs/SSD_WRITE_PROTOCOL.md` enforced (commit lint, shell guard, budget); next: 67 legacy findings worst-first, MSI cleanup after PC check + Shivam OK.
+```
+
+## 2026-12-04T17:01:48 | kakazuya | branch main
+```diff
+-0000000. T-247 (3 Dec): PC is main (`machines/PERFECT_MACHINE.md`); handoff done and checked (1,413 items, 7 stores ok, MCPs up, 3 worker branches restored for review). hy4 paid: reader choice with Shivam (beam-contributor ~ beam-free; `reports/2026-12-04_reader*`); Kilo VL after his sign-in (OPS_PAUSED kept). T-248: `docs/SSD_WRITE_PROTOCOL.md` enforced (commit lint, shell guard, budget); next: 67 legacy findings worst-first, MSI cleanup after PC check + Shivam OK.
+-000000. T-245 done 27 Nov (~128 GB to Drive). Keep reading AND fixing AR (ckpt3-5 W+J 20/27/30%, unverified). T-246: steady outputs graded every 5th ckpt (read_gate.grade_needed). Operations STOPPED 27 Nov 07:45 (loops; `hy4_ctl start` resumes with --resume, then delete `D:/RealityEngine/hy4_out/OPS_PAUSED.txt`). Waiting review after cleanup (Eagle): results r3g `Wolf-agy-20261127T012253Z-120563ac`, tx r9b `Wolf-agy-20261127T014801Z-13e37148`; grades AR+results ckpt_0006 (packs `C:/RealityEngine/t242/{ar_grade_ckpt6,results_ckpt6}`). Then: results/AR --recheck + swap, tx reparse with r8b+ (count FY20-type span misreads), load.
++0000000. T-247 (3 Dec): PC is main, handoff checked (`machines/PERFECT_MACHINE.md`). hy4 paid: reader choice with Shivam (beam-contributor ~ beam-free; `reports/2026-12-04_reader*`); Kilo VL after his sign-in (OPS_PAUSED kept). T-249 done (defaults -> beam-contributor; `driver_claims.MODEL` still hy4). T-251 done (laptop OCR: OpenVINO CPU). T-250 running on the laptop: English STT run (4 models, `stt\eval\results.json`), then BHARATCOAL AGM Hinglish run (Roman output), then HTML report. T-248: `docs/SSD_WRITE_PROTOCOL.md` enforced (commit lint, shell guard, budget); next: 67 legacy findings worst-first, MSI cleanup after PC check + Shivam OK.
++000000. T-245 done 27 Nov (~128 GB to Drive). Keep reading AND fixing AR (ckpt3-5 W+J 20/27/30%, unverified). T-246: steady outputs graded every 5th ckpt (read_gate.grade_needed). Operations STOPPED 27 Nov 07:45 (loops; `hy4_ctl start` resumes with --resume, then delete `D:/RealityEngine/hy4_out/OPS_PAUSED.txt`). Grades AR+results ckpt_0006 (packs `C:/RealityEngine/t242/{ar_grade_ckpt6,results_ckpt6}`). Then: results/AR --recheck + swap, tx reparse with r8b+ (count FY20-type span misreads), load.
+```
+
+## 2026-12-04T17:01:56 | kakazuya | branch main
+```diff
+-0000000. T-247 (3 Dec): PC is main (`machines/PERFECT_MACHINE.md`); handoff done and checked (1,413 items, 7 stores ok, MCPs up, 3 worker branches restored for review). hy4 paid: reader choice with Shivam (beam-contributor ~ beam-free; `reports/2026-12-04_reader*`); Kilo VL after his sign-in (OPS_PAUSED kept). T-248: `docs/SSD_WRITE_PROTOCOL.md` enforced (commit lint, shell guard, budget); next: 67 legacy findings worst-first, MSI cleanup after PC check + Shivam OK.
+-000000. T-245 done 27 Nov (~128 GB to Drive). Keep reading AND fixing AR (ckpt3-5 W+J 20/27/30%, unverified). T-246: steady outputs graded every 5th ckpt (read_gate.grade_needed). Operations STOPPED 27 Nov 07:45 (loops; `hy4_ctl start` resumes with --resume, then delete `D:/RealityEngine/hy4_out/OPS_PAUSED.txt`). Waiting review after cleanup (Eagle): results r3g `Wolf-agy-20261127T012253Z-120563ac`, tx r9b `Wolf-agy-20261127T014801Z-13e37148`; grades AR+results ckpt_0006 (packs `C:/RealityEngine/t242/{ar_grade_ckpt6,results_ckpt6}`). Then: results/AR --recheck + swap, tx reparse with r8b+ (count FY20-type span misreads), load.
++0000000. T-247 (3 Dec): PC is main, handoff checked (`machines/PERFECT_MACHINE.md`). hy4 paid: reader choice with Shivam (beam-contributor ~ beam-free; `reports/2026-12-04_reader*`); Kilo VL after his sign-in (OPS_PAUSED kept). T-249 done (defaults -> beam-contributor; `driver_claims.MODEL` still hy4). T-251 done (laptop OCR: OpenVINO CPU). T-250 running on the laptop: English STT run (4 models, `stt\eval\results.json`), then BHARATCOAL AGM Hinglish run (Roman output), then HTML report. T-248: `docs/SSD_WRITE_PROTOCOL.md` enforced (commit lint, shell guard, budget); next: 67 legacy findings worst-first, MSI cleanup after PC check + Shivam OK.
++000000. T-245 done 27 Nov (~128 GB to Drive). Keep reading AND fixing AR (ckpt3-5 W+J 20/27/30%, unverified). T-246: steady outputs graded every 5th ckpt (read_gate.grade_needed). Operations STOPPED 27 Nov 07:45 (loops; `hy4_ctl start` resumes with --resume, then delete `D:/RealityEngine/hy4_out/OPS_PAUSED.txt`). Grades AR+results ckpt_0006 (packs `C:/RealityEngine/t242/{ar_grade_ckpt6,results_ckpt6}`). Then: results/AR --recheck + swap, tx reparse with r8b+ (count FY20-type span misreads), load.
+-0. Roles (16 Nov): Claude writes store design and code; DeepSeek and Flash 3.8 medium boilerplate only; agy runs the model Shivam names. Go key 2 only (T-234).
++0. Roles (16 Nov): Claude designs and codes stores; workers boilerplate only. Go key 2 only (T-234).
+```
+
+## 2026-12-04T20:12:02 | kakazuya | branch main
+```diff
+-0000000. T-247 (3 Dec): PC is main, handoff checked (`machines/PERFECT_MACHINE.md`). hy4 paid: reader choice with Shivam (beam-contributor ~ beam-free; `reports/2026-12-04_reader*`); Kilo VL after his sign-in (OPS_PAUSED kept). T-249 done (defaults -> beam-contributor; `driver_claims.MODEL` still hy4). T-251 done (laptop OCR: OpenVINO CPU). T-250 running on the laptop: English STT run (4 models, `stt\eval\results.json`), then BHARATCOAL AGM Hinglish run (Roman output), then HTML report. T-248: `docs/SSD_WRITE_PROTOCOL.md` enforced (commit lint, shell guard, budget); next: 67 legacy findings worst-first, MSI cleanup after PC check + Shivam OK.
++0000000. T-247 (3 Dec): PC is main, handoff checked (`machines/PERFECT_MACHINE.md`). hy4 paid: reader choice with Shivam (beam-contributor ~ beam-free; `reports/2026-12-04_reader*`); Kilo VL after his sign-in (OPS_PAUSED kept). T-249 done (defaults -> beam-contributor; `driver_claims.MODEL` still hy4). T-251 done (laptop OCR: OpenVINO CPU). T-250 done: speech = turbo (English), Trelis + `processing/roman_hinglish.py` (Hindi) (`reports/2026-12-04_laptop_stt*`). T-248: `docs/SSD_WRITE_PROTOCOL.md` enforced (commit lint, shell guard, budget); next: 67 legacy findings worst-first, MSI cleanup after PC check + Shivam OK.
+```
+
+## 2026-12-05T14:51:40 | kakazuya | branch merge/pc-main-2026-12-05 (T-253 pc/main merge vs laptop main)
+```diff
+-# STATE: the one live state. Max 4,000 characters, overwrite in place. Last updated 2026-12-05 06:30 IST (Claude, agavaibh, T-233/T-242/T-231)
+-History `docs/state_history/` (previous: `STATE_2026-12-05_0534.md`, `STATE_2026-12-03_2120.md`); method `docs/PILOT3_BLUEPRINT.md`; v2 `docs/V2_SCHEMA_CONTRACT.md`; run ledger `D:/RealityEngine/ledger/ledger.db`.
++# STATE: the one live state. Max 4,000 characters, overwrite in place. Last updated 2026-12-05 14:50 IST (Claude, agavaibh, T-253 pc/main merge)
++History `docs/state_history/` (previous: laptop `STATE_2026-12-05_1313.md`, PC `STATE_2026-12-04_2012.md`); method `docs/PILOT3_BLUEPRINT.md`; v2 `docs/V2_SCHEMA_CONTRACT.md`; run ledger `D:/RealityEngine/ledger/ledger.db`.
+-- Never block reading (26 Nov): XBRL + arithmetic check layers move status at load; `docs/CONTINUOUS_STORE_ARCHITECTURE.md`.
+-- T-233 fast fix loop (`docs/FIX_LOOP.md`): 28 graded T-242 packs became 1,675 golden lines (`tests/golden/*.t242_*.jsonl`, `scripts/golden_from_grades.py`); `regress --baseline` now gates only lines the baseline (main's code, same selector) held right; drift since the grades shows as `broken_before`.
+-- Grades 5 Dec (agy Hydrogen high, in read_gate): results ckpt6 PASS 47/10/3/0; AR ckpt6 FAIL 40/8/10/2 (scope: related-party/named person/subsidiary; subset as total; label year as period) -> r7; fund_raise fresh10 PASS 55/2/3/0 -> `VERIFIED_KINDS` = order_win + fund_raise (share counts in crore and offer-for-sale no longer read as the raise).
+-- Results gates r3g+r3h on main 5 Dec (r3h: 0 newly broken vs main's code, 146/150 verified kept). r9b transcript statements merged to main 5 Dec (no golden-visible change vs main).
+-- T-226/T-227 DONE 5 Dec (on main): script reader + `script_cell` on all 91 tg_build stores (`t227-r32`); vs model-verified cells 1,873 agree / 0 disagree, coverage 7.4%; option 2 (fill printed gaps) = T-249, Shivam's call. V2 s16.
+-- `OPS_PAUSED.txt` still set (27 Nov); Go HY4 Flash not free (3 Dec): no hy4 reading until a free reader is picked. read_gate: transcript BLOCKED; deck, AR, results pass.
++- T-253 (5 Dec, one month): laptop `agavaibh` is main, PC helper, agents only through T3 Code. PC `main` (25 unpushed commits) merged into laptop `main`. Data copy from the PC in progress (manifest `C:/RealityEngine/move_2026-12-05/`).
++- Results gates: the PC's and the laptop's r3h rounds are merged. The laptop r3h governs; the PC fixes kept are Fixed Assets, period headers and nearest-entity auditor scope (`docs/DEVELOPER_GUIDE.md`). The merged code has not been regressed on the 487-page selector yet.
++- Tx statements r3-r9c on main (r9c from the PC: 15 right / 0 wrong on 4,548 real statements); no reparse yet.
++- T-233 fast fix loop: 1,675 golden lines; `regress --baseline` gates only lines the baseline held right (`docs/FIX_LOOP.md`).
++- Grades 5 Dec: results ckpt6 PASS 47/10/3/0; AR ckpt6 FAIL 40/8/10/2 -> r7; fund_raise fresh10 PASS -> `VERIFIED_KINDS` = order_win + fund_raise.
++- T-226/T-227 done (script_cell on 91 stores, 1,873 agree / 0 disagree). Option 2 (fill printed gaps) is T-254, Shivam's call.
++- PC, 4 Dec: T-249 beam-contributor defaults (`driver_claims.MODEL` still hy4). T-251/T-252 OpenVINO OCR: laptop 1,456 pages/h, PC DirectML 5,426/h. T-250 speech: turbo for English; Trelis + `processing/roman_hinglish.py` for Hindi.
++- Readers: Go HY4 Flash is not free. Reading uses Kilo free models that passed the bake-off (5 Dec). DeepSeek jobs may start when needed. `OPS_PAUSED.txt` is still set. read_gate: transcript BLOCKED; deck, AR, results pass.
++- Go key ruling (5 Dec): use whichever key answers. `reality_engine/llm_go.py` still takes key 2, then key 1 only if key 2 is unset; changing it waits for review.
+-1. Merge branch `t3/t242-t233-fast-fix-loop-unblock` to main on the PC.
+-2. Run map `tasks/handoff/T-239_T-229_T-228_runmap_2026-12-05.md`: full results recheck (5 Dec, copy, PC) FAILED 3 golden lines: cash-flow title rule fixed on the branch (`tasks/t242_results_measure.md` last section); full results recheck r2 + AR full recheck RUNNING on PC since 12:40 IST (`C:/RealityEngine/t242/full_recheck_r2_2026-12-05/`, ~7 h; copies only) -> regress -> swap -> load_symbols; AR r7 for the ckpt6 kinds; transcript full reparse -> fresh grade.
+-3. Events: rebuild fresh5-10 and the 91 (`T228_STORE_ROOT=D:/RealityEngine/tg_build/measure10`) cache-only with the new gate (`C:/RealityEngine/t242/fresh10_r3/run_guarded.py` blocks live calls); T-229 D2 ran 5 Dec: inconclusive, 673 of 1,096 candidates uncached (needs a reader: free or paid with Shivam's OK), no ev_* factor reaches coverage (`docs/research/T-229_factor_store91.md` 11.5), then trial 3 (T-239).
+-4. Golden drift: re-grade/re-key `broken_before` lines so the strict count falls toward 0.
+-5. T-248 SSD: 67 legacy findings worst-first; MSI cleanup after Shivam OK.
++1. PC: full results recheck r2 (plus AR) finishes about 15:40 IST 5 Dec (`C:/RealityEngine/t242/full_recheck_r2_2026-12-05/`, copies only). After it, run the final-pass data copy to the laptop, check the manifest, then run T-253's accept (quick_check).
++2. Regress the merged results gates against main's baseline on the 487-page selector. Then regress the r2 recheck -> swap -> load_symbols. Then AR r7 for the ckpt6 kinds, then the transcript full reparse -> fresh grade.
++3. Events: rebuild fresh5-10 and the 91 (`T228_STORE_ROOT=D:/RealityEngine/tg_build/measure10`) cache-only with the new gate. T-229 D2 was inconclusive: 673 of 1,096 candidates are uncached and need a free Kilo reader. Then trial 3 (T-239). Run map `tasks/handoff/T-239_T-229_T-228_runmap_2026-12-05.md`.
++4. Golden drift: re-grade or re-key the `broken_before` lines.
++5. T-248 SSD: 67 legacy findings, worst first; MSI cleanup after Shivam's OK. T-247 (PC as main) is superseded by T-253: close it with Shivam.
+-Telegram build T-214/T-218: `tasks/handoff/T-214_TG_BUILD_PLAN.md`, queue `D:/RealityEngine/tg_build/build_queue.csv`, repairs `tasks/store_repair/INDEX.md`. Retrieval audit10 (26 Nov) 34R/2P/4W/7M: `C:/RealityEngine/t242/retrieval_audit10/report.md`. PC is main (`machines/PERFECT_MACHINE.md`). Steady outputs graded every 5th ckpt (T-246).
++Telegram build T-214/T-218: `tasks/handoff/T-214_TG_BUILD_PLAN.md`, queue `D:/RealityEngine/tg_build/build_queue.csv`, repairs `tasks/store_repair/INDEX.md`. Laptop main, PC helper (`machines/PERFECT_MACHINE.md`, `machines/VAIBHAV_LAPTOP.md`). Steady outputs graded every 5th ckpt (T-246).
+-Store copy: checkpoint -> copy to D:/RealityEngine/<set>/ -> `PRAGMA journal_mode=DELETE` (copy_db refuses a live `-wal`; use sqlite backup). Merge: grader row first; merge_worker; tests per file; docs; remove worktree; log in worker_reviews.jsonl. PC workers: no `isolation: worktree` on the linked PC; run code from `git archive` exports, move files via `gdrive:InfoDiffusion_archive/handoff_2026-12-05/`.
++Store copy: checkpoint -> copy -> `PRAGMA journal_mode=DELETE` (copy_db refuses a live `-wal`; use sqlite backup). Merge: grader row first; tests per file; docs; log in worker_reviews.jsonl. PC workers: no `isolation: worktree` on the linked PC; run code from `git archive` exports, move files via `gdrive:InfoDiffusion_archive/handoff_2026-12-05/`.
+```

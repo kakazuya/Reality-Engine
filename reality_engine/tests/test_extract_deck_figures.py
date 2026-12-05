@@ -4,7 +4,7 @@ import tempfile
 import time
 import unittest
 
-os.environ.setdefault("OPENCODE_GO_API_KEY", "test")
+os.environ.setdefault("OPENCODE_GO_API_KEY_2", "test")
 from reality_engine.scripts import extract_deck_figures as x
 
 

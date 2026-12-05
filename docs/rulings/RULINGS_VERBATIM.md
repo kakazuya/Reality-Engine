@@ -77,4 +77,23 @@ Wolf's recommendation he answered: "grade every 5th checkpoint for transcripts a
 - "Opencode go has stopped serving HY4 Flash as free now"
 - "Going forward, we will use T3 Code directly wherever possible instead of Powershell commands straight ... we have Claude, Opencode and Agy authentications handy on T3"
 
-- 2026-12-05 (T-250, laptop move): "let's move our whole operation to the laptop for a month and we will use the PC as a helper instead okay? Since the RAM is main bottleneck and GPU isn't gonna help much anyways, we will use Laptop as our primary workstation. let go of dsh, agy and other stuff, we will use T3 code and orchestrate the agy, claude, opencode and other through it only | for running errands, use free models of opencode go, gemma is being retired | opencode inside T3 | keep it | Parallelize the work wherever possible, I don't want any more delay than the work which can't be avoided or worked around due to the laws of physics."
+## 2026-12-04 (Models and keys: Go key 2)
+- "use the other opencode go key that is there" (Go key 1's subscription ended: payment method needs authorization)
+- "I will sign in to kilo tomorrow"
+- (4 Dec, on Beam Contributor / Iceman Contributor being free in exchange for training on our prompts and outputs) "it's fine"
+
+## 2026-12-04 (Data and machines: local models, speech)
+- "No, let the Bonsai thing rest as it eats a hell lot of RAM of this PC ... it is drawing a lot of power, prompting my UPS to shut down ... my PC goes into force shutdown"
+- "We can run smaller models perhaps only the image to text or speech to text models"
+- "there would be other speech to text models as well, I mainly need, Hindi, English and Hinglish"
+- (asked where Hindi/Hinglish audio should come from) "mp3 audio recordings bhi toh padi rehti hai company websites par khi khi, waha se nikal le"
+- (asked how Hindi words should be written) "Roman Hinglish"
+
+- 2026-12-05 (T-253, laptop move; filed as T-250 on the laptop, renumbered in the pc/main merge): "let's move our whole operation to the laptop for a month and we will use the PC as a helper instead okay? Since the RAM is main bottleneck and GPU isn't gonna help much anyways, we will use Laptop as our primary workstation. let go of dsh, agy and other stuff, we will use T3 code and orchestrate the agy, claude, opencode and other through it only | for running errands, use free models of opencode go, gemma is being retired | opencode inside T3 | keep it | Parallelize the work wherever possible, I don't want any more delay than the work which can't be avoided or worked around due to the laws of physics."
+
+## 2026-12-05 (Models and keys: OpenCode Go key; replaces "Go key 1 only" (14 Nov) and "Go key 2 for every call" (4 Dec))
+- "you misunderstood my rule, it was to use whichever one that is answering at the moment, I keep shuffling the keys subscription each month to keep the accounts alive hence, at any given month the key can be rotated to another whichever is answering"
+
+## 2026-12-05 (Models and keys: reading models)
+- "use the free ones from Kilo which have passed the test (see other threads to know which models+gateways+harness to choose)" (HY4 Flash is no longer free on Go)
+- DeepSeek jobs may be started when needed (relayed by the orchestrating session; not his exact words)

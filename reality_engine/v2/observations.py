@@ -5163,8 +5163,9 @@ AR_M_CUR_RE = re.compile(r"(?:^|[_.:])(?:current|short_?term)(?:$|[_.:])", re.I)
 AR_T_NON_CUR_RE = re.compile(r"\b(?:non[\s-]*current|long[\s-]*term)\b", re.I)
 AR_T_CUR_RE = re.compile(r"(?<!non[\s-])(?<!non)\b(?:current|short[\s-]*term)\b", re.I)
 AR_T_CUR_NOISE_RE = re.compile(
-    r"\bcurrent\s+(?:maturities\s+of\s+long[\s-]*term|ratio|account|tax|service|year|period|capital)\b", re.I
-)
+    r"\bcurrent\s+(?:maturities\s+of\s+long[\s-]*term|ratio|account|tax|service|year|period|capital|"
+    r"quarter|half(?:[\s-]*year)?|(?:three|six|nine|twelve)\s+months?|months?)\b", re.I
+)   # T-242 r3h: a period header ('Current Quarter ended 30.09.2026') never sets a current/non-current section
 
 AR_SUB_COMPANY_SECTION_RE = re.compile(
     r"\b(?:shareholding\s+(?:pattern|of\s+promoters)|distribution\s+of\s+shareholding|demateriali[sz]ation|"
@@ -7472,7 +7473,7 @@ RESULTS_PPE_BLOCK_MEASURES = frozenset({
 })
 RESULTS_PPE_TOTAL_LABEL_RE = re.compile(
     r"\b(?:total|gross\s+block|net\s+block|accumulated\s+dep|property\s*,?\s*plant|tangible\s+assets?|"
-    r"intangible\s+assets?|ppe)\b", re.I)
+    r"intangible\s+assets?|fixed\s+assets?|ppe)\b", re.I)    # r3h (PC): 'Fixed Assets' (BANKBARODA p15) is the line
 RESULTS_PPE_HEAD_RE = re.compile(
     r"\b(?:gross\s+block|tangible\s+assets|property\s*,?\s*plant|fixed\s+assets?)\b", re.I)
 RESULTS_OCI_COMPONENT_RE = re.compile(
@@ -7610,6 +7611,42 @@ def _results_note_entity_reason(row: dict[str, Any], page_text: str, company: st
     return ""
 
 
+# T-242 r3h: the entity an auditor's paragraph names next to a figure; a branch (branch auditors, branch offices)
+# is the company itself, and an audit firm's '& Associates' is no associate.
+RESULTS_AUDIT_ENTITY_RE = re.compile(
+    r"(?<!&)(?<!&\s)\b(subsidiar(?:y|ies)|associates?|joint\s+ventures?|branch(?:es)?)\b", re.I)
+RESULTS_SENTENCE_END_RE = re.compile(r"\.\s+(?=[A-Za-z(])")
+
+
+def _results_audit_nearest_entity(window: str, label_at: int, label_len: int) -> str:
+    """The scope of the entity named nearest the label: its own sentence first, else anywhere in the window.
+
+    Returns ``subsidiary``, ``associate``, ``company`` (a branch) or "" when the window names none.
+    """
+    if label_at < 0:
+        return ""
+    label_end = label_at + label_len
+    starts = [m.end() for m in RESULTS_SENTENCE_END_RE.finditer(window, 0, label_at)]
+    sent_start = starts[-1] if starts else 0
+    after = RESULTS_SENTENCE_END_RE.search(window, label_end)
+    sent_end = after.start() + 1 if after else len(window)
+    best: tuple[int, int, str] | None = None
+    for match in RESULTS_AUDIT_ENTITY_RE.finditer(window):
+        if match.end() <= label_at:
+            gap = label_at - match.end()
+        elif match.start() >= label_end:
+            gap = match.start() - label_end
+        else:
+            gap = 0
+        outside = 0 if sent_start <= match.start() and match.end() <= sent_end else 1
+        word = match.group(1).lower()
+        scope = ("company" if word.startswith("branch") else "subsidiary" if word.startswith("subsidiar")
+                 else "associate")
+        if best is None or (outside, gap) < best[:2]:
+            best = (outside, gap, scope)
+    return best[2] if best else ""
+
+
 def _results_audit_note_scope_reason(row: dict[str, Any], page_text: str) -> str:
     """T-242 r3g: a figure inside an auditor's paragraph about a subsidiary/JV is never entity_scope company."""
     if str(row.get("entity_scope") or "") != "company":
@@ -7628,9 +7665,13 @@ def _results_audit_note_scope_reason(row: dict[str, Any], page_text: str) -> str
     window = text[max(0, idx - 320): idx + len(label) + 260] if idx >= 0 else f"{ctx} {label}"
     if not RESULTS_AUDIT_SUBSIDIARY_TEXT_RE.search(f"{label} {window}"):
         return ""
-    is_assoc = bool(re.search(r"\b(?:associates?|joint\s+ventures?)\b", window, re.I)) \
-        and not re.search(r"\bsubsidiar(?:y|ies)\b", window, re.I)
-    scope = "associate" if is_assoc else "subsidiary"
+    label_at = (idx - max(0, idx - 320)) if idx >= 0 else len(ctx) + 1
+    # r3h (PC): the entity named nearest the figure scopes it (ANSALBU p14: '1 Associate and 4 Joint Ventures' before
+    # a later subsidiary sentence is associate); a branch auditor's paragraph is the company's own (BHEL p9).
+    # r3h (laptop): the status is kept; gate_not_company still holds an unnamed associate figure unverified.
+    scope = _results_audit_nearest_entity(window, label_at, len(label)) or "subsidiary"
+    if scope == "company":
+        return ""
     row["entity_scope"], row["scope_source"] = scope, "auditor_note"
     return f"results_auditor_note_scope: {label!r} is an auditor-note figure for {scope}, not company"
 
@@ -8121,9 +8162,11 @@ def apply_results_row_gates(rows: list[dict[str, Any]], page_text: str = "", com
         ``segment`` (only when the page prints both sides and the noun is not exclusive to one), never a demotion;
     23. a PPE/gross-block schedule or OCI component line under a block whose total is printed never takes the
         block total's measure (``gross_block``, ``other_comprehensive_income``) -> ``unverified``; a
-        ``changes_in_working_capital`` line is not a block total and is left as stored;
+        ``changes_in_working_capital`` line is not a block total and is left as stored; a ``Fixed Assets`` line is
+        the PPE line, never a component;
     24. a figure inside an auditor's paragraph about a subsidiary/JV is scoped to ``subsidiary``/``associate``
-        (sparing ``count.*`` counts), keeping its status;
+        by the entity named nearest the figure (a branch auditor's figure stays ``company``), sparing ``count.*``
+        counts and keeping its status;
     25. a statutory threshold percent (``not more than 10% of the total paid-up capital ...``) is ``quarantined``.
     """
     note = results_scale_note(page_text)
@@ -10439,8 +10482,18 @@ def set_quota(seconds: float) -> None:
 def post_once(prompt: str, image_b64: str | None) -> dict[str, Any]:
     """One chat request to the configured reader, keeping the Retry-After header the shared client drops."""
     cfg = rp.MODELS[OBS_READER]
-    key = os.environ.get(cfg.get("key_env", "OPENCODE_GO_API_KEY"), "")
-    base = cfg.get("base", "https://opencode.ai/zen/go/v1")
+    from reality_engine.llm_go import GO_BASE, go_headers, is_go_url, resolve_key
+
+    key = resolve_key(cfg.get("key_env"))   # T-234: a Go key_env (or none) resolves to Go key 2, key 1 fallback
+    base = cfg.get("base", GO_BASE)
+    session = rp._session_id("observations", OBS_READER, "", 0)
+    if is_go_url(base):
+        headers = go_headers(session, key)
+    elif base.startswith(("http://127.0.0.1", "http://localhost")):   # local llama.cpp: never send a key (T-249)
+        headers = {"Content-Type": "application/json", "User-Agent": "reality-engine/1.0"}
+    else:
+        headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json",
+                   "x-opencode-session": session, "User-Agent": "reality-engine/1.0"}
     if image_b64:
         content: Any = [{"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + image_b64}},
                         {"type": "text", "text": prompt}]
@@ -10452,9 +10505,7 @@ def post_once(prompt: str, image_b64: str | None) -> dict[str, Any]:
     try:
         response = requests.post(
             base.rstrip("/") + "/chat/completions",
-            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json",
-                     "x-opencode-session": rp._session_id("observations", OBS_READER, "", 0),
-                     "User-Agent": "reality-engine/1.0"},
+            headers=headers,
             json=body, timeout=float(cfg.get("timeout", 300)))
     except Exception as exc:
         return {"output": "", "error": f"{type(exc).__name__}: {exc}", "retry_after": None,

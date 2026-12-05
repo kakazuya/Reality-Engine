@@ -1501,7 +1501,26 @@ _PAST_AUX_BEFORE_RE = re.compile(
     re.I,
 )
 _PRENOMINAL_DET_BEFORE_RE = re.compile(r"\b(?:the|an?|our|their|its|my|your|this|that)\s+$", re.I)
-_PAST_CLAUSE_VERB_RE = re.compile(r"\b(?:was|were|had|did|came|delivered|achieved|finished|ended)\b", re.I)
+_PAST_CLAUSE_VERB_RE = re.compile(
+    r"\b(?:was|were|had|did|came|delivered|achieved|finished|ended|turned)\b", re.I)
+# T-242 r9c: a bare "expected/targeted/projected" is forward ("Capex targeted for the year is INR 500 crores");
+# it is a recap only with a subject pronoun just before it ("we expected", "we originally targeted") or a past
+# auxiliary ("had targeted", "was expected"); "as/than expected" is a recap only beside a past reporting verb.
+_SUBJECT_PRONOUN_BEFORE_RE = re.compile(
+    r"\b(?:we|i|they|he|she)(?:\s+(?:[a-z]+ly|also|all|earlier|already|even|just|still|then)){0,2}\s+$", re.I)
+_AS_THAN_BEFORE_RE = re.compile(r"\b(?:than|as)(?:\s+(?:we|i|they|he|she))?\s+$", re.I)
+# T-242 r9c: "through/via targeted launches" is an adjective, never a forward cue (CIPLA Q2 FY27).
+_ADJ_PREP_BEFORE_RE = re.compile(r"\b(?:through|via)\s+$", re.I)
+# T-242 r9c: a forward word inside reported speech ("We said we will grow 20% for the year") recaps an earlier
+# view; it never makes "for the year" the guidance year.
+_REPORTED_SPEECH_VERB_RE = re.compile(
+    r"\b(?:said|mentioned|guided|told|promised|indicated|stated|committed)\b", re.I)
+_REPORTED_SPEECH_BREAK_RE = re.compile(r"[;:]|\b(?:but|while|whereas|however)\b", re.I)
+# T-242 r9c: a base cue that binds a reported "for the year" figure: a leading "Last year," or a
+# "last/previous/prior year" before the next clause break after the phrase.
+_LEADING_BASE_YEAR_RE = re.compile(r"\s*(?:(?:so|and|but|now)[,\s]+)?(?:last|previous|prior)\s+year\b", re.I)
+_REPORTED_CLAUSE_BREAK_RE = re.compile(
+    r"[;]|,\s|\b(?:and|but|while|whereas|against|vs\.?|versus|compared\s+(?:to|with)|over|than|from)\b", re.I)
 _SAME_QUARTER_LAST_YEAR_RE = re.compile(r"\bsame\s+quarter\s+last\s+year\b", re.I)
 _LAST_QUARTER_RE = re.compile(r"\blast\s+quarter(?:'s|’s)?\b", re.I)
 _OTHER_HALF_9M_RE = re.compile(
@@ -1560,7 +1579,10 @@ _LEADING_FOR_FY_COMMA_RE = re.compile(r"\s*for\s+FY\s*['’‘]?\s*[-–]?\s*\d{
 _PLAN_NOUN_RE = re.compile(
     r"\b(?:plan(?:s|ned|ning)?|guid(?:e|es|ed|ing|ance)|target(?:s|ed|ing)?|outlay|budget(?:s|ed)?)\b", re.I)
 _GUIDANCE_YEAR_CUE_RE = re.compile(
-    r"\bfor\s+the\s+(?:full\s+)?year\b(?!\s+(?:ended|ending)\b)", re.I)
+    r"\bfor\s+the\s+(?:full\s+)?year\b(?!\s+(?:ended|ending)\b"
+    r"|\s+and\s+(?:the\s+)?(?:quarter|three\s+months)\s+(?:ended|ending)\b)", re.I)
+# T-242 r9c: "for the year and (the) quarter ended <date>" names the reported year, never the guidance year
+# (PIDILITIND Q4 FY22); "for the quarter and (the) year ended" holds no "for the year" and never matches.
 _RECAP_CUE_RE = re.compile(
     r"\b(?:last|previous|earlier)\s+earnings?\s+call\b|\bhad\s+shared\b"
     r"|\bas\s+I\s+(?:had\s+)?(?:said|shared|mentioned)\b", re.I)
@@ -1856,8 +1878,76 @@ def _reported_year_before_forward(sent: str, ym: re.Match[str], forward_start: i
     return bool(vm and _has_figure(tail[vm.end():]))
 
 
+def _reported_year_has_base(sent: str, ym: re.Match[str]) -> bool:
+    """T-242 r9c: a base cue tied to a reported "for the year" figure: it reports the base year, not the call's.
+
+    "Last year, revenue for the year was INR 1,000 crores ..." (a leading "Last year,") and "Revenue for the year
+    was INR 1,000 crores last year and ..." (the base cue before the next clause break after the phrase) report
+    the prior year; "... against INR 1,000 crores last year" and "grew 20% over the previous year" put the base
+    after a comparative connector, so the reported figure stays the call's own.
+    """
+    if _LEADING_BASE_YEAR_RE.match(sent):
+        return True
+    brk = _REPORTED_CLAUSE_BREAK_RE.search(sent, ym.end())
+    return bool(_BASE_YEAR_CUE_RE.search(sent[ym.end():brk.start() if brk else len(sent)]))
+
+
+def _in_reported_speech(sent: str, pos: int) -> bool:
+    """T-242 r9c: True when a reporting verb ("said", "mentioned", "guided", "told", "promised", "indicated")
+    precedes ``pos`` in the same clause: "We said we will grow 20% for the year" recaps an earlier view."""
+    head = sent[:pos]
+    vm = None
+    for vm in _REPORTED_SPEECH_VERB_RE.finditer(head):
+        pass
+    return bool(vm and not _REPORTED_SPEECH_BREAK_RE.search(head, vm.end()))
+
+
+def _guidance_word_before(sent: str, start: int, end: int) -> re.Match[str] | None:
+    """First live forward cue in ``sent[start:end]`` that governs a later "for the year" (r9c).
+
+    Skipped: a cue inside reported speech ("We said we will grow 20% for the year") and a participle used as an
+    adjective after a determiner ("a projected consumption of 28.7 mt, we anticipate the closing stock for the
+    year" -- BALRAMCHIN Q4 FY24, a sugar-season figure, not the coming FY).
+    """
+    pos = start
+    while True:
+        fm = _search_forward_cue(sent, pos, end)
+        if fm is None:
+            return None
+        prenominal = fm.group(0).lower().endswith("ed") \
+            and _PRENOMINAL_DET_BEFORE_RE.search(sent[max(0, fm.start() - 20):fm.start()])
+        if not prenominal and not _in_reported_speech(sent, fm.start()):
+            return fm
+        pos = fm.end()
+
+
+def _recap_year_on_q1_q3(sent: str, q: int, fy: int) -> str:
+    """T-242 r9c: a recap verb ("we expected") bound to "for the year" with a figure, on a Q1-Q3 call.
+
+    The coming guidance year and the call's own FY are the same FY on a Q1-Q3 call, so "for the full year, we
+    expected to be in high 40s" (INDHOTEL Q3 FY26) is FY26 whether "expected" is read as a recap or as guidance.
+    A Q4 call keeps it empty (the reported FY and the guidance FY differ there).
+    """
+    if q == 4 or _named_periods(sent) or _BASE_YEAR_CUE_RE.search(sent) or _for_the_year_names_base(sent):
+        return ""
+    for fm in _FORWARD_CUE_RE.finditer(sent):
+        if not _is_past_forward_cue(sent, fm):
+            continue
+        fstart, fend = _clause_span(sent, fm.start())
+        for ym in _GUIDANCE_YEAR_CUE_RE.finditer(sent, fstart, fend):
+            if _has_figure(sent[ym.end():fend]) \
+                    and not _CMP_BEFORE_PERIOD_RE.search(sent[max(0, ym.start() - 20):ym.start()]):
+                return f"FY{fy:02d}"
+    return ""
+
+
 def _is_past_forward_cue(sent: str, m: re.Match[str]) -> bool:
-    """True when ``m`` is a past-tense recap ("We expected", "We had targeted", "was expected")."""
+    """True when ``m`` is a past-tense recap ("We expected", "We had targeted", "was expected").
+
+    T-242 r9c: a bare participle with no subject pronoun and no past auxiliary is forward ("Capex targeted for
+    the year is INR 500 crores", "..., targeted for commissioning in Q3 FY27"); "as/than expected" is a recap
+    only when the sentence holds a past reporting verb ("As expected, we delivered ...").
+    """
     word = m.group(0).lower()
     before = sent[max(0, m.start() - 60):m.start()]
     if word in ("expected", "targeted", "projected", "forecasted"):
@@ -1865,10 +1955,14 @@ def _is_past_forward_cue(sent: str, m: re.Match[str]) -> bool:
             return True
         if _PRESENT_AUX_BEFORE_RE.search(before):
             return False
+        if _AS_THAN_BEFORE_RE.search(before):
+            return bool(_PAST_CLAUSE_VERB_RE.search(sent))
+        if _ADJ_PREP_BEFORE_RE.search(before):
+            return True
         if _PRENOMINAL_DET_BEFORE_RE.search(before):
             after = re.split(r"[;.]|\b(?:and|but|while|whereas)\b", sent[m.end():], maxsplit=1, flags=re.I)[0]
             return bool(_PAST_CLAUSE_VERB_RE.search(after))
-        return True
+        return bool(_SUBJECT_PRONOUN_BEFORE_RE.search(before))
     if word == "forecast":
         return bool(_PAST_AUX_BEFORE_RE.search(before) or re.search(r"\b(?:than|as)\s+$", before, re.I))
     if word in ("expecting", "targeting", "forecasting"):
@@ -1934,6 +2028,13 @@ def _explicit_own_period(sent: str, q: int, fy: int) -> str:
     word before the phrase in its clause ("We expect revenue for the year to be around ...") is the guidance year.
     T-242 r9b: (o) past-tense forward verbs and "had" + participle ("We expected...", "We had targeted...",
     "was expected") are recaps, never forward cues.
+    T-242 r9c: (p) a bare "expected/targeted/projected" is forward unless a subject pronoun or a past auxiliary
+    precedes it ("Capex targeted for the year is INR 500 crores" -> guidance year; "as expected" is a recap only
+    beside a past reporting verb); (q) a base cue tied to a reported "for the year" figure ("Last year, revenue
+    for the year was ...", "... was INR 1,000 crores last year and ...") blocks the call's FY; (r) a forward word
+    inside reported speech ("We said we will grow 20% for the year") never names the guidance year; (s) a recap
+    verb bound to "for the year" with a figure on a Q1-Q3 call is the call's FY (INDHOTEL "for the full year, we
+    expected to be in high 40s").
     """
     end_year, end_month, end_day = _period_end_date(q, fy)
     call_q = f"Q{q} FY{fy:02d}"
@@ -1957,13 +2058,16 @@ def _explicit_own_period(sent: str, q: int, fy: int) -> str:
         if not named:
             ym = next((m for m in _GUIDANCE_YEAR_CUE_RE.finditer(sent)
                        if fstart <= m.start() and m.end() <= fend), None)
+            if ym and _reported_year_before_forward(sent, ym, forward.start()) \
+                    and _reported_year_has_base(sent, ym):
+                return ""              # r9c: "Last year, revenue for the year was ..." reports the base year
             if ym and q == 4 and not _for_the_year_names_base(sent) \
                     and _reported_year_before_forward(sent, ym, forward.start()):
                 return f"FY{fy:02d}"   # r9: "for the year was/stood <figure> ... and we expect" is the
                                        # reported year (call FY on a Q4 call), not the guidance year
             if ym and not (_has_present_guidance_noun(sent)
                            or _search_forward_cue(sent, ym.end(), ym.end() + 25)
-                           or _search_forward_cue(sent, fstart, ym.start())):
+                           or _guidance_word_before(sent, fstart, ym.start())):
                 ym = None               # a forward word after (Wolf review) or before (r9 guidance year) the
                                         # phrase links it; neither leaves it unrelated to the outlook
             if ym and not _for_the_year_names_base(sent) \
@@ -1982,6 +2086,9 @@ def _explicit_own_period(sent: str, q: int, fy: int) -> str:
                 return pick[2]              # guidance/plan names its target period (never the base, never a
                                             # guidance-less call year on a Q1-Q3 call)
         return ""
+    recap_year = _recap_year_on_q1_q3(sent, q, fy)
+    if recap_year:
+        return recap_year                  # r9c: a recap "for the full year, we expected ..." on a Q1-Q3 call
     for start, end, label in named:
         if label != call_q or _CMP_BEFORE_PERIOD_RE.search(sent[max(0, start - 16):start]):
             continue                       # a token after "against/vs/compared to/over/from" names the base

@@ -2,7 +2,7 @@
 
 The deterministic mapper names 37,204 of the 62,601 head surfaces; the rest are
 ``other:<raw>``.  This driver sends those remaining surfaces to the free
-``beam-free`` model on OpenCode Go in batches of ~50, with the closed label list
+``beam-contributor`` model (``beam-free`` before T-249) on OpenCode Go in batches of ~50, with the closed label list
 and each surface's two verbatim contexts, machine-checks every answer (a declared
 label id or ``other``), retries a rejected answer once, then writes ``other``.
 
@@ -41,14 +41,15 @@ import requests
 
 from reality_engine.db.readonly import connect_ro
 from reality_engine.scripts.go_session import session_id
+from reality_engine.llm_go import GO_KEY_ENVS, go_headers
 from reality_engine.toolbelt.cost_ledger import record_usage
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 UNIVERSE = ROOT / "tasks" / "pilot60" / "UNIVERSE.csv"
 URL = "https://opencode.ai/zen/go/v1/chat/completions"
-MODEL = "beam-free"
-KEY_ENVS = ("OPENCODE_GO_API_KEY",)
+MODEL = "beam-contributor"   # T-249 (4 Dec): beam-free left Go
+KEY_ENVS = GO_KEY_ENVS   # T-234: Go key 2 first (Shivam 4 Dec), key 1 fallback
 BATCH = 50
 CONTEXT_CHARS = 150
 AGREEMENT_N = 500
@@ -347,8 +348,7 @@ def call_beam(system: str, user: str, key: str, *, timeout: int = 300,
         try:
             r = requests.post(
                 URL, timeout=timeout,
-                headers={"Authorization": f"Bearer {key}",
-                         "x-opencode-session": session_id(job, MODEL, key)},
+                headers=go_headers(session_id(job, MODEL, key), key),
                 json=body)
         except requests.RequestException as exc:
             last = repr(exc)[:200]
@@ -888,7 +888,7 @@ def main(argv=None) -> int:
 
     key = next((os.environ[e] for e in KEY_ENVS if os.environ.get(e)), "")
     if not key:
-        print("no OPENCODE_GO_API_KEY in the environment",
+        print("no OPENCODE_GO_API_KEY_2 / OPENCODE_GO_API_KEY in the environment",
               file=sys.stderr)
         return 2
     labels = labels_of(con)
@@ -911,7 +911,7 @@ def main(argv=None) -> int:
                                      limit_batches=args.limit_batches)
     except BillingError as exc:
         print(json.dumps({"error": "billing", "detail": str(exc), **summary}, indent=1))
-        print("STOPPING: beam-free is no longer free.", file=sys.stderr)
+        print("STOPPING: Beam is no longer free.", file=sys.stderr)
         return 3
     except KeyboardInterrupt:
         print(json.dumps({"error": "interrupted", **summary}, indent=1))

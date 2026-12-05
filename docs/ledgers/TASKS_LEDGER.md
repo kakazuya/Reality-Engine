@@ -1296,3 +1296,61 @@
 ```diff
 +- T-248 | DOING Claude | P2 | SSD health: daily wear/writes/temperature/free-space log on every machine, monthly review, write-budget rules for the store workload | accept: python -m reality_engine.scripts.disk_health --show 30 | from: Shivam 2026-12-03 | opened 2026-12-03
 ```
+
+## 2026-12-04T05:29:14 | kakazuya | branch main
+```diff
++- T-249 | OPEN Claude | P1 | Switch beam-free defaults to beam-contributor (judge, plan, second read, vocab, concall, dsh) and test against local Bonsai 2.5 27B | accept: python -m pytest -q reality_engine/tests/test_observations.py | from: Shivam 4 Dec | opened 2026-12-04
+```
+
+## 2026-12-04T05:29:26 | kakazuya | branch main
+```diff
++- T-249 | OPEN Claude | P1 | Switch beam-free defaults to beam-contributor (judge, plan, second read, vocab, concall, dsh) and test against local Bonsai 2.5 27B | accept: python -m pytest -q reality_engine/tests/test_observations.py | from: Shivam 4 Dec | opened 2026-12-04
+```
+
+## 2026-12-04T14:32:42 | kakazuya | branch main
+```diff
+-- T-249 | OPEN Claude | P1 | Switch beam-free defaults to beam-contributor (judge, plan, second read, vocab, concall, dsh) and test against local Bonsai 2.5 27B | accept: python -m pytest -q reality_engine/tests/test_observations.py | from: Shivam 4 Dec | opened 2026-12-04
+```
+
+## 2026-12-04T14:50:37 | kakazuya | branch main
+```diff
++- T-250 | OPEN Claude | P2 | Speech-to-text bake-off on Vaibhav's laptop (CPU, iGPU, NPU) for English, Hindi and Hinglish call audio | accept: python -m pytest -q reality_engine/tests/test_free_model_check.py | from: Shivam 4 Dec | opened 2026-12-04
+```
+
+## 2026-12-04T14:50:48 | kakazuya | branch main
+```diff
++- T-250 | OPEN Claude | P2 | Speech-to-text bake-off on Vaibhav's laptop (CPU, iGPU, NPU) for English, Hindi and Hinglish call audio | accept: python -m pytest -q reality_engine/tests/test_free_model_check.py | from: Shivam 4 Dec | opened 2026-12-04
+```
+
+## 2026-12-04T15:46:55 | kakazuya | branch main
+```diff
++- T-251 | DOING Claude | P2 | Laptop OCR on NPU / iGPU vs CPU: speed and word loss on 20 pages | accept: python -c "import pathlib,sys; sys.exit(0 if pathlib.Path('D:/RealityEngine/reports/2026-12-04_laptop_ocr_devices.html').is_file() and 'ocr_device_bench' in pathlib.Path('machines/VAIBHAV_LAPTOP.md').read_text(encoding='utf-8') else 1)" | from: Shivam 4 Dec 2026 | opened 2026-12-04
+```
+
+## 2026-12-04T15:47:18 | kakazuya | branch main
+```diff
+-- T-251 | DOING Claude | P2 | Laptop OCR on NPU / iGPU vs CPU: speed and word loss on 20 pages | accept: python -c "import pathlib,sys; sys.exit(0 if pathlib.Path('D:/RealityEngine/reports/2026-12-04_laptop_ocr_devices.html').is_file() and 'ocr_device_bench' in pathlib.Path('machines/VAIBHAV_LAPTOP.md').read_text(encoding='utf-8') else 1)" | from: Shivam 4 Dec 2026 | opened 2026-12-04
+```
+
+## 2026-12-04T18:18:47 | kakazuya | branch main
+```diff
++- T-252 | DOING Claude | P2 | OpenVINO CPU engine for pilot3 OCR; PC timing; 1-hour 300-page sustained run on the laptop | accept: python -m pytest -q reality_engine/tests/test_pilot3_ocr_engine.py | from: Shivam 4 Dec 2026 | opened 2026-12-04
+```
+
+## 2026-12-04T18:19:01 | kakazuya | branch main
+```diff
+-- T-252 | DOING Claude | P2 | OpenVINO CPU engine for pilot3 OCR; PC timing; 1-hour 300-page sustained run on the laptop | accept: python -m pytest -q reality_engine/tests/test_pilot3_ocr_engine.py | from: Shivam 4 Dec 2026 | opened 2026-12-04
+```
+
+## 2026-12-04T20:12:20 | kakazuya | branch main
+```diff
+-- T-250 | OPEN Claude | P2 | Speech-to-text bake-off on Vaibhav's laptop (CPU, iGPU, NPU) for English, Hindi and Hinglish call audio | accept: python -m pytest -q reality_engine/tests/test_free_model_check.py | from: Shivam 4 Dec | opened 2026-12-04
+```
+
+## 2026-12-05T14:51:40 | kakazuya | branch merge/pc-main-2026-12-05 (T-253 pc/main merge vs laptop main)
+```diff
+-- T-249 | OPEN Claude | P2 | T-227 option 2 re-aimed: verified script_cell quarters fill fin quarters that neither XBRL nor a printed row holds (183 line-period pairs on the measured 10); arm B behind REALITY_SCRIPT_PRECEDENCE stays off until a frozen-set answer test | accept: python -m pytest -q plugins/reality-data/tests/test_lookups_pilot3.py reality_engine/tests/test_v2_script_cells.py | from: Claude 2026-12-05 (split from T-227) | opened 2026-12-05
++- T-254 | OPEN Claude | P2 | T-227 option 2 re-aimed: verified script_cell quarters fill fin quarters that neither XBRL nor a printed row holds (183 line-period pairs on the measured 10); arm B behind REALITY_SCRIPT_PRECEDENCE stays off until a frozen-set answer test | accept: python -m pytest -q plugins/reality-data/tests/test_lookups_pilot3.py reality_engine/tests/test_v2_script_cells.py | from: Claude 2026-12-05 (split from T-227) | opened 2026-12-05
+-- T-250 | DOING Claude | P1 | Move main operation to laptop agavaibh for a month; PC becomes helper; T3 Code only | accept: python -c "import pathlib,sqlite3;d=pathlib.Path('reality_engine/data');assert all(sqlite3.connect(f'file:{p.as_posix()}?mode=ro',uri=True).execute('PRAGMA quick_check').fetchone()[0]=='ok' for p in [d/'equity_intelligence.db',d/'results_xbrl.db',d/'results_notes.db'])" | from: manual | opened 2026-12-05
++- T-253 | DOING Claude | P1 | Move main operation to laptop agavaibh for a month; PC becomes helper; T3 Code only | accept: python -c "import pathlib,sqlite3;d=pathlib.Path('reality_engine/data');assert all(sqlite3.connect(f'file:{p.as_posix()}?mode=ro',uri=True).execute('PRAGMA quick_check').fetchone()[0]=='ok' for p in [d/'equity_intelligence.db',d/'results_xbrl.db',d/'results_notes.db'])" | from: manual | opened 2026-12-05
+```

@@ -14,6 +14,7 @@ import time
 
 import requests
 
+from reality_engine.llm_go import go_headers
 from reality_engine.scripts.go_session import session_id
 from reality_engine.toolbelt.cost_ledger import record_usage
 
@@ -164,8 +165,7 @@ def call(q: dict, chunks: list[dict], *, key: str | None = None,
         try:
             r = requests.post(
                 URL, timeout=TIMEOUT,
-                headers={"Authorization": f"Bearer {key}",
-                         "x-opencode-session": session_id(JOB, MODEL, key, lane_no=0)},
+                headers=go_headers(session_id(JOB, MODEL, key, lane_no=0), key),   # T-234
                 json=body)
         except requests.RequestException as exc:
             last = f"{type(exc).__name__}: {exc}"[:200]

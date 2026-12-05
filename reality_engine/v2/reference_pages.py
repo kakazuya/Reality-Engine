@@ -21,6 +21,7 @@ from typing import Any
 import pymupdf
 
 from reality_engine.db.readonly import connect_ro
+from reality_engine.llm_go import GO_BASE, go_headers, is_go_url, resolve_key
 from reality_engine.scripts.go_session import session_id as _session_id
 
 # Reuse free-model client pieces by import (do not copy).
@@ -360,9 +361,9 @@ def _model_call(reader: str, prompt: str, image_b64: str | None) -> dict[str, An
                 return {"output": "", "seconds": time.time() - t0, "in_tok": 0, "out_tok": 0,
                         "error": err[-300:]}
             return {"output": out, "seconds": time.time() - t0, "in_tok": 0, "out_tok": 0, "error": None}
-        env_name = cfg.get("key_env", "OPENCODE_GO_API_KEY")
-        key = os.environ.get(env_name, "")
-        base = cfg.get("base", "https://opencode.ai/zen/go/v1")
+        # T-234 (Shivam 4 Dec): a Go key_env (or none) resolves to Go key 2, key 1 only as the fallback
+        key = resolve_key(cfg.get("key_env"))
+        base = cfg.get("base", GO_BASE)
         if cfg.get("api") == "gemini_native":
             import requests as _r
             body = {"contents": [{"parts": []}], "generationConfig": cfg.get("body", {})}
@@ -404,9 +405,15 @@ def _model_call(reader: str, prompt: str, image_b64: str | None) -> dict[str, An
                 content.append({"type": "input_image", "image_url": "data:image/jpeg;base64," + image_b64})
             content.append({"type": "input_text", "text": prompt})
             body = {"model": reader, **cfg.get("body", {}), "input": [{"role": "user", "content": content}]}
-        r = requests.post(url, headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json",
-                                       "x-opencode-session": _session_id("reference_pages", reader, "", 0), "User-Agent": "reality-engine/1.0"},
-                          json=body, timeout=300)
+        session = _session_id("reference_pages", reader, "", 0)
+        if is_go_url(url):
+            headers = go_headers(session, key)
+        elif url.startswith(("http://127.0.0.1", "http://localhost")):   # local llama.cpp: never send a key (T-249)
+            headers = {"Content-Type": "application/json", "User-Agent": "reality-engine/1.0"}
+        else:
+            headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json",
+                       "x-opencode-session": session, "User-Agent": "reality-engine/1.0"}
+        r = requests.post(url, headers=headers, json=body, timeout=300)
         if r.status_code != 200:
             return {"output": "", "seconds": time.time() - t0, "in_tok": 0, "out_tok": 0,
                     "error": f"HTTP {r.status_code}: {r.text[:300]}"}

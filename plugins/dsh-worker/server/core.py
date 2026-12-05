@@ -70,28 +70,29 @@ EFFORT = "max"
 # itself refuses only DeepSeek models in peak).  effort None = the model's own.
 WORKER_MODELS: dict[str, dict[str, Any]] = {
     MODEL: {"effort": EFFORT, "peak_refused": True},
+    # T-249 (4 Dec 2026): beam-free left Go; Beam Contributor is the same model, free (trains on prompts; Shivam OK).
+    "beam-contributor": {"effort": None, "peak_refused": False},
     "beam-free": {"effort": None, "peak_refused": False},
     # Shivam 11 Nov: free on OpenCode Go (ids from GET /zen/go/v1/models): LongCat 2.5 (free to 24 Nov) and Iceman.
     "longcat-2.5-free": {"effort": None, "peak_refused": False},
     "iceman-contributor-free": {"effort": None, "peak_refused": False},
 }
-ACCOUNT = "1"
+ACCOUNT = "2"   # T-234 (Shivam 4 Dec): every Go call uses key 2
 # Shivam 10 Nov: up to 4 code workers on the MSI (was 2 while the browser shared its RAM).
 MAX_CODE_WORKERS = 4
-KEY_ENV = "OPENCODE_GO_API_KEY"
-# account -> key env (the harness uses the same map); Go key 2 retired 14 Nov, key 1 only.
-KEY_ENV_BY_ACCOUNT = {"1": "OPENCODE_GO_API_KEY"}
+KEY_ENV = "OPENCODE_GO_API_KEY_2"
+# account -> key env (the harness uses the same map; reality_engine/llm_go.py names the keys). T-234 (Shivam 4 Dec):
+# key 1's subscription lapsed, so account 2 is the default and account 1 is only an explicit fallback.
+KEY_ENV_BY_ACCOUNT = {"2": "OPENCODE_GO_API_KEY_2", "1": "OPENCODE_GO_API_KEY"}
 
 
 def _validate_account(account: str | None) -> str:
-    """Validate Go account selector; key 2 retired 14 Nov 2026."""
+    """Validate the Go account selector: '2' (default) or '1' (fallback key)."""
     if account is None:
         return ACCOUNT
     value = str(account)
-    if value == "2":
-        raise PluginError("account_invalid", "Go key 2 retired 14 Nov")
     if value not in KEY_ENV_BY_ACCOUNT:
-        raise PluginError("account_invalid", "account must be '1'")
+        raise PluginError("account_invalid", "account must be '2' or '1'")
     return value
 MODEL_LAUNCHER_MODULE = "reality_engine.scripts.run_deepseek_harness"
 PERMISSIONS = ("read-only", "workspace-write", "danger-full-access")
@@ -1265,7 +1266,7 @@ class Manager:
                 account=account,
                 brief_first_line=brief_first_line,
             )
-        # MSI jobs honour ``account``; Go key 2 retired 14 Nov, so only '1' is accepted.
+        # MSI jobs honour ``account``: '2' (default, T-234) or '1' (fallback key).
         msi_account = _validate_account(account)
         msi_key_env = KEY_ENV_BY_ACCOUNT[msi_account]
         if use_worktree:

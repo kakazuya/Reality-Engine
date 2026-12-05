@@ -3,7 +3,7 @@
 ## Goal and scope
 - Ultimate goal (8 Nov): predict any stock 6m/1y/2y ahead from reliably held data, least information that does it; few heavyweight factors; more data is not the goal. Factor rewards aren't fixed laws (10 Nov): re-run every month-end, ongoing (14 Nov), per stock, sector and regime; report the statistical mode of rewarded factors and shifts.
 - Store facts so a cheap model gets Opus-quality answers through the `reality-data` MCP (raw reads only when needed); tables, extractors, tools must scale unchanged to all NSE+BSE; pilot companies teach the build. Scripts first; AI/OCR only where scripts fail, within 1-2 months of subscription, with his OK.
-- Golden order: raw data, banks, schema, pilot, re-run to 95% answered plus checklist, only then the full run.
+- Golden order: raw data, banks, schema, pilot, re-run to 95% answered + checklist, only then the full run.
 - Scope is query AND compute: an unstated number is a formula. Empty store = not extracted, never "not held" before checking `tasks/DATA_INVENTORY.md` and raw text; read results tables' QoQ/YoY columns before calling a quarter missing.
 - Verbatim first (8 Nov): store what management, officials and regulators said verbatim with source, date, speaker; the model judges at query time; XBRL stays as filed. At scale, judgment and 2nd/3rd-order links come from our own compute, not Opus. Calls (24 Nov): statements gate; call numbers unverified until a held filing matches within 1%.
 - Documents (7 Nov, 17 Nov): a small company's data sits in its annual report, quarterly results, rating documents and ad hoc announcements (order wins, material gain/loss, audit, management change): read those first. Type a document by its pages on our own dictionary, never the exchange's category. Parent calls (18 Nov): a subsidiary's store keeps its parent's call transcripts, labelled.
@@ -12,8 +12,8 @@
 - Unpublished data (9 Nov): the answer says 'data not found' with what was searched, plus the nearest supporting point labelled as such; graded right when the search holds up.
 
 ## Models and keys
-- DeepSeek via OpenCode in T3 at max effort, off-peak only (peak Mon-Fri 06:30-09:30, 11:30-15:30 IST; read the clock yourself). Extraction judged by row precision goes to DeepSeek. Every branch: read-only grader, then Claude's tests + sample. Free models only while free [check: free_model_check]. No headless Opus unless Shivam asks. Go key 1 only (14 Nov).
-- Reasoning ladder (5 Dec): errands -> free OpenCode Go models; harder -> DeepSeek off-peak, Antigravity Hydrogen in peak; weak or failing rounds -> Hydrogen high; review -> Opus medium; hardest only -> Neon 4 high/xhigh, sparingly. Go HY4 Flash not free (3 Dec).
+- DeepSeek via OpenCode in T3 at max effort, off-peak only (peak Mon-Fri 06:30-09:30, 11:30-15:30 IST; read the clock); start DeepSeek jobs when needed (5 Dec). Extraction judged by row precision goes to DeepSeek. Branches: read-only grader, then Claude's tests+sample. Free models only while free [check: free_model_check]. No headless Opus unless asked. Go key (5 Dec): whichever answers now (keys rotate monthly).
+- Reasoning ladder (5 Dec): errands -> free Go models; harder -> DeepSeek off-peak, agy Hydrogen in peak; weak or failing rounds -> Hydrogen high; review -> Opus medium; hardest only -> Neon 4 high/xhigh, sparingly. Reading (5 Dec): Kilo free models that passed the test, same model+gateway+harness. Go HY4 Flash not free (3 Dec).
 
 ## How we work
 - Claude reviews, workers build; Opus writes ~20-25% (design, tests, review, one working example). Briefs carry evidence (rows, file:line, a fast check), numbered steps, limits, pitfalls, budget and a stop rule; unknown method -> Opus prototypes first. Check a finished worker on Opus's own tests and sample, log, merge [check: worker_review] [check: merge_tests]. No pilot bank reasoning to workers. Page-reading subagents: batches of 8 pages, under 100k context, Haiku medium.
@@ -31,7 +31,7 @@
 
 ## Data and machines
 - Raw files only on Drive (7 Nov): download, write the database, delete the copy after a Drive hash check; tests local till `raw_to_drive`. `raw\user_research` goes to Drive too (27 Nov). Tools/trackers (16 Nov): local, Drive or GitHub only; no cloud until deployed.
-- Move (5 Dec, one month): laptop `agavaibh` is main, PC helper; MSI optional. agy/claude/opencode run only through T3 Code (`delegate_task`); dsh, agy-worker, gemini-worker retired; `code-tools` stays. Parallelise; no avoidable delay. HP gone: OCR (bad text layer only) by Kilo Dots on the page image, Haiku where Dots fails. No PostgreSQL. Stores on C: SSD (18 Nov). Never touch `Downloads\Telegram Desktop` or his personal Downloads folders.
+- Move (5 Dec, one month): laptop `agavaibh` is main, PC helper; MSI optional. agy/claude/opencode only via T3 Code (`delegate_task`); dsh, agy-worker, gemini-worker retired; `code-tools` stays. Parallelise; no avoidable delay. PC: no big local LLM, small OCR/speech ok (4 Dec). Speech (4 Dec): Hindi/Hinglish as Roman Hinglish; audio from company sites. Bad-text-layer OCR: Kilo Dots, else Haiku (17 Nov). No PostgreSQL. Stores on C: SSD (18 Nov). Never touch `Downloads\Telegram Desktop` or his personal Downloads folders.
 
 ## Never
 - Print or copy keys; read `D:\Shivam_Private\Manual Dumps` or send it anywhere; put amounts in the repo or decision log. Push without his OK (given for merged main, 3 Nov). Use paid models (DeepInfra, Haiku beyond an approved run) without his OK.

@@ -1440,3 +1440,114 @@ def test_r3h_cf_movement_captions_do_not_enter_the_cash_flow_line_rule():
     assert not obs.RESULTS_CASH_FLOW_LINE_RE.search("Movement in Capital Work-in-progress")
     assert not obs.RESULTS_CASH_FLOW_LINE_RE.search("Changes in other bank balances")
     assert obs.RESULTS_CASH_FLOW_LINE_RE.search("(Increase)/decrease in trade receivables")
+
+
+# T-242 r3h (PC, Wolf, 4 Dec) -- fixes kept in the 5 Dec merge with the laptop's r3h: Fixed Assets is the
+# PPE line, a period header never sets a section, the nearest entity scopes an auditor-note figure (a branch is
+# the company). Status expectations follow the laptop r3h (no working-capital, CF-movement or scope demotion).
+def test_r3h_fixed_assets_on_a_balance_sheet_with_a_total_line_stays_verified():
+    bankbaroda_page = (
+        "Standalone Balance Sheet as at 30th September 2026\nASSETS\nCash and Balances with Reserve Bank of India\n"
+        "Investments\nAdvances\nFixed Assets\n1213542\n1243488\n1219705\nOther Assets\nTotal\n182739512"
+    )
+    aashka_page = (
+        "STATEMENT OF ASSETS AND LIABILITIES\nB ASSETS\n1 Non-current assets\n(a) Fixed Assets\n4,166.76\n"
+        "(b) Non-current investments\n12.00\nTOTAL - ASSETS\n9,876.54"
+    )
+    bob = row(measure="property_plant_and_equipment", printed_label="Fixed Assets", value_text="1213542",
+              value=1213542.0, unit="Rs. in Lakhs", scale=100000.0, period="As at 30.09.2026")
+    aashka = row(measure="property_plant_and_equipment", printed_label="(a) Fixed Assets", value_text="4,166.76",
+                 value=4166.76, unit="Rs. in Lakhs", scale=100000.0, period="As at 30.09.2026")
+    obs.apply_results_row_gates([bob], bankbaroda_page)
+    obs.apply_results_row_gates([aashka], aashka_page)
+    assert bob["status"] == "verified" and "results_component_not_total" not in bob["status_reason"]
+    assert aashka["status"] == "verified" and "results_component_not_total" not in aashka["status_reason"]
+
+
+def test_r3h_changes_in_operating_assets_and_liabilities_is_the_working_capital_total():
+    bata_page = (
+        "Statement of Cash Flows for the half year ended 30 September 2026\n"
+        "Operating profit before working capital changes\n1,331.27\n"
+        "Changes in operating assets and liabilities\n(125.02)\n1,206.25\n"
+        "Cash generated from operations\n1,206.25"
+    )
+    total = row(measure="changes_in_working_capital", printed_label="Changes in operating assets and liabilities",
+                value_text="(125.02)", value=-125.02, unit="₹ in crore", scale=10000000.0,
+                period="Half year ended 30 September 2026")
+    item = row(measure="changes_in_working_capital", printed_label="Changes in trade receivables",
+               value_text="(20.00)", value=-20.0, unit="₹ in crore", scale=10000000.0,
+               period="Half year ended 30 September 2026")
+    obs.apply_results_row_gates([total, item], bata_page + "\nChanges in trade receivables\n(20.00)")
+    assert total["measure"] == "changes_in_working_capital" and total["status"] == "verified"
+    # laptop r3h: a working-capital line is never demoted as a block component (results_pilot#22 graded right)
+    assert "results_component_not_total" not in item["status_reason"]
+
+
+def test_r3h_changes_in_inside_note_prose_is_not_a_cash_flow_line():
+    bajaj_page = (
+        "Notes:\n3. The impairment assessment reviewed the long-term cash flow projections of KTM AG.\n"
+        "4. During the quarter, the Company has made an accounting provision for Deferred Tax created on "
+        "changes in fair value of investments of ₹ 75.80 crore."
+    )
+    note = row(measure="deferred_tax",
+               printed_label="accounting provision for Deferred Tax created on changes in fair value",
+               value_text="75.80", value=75.8, unit="₹ crore", scale=10000000.0,
+               period="Quarter ended 30 September 2026")
+    obs.apply_results_row_gates([note], bajaj_page)
+    assert note["measure"] == "deferred_tax" and note["status"] == "verified"
+    assert "results_cash_flow_measure" not in note["status_reason"]
+
+
+def test_r3h_a_current_quarter_column_header_never_sets_the_section():
+    page = (
+        "Statement of Unaudited Financial Results for the Quarter ended 30.09.2026\n"
+        "Particulars\nCurrent Quarter ended 30.09.2026\nPrevious Quarter ended 30.06.2026\n"
+        "Investments\n120.00\nBorrowings\n500.00"
+    )
+    inv = row(measure="investments", printed_label="Investments", printed_axis="Current Quarter ended 30.09.2026",
+              value_text="120.00", value=120.0, unit="Lakhs", scale=100000.0, period="Quarter ended 30.09.2026")
+    bor = row(measure="borrowings", printed_label="Borrowings", printed_axis="Current Quarter ended 30.09.2026",
+              value_text="500.00", value=500.0, unit="Lakhs", scale=100000.0, period="Quarter ended 30.09.2026")
+    half = row(measure="borrowings", printed_label="Borrowings", printed_axis="Current Half Year ended 30.09.2026",
+               value_text="500.00", value=500.0, unit="Lakhs", scale=100000.0, period="Half year ended 30.09.2026")
+    obs.apply_results_row_gates([inv, bor, half], page)
+    assert inv["measure"] == "investments" and inv["status"] == "verified"
+    assert bor["measure"] == "borrowings" and bor["status"] == "verified" and not bor["segment"]
+    assert half["status"] == "verified" and not half["segment"]
+    assert obs._ar_text_polarity("Current Quarter ended 30.09.2026") == ""
+    assert obs._ar_text_polarity("Current liabilities") == "current"
+
+
+def test_r3h_branch_auditor_figure_is_the_company_and_nearest_entity_scopes_the_figure():
+    bhel_page = (
+        "6. Other Matters\na. The financial results of 19 branches included in the Statement of the company, have "
+        "been reviewed by the branch auditors whose reports have been furnished to us. These branches total revenue "
+        "from operations of Rs. 6408 Cr, total Loss before tax of Rs. 96 Cr for the quarter ended 30th June 2026, as "
+        "considered in the Statement of the company. b. the Statement also include the group's share of net profit "
+        "after tax of Rs. 11.46 Cr and total comprehensive income of Rs. 11.48 Cr for the quarter ended 30th June "
+        "2026, as considered in the Statement, in respect of joint ventures- BGGTS & BCGCL, whose financial results "
+        "have not been reviewed by us."
+    )
+    ansal_page = (
+        "Independent Auditor's Review Report\n(b) We did not review the interim financial information of 1 (one) "
+        "Associate and 4 (Four) Joint Ventures, whose interim financial information reflects total net profit/(loss) "
+        "after tax of Rs. (0.88) Lakh and Rs. 553.82 Lakh respectively for the period from 01st April, 2026 to 30th "
+        "September, 2026, and of 1 (one) Subsidiary (Ansal Crown Infrabuild Private Limited), whose interim financial "
+        "information reflects total net profit/(loss) after tax of Rs. (121.94) Lakh for the period."
+    )
+    revenue = row(measure="revenue_from_operations", printed_label="These branches total revenue from operations",
+                  value_text="6408", value=6408.0, unit="Cr", scale=10000000.0, period="Quarter ended 30th June 2026")
+    pbt = row(measure="profit_before_tax", printed_label="total Loss before tax", value_text="96", value=96.0,
+              unit="Cr", scale=10000000.0, period="Quarter ended 30th June 2026")
+    jv_tci = row(measure="total_comprehensive_income", printed_label="total comprehensive income",
+                 value_text="11.48", value=11.48, unit="Cr", scale=10000000.0, period="Quarter ended 30th June 2026")
+    assoc = row(measure="net_profit",
+                printed_label="1 (one) Associate and 4 (Four) Joint Ventures, whose interim financial",
+                value_text="553.82", value=553.82, unit="Lakh", scale=100000.0,
+                period="Half year ended 30th September, 2026")
+    obs.apply_results_row_gates([revenue, pbt, jv_tci], bhel_page)
+    obs.apply_results_row_gates([assoc], ansal_page)
+    assert revenue["entity_scope"] == "company" and revenue["status"] == "verified"
+    assert pbt["entity_scope"] == "company" and pbt["status"] == "verified"
+    assert jv_tci["entity_scope"] == "associate"
+    assert assoc["entity_scope"] == "associate"

@@ -285,12 +285,16 @@ def test_billing_error_stops_the_run(tmp_path):
         second_read.run(tmp_path, ["NW-001"], tmp_path / "flags.jsonl", client=billing, key="k1")
 
 
-def test_key_envs_default_to_key_1_only(monkeypatch):
+def test_key_envs_prefer_key_2_then_key_1(monkeypatch):
     from reality_engine.query.v4 import map_vocab_beam
     from reality_engine.scripts import resource_watchdog
 
-    assert second_read.KEY_ENVS == ("OPENCODE_GO_API_KEY",)
-    assert map_vocab_beam.KEY_ENVS == ("OPENCODE_GO_API_KEY",)
+    # T-234 (Shivam 4 Dec): Go key 2 first, key 1 only as the fallback
+    assert second_read.KEY_ENVS == ("OPENCODE_GO_API_KEY_2", "OPENCODE_GO_API_KEY")
+    assert map_vocab_beam.KEY_ENVS == ("OPENCODE_GO_API_KEY_2", "OPENCODE_GO_API_KEY")
+    monkeypatch.setattr(resource_watchdog, "user_env",
+                        lambda: {"OPENCODE_GO_API_KEY": "k1", "OPENCODE_GO_API_KEY_2": "k2"})
+    assert second_read.resolve_key() == "k2"
     monkeypatch.setattr(resource_watchdog, "user_env", lambda: {"OPENCODE_GO_API_KEY": "k1-only"})
     assert second_read.resolve_key() == "k1-only"
     monkeypatch.setattr(resource_watchdog, "user_env", lambda: {})

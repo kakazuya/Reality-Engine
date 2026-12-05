@@ -390,12 +390,12 @@ class TestNewsExtraction(unittest.TestCase):
         self.assertFalse(out.exists())
 
     def test_deepseek_residue_is_skipped_without_a_key(self):
-        with patch.dict(os.environ, {"OPENCODE_GO_API_KEY": ""}, clear=False):
+        with patch.dict(os.environ, {"OPENCODE_GO_API_KEY": "", "OPENCODE_GO_API_KEY_2": ""}, clear=False):
             buf = io.StringIO()
             with redirect_stdout(buf), patch.object(news, "rss_articles", return_value=[]), \
                     patch.object(news, "write_csv", return_value=0):
                 news.main(["--deepseek", "--rss-only", "--out", str(TMP_ROOT / "skip_absent")])
-        self.assertIn("skipped (OPENCODE_GO_API_KEY not set)", buf.getvalue())
+        self.assertIn("skipped (OPENCODE_GO_API_KEY_2 / OPENCODE_GO_API_KEY not set)", buf.getvalue())
 
 
 # ---------------------------------------------------------------------------

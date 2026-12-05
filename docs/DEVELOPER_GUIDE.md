@@ -562,9 +562,43 @@ value as the header, so both are computed by one shared function. The plugin pas
 started by hand derives it from the resolved `--out-file` path, so repeating a command repeats its id and a different
 out-file gets a different one. HP jobs (`reality_engine/scripts/hp_worker.py`) do not call `go_session` directly;
 their out-file is `jobs\<job_id>\result.md`, so the harness fallback gives each HP job its own stable id.
-`session_id(job, model, key, lane)` keeps its signature for every other caller. OpenCode Go key 2 retired 14 Nov 2026: key 1 (`OPENCODE_GO_API_KEY`, `account='1'`) is the only default/fallback and `account='2'` is refused (`Go key 2 retired 14 Nov`) across `plugins/dsh-worker/server/core.py`, `plugins/dsh-worker/server/plugin_server.py`, `run_deepseek_harness`, `dsh_batch`, `hp_worker`, `second_read`, `map_vocab_beam`, `promote_vocab`, `extract60`, `concall_deepseek`, `concall_pilot`, `deepseek_heartbeat`, `extract_deck_figures`, `new_reader_check`, and `truth_judge`. Tests, one file per process and no
+`session_id(job, model, key, lane)` keeps its signature for every other caller. Go accounts: see L2a (T-234, 4 Dec: account `'2'` = `OPENCODE_GO_API_KEY_2` is the default everywhere; `'1'` is only the fallback key). Tests, one file per process and no
 model run: `python -m pytest reality_engine/tests/test_dsh_worker_plugin.py -q` and
 `python -m pytest reality_engine/tests/test_deepseek_harness_controls.py -q`.
+
+### L2a. OpenCode Go calls: key 2, session header, User-Agent (T-234)
+
+Shivam, 4 Dec 2026: every OpenCode Go call uses **key 2**, `OPENCODE_GO_API_KEY_2`; key 1 (`OPENCODE_GO_API_KEY`)
+lapsed (HTTP 403 "payment method needs authorization") and is read only when key 2 is unset. Go also refuses a chat
+call without `x-opencode-session` (HTTP 400 MissingSessionID) and asks each client to send its own User-Agent.
+`reality_engine/llm_go.py` holds all of it: `GO_KEY_ENV` / `GO_KEY_ENV_FALLBACK`, `go_key(env=None)` (key 2, else
+key 1; never printed), `resolve_key(key_env, env)` (a Go key name, or none, resolves to key 2 first; any other name is
+read as is), `go_headers(session=None, key=None)` (Authorization, Content-Type, `x-opencode-session`: the caller's
+stable `go_session.session_id`, else one `re-<uuid4 hex>` per process, and `User-Agent: reality-engine/1.0`) and
+`is_go_url(url)` (`opencode.ai/zen/go`, `opencode.ai/inference/go`). Verified 4 Dec: key 2 + session + User-Agent
+answers on both Go bases.
+
+Callers on it: the shared model post in `reality_engine/v2/reference_pages.py` (`MODELS[...]["key_env"]` defaults to Go
+key 2; Go URLs get `go_headers`) and `reality_engine/v2/observations.py` `post_once`; `answer_step`, `plan_model`,
+`second_read`, `map_vocab_beam`, `promote_vocab`, `driver_claims`, `extract60`, `ar_queue` (`go:` readers),
+`concall_pilot`, `concall_deepseek` (`--keys`, default `OPENCODE_GO_API_KEY_2`), `deepseek_heartbeat`,
+`extract_deck_figures`, `extract_news_prices` (its residue pass sent no session header before), `ingest_annual_reports`
+(`go_keys` in `reality_engine/scripts/reader_profiles.json` now name key 2; one reader per distinct key),
+`new_reader_check`, `policy_register` (`--key`, default key 2), and the one-off scripts `tasks/answer_bench/truth_judge.py`,
+`tasks/arch_v4/analyst_test/beam.py`, `tasks/arch_v4/reader_test/beam_client.py`, `tasks/arch_v4/nid_beam_preread.py`,
+`tasks/pilot60/pilot_bank/reads.py`. Not changed: `tasks/ar_study/free_test/free_reader_test.py` (old multi-gateway
+study, uuid4 session per call) and `tasks/pilot60/gate_run.py` (message text only).
+
+dsh (external binary, not patched): the harness `reality_engine/scripts/run_deepseek_harness.py` maps account `'2'` to
+key 2 (default, `ACCOUNT`) and `'1'` to the fallback key, and its `--patch` provider route now carries
+`x-opencode-session` (per worker, L2) and `User-Agent: reality-engine/1.0` in `headers`. `dsh_batch`, `hp_worker`
+(`HP_WORKER_ACCOUNT` default `2`) and the plugin (`plugins/dsh-worker/server/core.py` `ACCOUNT`, `KEY_ENV`,
+`KEY_ENV_BY_ACCOUNT`; `plugins/dsh-worker/server/plugin_server.py` text) follow; any other account is refused
+(`account_invalid`). The staged profiles `tasks/dsh_profiles/{headless,web}.cordis.patch.yml` name
+`OPENCODE_GO_API_KEY_2` and add the same two headers (a fixed `re-dsh-<profile>-profile` session); copy them over
+`~/.dsh/profiles/*/cordis.patch.yml` to install. Whether dsh's pi-ai route keeps a configured `User-Agent` (rather than
+its SDK's own) is not verified. Tests: `python -m pytest -q reality_engine/tests/test_llm_go.py`, plus the per-file
+runs listed in L2.
 
 ### L3. Per-worker RAM cut (T-171)
 
@@ -2548,6 +2582,33 @@ are in `tasks/handoff/T-214_TG_BUILD_PLAN.md`.
   per-model 30-row grade packs (20 verified + 10 unverified, built with `reality_engine.scripts.grade_pack`) go to
   `C:/RealityEngine/t242/go_bakeoff/` -- the worker stages the same tree in its worktree `.tmp/go_bakeoff_deliver/`
   because the sandbox cannot write outside the workspace.
+- **T-234: `beam-contributor` reader entry (4 Dec 2026).** `beam-free` and `hy4-flash-free` left the free Go list;
+  Beam Contributor (same model, free in exchange for training on our prompts, Shivam's OK 4 Dec) is added to
+  `reality_engine/scripts/extract_deck_figures.py` MODELS with beam-free's body (text only, `reasoning_effort`
+  low, 16k output). On the same 40-page T-242 sample: 34/40 pages with rows, 577 rows, 43.0% verified, 77.0% of hy4's
+  verified deck/results figures (179 of its 192 shared with beam-free's run), 6 parse failures, median 8.5 s, p90 18.7 s
+  (`.tmp/go_measure_dec4.py` reads the 26 Nov DBs in place; report
+  `D:/RealityEngine/reports/2026-12-04_reader_bakeoff_beam_contributor.html`).
+- **T-249: Beam defaults move to `beam-contributor` (4 Dec 2026, Shivam).** Every place that defaulted to `beam-free` now
+  defaults to `beam-contributor`: `answer/plan_model.py` (MODEL), `pilot3/second_read.py` (MODEL),
+  `query/v4/map_vocab_beam.py` (MODEL), `research/driver_claims.py` (JUDGE_MODEL), `scripts/deepseek_heartbeat.py`
+  (beam lane), `scripts/dsh_batch.py` / `scripts/run_deepseek_harness.py` (usage; FREE set),
+  `scripts/concall_deepseek.py` / `scripts/concall_pilot.py` (free sets), `query/v4/promote_vocab.py` (stop message),
+  and the dsh-worker plugin (`plugins/dsh-worker/server/core.py` WORKER_MODELS, `server/plugin_server.py`, README).
+  `beam-free` stays accepted for replaying old runs. The free check (`scripts/free_model_check.py`) can no longer
+  read Beam from the Zen price table (the row is gone), so `GO_WATCHED` ids are checked against the Go model list's
+  own cost block (`go_cost_free`: every price 0 = free; absent from the list = not free) and
+  `run_deepseek_harness.free_model_refusal` gates `beam-contributor` on it. `research/driver_claims.py` MODEL is
+  still `hy4-flash-free`, which is now paid: it waits for Shivam's reader choice. Local readers: an entry whose
+  `base` is `http://127.0.0.1` or `http://localhost` gets no key header (`v2/reference_pages.py`,
+  `v2/observations.py` `post_once`); `bonsai-2.5-27b` (Bonsai 2.5 27B PQ2_0-mtp + mmproj on the RX 6700 XT, port
+  8080, one slot, thinking off) is in the MODELS registry for the 40-page test.
+- **T-250: speech to text and Roman Hinglish (4 Dec 2026).** Bake-off of four int8 OpenVINO Whisper models on
+  Vaibhav's laptop iGPU (`machines/VAIBHAV_LAPTOP.md`, report `D:/RealityEngine/reports/2026-12-04_laptop_stt_models.html`,
+  scripts/results `D:/RealityEngine/stt_t250/`): turbo for English calls, Trelis whisper-hinglish for Hindi/Hinglish.
+  No model writes Roman script, so `reality_engine/processing/roman_hinglish.py` `to_roman(text)` converts Devanagari
+  runs to typed-style Roman Hinglish (schwa deletion, a short common-word table, nukta forms, Devanagari digits);
+  Latin words and digits pass through unchanged. Tests: `reality_engine/tests/test_roman_hinglish.py`.
 - **T-238: the OCR-routed pages (22 Nov 2026).** T-237 found hy4 reading only 56 of SOMANYCERA's 172 deck pages: 72
   pages were routed `needs_ocr` although the store's own `<stem>_ocr.db` already held their words, and Opus read
   2,005 numbers on them from the images; on the 91 set 5,338 deck pages (and 2,853 annual-report pages) sat in
@@ -2587,7 +2648,7 @@ are in `tasks/handoff/T-214_TG_BUILD_PLAN.md`.
   spells out T-237's force-fit traps (segment slice vs total, Total Liabilities incl. equity, pre-exceptional PBT,
   cash-flow change vs stock, combined Loans & Investments, industry growth vs volume, cash profit, JV PBT, PAT to
   owners). DeepSeek V4.1 Flash is the transcript second reader (`--reader deepseek-v4.1-flash --text-only`; MODELS
-  entry on the Go base, `OPENCODE_GO_API_KEY`, `reasoning_effort: "none"` is required or its reply is reasoning-only).
+  entry on the Go base, Go key 2 via `llm_go` (T-234), `reasoning_effort: "none"` is required or its reply is reasoning-only).
   Measured 22 Nov: hy4 240 transcript pages, 4,308 rows (2,190 numbers, 1,969 statements, 149 guidance), 175 s;
   DeepSeek 166 SOMANYCERA pages, 2,174 rows, 233 s; vs Opus's SOMANYCERA read hy4 reproduced 86.9% of his numbers and
   60.3% of his statements, DeepSeek 84.1% / 63.8%; on the 40 graded measure cases the new prompt keeps Opus's graded
@@ -3599,6 +3660,21 @@ The model never computes: `compute()` evaluates each calc expression with an AST
   unverified by `gate_not_company`). `python -m reality_engine.scripts.regress observations --db r3h.db --baseline
   main.db` prints **`GATE: pass - nothing that was right is wrong now`** (0 newly broken; 31 broken before on the
   main baseline). Tests: `test_results_gates.py` 78 pass, `test_observations.py` 177, `test_regress.py` 19, `test_golden_from_grades.py` 7 (281 total).
+  **r3h, two rounds merged (5 Dec 2026, pc/main into main, T-253):** the PC ran its own r3h on 4 Dec (Wolf, `abe5e5ca`:
+  five wrong r3g downgrades from a 1,500-page review). The laptop r3h above (golden-gated, 0 newly broken) governs
+  where the two disagree; the PC fixes that do not contradict it are kept: `RESULTS_PPE_TOTAL_LABEL_RE` accepts
+  `Fixed Assets` as the PPE line (BANKBARODA p15, AASHKA p9 stay verified); `AR_T_CUR_NOISE_RE` strips period headers
+  (`Current Quarter`, `Current Half Year`, `Current six months`) so `_ar_text_polarity` never reads a column header as
+  the current section (this also applies to AR rows); `_results_audit_note_scope_reason` scopes by
+  `_results_audit_nearest_entity` (the entity word in the figure's own sentence, else the nearest in the window; an
+  audit firm's `& Associates` ignored), so a branch auditor's figure stays `company` (BHEL p9) and `1 Associate and 4
+  Joint Ventures` before a later subsidiary sentence is `associate` (ANSALBU p14), with the status kept. Dropped as
+  superseded by the laptop r3h: the PC's working-capital total label rule (no working-capital line is demoted at
+  all), `_results_cf_change_label` and the CF-movement `value_kind='change'` rule (r3g's CF-movement extension stays
+  reverted), and the always-`unverified` sectioned BS line. The PC r3h tests kept are adapted to those decisions
+  (`test_r3h_fixed_assets_...`, `..._changes_in_operating_assets_...`, `..._changes_in_inside_note_prose_...`,
+  `..._a_current_quarter_column_header_...`, `..._branch_auditor_figure_...`): `test_results_gates.py` 84 pass. Not yet
+  re-measured on the 487-page selector with `regress` after the merge: owed before the next full recheck.
 
 - **AR row gates: non-figures and outside entities (T-242, 25 Nov 2026, Wolf).** AR bulk ckpt_0001 failed 51/5/1/3 (Sonnet x2; W+J 6.7%): a GRI index page number, a clause '(1)', the 3 of 'in the past 3 years', and an industry 2030 projection were verified. `apply_ar_row_gates` now marks a verified AR number unverified when its measure names a reference number (`AR_REFERENCE_MEASURE_RE`: page_ref, clause, note/section/regulation/reference number, serial no) -> `ar_not_a_figure`; when the value only repeats its label's duration ('past/last N years', `_label_duration_echo`) -> `ar_not_a_figure`; or when the row's entity_scope is industry, country or peer (`AR_OUTSIDE_SCOPES`; customer left alone) -> `ar_outside_entity`. Rows stay served, labelled. On obs_ar_fy27.db: 39 + 259 of 11,086 verified (2.7%); a 14-row sample of the outside rows were all outside figures (IMF growth, repo rate, industry output). Test `test_ar_ckpt_0001_non_figures_and_outside_entities_are_unverified` (keeps a portfolio fee, a customer split and a 3-year dividend total). `--recheck --stores-root` in `reality_engine/v2/observations.py` now loads every `cNN/cNN.db` under the root (like `--reparse`, instead of `seed_stores`'s default 5-store `--sample`) and `recheck_db` counts skipped pages in `stats['no_store']`, so rechecking an AR DB reaches every store and applies `apply_ar_row_gates` (`test_recheck_db_applies_ar_row_gates_to_verified_ar_rows`, `test_recheck_cli_stores_root_scans_every_store_beyond_default_sample`). `_label_duration_echo` also catches `'N years (immediately) preceding/before/prior/ago'` and `'period of N years'` (digits or number words across `printed_label`, `period`, `measure`), and `_is_target_year` marks a verified whole year 1990-2100 with no unit (or unit `'year'`) and a `target`/`by`/`goal`/`net zero`/`year` cue in `printed_label` or `measure` as `ar_not_a_figure` while keeping 2040 counts/money with their units (`test_ar_duration_echo_variants_and_target_year_are_unverified`).
 - **AR row gates: ckpt_0002 periods, date values, prose consolidated basis, consolidated subsidiary scope (T-242, 25 Nov 2026, `reality_engine/v2/observations.py`).** AR bulk ckpt_0002 failed 53/3/3/1 (W+J 6.7%). Four script-only rules added inside `apply_ar_row_gates` (plus `recheck_db` deleting dropped rows, AR prompt fingerprint unchanged at `48d75aa69de7`): (1) `ar_report_fy` / `_parse_ar_fy_spec` extracts the AR's fiscal period from explicit `year ended <date>` headers on pages 1-10 (e.g. `ABB` -> `'CY2025'`, `ACCELYA` -> `'Year ended 30 June 2026'`) or split years (`2025-26`, `2025-2026`, `FY26`, `FY 2025-26`) on title/cover/page heads, leaving bare single-year titles (e.g. `AMBALALSA`) empty; `_ar_period_reason` resolves relative AR periods accordingly (`'FY2025-26'`/`'31 March 2026'`/`'1 April 2025'`/`'FY2024-25'` for March year-ends, `'CY2025'`/`'31 December 2025'`/`'1 January 2025'`/`'CY2024'` for December year-ends, `'Year ended DD Month YYYY'`/`'1 <NextMonth> YYYY-1'` for other non-March year-ends) with `period_source='ar_report_year'` and keeps status, leaves bare single-year ARs and non-calendar phrases untouched (never `period_no_year`), and marks `unverified` (`period_not_printed`) when an explicit year/FY is printed on neither the page nor the previous page (`#46 AFSL` `'December 2019'`, `#49 63MOONS` `'March 2022'`); (2) `_is_ar_date_value` drops (`junk`) any AR number row whose `value_text` parses as a calendar date (`Month DD, YYYY`, `DD Month YYYY`, `Month YYYY`, `dd.mm.yyyy`, `dd/mm/yyyy`, `yyyy-mm-dd`, e.g. `#13 ARL` `'December 01, 2026'`), whatever the measure; (3) `basis='consolidated'` set from running prose or `'the Group'` without a heading/table-title line (`_ar_has_consolidated_heading`, `_ar_is_consolidated_heading_line`) or `page_heading`/`previous_page_heading` `basis_source` is cleared (`#39 5PAISA`); (4) `entity_scope='subsidiary'` on plain consolidated items under a Consolidated/Group first-300-char heading (`AR_CONS_GROUP_HEAD_RE`) resets to `'company'` (`#21 BALKRISIND`), keeping Schedule III `'Additional Information'`/`'share in net assets'` tables, NCI/stake/associate/JV/`'held ...% in'` labels, and proper company names (`_ar_keep_subsidiary_scope`). Measured in-process via `apply_ar_row_gates` over all 88,522 rows (21,917 verified) of a `.tmp` SQLite backup of `obs_ar_fy27.db` (655 AR docs, `C:/RealityEngine/tg_build/universe_fy27`, `company=""` matching `recheck_db`): Rule 1a `period_not_printed` = 63 (63 verified, 0.29%); Rule 1b `ar_report_year` resolved = 1,573 (816 verified, `#34 AIAENG` -> `'31 March 2026'`), `period_no_year` = 0; non-March ARs resolved = `ABB` (`CY2025`, 8 rows) and `ACCELYA` (`Year ended 30 June 2026`, 1 row), bare single-year `AMBALALSA` left untouched; Rule 2 = 636 dropped (124 verified); Rule 3 = 2,012 basis cleared (413 verified); Rule 4 = 663 scope reset (93 verified). Evidence rows: `#13` dropped, `#46`/`#49` unverified, `#34` resolved to `'31 March 2026'` verified, `#21` scope->`company`, `#25` kept verified (`'01 April 2025'`), `#39` basis cleared. Graded R checks: 0/53 status changes in `ar_grade_ckpt2` (3 rows `#5`/`#12`/`#15` keep `verified`, Rule 3 clears prose `basis`); in `ar_grade_fresh2` (57 R rows), `#24 BHANDARI` stays `verified` (`'FY2025-26'`, `period_source='ar_report_year'`) and only pre-existing ckpt_0001 `#54 ALANSCOTT` (`entity_scope='country'`) changes status (0 of our rules). Tests in `reality_engine/tests/test_ar_sections.py` (including Jan-Dec `CY2025`, bare single-year title unchanged, split-year title, and Oct-Sep non-March year-end; 239 passed across `test_v2_guards.py`, `test_ar_sections.py`, `test_deck_guards.py`, `test_observations.py`).
@@ -3774,6 +3850,25 @@ The model never computes: `compute()` evaluates each calc expression with an AST
   present/future cues ("We expect revenue for the year to be INR 1,100 crores." -> FY27, `"is expected"` ->
   FY27); test `test_r9b_past_tense_forward_verb_recap_never_takes_guidance_year` (`test_obs_speaker.py` 93
   passed, `test_observations.py` 177 passed).
+  **r9c (4 Dec, Wolf; fixes the independent review of r9/r9b, empty beats wrong):** (1) `_is_past_forward_cue`:
+  a bare "expected/targeted/projected" is now FORWARD; it is a recap only after a subject pronoun
+  (`_SUBJECT_PRONOUN_BEFORE_RE`: "we expected", "we originally targeted") or a past auxiliary ("had targeted",
+  "was expected"); "as/than (we) expected" is a recap only when the sentence holds a past reporting verb
+  (`_PAST_CLAUSE_VERB_RE`, now with "turned"); "through/via targeted launches" is an adjective
+  (`_ADJ_PREP_BEFORE_RE`). "Capex targeted for the year is INR 500 crores." (Q4 FY26) -> FY27; BALRAMCHIN
+  "targeted for commissioning in Q3 FY27" keeps Q3 FY27. (2) `_GUIDANCE_YEAR_CUE_RE` skips "for the year and
+  (the) quarter ended" (PIDILITIND Q4 FY22 -> empty, was FY23). (3) `_guidance_word_before`: a forward word
+  inside reported speech (`_in_reported_speech`: said/mentioned/guided/told/promised/indicated/stated/committed
+  ... will) or a prenominal participle ("a projected consumption") never makes "for the year" the guidance year
+  ("We said we will grow 20% for the year and we delivered 22%." -> empty). (4) `_reported_year_has_base`: a
+  leading "Last year," or a last/previous/prior year before the next clause break after a reported "for the year
+  was <figure>" gives empty, never the call's FY. (5) `_recap_year_on_q1_q3`: a recap verb bound to "for the
+  year" with a figure on a Q1-Q3 call is the call's FY (INDHOTEL Q3 FY26 "for the full year, we expected to be in
+  high 40s" -> FY26, restored). Tests `test_r9c_*` (5) and the r9b test now pin exact values
+  (`test_obs_speaker.py` 98 passed, `test_observations.py` 177 passed). Real-data check (in memory, read-only,
+  4,548 statements of p20new/u8/q12/n10 with "for the year"/guid/expect/target): 16 disagreements with main, 15
+  right, 0 wrong, 1 unclear; the review's 3 blanked rows are restored and its wrong years are gone
+  (`tasks/t242_statement_r3_measure.md`).
 
 ### P. Checkpoint grading packs: one command, two rubrics (T-242, 25 Nov 2026)
 

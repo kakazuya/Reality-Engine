@@ -3,7 +3,7 @@
 The WP2b vocabulary leaves 58,692 surfaces at ``other:<raw>`` (433,207 occurrences,
 23.86% of uses).  This driver does what ``build_vocab`` deliberately does not: it
 ranks those surfaces by uses, documents and companies, measures the evidence for
-each one, and asks the free ``beam-free`` model for a *suggestion* only.
+each one, and asks the free Beam model (``beam-contributor`` since T-249) for a *suggestion* only.
 
 Nothing here writes a label into the vocabulary.  Beam's answer is stored in a
 separate workspace store (``.tmp/v4_label_promotion.db``) and written to
@@ -1477,9 +1477,11 @@ def main(argv=None) -> int:
         from reality_engine.scripts.resource_watchdog import user_env
 
         env = user_env()
-        key = env.get("OPENCODE_GO_API_KEY") or ""
+        from reality_engine.llm_go import go_key
+
+        key = go_key(env)   # T-234: Go key 2, key 1 fallback
         if not key:
-            print("no OPENCODE_GO_API_KEY in the environment",
+            print("no OPENCODE_GO_API_KEY_2 / OPENCODE_GO_API_KEY in the environment",
                   file=sys.stderr)
             return 2
         try:
@@ -1490,7 +1492,7 @@ def main(argv=None) -> int:
                                                  caller=SESSION_JOB))
         except BillingError as exc:
             print(json.dumps({"error": "billing", "detail": str(exc), **summary}, indent=1))
-            print("STOPPING: beam-free is no longer free.", file=sys.stderr)
+            print("STOPPING: Beam is no longer free.", file=sys.stderr)
             return 3
         except KeyboardInterrupt:
             print(json.dumps({"error": "interrupted", **summary}, indent=1))

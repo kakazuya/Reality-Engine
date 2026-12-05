@@ -1,13 +1,15 @@
 """Run one task headlessly in DeepSeek Harness (dsh) on an OpenCode Go model, so a Claude orchestrator can use it
 as a worker.
 
-    python -m reality_engine.scripts.run_deepseek_harness --model beam-free \
-        --task-file task.md --out-file out.md [--cwd DIR] [--timeout 900] [--account 1] [--permission read-only]
+    python -m reality_engine.scripts.run_deepseek_harness --model beam-contributor \
+        --task-file task.md --out-file out.md [--cwd DIR] [--timeout 900] [--account 2] [--permission read-only]
 
 dsh is installed with bun (`bun add -g @deepseek-ai/dsh`, Shivam 2026-10-20: bun only, never npm). Go needs an
 `x-opencode-session: <uuid>` header on every request (else 400 MissingSessionID). dsh's pi-ai provider route takes
 `headers`, so each run writes a temporary `--patch` overlay that declares an `opencode-go` route with a stable session id
-(one per worker: the job id, or the resolved `--out-file` for a hand run; T-069) and selects the model. The key is read from the Windows user env (OPENCODE_GO_API_KEY) and never printed.
+(one per worker: the job id, or the resolved `--out-file` for a hand run; T-069) and selects the model. The key is read from the Windows user env (OPENCODE_GO_API_KEY_2, account 2, the default since T-234 / Shivam 4 Dec;
+account 1 = OPENCODE_GO_API_KEY only as a fallback) and never printed. The patch also sends `User-Agent: reality-engine/1.0`
+(OpenCode asks each client to name itself; whether dsh's pi-ai route keeps that header is not verified).
 
 The task goes in on stdin and the final answer goes to --out-file. dsh's stderr (reasoning, `dsh: <code>` errors) goes
 to <out-file>.log. The exit code is dsh's (0 = task completed, 1 = failed), 124 = explicit hard timeout, 125 = heartbeat
@@ -25,7 +27,7 @@ from the heartbeat; omitting it no longer means "kill at 900 s". `--followup-wai
 A parent orchestrator can own the per-run control token by setting an environment variable and passing
 `--control-token-env NAME`; it is never written to config/status/logs.
 
-Model ids: beam-free, longcat-2.5-free (free 10-24 Nov 2026, default effort high), longcat-2.5-preview-free, minimax-m3.1-flash-free (free); deepseek-v4.1-flash is PAID on Go
+Model ids: beam-contributor (free from 4 Dec 2026, T-249), beam-free (gone 4 Dec), longcat-2.5-free (free 10-24 Nov 2026, default effort high), longcat-2.5-preview-free, minimax-m3.1-flash-free (free); deepseek-v4.1-flash is PAID on Go
 and needs --allow-paid. `<id>~<effort>` sets reasoning effort (low/medium/high/xhigh/max); MiniMax defaults to
 low because at default effort it can reason through its whole output budget and answer empty.
 DeepSeek models always run at max (Shivam 2026-10-22; was xhigh until then), and only off-peak: peak is Mon-Fri
@@ -47,6 +49,7 @@ from pathlib import Path
 
 from reality_engine.scripts.resource_watchdog import user_env
 from reality_engine.scripts.go_session import worker_session_id   # one session per worker (T-069)
+from reality_engine.llm_go import GO_KEY_ENV, GO_KEY_ENV_FALLBACK, USER_AGENT   # T-234: Go key 2
 from reality_engine.scripts.dsh_heartbeat import (
     DEFAULT_IDLE_SECONDS,
     DEFAULT_MAX_UNANSWERED,
@@ -59,14 +62,14 @@ from reality_engine.scripts.dsh_heartbeat import (
 DSH = Path.home() / ".bun" / "bin" / "dsh.exe"
 REPO = Path(__file__).resolve().parents[2]
 BASE_URL = "https://opencode.ai/zen/go/v1"
-FREE = {"beam-free", "longcat-2.5-free", "longcat-2.5-preview-free", "minimax-m3.1-flash-free", "iceman-contributor-free"}
+FREE = {"beam-contributor", "beam-free", "longcat-2.5-free", "longcat-2.5-preview-free", "minimax-m3.1-flash-free", "iceman-contributor-free"}
 PAID = {"deepseek-v4.1-flash"}
 REASONING = {"minimax-m3.1-flash-free": "low", "longcat-2.5-free": "high", "deepseek-v4.1-flash": "max"}   # models that take reasoning_effort
 FIXED_EFFORT = {m: "max" for m in REASONING if m.startswith("deepseek")}   # DeepSeek: max only (Shivam 2026-10-22)
 IST = timezone(timedelta(hours=5, minutes=30))
 
 
-def free_model_refusal(model, flag_path=None, fetch=None):
+def free_model_refusal(model, flag_path=None, fetch=None, fetch_go=None):
     """Shivam 10 Nov: Beam runs only while OpenCode lists it as free.
 
     Reads tasks/flags/free_models.json (written by free_model_check); a missing
@@ -75,12 +78,12 @@ def free_model_refusal(model, flag_path=None, fetch=None):
     keeps the last known state and never blocks on its own).
     """
     from reality_engine.scripts import free_model_check as fmc
-    if model not in fmc.WATCHED:
+    if model not in fmc.WATCHED and model not in fmc.GO_WATCHED:
         return None
     path = Path(flag_path) if flag_path else fmc.FLAG
     entry = fmc.read_flag(path).get(model)
     if fmc.is_stale(entry):
-        entry = fmc.check(path, fetch=fetch).get(model)
+        entry = fmc.check(path, fetch=fetch, fetch_go=fetch_go).get(model)
     if entry and entry.get("free") is False:
         return (f"{model} is no longer free on OpenCode ({entry.get('row')}, checked "
                 f"{entry.get('checked_at')}): Beam work stops, use DeepSeek (Shivam 10 Nov)")
@@ -94,16 +97,16 @@ def off_peak(now=None):
     u = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     return not (u.weekday() < 5 and (1 <= u.hour < 4 or 6 <= u.hour < 10))
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
-KEY_ENV = {"1": "OPENCODE_GO_API_KEY"}
+# T-234 (Shivam 4 Dec): every Go call uses key 2; key 1's subscription lapsed (403), kept only as an explicit fallback.
+KEY_ENV = {"2": GO_KEY_ENV, "1": GO_KEY_ENV_FALLBACK}
+ACCOUNT = "2"
 
 
 def validate_account(account):
-    """Validate Go account selector; key 2 retired 14 Nov 2026."""
+    """Validate the Go account selector: '2' (default, OPENCODE_GO_API_KEY_2) or '1' (fallback key)."""
     value = str(account)
-    if value == "2":
-        sys.exit("Go key 2 retired 14 Nov")
     if value not in KEY_ENV:
-        sys.exit(f"--account must be '1' (got {account!r})")
+        sys.exit(f"--account must be '2' or '1' (got {account!r})")
     return value
 
 
@@ -134,6 +137,7 @@ def build_patch(model, effort, key_env, max_tokens=None, base_url=BASE_URL, cont
     patch = (f"{title}- id: llm-pi-ai\n  config:\n    providers:\n      opencode-go:\n"
              f"        displayName: OpenCode Go\n        apiKeyEnv: {key_env}\n        api: openai-completions\n"
              f"        baseURL: {base_url}\n{compat}        headers:\n          x-opencode-session: {worker_session_id(job_id or '', model, key_env)}\n"
+             f"          User-Agent: {USER_AGENT}\n"
              f"{retry}"
              f"        models:\n{entry}\n"
              f"- id: agent-default-model\n  config:\n    provider: opencode-go\n    model: {model}\n{sel}")
@@ -216,7 +220,7 @@ def main():
     ap.add_argument("--status-file", help="machine-readable supervision record (default: <out-file>.status.json)")
     ap.add_argument("--control-token-env",
                     help="name of an environment variable holding the per-run control token (default: generate one)")
-    ap.add_argument("--account", default="1", help="which OpenCode Go key (default 1: OPENCODE_GO_API_KEY; key 2 retired 14 Nov)")
+    ap.add_argument("--account", default=ACCOUNT, help="which OpenCode Go key (default 2: OPENCODE_GO_API_KEY_2; 1 = OPENCODE_GO_API_KEY fallback)")
     ap.add_argument("--permission", choices=("read-only", "workspace-write", "danger-full-access"),
                     default="read-only", help="dsh sandbox mode (default read-only: workers read, Claude writes)")
     ap.add_argument("--allow-paid", action="store_true", help="allow a paid Go model (needs Shivam's go-ahead)")

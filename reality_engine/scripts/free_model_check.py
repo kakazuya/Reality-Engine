@@ -31,6 +31,41 @@ SOURCE = "https://opencode.ai/docs/zen/"
 MAX_AGE_HOURS = 30
 # model id -> the display name the pricing table prints
 WATCHED = {"beam-free": "Beam Free"}
+# T-249 (4 Dec 2026): beam-free left the lists; Beam Contributor is free on OpenCode Go (Shivam 4 Dec: training on
+# our prompts is fine).  The Zen table no longer prints Beam, so Go ids are checked against the Go model list's own
+# cost block (every price 0 = free), fetched with Go key 2.
+GO_MODELS_URL = "https://opencode.ai/zen/go/v1/models"
+GO_WATCHED = {"beam-contributor"}
+
+
+def go_cost_free(entry: dict) -> tuple[bool, str] | None:
+    """(is_free, summary) from one Go /models entry's cost block; None = no cost block."""
+    prices: list[float] = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if k in ("price", "read", "write") and isinstance(v, (int, float)):
+                    prices.append(float(v))
+                else:
+                    walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+
+    walk(entry.get("cost"))
+    if not prices:
+        return None
+    return all(x == 0 for x in prices), f"{entry.get('id')} | Go cost block | max price {max(prices)}"
+
+
+def fetch_go_models() -> list[dict]:
+    import requests
+    from reality_engine.llm_go import go_headers
+    r = requests.get(GO_MODELS_URL, headers=go_headers("re-free-model-check"), timeout=20)
+    r.raise_for_status()
+    j = r.json()
+    return j.get("data", j) if isinstance(j, dict) else j
 
 
 def parse_price_row(html: str, display: str) -> tuple[bool, str] | None:
@@ -70,7 +105,7 @@ def is_stale(entry: dict | None, now: datetime | None = None) -> bool:
     return now - at > timedelta(hours=MAX_AGE_HOURS)
 
 
-def check(path: Path = FLAG, fetch=None) -> dict:
+def check(path: Path = FLAG, fetch=None, fetch_go=None) -> dict:
     """Fetch the pricing page, update the flag for every watched model, return it."""
     flag = read_flag(path)
     try:
@@ -81,9 +116,23 @@ def check(path: Path = FLAG, fetch=None) -> dict:
             html = fetch(SOURCE)
     except Exception as exc:  # network down: keep the old flag, never assume free
         print(f"free_model_check: could not fetch {SOURCE}: {exc}; flag unchanged", file=sys.stderr)
-        return flag
+        html = None
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    for model, display in WATCHED.items():
+    try:
+        go = {m.get("id"): m for m in (fetch_go or fetch_go_models)()}
+    except Exception as exc:   # never assume free
+        print(f"free_model_check: could not read the Go model list: {exc}; Go flags unchanged", file=sys.stderr)
+        go = None
+    for model in GO_WATCHED if go is not None else ():
+        got = go_cost_free(go[model]) if model in go else (False, f"{model} | not in the Go model list")
+        if got is None:
+            print(f"free_model_check: no cost block for {model!r}; flag unchanged", file=sys.stderr)
+            continue
+        free, row = got
+        flag[model] = {"free": free, "checked_at": now, "source": GO_MODELS_URL, "row": row}
+        if not free:
+            print(f"ALERT: {model} is no longer free on OpenCode Go ({row}); Beam work stops, use DeepSeek")
+    for model, display in WATCHED.items() if html is not None else ():
         got = parse_price_row(html, display)
         if got is None:
             print(f"free_model_check: no pricing row for {display!r}; flag unchanged", file=sys.stderr)
@@ -102,7 +151,7 @@ def main() -> int:
     ap.add_argument("--show", action="store_true", help="print the stored flag only")
     a = ap.parse_args()
     flag = read_flag() if a.show else check()
-    for model in WATCHED:
+    for model in [*WATCHED, *sorted(GO_WATCHED)]:
         e = flag.get(model)
         print(f"{model}: " + ("unknown" if not e else
               f"{'FREE' if e['free'] else 'PAID'} (checked {e['checked_at']}: {e['row']})"))

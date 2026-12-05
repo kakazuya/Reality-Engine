@@ -1,7 +1,7 @@
 """Second reading of a finished answer (T-083): flag claims a careful reader would reject.
 
 ``number_check`` recomputes the arithmetic and stays separate.  This module reads the question, the answer's prose and
-the answer's own ``numbers`` rows, asks the free ``beam-free`` model for the three kinds of defect a careful reader
+the answer's own ``numbers`` rows, asks the free ``beam-contributor`` model (``beam-free`` before T-249) for the three kinds of defect a careful reader
 sees without the store, and machine-checks every flag before keeping it:
 
 ``contradicts_own_numbers``  the prose says what its own figures reject: a wrong direction, a size word the change does
@@ -45,11 +45,12 @@ from typing import Any, Callable, Iterable
 import requests
 
 from reality_engine.scripts.go_session import session_id
+from reality_engine.llm_go import GO_KEY_ENVS, go_headers
 from reality_engine.toolbelt.cost_ledger import record_usage
 
 URL = "https://opencode.ai/zen/go/v1/chat/completions"
-MODEL = "beam-free"
-KEY_ENVS = ("OPENCODE_GO_API_KEY",)
+MODEL = "beam-contributor"   # T-249 (4 Dec): beam-free left Go
+KEY_ENVS = GO_KEY_ENVS   # T-234: Go key 2 first (Shivam 4 Dec), key 1 fallback
 JOB = "pilot3_second_read"
 CALLER = "pilot3_second_read"
 REASONING_EFFORT = "low"
@@ -319,8 +320,7 @@ def call_read(system: str, user: str, key: str, *, timeout: int = 240, job: str 
         try:
             response = requests.post(
                 URL, timeout=timeout,
-                headers={"Authorization": f"Bearer {key}",
-                         "x-opencode-session": session_id(job, MODEL, key)},
+                headers=go_headers(session_id(job, MODEL, key), key),
                 json=body)
         except requests.RequestException as exc:
             last = repr(exc)[:200]

@@ -737,3 +737,51 @@
 -- Replies always in proper Indian English, never Roman Hinglish or Devanagari (10 Nov). Reports as HTML (or Mermaid) in `D:\RealityEngine\reports\YYYY-MM-DD_<topic>.<ext>`; lists in Excel/PDF/DOCX/RTF; explain with real questions, not codes. State failures plainly with sample sizes. Ticket truth: `reports\ticket_board.xlsx` (+ `.html`), synced on every change (8 Nov). [check: task_board + post-commit hook] After every answer run: Excel + CSV in reports (`answer_run_report.py`, 8 Nov). Rules sheet `reports\standing_rules.xlsx` (+ `.html`). No spend reports: work until he says stop.
 +- Replies always in proper Indian English, never Roman Hinglish or Devanagari (10 Nov). Reports as HTML (or Mermaid) in `D:\RealityEngine\reports\YYYY-MM-DD_<topic>.<ext>`; lists in Excel/PDF/DOCX/RTF; explain with real questions, not codes. State failures plainly with sample sizes. Ticket truth: `reports\ticket_board.xlsx` /`.html`, synced on every change (8 Nov). [check: task_board + post-commit hook] After every answer run: Excel + CSV in reports (`answer_run_report.py`, 8 Nov). Rules sheet `reports\standing_rules.xlsx`/`.html`. No spend reports: work until he says stop.
 ```
+
+## 2026-12-04T04:48:31 | kakazuya | branch main
+```diff
+-- DeepSeek on `dsh` at max effort, off-peak only (peak Mon-Fri 06:30-09:30, 11:30-15:30 IST; read the clock yourself). Routing (10 Nov): Beam (`beam-free`) writes plumbing code any hour and grades read-only in peak; extraction judged by row precision goes to DeepSeek. Every branch: read-only grader, then Claude's tests + sample. Beam only while free [check: free_model_check]. No headless Opus unless Shivam asks. Go key 1 only (14 Nov). Beam may settle KPI/guidance rows scripts cannot.
++- DeepSeek on `dsh` at max effort, off-peak only (peak Mon-Fri 06:30-09:30, 11:30-15:30 IST; read the clock yourself). Routing (10 Nov): Beam (`beam-free`) writes plumbing code any hour and grades read-only in peak; extraction judged by row precision goes to DeepSeek. Every branch: read-only grader, then Claude's tests + sample. Beam only while free [check: free_model_check]. No headless Opus unless Shivam asks. Go key 2 only (4 Dec; key 1 lapsed). Beam may settle KPI/guidance rows scripts cannot.
+```
+
+## 2026-12-04T04:48:38 | kakazuya | branch main
+```diff
+-- DeepSeek on `dsh` at max effort, off-peak only (peak Mon-Fri 06:30-09:30, 11:30-15:30 IST; read the clock yourself). Routing (10 Nov): Beam (`beam-free`) writes plumbing code any hour and grades read-only in peak; extraction judged by row precision goes to DeepSeek. Every branch: read-only grader, then Claude's tests + sample. Beam only while free [check: free_model_check]. No headless Opus unless Shivam asks. Go key 1 only (14 Nov). Beam may settle KPI/guidance rows scripts cannot.
++- DeepSeek on `dsh` at max effort, off-peak only (peak Mon-Fri 06:30-09:30, 11:30-15:30 IST; read the clock yourself). Routing (10 Nov): Beam (`beam-free`) writes plumbing code any hour and grades read-only in peak; extraction judged by row precision goes to DeepSeek. Every branch: read-only grader, then Claude's tests + sample. Beam only while free [check: free_model_check]. No headless Opus unless Shivam asks. Go key 2 only (4 Dec). Beam may settle KPI/guidance rows scripts cannot.
+```
+
+## 2026-12-04T05:29:14 | kakazuya | branch main
+```diff
+-- DeepSeek on `dsh` at max effort, off-peak only (peak Mon-Fri 06:30-09:30, 11:30-15:30 IST; read the clock yourself). Routing (10 Nov): Beam (`beam-free`) writes plumbing code any hour and grades read-only in peak; extraction judged by row precision goes to DeepSeek. Every branch: read-only grader, then Claude's tests + sample. Beam only while free [check: free_model_check]. No headless Opus unless Shivam asks. Go key 2 only (4 Dec). Beam may settle KPI/guidance rows scripts cannot.
++- DeepSeek on `dsh` at max effort, off-peak only (peak Mon-Fri 06:30-09:30, 11:30-15:30 IST; read the clock yourself). Routing (10 Nov): Beam (`beam-contributor` from 4 Dec) writes plumbing code any hour and grades read-only in peak; extraction judged by row precision goes to DeepSeek. Every branch: read-only grader, then Claude's tests + sample. Beam only while free [check: free_model_check]. No headless Opus unless Shivam asks. Go key 2 only (4 Dec). Beam may settle KPI/guidance rows scripts cannot.
+```
+
+## 2026-12-04T05:29:26 | kakazuya | branch main
+```diff
+-- DeepSeek on `dsh` at max effort, off-peak only (peak Mon-Fri 06:30-09:30, 11:30-15:30 IST; read the clock yourself). Routing (10 Nov): Beam (`beam-free`) writes plumbing code any hour and grades read-only in peak; extraction judged by row precision goes to DeepSeek. Every branch: read-only grader, then Claude's tests + sample. Beam only while free [check: free_model_check]. No headless Opus unless Shivam asks. Go key 2 only (4 Dec). Beam may settle KPI/guidance rows scripts cannot.
++- DeepSeek on `dsh` at max effort, off-peak only (peak Mon-Fri 06:30-09:30, 11:30-15:30 IST; read the clock). Routing (10 Nov): Beam (`beam-contributor`) writes plumbing code any hour and grades read-only in peak; extraction judged by row precision goes to DeepSeek. Every branch: read-only grader, then Claude's tests + sample. Beam only while free [check: free_model_check]. No headless Opus unless Shivam asks. Go key 2 only (4 Dec). Beam may settle KPI/guidance rows scripts cannot.
+```
+
+## 2026-12-04T14:50:37 | kakazuya | branch main
+```diff
+-- Main (3 Dec): Perfect_Machine; MSI, Vaibhav's laptop optional when online. Use T3 Code (Claude/OpenCode/agy signed in, `delegate_task`) over raw shell where possible. HP gone (17 Nov): OCR (bad text layer only) by Kilo Dots on the page image, Haiku where Dots fails. No PostgreSQL. Stores on C: SSD (18 Nov). Never touch `Downloads\Telegram Desktop` or his personal Downloads folders.
++- Main (3 Dec): Perfect_Machine; MSI, Vaibhav's laptop optional when online. T3 Code (`delegate_task`) over raw shell. PC: no big local LLM, small OCR/speech ok (4 Dec). Bad-text-layer OCR: Kilo Dots, else Haiku (17 Nov). Speech (4 Dec): Hindi/Hinglish in Roman Hinglish; call audio from company sites. No PostgreSQL. Never touch `Downloads\Telegram Desktop` or his personal Downloads folders.
+```
+
+## 2026-12-04T14:50:48 | kakazuya | branch main
+```diff
+-- Main (3 Dec): Perfect_Machine; MSI, Vaibhav's laptop optional when online. Use T3 Code (Claude/OpenCode/agy signed in, `delegate_task`) over raw shell where possible. HP gone (17 Nov): OCR (bad text layer only) by Kilo Dots on the page image, Haiku where Dots fails. No PostgreSQL. Stores on C: SSD (18 Nov). Never touch `Downloads\Telegram Desktop` or his personal Downloads folders.
++- Main (3 Dec): Perfect_Machine; MSI, Vaibhav's laptop optional when online. T3 (`delegate_task`) over raw shell. PC: no big local LLM, small OCR/speech ok (4 Dec). Bad-text-layer OCR: Kilo Dots, else Haiku (17 Nov). Speech (4 Dec): Hindi/Hinglish in Roman Hinglish; call audio from company sites. No PostgreSQL. Never touch `Downloads\Telegram Desktop` or his personal Downloads folders.
+```
+
+## 2026-12-05T14:51:40 | kakazuya | branch merge/pc-main-2026-12-05 (T-253 pc/main merge vs laptop main)
+```diff
+-- Golden order: raw data, banks, schema, pilot, re-run to 95% answered plus checklist, only then the full run.
++- Golden order: raw data, banks, schema, pilot, re-run to 95% answered + checklist, only then the full run.
+-- DeepSeek via OpenCode in T3 at max effort, off-peak only (peak Mon-Fri 06:30-09:30, 11:30-15:30 IST; read the clock yourself). Extraction judged by row precision goes to DeepSeek. Every branch: read-only grader, then Claude's tests + sample. Free models only while free [check: free_model_check]. No headless Opus unless Shivam asks. Go key 1 only (14 Nov).
+-- Reasoning ladder (5 Dec): errands -> free OpenCode Go models; harder -> DeepSeek off-peak, Antigravity Hydrogen in peak; weak or failing rounds -> Hydrogen high; review -> Opus medium; hardest only -> Neon 4 high/xhigh, sparingly. Go HY4 Flash not free (3 Dec).
++- DeepSeek via OpenCode in T3 at max effort, off-peak only (peak Mon-Fri 06:30-09:30, 11:30-15:30 IST; read the clock); start DeepSeek jobs when needed (5 Dec). Extraction judged by row precision goes to DeepSeek. Branches: read-only grader, then Claude's tests+sample. Free models only while free [check: free_model_check]. No headless Opus unless asked. Go key (5 Dec): whichever answers now (keys rotate monthly).
++- Reasoning ladder (5 Dec): errands -> free Go models; harder -> DeepSeek off-peak, agy Hydrogen in peak; weak or failing rounds -> Hydrogen high; review -> Opus medium; hardest only -> Neon 4 high/xhigh, sparingly. Reading (5 Dec): Kilo free models that passed the test, same model+gateway+harness. Go HY4 Flash not free (3 Dec).
+-- Move (5 Dec, one month): laptop `agavaibh` is main, PC helper; MSI optional. agy/claude/opencode run only through T3 Code (`delegate_task`); dsh, agy-worker, gemini-worker retired; `code-tools` stays. Parallelise; no avoidable delay. HP gone: OCR (bad text layer only) by Kilo Dots on the page image, Haiku where Dots fails. No PostgreSQL. Stores on C: SSD (18 Nov). Never touch `Downloads\Telegram Desktop` or his personal Downloads folders.
++- Move (5 Dec, one month): laptop `agavaibh` is main, PC helper; MSI optional. agy/claude/opencode only via T3 Code (`delegate_task`); dsh, agy-worker, gemini-worker retired; `code-tools` stays. Parallelise; no avoidable delay. PC: no big local LLM, small OCR/speech ok (4 Dec). Speech (4 Dec): Hindi/Hinglish as Roman Hinglish; audio from company sites. Bad-text-layer OCR: Kilo Dots, else Haiku (17 Nov). No PostgreSQL. Stores on C: SSD (18 Nov). Never touch `Downloads\Telegram Desktop` or his personal Downloads folders.
+```

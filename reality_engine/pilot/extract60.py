@@ -1774,9 +1774,9 @@ class Reader:
         try:
             from reality_engine.scripts.resource_watchdog import user_env
             env = user_env()
-            # Go key 2 retired 14 Nov; key 1 only.
-            self._keys = [env[k] for k in ("OPENCODE_GO_API_KEY",)
-                          if env.get(k)][:1]
+            from reality_engine.llm_go import go_key
+            # T-234 (Shivam 4 Dec): Go key 2 for every Go call, key 1 only as the fallback.
+            self._keys = [k for k in (go_key(env),) if k]
         except Exception:  # noqa: BLE001 - a missing key is "no free model path", not a crash
             self._keys = []
 

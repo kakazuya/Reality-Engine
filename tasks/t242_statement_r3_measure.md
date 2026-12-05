@@ -366,15 +366,12 @@ the guidance "for the year" needs a guidance noun or a forward word within 25 ch
 `test_r8b_review_reported_year_with_later_forward_word_is_not_guidance_year`: 90 passed.
 
 ### Open for r9 (Eagle, 27 Nov; empty, not wrong)
-- [Q4 FY26] "Revenue for the year was INR 1,200 crores and we expect 15% growth next year" and "EBITDA for the year stood at INR 300 crores, and we will continue to invest" -> FY26 (own reported figure; today empty).
-- [Q4 FY26] "We expect revenue for the year to be around INR 1,500 crores" -> FY27 (forward word before "for the year"; today empty).
-- After cleanup: count transcript rows read since the r6/r7 merges whose period came from a non-consecutive "FYnn - NN" span (e.g. FY20 on text naming FY27) in obs_transcripts_394_v3; re-anchor with r8b.
-
-### r9 FAILED (Eagle, 27 Nov 06:05) - r9b after cleanup, branch dsh/20261127T002143Z-c59dbb00 kept
-- [Q4 FY26] "We expected revenue for the year to be INR 1,100 crores, and it came in at INR 1,200 crores." -> FY27 (main: empty; right: FY26). The forward-word-before rule matches past-tense "expected". r9b: forward words exclude past tense (expected/targeted/guided/planned as a recap); test this line and its present-tense twin ("We expect revenue for the year to be INR 1,100 crores" -> FY27).
 - [x] [Q4 FY26] "Revenue for the year was INR 1,200 crores and we expect 15% growth next year" and "EBITDA for the year stood at INR 300 crores, and we will continue to invest" -> FY26 (own reported figure; today empty). r9: the reporting verb and its figure before any forward word make "for the year" the call's FY (FY26).
 - [x] [Q4 FY26] "We expect revenue for the year to be around INR 1,500 crores" -> FY27 (forward word before "for the year"; today empty). r9: a forward word before the phrase in its clause makes it the guidance year (FY27).
 - [ ] After cleanup: count transcript rows read since the r6/r7 merges whose period came from a non-consecutive "FYnn - NN" span (e.g. FY20 on text naming FY27) in obs_transcripts_394_v3; re-anchor with r8b.
+
+### r9 FAILED (Eagle, 27 Nov 06:05) - r9b after cleanup, branch dsh/20261127T002143Z-c59dbb00 kept
+- [Q4 FY26] "We expected revenue for the year to be INR 1,100 crores, and it came in at INR 1,200 crores." -> FY27 (main: empty; right: FY26). The forward-word-before rule matches past-tense "expected". r9b: forward words exclude past tense (expected/targeted/guided/planned as a recap); test this line and its present-tense twin ("We expect revenue for the year to be INR 1,100 crores" -> FY27).
 
 ## r9 follow-up (27 Nov 2026, DeepSeek): reported "for the year" vs the guidance year
 
@@ -426,3 +423,62 @@ Tests: `reality_engine/tests/test_obs_speaker.py` adds
 `test_r9b_past_tense_forward_verb_recap_never_takes_guidance_year`: 93 passed;
 `python -m pytest -q reality_engine/tests/test_observations.py` 177 passed. No reparse measure this round:
 operations stop 08:00.
+
+## r9c follow-up (4 Dec 2026, Wolf): review defects of r9/r9b fixed (empty beats wrong)
+
+An independent review of r9b found it gained about 12 right periods on real text but added 3 wrong years and
+blanked 3 that main had right. r9c changes only `reality_engine/v2/obs_speaker.py`:
+
+1. **Bare participle is forward.** `_is_past_forward_cue`: "expected/targeted/projected" with no subject pronoun
+   (`_SUBJECT_PRONOUN_BEFORE_RE`) and no past auxiliary is forward. "as/than (we) expected" is a recap only beside a
+   past reporting verb (`_PAST_CLAUSE_VERB_RE`, now with "turned"); "through/via targeted" is an adjective.
+   "Capex targeted for the year is INR 500 crores." (Q4 FY26) -> FY27 (r9b FY26); "Margins for the year should be
+   around 20%, as expected." -> empty (r9b FY26); BALRAMCHIN "targeted for commissioning in Q3 FY27" -> Q3 FY27
+   (r9b empty).
+2. **"for the year and (the) quarter ended"** is skipped by `_GUIDANCE_YEAR_CUE_RE`: PIDILITIND Q4 FY22 -> empty
+   (r9b FY23).
+3. **Reported speech.** `_guidance_word_before` / `_in_reported_speech`: a forward word after
+   said/mentioned/guided/told/promised/indicated/stated/committed in its clause, or a prenominal participle
+   ("a projected consumption"), never makes "for the year" the guidance year: "We said we will grow 20% for the
+   year and we delivered 22%." (Q4 FY26) -> empty (r9b FY27).
+4. **Base tied to a reported figure.** `_reported_year_has_base`: "Last year, revenue for the year was INR 1,000
+   crores and we expect 15% growth." and "Revenue for the year was INR 1,000 crores last year and we expect 15%
+   growth." (Q4 FY26) -> empty (r9b FY26).
+5. **Recap on Q1-Q3.** `_recap_year_on_q1_q3`: INDHOTEL Q3 FY26 "for the full year, we expected to be in high 40s"
+   -> FY26 (main FY26, r9b empty).
+
+Tests: `test_r9c_bare_participle_is_forward_unless_a_subject_or_past_auxiliary_precedes_it`,
+`test_r9c_year_and_quarter_ended_is_never_the_guidance_year`,
+`test_r9c_forward_word_in_reported_speech_is_not_the_guidance_year`,
+`test_r9c_base_cue_tied_to_a_reported_year_figure_blocks_the_call_year`,
+`test_r9c_real_guidance_year_positives_stay_right`; the r9b test pins exact values. `test_obs_speaker.py` 98 passed,
+`test_observations.py` 177 passed.
+
+**Real-data check (read-only, in memory, no store write).** `transcript_statement` of
+`C:/RealityEngine/{p20/p20new,u8/u8,q12/q12,n10/n10}.db`, statements holding "for the year", "guid", "expect" or
+"target": 4,548 (deduplicated by symbol, call, text). `anchored_period` of main vs r9c: 16 disagreements (r9b had
+24), all main-empty rows that r9c fills: **15 right, 0 wrong, 1 unclear.**
+
+| Row | r9c | Verdict |
+|---|---|---|
+| PERSISTENT Q3 FY25 / Q2 FY25 "we expect our overall ETR for the year to remain ..." | FY25 / FY25 | right |
+| APOLLOHOSP Q1 FY23 "we expect our growth for the year to be in the range of 20% to 22%" | FY23 | right |
+| SAIL Q4 FY22 "our target for the year are 8000 Crores" | FY23 | right |
+| CHOLAFIN Q2 FY26 "it should come down for the full year ... expecting closer to 1.6" | FY26 | right |
+| CIPLA Q1 FY26 "as expected, we delivered a quarterly revenue of $226 million" | Q1 FY26 | right |
+| CIPLA Q1 FY26 "we had also expected ... those quarters would be higher than the balance of the year" | FY26 | right |
+| CIPLA Q4 FY26 "as we had guided, we were expecting four approvals this year" | FY26 | right |
+| CIPLA Q2 FY27 "During the quarter, ... through targeted launches" | Q2 FY27 | right |
+| ULTRACEMCO Q2 FY25 "This quarter ... has turned out as expected" | Q2 FY25 | right |
+| APOLLOTYRE Q1 FY26 "we had expected better growth when we began the year" | FY26 | right |
+| INDHOTEL Q1 FY25 "weak in this quarter as expected ... double-digit RevPAR growth" | Q1 FY25 | right |
+| IDEA Q2 FY24 "this was the quarter where we did most of our intervention" | Q2 FY24 | right |
+| EDELWEISS Q2 FY20 "we were expecting Essar Steel to happen in this quarter" | Q2 FY20 | right |
+| EDELWEISS Q3 FY21 "we expected a spike in this quarter" | Q3 FY21 | right |
+| TATACONSUM Q2 FY26 "at the beginning of the year ... last year, tea prices, which went up 30%, we had expected them to come down by 20%" | FY26 | unclear (20% is FY26's expectation, 30% is FY25) |
+
+r9b rows r9c returns to main: INDHOTEL Q3 FY26 (FY26), BALRAMCHIN Q1 FY26 (Q3 FY27), ICICIGI Q3 FY24 (FY24) are
+restored; PIDILITIND Q4 FY22 (r9b FY23), INDHOTEL Q4 FY23 (r9b FY23 on "G20 this year till October"), INDHOTEL Q3
+FY25 (r9b Q3 FY25 on "a dip in the RevPAR expected in this quarter", a forward remark) go back to empty; KIMS Q4
+FY24 (r9b FY24 on a month figure) and BALRAMCHIN Q4 FY24 (r9b FY25 on a sugar-season closing stock) are empty.
+No reparse or store write this round.
