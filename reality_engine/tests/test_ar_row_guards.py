@@ -623,3 +623,168 @@ def test_r6_other_entity_narrowed_to_statement_headings_and_keeps_own_capital_go
     assert r_sub_stmt["status"] == "unverified" and "ar_other_entity" in r_sub_stmt["status_reason"]
 
 
+# ------------------------------------------------- T-242 AR gates r7 (ckpt_0006 FAIL 40/8/10/2)
+
+
+def test_r7_rpt_named_person_kmp_and_bhfl_subsidiary_scope():
+    from reality_engine.v2 import observations as obs
+    # #3 AUTOIND / #7 AUBANK: named KMP/director inside RPT block -> customer set, unverified ar_rpt_named_person
+    p_auto = (
+        "Notes to Consolidated Financial Statements\nAs at March 31, 2026\n` in Lakh\n"
+        "Director Sitting Fees\nKey Management Personnel (KMP)\nMrs. Rajashri Sai\n4.90\n3.90\n"
+    )
+    r_auto = _ar_r5_row(
+        measure="NEW:director_sitting_fees", printed_label="Mrs. Rajashri Sai",
+        value=4.90, value_text="4.90", unit="₹ in Lakh", scale=1e5,
+        period="For the Year ended March 31, 2026", basis="consolidated",
+        series_title="Notes to Consolidated Financial Statements",
+        group_path="Director Sitting Fees > Key Management Personnel (KMP)",
+    )
+    p_au = (
+        "Schedule 18: Notes forming part of the financial statements\n"
+        "The Bank's related parties balances and transactions\n3. Remuneration\n(₹ in Crore)\n"
+        "Year ended March 31, 2026\nYear ended March 31, 2025\n"
+        "Mr. Manmohan Parnami, Company Secretary\n1.08\n0.97\nTotal\n11.14\n8.83\n"
+    )
+    r_au = _ar_r5_row(
+        measure="NEW:remuneration", printed_label="Mr. Manmohan Parnami, Company Secretary",
+        value=0.97, value_text="0.97", unit="₹ in Crore", scale=1e7,
+        period="Year ended March 31, 2025", series_title="3. Remuneration",
+    )
+    obs.apply_ar_row_gates([r_auto], p_auto, "Autoline Industries Limited")
+    obs.apply_ar_row_gates([r_au], p_au, "AU Small Finance Bank Limited", previous_text="related parties balances")
+    assert r_auto["status"] == "unverified" and "ar_rpt_named_person" in r_auto["status_reason"]
+    assert r_auto["customer"] == "Mrs. Rajashri Sai"
+    assert r_au["status"] == "unverified" and "ar_rpt_named_person" in r_au["status_reason"]
+    assert r_au["customer"] == "Mr. Manmohan Parnami, Company Secretary"
+
+    # #36 BAJFINANCE: Table 12: BHFL's Standalone financials -> subsidiary BHFL, not company/standalone
+    p_baj = "Table 12: BHFL’s Standalone financials\n(₹ in crore)\nFY2026\nProfit after tax (PAT)\n2,560\n2,163\n18%\n"
+    r_baj = _ar_r5_row(
+        measure="pat_growth_yoy", printed_label="Profit after tax (PAT)", printed_axis="Growth",
+        series_title="Table 12: BHFL’s Standalone financials", value=18.0, value_text="18%",
+        unit="%", period="FY2026", basis="standalone",
+    )
+    obs.apply_ar_row_gates([r_baj], p_baj, "Bajaj Finance Limited")
+    assert (r_baj["entity_scope"], r_baj["segment"], r_baj["basis"], r_baj["status"]) == (
+        "subsidiary", "BHFL", "", "unverified"
+    )
+    assert "ar_other_entity" in r_baj["status_reason"]
+
+
+def test_r7_subset_as_total_duration_echo_time_junk_and_label_period():
+    from reality_engine.v2 import observations as obs
+    # #43 ACI other_financial_assets subset + #29 AXISBANK branches subset of outlets
+    p_aci = "NOTE 6: OTHER FINANCIAL ASSETS\nAs at March 31, 2026\nb) Interest accrued on loans\nWith related parties\n3,610.75\n5,428.96\n"
+    r_aci = _ar_r5_row(
+        measure="other_financial_assets", printed_label="With related parties",
+        printed_axis="As at March 31, 2026", segment="Non current",
+        group_path="b) Interest accrued on loans", series_title="NOTE 6: OTHER FINANCIAL ASSETS",
+        value=3610.75, value_text="3,610.75", unit="Rupees in Lakhs", scale=1e5, basis="standalone",
+    )
+    p_axis = "As at March 31, 2026, the Bank operated 6,739 banking outlets, comprising 6,265 branches and 474 BC outlets."
+    r_axis = _ar_r5_row(
+        measure="count.outlets", printed_label="branches", value=6265.0, value_text="6,265",
+        period="As at March 31, 2026",
+    )
+    # #13 ICICIGI 2-hour duration echo + #34 BALTE clock time drop
+    r_dur = _ar_r5_row(
+        measure="NEW:hospitalisation_duration_hours", printed_label="2-hour hospitalisation",
+        value=2.0, value_text="2", unit="hour", period="FY2026",
+    )
+    r_time = _ar_r5_row(
+        measure="NEW:e_voting_period_start_time", printed_label="The e-voting period commences",
+        value=9.0, value_text="09:00 A.M.", unit="", period="7 August 2026",
+    )
+    # #42 ANTHEM dispute tax year in label while column is As at March 31, 2026
+    p_ant = "40. Contingent Liabilities\nAs at March 31, 2026\nGoods and Service Tax: FY 2019-20-Bengaluru*\n3.13\n"
+    r_ant = _ar_r5_row(
+        measure="NEW:goods_and_service_tax_contingent_liability",
+        printed_label="Goods and Service Tax: FY 2019-20-Bengaluru*",
+        printed_axis="As at March 31, 2026", value=3.13, value_text="3.13",
+        unit="Indian Rupees Million", scale=1e6, period="FY 2019-20",
+    )
+    rows = [r_aci, r_axis, r_dur, r_time, r_ant]
+    obs.apply_ar_row_gates(rows, f"{p_aci}\n{p_axis}\n{p_ant}\nFY2026 7 August 2026 2-hour hospitalisation", "")
+    assert r_time not in rows
+    assert r_aci["status"] == "unverified" and "ar_subset_as_total" in r_aci["status_reason"]
+    assert r_axis["status"] == "unverified" and "ar_subset_as_total" in r_axis["status_reason"]
+    assert r_dur["status"] == "unverified" and "ar_not_a_figure" in r_dur["status_reason"]
+    assert r_ant["status"] == "unverified" and "ar_period_from_text_column" in r_ant["status_reason"]
+
+
+def test_r7_units_relative_period_prose_standalone_and_unlabelled():
+    from reality_engine.v2 import observations as obs
+    # #28 ANSINDUS "Amount in '00'" -> Hundreds 100.0
+    r_ans = _ar_r5_row(measure="NEW:interest_on_esic", printed_label="Interest on ESIC",
+                       value=142.52, value_text="142.52", period="31 March, 2025")
+    obs.apply_ar_row_gates([r_ans], "Note- 28 Other Expenses Amount in '00'\n31 March, 2025\nInterest on ESIC 142.52", "")
+    assert (r_ans["unit"], r_ans["scale"], r_ans["status"]) == ("Hundreds", 100.0, "verified")
+
+    # #20 BEEZAASAN inline currency scale fallback ("Rs. 5993.40 Lakh ... Rs. 5233.66 lakhs")
+    r_bee = _ar_r5_row(measure="NEW:total_ipo_proceeds_unutilised", printed_label="Total",
+                       series_title="30. The Statement of Utilisation of IPO Net Proceeds as on March 31, 2026 Is as Under",
+                       value=1994.45, value_text="1994.45", period="as at 31.03.2026")
+    obs.apply_ar_row_gates(
+        [r_bee],
+        "aggregating to Rs. 5993.40 Lakh. Received Rs. 5233.66 lakhs.\nas at 31.03.2026\nTotal 1994.45",
+        "",
+    )
+    assert (r_bee["unit"], r_bee["scale"], r_bee["status"]) == ("Lakhs", 1e5, "verified")
+
+    # Counter: NEW:return_on_investment never inherits an inline money scale ('AUTOINT' ckpt6 #40)
+    r_roi = _ar_r5_row(measure="NEW:return_on_investment", printed_label="Return on Investment",
+                       value=0.14, value_text="0.14", period="31st March 2026")
+    obs.apply_ar_row_gates(
+        [r_roi],
+        "Rs. 500.00 Lakhs and Rs. 120.00 Lakhs\n31st March 2026\nReturn on Investment 0.14",
+        "",
+    )
+    assert (r_roi["unit"], r_roi["scale"], r_roi["status"]) == ("", 1.0, "verified")
+
+    # #27 AMBIKCO "the previous year" -> FY2024-25
+    r_amb = _ar_r5_row(measure="NEW:export_turnover", printed_label="Export turnover",
+                       value=49545.39, value_text="Rs.49,545.39 Lakhs", unit="Rs. Lakhs", scale=1e5,
+                       period="the previous year")
+    obs.apply_ar_row_gates([r_amb], "FY 2025-26\nExport turnover Rs.49,545.39 Lakhs in the previous year", "")
+    assert (r_amb["period"], r_amb["status"]) == ("FY2024-25", "verified")
+
+    # #38 ABLBL prose "operating as a standalone entity" -> basis cleared
+    r_abl = _ar_r5_row(measure="revenue.value", printed_label="Lifestyle Brands",
+                       value=7154.0, value_text="₹7,154", unit="Cr", scale=1e7,
+                       period="FY2025-26", basis="standalone", segment="Lifestyle Brands")
+    obs.apply_ar_row_gates(
+        [r_abl],
+        "Financial Performance Highlights:\nFY 2025-26 transition to operating as a standalone entity.\n"
+        "Lifestyle Brands reported revenue of ₹7,154 Cr",
+        "",
+    )
+    assert r_abl["basis"] == ""
+
+    # #6 5PAISA money unit on count measure + #35 ABBOTINDIA unlabelled series
+    r_5p = _ar_r5_row(measure="NEW:social_media_followers", printed_label="Instagram",
+                      value=71000.0, value_text="71,000", unit="Crores", scale=1e7, period="FY22")
+    r_abb = _ar_r5_row(measure="NEW:unlabelled_financial_series_7", printed_label="",
+                       value=58.0, value_text="58", unit="H Crores", scale=1e7, period="2021")
+    obs.apply_ar_row_gates([r_5p, r_abb], "FY22 2021 Instagram 71,000 58", "")
+    assert r_5p["status"] == "unverified" and "ar_unit_unknown" in r_5p["status_reason"]
+    assert r_abb["status"] == "unverified" and "ar_unlabelled_row" in r_abb["status_reason"]
+
+    # Counters for ar_rpt_named_person: AVG KMP RPT balance & auditors_remuneration stay verified
+    r_avg = _ar_r5_row(measure="NEW:related_party_balance", printed_label="Shyam Sunder Soni",
+                       value=2.42, value_text="2.42", unit="INR lakhs", scale=1e5,
+                       period="31 March 2026",
+                       group_path="Key management personnel (KMP) and its relatives")
+    r_aud = _ar_r5_row(measure="NEW:auditors_remuneration", printed_label="Statutory Audit Fees",
+                       value=14.50, value_text="14.50", unit="INR lakhs", scale=1e5,
+                       period="FY 2025-26", group_path="As auditor :")
+    obs.apply_ar_row_gates(
+        [r_avg, r_aud],
+        "Related party balances\nINR lakhs\n31 March 2026 FY 2025-26\n"
+        "Shyam Sunder Soni 2.42\nStatutory Audit Fees 14.50",
+        "",
+    )
+    assert r_avg["status"] == "verified" and "ar_rpt_named_person" not in r_avg.get("status_reason", "")
+    assert r_aud["status"] == "verified" and "ar_rpt_named_person" not in r_aud.get("status_reason", "")
+
+
