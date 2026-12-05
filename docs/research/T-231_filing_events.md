@@ -736,3 +736,15 @@ and is left for the next veto round. Tests: `test_a_count_of_shares_in_crore_is_
 fund_raise row to be `verified`. Rows already built stay `unverified` until their DB is rebuilt (cache-only, as
 in section 11); `load_observations` only ever lowers a status, never raises it.
 
+
+## 12. Choosing the reader per run: Kilo models (5 Dec 2026)
+
+Go HY4 Flash stopped being free on 3 Dec. `python -m reality_engine.research.filing_events --reader kilo:<model id>`
+(or env `REALITY_EVENT_READER`) sends the same prompt through the Kilo gateway (`https://api.kilo.ai/api/gateway`,
+key `KILO_API_KEY`; `kilo2:` uses `KILO_API_KEY_2`); the default stays `hy4-flash-free`. The model id is inside the
+prompt fingerprint, so each reader's replies are cached apart (the hy4 key stays `546696b94a21` and its 6,118 cached
+replies still answer), and every row's `read_model` / `read_gateway` / `prompt_fp` name the reader that produced
+it (`set_reader`, `read_provenance`; `driver_claims.Client` takes `base` and `key_env`). A Kilo reader goes through the
+same gates: its rows are `verified` only for kinds in `VERIFIED_KINDS`, and only after its own bake-off on the graded
+event packs (regress against `events.t242_events` golden lines) before any bulk run. Test
+`test_a_kilo_reader_caches_apart_and_names_its_gateway`.

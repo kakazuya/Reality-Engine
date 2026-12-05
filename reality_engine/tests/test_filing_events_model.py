@@ -1449,3 +1449,21 @@ def test_a_qip_with_an_offer_for_sale_raises_only_its_fresh_issue():
     assert fresh is not None and fresh["inr_cr"] == 6555.0
     no_ofs = {1: "Fresh Issue aggregating to \u20b9 500,00,00,000 by way of QIP."}
     assert fe._fresh_issue_amount(no_ofs, "t") is None
+
+
+def test_a_kilo_reader_caches_apart_and_names_its_gateway():
+    try:
+        default_fp = fe.prompt_fingerprint()
+        assert default_fp == "546696b94a21"            # the hy4 cache key the existing replies are stored under
+        reader = fe.set_reader("kilo:nvidia/nemotron-3-ultra-550b:free")
+        assert reader["base"] == fe.KILO_BASE and reader["key_env"] == "KILO_API_KEY"
+        assert fe.prompt_fingerprint() != default_fp    # a Kilo reply never answers for an hy4 cache entry
+        prov = fe.read_provenance("model")
+        assert prov["read_gateway"] == "kilo-gateway" and "nemotron-3-ultra-550b" in prov["read_model"]
+        assert prov["prompt_fp"] == fe.prompt_fingerprint()
+        assert fe.set_reader("kilo2:x")["key_env"] == "KILO_API_KEY_2"
+        with pytest.raises(ValueError):
+            fe.set_reader("openrouter:x")
+    finally:
+        fe.set_reader("")
+    assert fe.prompt_fingerprint() == "546696b94a21" and fe.read_provenance("model")["read_gateway"] == "opencode-go"

@@ -4007,9 +4007,34 @@ Rules for `fund_raise`:
 - `shares`: number of shares/warrants/NCDs in THIS step only (null if only post-issue/cumulative count is printed). `price_per_share`: printed issue price per unit."""
 
 
-def prompt_fingerprint(version: str = EVENT_PROMPT_VERSION, model: str = MODEL) -> str:
-    """Short sha256 fingerprint of the active model-first prompt template and model id."""
+# T-231 (5 Dec 2026): the reader is chosen per run.  Go HY4 Flash stopped being free on 3 Dec; a Kilo gateway model
+# ("kilo:<model id>") reads the same prompt.  The model id is inside the prompt fingerprint, so each reader's replies
+# cache apart and a row's prompt_fp / read_model / read_gateway name the reader that produced it.
+KILO_BASE = "https://api.kilo.ai/api/gateway"
+READER: dict[str, Any] = {"model": MODEL, "base": BASE, "key_env": "OPENCODE_GO_API_KEY", "body": dict(MODEL_BODY)}
+
+
+def set_reader(spec: str) -> dict[str, Any]:
+    """Pick the event reader: '' / 'hy4-flash-free' (OpenCode Go) or 'kilo:<model id>' (Kilo gateway, KILO_API_KEY;
+    'kilo2:<id>' uses KILO_API_KEY_2)."""
+    spec = (spec or "").strip()
+    if not spec or spec == MODEL:
+        READER.update(model=MODEL, base=BASE, key_env="OPENCODE_GO_API_KEY", body=dict(MODEL_BODY))
+    elif spec.startswith(("kilo:", "kilo2:")):
+        prefix, model = spec.split(":", 1)
+        if not model:
+            raise ValueError("kilo reader needs a model id: kilo:<model>")
+        READER.update(model=model, base=KILO_BASE, key_env="KILO_API_KEY_2" if prefix == "kilo2" else "KILO_API_KEY",
+                      body={"temperature": 0, "max_tokens": 8000})
+    else:
+        raise ValueError(f"unknown reader {spec!r}: use hy4-flash-free or kilo:<model id>")
+    return READER
+
+
+def prompt_fingerprint(version: str = EVENT_PROMPT_VERSION, model: str | None = None) -> str:
+    """Short sha256 fingerprint of the active model-first prompt template and model id (the run's reader by default)."""
     template = EVENT_PROMPT_V1 if version == "v1" else EVENT_PROMPT_V1
+    model = model or str(READER["model"])
     return hashlib.sha256(f"{model}\n{version}\n{template}".encode("utf-8")).hexdigest()[:12]
 
 
@@ -4023,9 +4048,10 @@ def read_provenance(method: str) -> dict[str, str]:
         return {"read_model": "script", "read_gateway": "", "read_harness": SCRIPT_HARNESS, "prompt_fp": ""}
     from reality_engine.v2 import reference_pages as rp          # lazy: an event build needs no page reader
     from reality_engine.v2.observations import gateway_of
-    entry = dict(rp.MODELS.get(MODEL, {}), base=BASE)             # Client posts to driver_claims' BASE
+    reader_model = str(READER["model"])
+    entry = dict(rp.MODELS.get(reader_model, {}), base=READER["base"])    # the gateway the Client posts to
     gateway = gateway_of(entry)
-    model = str(entry.get("id") or MODEL)
+    model = str(entry.get("id") or reader_model)
     if gateway in ("opencode-go", "opencode-zen") and "/" not in model:
         model = f"{gateway}/{model}"
     return {"read_model": model, "read_gateway": gateway,
@@ -5532,7 +5558,8 @@ def run_model(pending: list[dict[str, Any]], workers: int,
     if not pending:
         return [], {"requests": 0, "rows": 0, "cached": 0, "errors": 0, "skips": [], "prompt_fp": fp, "stopped": None}
     cache = _load_cache(cache_path)
-    client = Client(MODEL, MODEL_BODY, "t242-filing-events")
+    client = Client(str(READER["model"]), dict(READER["body"]), "t242-filing-events",
+                    base=str(READER["base"]), key_env=str(READER["key_env"]))
     out: list[dict[str, Any]] = []
     skips: list[dict[str, Any]] = []
     lock = threading.Lock()
@@ -6008,6 +6035,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--workers", type=int, default=4, help="parallel model calls")
     ap.add_argument("--out", default=str(DEFAULT_OUT))
     ap.add_argument("--no-model", action="store_true", help="script parse only; no hy4 call")
+    ap.add_argument("--reader", default=os.environ.get("REALITY_EVENT_READER", ""),
+                    help="model reader: hy4-flash-free (default, OpenCode Go, paid since 3 Dec) or kilo:<model id>")
     ap.add_argument("--cache", default=str(DEFAULT_CACHE), help="model reply cache (never re-spends a reply)")
     ap.add_argument("--report", default=None, help="write the report for an existing --out DB and exit")
     ap.add_argument("--report-file", default=str(DEFAULT_REPORT))
@@ -6016,6 +6045,7 @@ def main(argv: list[str] | None = None) -> int:
                     help="T-233 selector JSON: re-read only these stores/doc_keys (with --baseline, patch a copy)")
     ap.add_argument("--baseline", default="", help="with --only: copy this DB to --out and replace those filings")
     args = ap.parse_args(argv)
+    set_reader(args.reader)
     if args.report:
         lines = _report_lines(Path(args.report), args.seed)
     else:

@@ -2283,7 +2283,8 @@ class Writer:
 class Client:
     """One OpenCode Go chat client.  Extraction and judging use the same shape, different model/body/session."""
 
-    def __init__(self, model: str, body: dict[str, Any], job: str, timeout: float = 300.0) -> None:
+    def __init__(self, model: str, body: dict[str, Any], job: str, timeout: float = 300.0,
+                 base: str = BASE, key_env: str = "OPENCODE_GO_API_KEY") -> None:
         import requests
         from requests.adapters import HTTPAdapter
 
@@ -2291,10 +2292,12 @@ class Client:
 
         from reality_engine.scripts.resource_watchdog import user_env  # key lives in the registry (never printed)
 
-        key = user_env().get("OPENCODE_GO_API_KEY", "")
+        key = user_env().get(key_env, "")
         if not key:
-            raise SystemExit("OPENCODE_GO_API_KEY is not set in the environment")
+            raise SystemExit(f"{key_env} is not set in the environment")
         self.model, self.body = model, body
+        self.base = base.rstrip("/")
+        self.opencode = "opencode.ai" in self.base      # the session header is an OpenCode gateway field
         self.session_id = session_id(job, model, key)
         self.http = requests.Session()
         self.http.mount("https://", HTTPAdapter(pool_connections=8, pool_maxsize=512))
@@ -2311,9 +2314,11 @@ class Client:
     def chat(self, prompt: str) -> tuple[int, str, tuple[int, int]]:
         body = {"model": self.model, **self.body, "messages": [{"role": "user", "content": prompt}]}
         headers = {"Authorization": f"Bearer {self.key}", "Content-Type": "application/json",
-                   "x-opencode-session": self.session_id, "User-Agent": "reality-engine-t228/1.0"}
+                   "User-Agent": "reality-engine-t228/1.0"}
+        if self.opencode:
+            headers["x-opencode-session"] = self.session_id
         try:
-            r = self.http.post(f"{BASE}/chat/completions", headers=headers, json=body, timeout=self.timeout)
+            r = self.http.post(f"{self.base}/chat/completions", headers=headers, json=body, timeout=self.timeout)
         except Exception as e:  # requests.RequestException, but a socket error must not kill the batch
             return -1, f"{type(e).__name__}: {e}"[:300], (0, 0)
         if r.status_code != 200:
