@@ -80,6 +80,11 @@ Change a rule only with a measurement that supports the change, and note it in `
   The reality-data server does the same (3 Dec): `plugins/reality-data/server/core.py` `_cached_snapshot_path` serves the
   newest snapshot that holds `security_master`, so `resolve` no longer fails on the prices-only file. Test:
   `plugins/reality-data/tests/test_snapshot_choice.py`.
+- **Snapshot raw inputs (T-211, 5 Dec).** `build_truth_snapshot.build` stops before writing when
+  `missing_raw_inputs()` finds no file for `raw_market/masters/{bse_scrips_*.json, nse_EQUITY_L.csv,
+  nse_SME_EQUITY_L.csv}`, `nse_corpact_sme/*.json` or `bse_corpact/*.json`. Raw lives on Drive, so restore these
+  first (`gdrive:InfoDiffusion_archive/msi_raw/raw/raw_market/<folder>`); an empty corporate-action folder would
+  otherwise build unadjusted SME/BSE-only prices with no error. Test: `reality_engine/tests/test_truth_snapshot_raw_guard.py`.
 - Rebuild only what changed: one build part, one company (`python -m reality_engine.pilot3.build --part kpi --symbols KEC`); under a profile (`--profile <json>`, T-056) `--symbols` limits every part, so the same command builds one company of the profile; extraction cached by document hash + extractor version.
 - Fixed check pages per extractor run in seconds (`python -m reality_engine.pilot3.checkpages run`: 314 pages, about 6 s); a fix round is `pytest reality_engine/tests -q -k pilot3 -m "not slow"`.
 - The full rebuild and integration tests (marked `slow`, `-m slow`) run once, at merge. Heavy test suites run one file per process under a RAM cap.

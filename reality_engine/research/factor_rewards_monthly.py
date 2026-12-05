@@ -292,11 +292,12 @@ HEADER = """# Factor rewards, monthly (T-211)
 
 One section per month-end: the factors the trailing IC window rewarded at that date, the 70% statistical mode, and what changed since the previous month-end. Newest section last.
 Thresholds, windows and split definitions are in `docs/research/T-207_factor_rewards.md`; each section is generated, never hand-edited.
+Read these as a description of what paid, not a selector: in T-207's walk-forward, choosing factors by their trailing reward (DYNAMIC) was ahead of the fixed equal-weight score at 12m without significance (t 1.5) and lost to it at 24m (2026-11-30 run: 24m DYNAMIC IC -0.052 vs EQUAL +0.013 over 9 months).
 
 ```bash
-python -m reality_engine.scripts.build_truth_snapshot --date <today>          # full, never --prices-only
-python -m reality_engine.research.factor_rewards --snapshot <truth_today.duckdb> --end <month-end>     --rebuild-panel --out D:/RealityEngine/factor_monthly/<YYYY-MM>/t207
-python -m reality_engine.research.factor_rewards_monthly     --run-dir D:/RealityEngine/factor_monthly/<YYYY-MM>/t207 --snapshot <truth_today.duckdb>
+python -m reality_engine.scripts.build_truth_snapshot --date <today>   # full, never --prices-only
+python -m reality_engine.research.factor_rewards --snapshot <truth_today.duckdb> --end <month-end> --rebuild-panel --out D:/RealityEngine/factor_monthly/<YYYY-MM>/t207
+python -m reality_engine.research.factor_rewards_monthly --run-dir D:/RealityEngine/factor_monthly/<YYYY-MM>/t207 --snapshot <truth_today.duckdb>
 ```
 """
 

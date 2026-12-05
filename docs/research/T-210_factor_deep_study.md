@@ -282,6 +282,15 @@ Across the 15 sector groups, 3 horizons (`6m`, `12m`, `24m`), and 35 factors, `s
     - Sector & combination placebos (20 full-panel runs each): **64.81 min** (`3,888.6 s`: `45.62 min` sector + `19.20 min` combination), peak RSS `0.41 GB`, peak working set `0.41 GB`.
     - KPI method pilot (7 SQLite stores): **0.22 min** (`13.0 s`), peak RSS `0.30 GB`, peak working set `0.41 GB`.
 
+## 6b. Month-end rerun, 2026-11-30 (T-211, 5 Dec 2026)
+
+Same code on `truth_2026-12-05` (`--end 2026-11-30 --rebuild-panel`), 58 min on Perfect_Machine, free RAM
+never under ~6.5 GB. Panel 96,565 rows x 2,300 companies; T-118 gate passed. Outputs
+`gdrive:InfoDiffusion_archive/research/factor_monthly/2026-11/t210/` (28 CSVs, parquet left on the PC).
+Against the 14 Nov run: sector stable-70 cells **158** (22 / 64 / 72 at 6m / 12m / 24m) vs 151, placebo mean
+35.9, max 46; interaction claims **632** vs 634, placebo mean 431, max 504; sparse beats both baselines in
+**0** sectors (unchanged). The conclusions in section 6 stand.
+
 ## 7. Docs updated
 
 `docs/DEVELOPER_GUIDE.md` (O19d block updated with memory design, measured 0.64 GB / 0.41 GB peak RAM, and 93.5 min runtime) and `docs/research/T-210_factor_deep_study.md` (this report). The T-207 report is unchanged because T-207 is unchanged.
