@@ -1034,16 +1034,20 @@ are excluded (no ISIN on any row, and its delivery column is 24-42% exactly 100%
 3.28M NSE rows over 2,085 entities; only 1 of 1,736 spliced entities keeps a >2x seam jump.
 
 `reality_engine/research/flow_events.py` measures each signal at 5/20/60/120/250 sessions
-against the Nifty 500 TRI, 20 seeded random dates for the same stock and year, and a second
-20-seed null for the same stock, year and month: n, n stocks, mean, median, hit rate,
+against the Nifty 500 TRI, 20 random dates for the same stock and year, and a second
+20-seed null for the same stock, year and month (draws are a hash of company, signal, date,
+seed and `PLACEBO_SALT`, so a rerun on the same events gives the same placebo; `cell_stats`
+sorts ties by date, company, signal so the Newey-West t does not move with join order): n, n stocks, mean, median, hit rate,
 Newey-West t with horizon-1 lags, Benjamini-Hochberg 10% over every return cell, a 20-event
 cell floor and a per-horizon winsorisation at the pooled 1st/99th percentile. It also splits
 by size tercile (market cap within the year), sector, year and the crossed phase (index vs
 its 200-session mean x 12-month return sign, `phase_4`), reports the median peak horizon per
 signal-year, runs the look-back from every +/-30% 60-session excess move and measures
-same-direction pairs firing within 30 sessions. `python -m reality_engine.research.flow_events
+same-direction pairs firing within 30 sessions (since 5 Dec 2026 the pair event is the later
+firing, when the pair is knowable, either member may fire first, `entry_signal` names it, and a
+30-session cooldown applies per company and pair). `python -m reality_engine.research.flow_events
 --out .tmp/t235/full --signals .tmp/t235/full/flow_signal.csv --snapshot
-.tmp/t235/snap_ext.duckdb --start 2010-01-01` (~35 min, 127,411 events, 4,622 cells, 1,251 BH
+.tmp/t235/snap_ext.duckdb --start 2010-01-01` (~5 min on Perfect_Machine, 127,411 events, 4,622 cells, 1,251 BH
 passes) writes `after_signal.csv` (110 cells, `n_stocks`, `placebo_*_month`), `by_group.csv`
 (3,072 cells including `phase_4`), `by_year.csv`, `lookback.csv`, `moves.csv`, `pairs.csv` and
 `event_counts.csv`. Findings: `bad quarter` at 5 sessions is the one broad, regime-independent
@@ -1052,7 +1056,9 @@ down are 0.4-1.2% five-session effects (promoter is dilution-shaped); delivery s
 within-year timing artefact and volume spike up is a fade, per `docs/research/T-235_audit.md`.
 Method, thresholds, per-year and per-phase tables, limits and the stage-1 record:
 `docs/research/T-235_capital_flow.md` (section 10 is round 2). A 2010-2018 backfill needs only
-`--start 2010-01-01` plus the extended snapshot.
+`--start 2010-01-01` plus the extended snapshot. Section 11 of that doc (5 Dec 2026) re-cuts
+the study to the FRAMEWORK evidence window (2021-2025, 2026 live, Rs 10 penny rule, 0.30% cost)
+and fixes which flow signals the backtest harness uses: two vetoes, no long trigger yet.
 
 ### O20. v2 period engine (T-134, 9 Nov 2026)
 

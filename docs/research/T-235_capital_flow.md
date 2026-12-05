@@ -18,14 +18,14 @@ over 2010-2026. Section 10 is the round-2 result; sections 1-8 are the stage-1 r
 Code `reality_engine/research/flow_signals.py` (signals),
 `reality_engine/research/flow_events.py` (study) and
 `reality_engine/scripts/build_flow_snapshot.py` (2010-2018 extension); tests
-`reality_engine/tests/test_flow_signals.py` (16 passed). Read-only input
+`reality_engine/tests/test_flow_signals.py` (18 passed). Read-only input
 `truth_2026-11-04.duckdb` plus the extended snapshot `.tmp/t235/snap_ext.duckdb` (prices
 2010-01-04..2026-11-03); outputs only under `--out`:
 
 ```bash
-python -m reality_engine.scripts.build_flow_snapshot --out .tmp/t235/snap_ext.duckdb  # ~6 min
-python -m reality_engine.research.flow_signals --out .tmp/t235 --snapshot .tmp/t235/snap_ext.duckdb --start 2010-01-01   # ~13 min
-python -m reality_engine.research.flow_events  --out .tmp/t235 --signals .tmp/t235/flow_signal.csv --snapshot .tmp/t235/snap_ext.duckdb --start 2010-01-01   # ~35 min
+python -m reality_engine.scripts.build_flow_snapshot --out .tmp/t235/snap_ext.duckdb  # ~1 min on Perfect_Machine; add --truth/--db when DATA_DIR holds no stores
+python -m reality_engine.research.flow_signals --out .tmp/t235 --snapshot .tmp/t235/snap_ext.duckdb --start 2010-01-01   # ~1 min on Perfect_Machine
+python -m reality_engine.research.flow_events  --out .tmp/t235 --signals .tmp/t235/flow_signal.csv --snapshot .tmp/t235/snap_ext.duckdb --start 2010-01-01   # ~5 min on Perfect_Machine
 ```
 
 The 2019+ rerun uses the base snapshot and `--start 2019-01-01`; the availability rule, the
@@ -625,10 +625,10 @@ sessions, not the entry trigger.
 
 ```bash
 # 2010-2018 extension of the truth price series (NSE only) + BSE 500 TRI proxy
-python -m reality_engine.scripts.build_flow_snapshot --out .tmp/t235/snap_ext.duckdb   # ~6 min
+python -m reality_engine.scripts.build_flow_snapshot --out .tmp/t235/snap_ext.duckdb   # ~1 min on Perfect_Machine; add --truth/--db when DATA_DIR holds no stores
 # full study 2010-2026
-python -m reality_engine.research.flow_signals --out .tmp/t235 --snapshot .tmp/t235/snap_ext.duckdb --start 2010-01-01  # ~13 min
-python -m reality_engine.research.flow_events  --out .tmp/t235 --signals .tmp/t235/flow_signal.csv --snapshot .tmp/t235/snap_ext.duckdb --start 2010-01-01  # ~35 min
+python -m reality_engine.research.flow_signals --out .tmp/t235 --snapshot .tmp/t235/snap_ext.duckdb --start 2010-01-01  # ~1 min on Perfect_Machine
+python -m reality_engine.research.flow_events  --out .tmp/t235 --signals .tmp/t235/flow_signal.csv --snapshot .tmp/t235/snap_ext.duckdb --start 2010-01-01  # ~5 min on Perfect_Machine
 # 2019+ comparison (base snapshot)
 python -m reality_engine.research.flow_signals --out .tmp/t235/s1fix --snapshot .../truth_2026-11-04.duckdb --start 2019-01-01  # ~6 min
 ```
@@ -639,7 +639,7 @@ Outputs: `flow_signal.csv` (the signal table), `signal_firings.csv`, `after_sign
 `lookback.csv`, `moves.csv`, `pairs.csv` and `event_counts.csv`. The audit script and its
 outputs are `.tmp/t235/audit_cells.py` and `.tmp/t235/audit/` (`audit_summary.csv`,
 `audit_examples.csv`, `audit_meta.json`). Tests:
-`python -m pytest reality_engine/tests/test_flow_signals.py -q` (16 passed).
+`python -m pytest reality_engine/tests/test_flow_signals.py -q` (18 passed).
 
 ## 10. Round 2: 2010-2026 after the audit fixes
 
@@ -813,3 +813,88 @@ table remains exploratory and 361 cells are in the BH denominator.
    not survive the month-matched null over the long sample.
 6. The 2010-2018 extension adds the 2011 and 2015-16 stress periods and the 2020 crash; the
    effect that holds through them is the bad-quarter reversal, not the delivery signals.
+
+## 11. Round 3 (5 Dec 2026): rerun, reproducibility, evidence-window recut
+
+A DeepSeek V4.1 Flash worker on Perfect_Machine rebuilt the three stage-2 outputs: the
+22 Nov copies under `.tmp/t235/` had been cleaned. It then re-cut the events to the FRAMEWORK
+windows. Claude reviewed the numbers and fixed the two non-deterministic steps. Outputs on
+Perfect_Machine: `.tmp/t235/` (`snap_ext.duckdb` 1.54 GB, `flow_signal.csv`,
+`after_signal.csv` and the rest) and `.tmp/t235/evidence/` (`recut.py`, `recut_cells.csv`
+with 224 cells, `recut_pairs.csv`, `events_AB.parquet` with 75,719 events, `summary.md`).
+`build_flow_snapshot` needs `--truth` and `--db` when `reality_engine.config.DATA_DIR`
+points at a checkout with no stores (the PC's stores sit in the Downloads checkout).
+
+### 11.1 Rerun matches section 10
+
+Every sample statistic reproduces exactly: 10,611,109 price rows, 129,298 signals over 3,379
+companies, 127,411 events, 110 cells, 4,622 pooled cells. In the 10.1 table, n, n stocks,
+mean, median and hit match all 8 rows. Two columns do not match exactly:
+
+- The NW t differs by 0.01-0.12. `cell_stats` sorted only by `date_known`, so rows sharing a
+  date kept the DuckDB hash-join order. Reordering them moves t by up to 0.18.
+- The placebo means differ by 0.002-0.10 pp. The draws used unseeded `random()`, and a 0.1 pp
+  swing moves a placebo p by one 1/21 step.
+
+Through these two effects, `promoter down` at 20 sessions crosses the BH edge (q 0.11 against
+0.095). On this rerun 7 of the 8 survivors pass, not 8.
+
+**Fixed (5 Dec):** `placebo_frame` now draws with `hash(company, signal, date, seed,
+PLACEBO_SALT)`, and `cell_stats` sorts ties by date, company and signal (stable). A rerun on the
+same events now gives the same placebo and the same t. Two new tests:
+`test_placebo_is_reproducible_across_runs_and_salts_differ` and
+`test_cell_stats_does_not_depend_on_row_order_within_a_date`. Cells near q = 0.10 or
+p = 0.095 should still be read as on the edge: the placebo is still 20 draws, and the fix
+removes run-to-run noise, not sampling noise.
+
+### 11.2 Evidence-window recut (FRAMEWORK §5)
+
+The windows follow FRAMEWORK §5: A = 2021-2025 (evidence), B = 2026-01-01..2026-11-03 (live,
+never used to choose), C = 2010-2020 (before the evidence window). Events whose raw close on
+the signal day is below Rs 10 are dropped: 3,250 of 127,411 (2.6%). `close` in `t235_ret` is
+the raw close; this was checked against an entity with a 2x factor. For `up` signals the net
+figure deducts the 0.30% round trip.
+
+| window | events | companies | cells (n >= 20) |
+|---|---:|---:|---:|
+| A 2021-2025 | 60,380 | 2,619 | 88 |
+| B 2026 | 15,339 | 2,324 | 84 |
+| C 2010-2020 | 48,442 | 1,908 | 52 |
+
+In window A, 28 of 88 cells pass BH at 10%. Six of them also clear both placebos at p <= 0.10
+in the claimed direction, and all six are 5-session cells:
+
+| signal | dir | A n | A mean % | A median % | A hit | A p year / p month | B 2026 mean % (n) | C 2010-20 mean % (n) |
+|---|---|---:|---:|---:|---:|---|---|---|
+| bad quarter | down | 6,606 | +1.278 | +1.897 | 64.7% | 0.048 / 0.048 | **+1.456 (1,361), t 7.44** | -0.985 (340, all Aug-Dec 2020) |
+| delivery trend up | up | 1,329 | +0.550 (net +0.250) | -0.393 | 46.3% | 0.048 / 0.095 | +0.799 (242), t 1.37 | -0.221 (2,147) |
+| FPI down | down | 1,378 | +0.760 | +0.984 | 60.1% | 0.048 / 0.048 | -0.046 (1,030) | no data before 2024-07 |
+| MF down | down | 718 | +0.797 | +0.919 | 60.9% | 0.048 / 0.048 | -0.387 (519) | no data before 2024-07 |
+| insurance down | down | 292 | +0.641 | +0.657 | 58.6% | 0.048 / 0.095 | -0.854 (175) | no data before 2024-07 |
+| promoter down | down | 1,284 | +0.446 | +0.940 | 58.3% | 0.048 / 0.048 | -0.351 (251) | no data before 2022-01 |
+
+These cells failed in A:
+
+- `volume spike up` passes BH at 20/60/120 sessions but sits below both placebos
+  (p = 1.000): it is a fade.
+- `insider buy cluster` fails the month null at every horizon.
+- `FPI up` and `MF up` pass BH in the wrong direction.
+- `peak quarter` 20/60/120 has a negative signed mean.
+
+### 11.3 What the recut says
+
+1. `bad quarter` at 5 sessions is the only cell that holds in the evidence window and carries
+   into 2026 (+1.46%, n = 1,361, t 7.4). Its only earlier cell is Aug-Dec 2020 (337 of 422
+   firings in November 2020, the post-crash rebound), where it reverses. `results_key`
+   starts in 2017-06, so the signal cannot fire earlier than that.
+2. The four ownership-down signals (FPI, MF, insurance, promoter) pass in A and turn negative in
+   2026. Their A sample is only 2024-25 (categories) and 2022-25 (promoter). They are not used.
+3. `delivery trend up` is a right-tail mean: the median is negative, 46% of events beat the
+   benchmark, the net figure is +0.25%, and it reverses in 2010-2020. It is not a long trigger.
+4. `volume spike up` is a fade in A, in 2010-2026 and in every market phase (section 10.4).
+5. Pairs at 60 sessions in A: `delivery trend up + volume spike up` gives +11.59% (n = 173,
+   157 stocks, hit 63%, NW t 7.8) against its members alone (+2.00% / +1.10%). It clears the
+   month null (+9.22%, p 0.048) by 2.4 pp. `insider buy + volume spike up` (+8.59%, n = 266)
+   fails the month null (p 0.19). `delivery trend down + promoter down` (n = 47) has a month
+   null of +10.07% (p 0.29). Both named pairs were picked from stage-1 2019-2026 data that
+   overlaps A, so only 2026 can test them honestly (section 11.4).

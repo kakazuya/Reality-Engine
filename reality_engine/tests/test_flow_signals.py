@@ -221,6 +221,53 @@ def test_placebo_draws_same_stock_dates_for_every_seed():
     assert out["placebo_mean"].nunique() > 1
 
 
+def _placebo_fixture():
+    rng = np.random.default_rng(11)
+    con = duckdb.connect()
+    con.execute("CREATE TABLE t235_cal(date DATE, i BIGINT)")
+    con.execute("CREATE TABLE t235_ret(entity_id VARCHAR, date DATE, i BIGINT, exc_5 DOUBLE)")
+    dates = pd.bdate_range("2024-01-01", periods=200)
+    con.executemany("INSERT INTO t235_cal VALUES (?, ?)", [(d.date(), i) for i, d in enumerate(dates)])
+    con.executemany(
+        "INSERT INTO t235_ret VALUES (?, ?, ?, ?)",
+        [(c, d.date(), i, float(rng.normal(0, 0.02))) for c in ("A", "B") for i, d in enumerate(dates)],
+    )
+    events = pd.DataFrame({"company": ["A"] * 30 + ["B"] * 30, "signal": ["s"] * 60,
+                           "direction": ["up"] * 60, "date_known": list(dates[:30]) * 2})
+    return con, events
+
+
+def test_placebo_is_reproducible_across_runs_and_salts_differ():
+    """A rerun on the same events must draw the same dates (5 Dec 2026 recut:
+    unseeded random() moved placebo p by a 1/21 step between runs)."""
+    con, events = _placebo_fixture()
+    first = ev.placebo_frame(con, events, 5, seeds=20)
+    second = ev.placebo_frame(con, events.sample(frac=1, random_state=3), 5, seeds=20)
+    other = ev.placebo_frame(con, events, 5, seeds=20, salt=7)
+    con.close()
+    key = ["signal", "seed"]
+    a = first.sort_values(key).reset_index(drop=True)
+    b = second.sort_values(key).reset_index(drop=True)
+    pd.testing.assert_frame_equal(a, b)
+    assert not np.allclose(a["placebo_mean"], other.sort_values(key)["placebo_mean"].to_numpy())
+    assert a["placebo_mean"].nunique() > 1  # seeds still differ from each other
+
+
+def test_cell_stats_does_not_depend_on_row_order_within_a_date():
+    rng = np.random.default_rng(5)
+    days = pd.bdate_range("2024-01-01", periods=40)
+    rows = pd.DataFrame({
+        "company": [f"C{k}" for k in range(5)] * 40,
+        "signal": ["s"] * 200,
+        "date_known": np.repeat(days, 5),
+        "sign": 1.0,
+        **{f"exc_{h}": rng.normal(0.01, 0.05, 200) for h in ev.HORIZONS},
+    })
+    one = ev.cell_stats(rows, ["signal"])
+    two = ev.cell_stats(rows.sample(frac=1, random_state=9), ["signal"])
+    pd.testing.assert_frame_equal(one.reset_index(drop=True), two.reset_index(drop=True))
+
+
 def test_month_matched_placebo_stays_in_the_event_month():
     """Same-year draws can land in another month; the month-matched null cannot."""
     con = duckdb.connect()
@@ -287,3 +334,20 @@ def test_pair_study_pairs_firings_within_thirty_sessions():
     assert len(pairs) == 1
     assert pairs.iloc[0]["pair"] == "a+b"
     assert pairs.iloc[0]["company"] == "A"
+    # Entry is the later firing (the session the pair is knowable), never the first.
+    assert pairs.iloc[0]["i"] == 20 and pairs.iloc[0]["entry_signal"] == "b"
+
+
+def test_pair_study_counts_either_order_and_cools_down_repeats():
+    events = pd.DataFrame({
+        "company": ["A"] * 4 + ["B"] * 2,
+        "signal": ["b", "a", "b", "a", "a", "b"],
+        "direction": ["up"] * 6,
+        "i": [10, 15, 18, 80, 200, 260],  # A: b->a pair at 15, repeat at 18 cooled; 80 alone
+        "date_known": pd.bdate_range("2024-01-01", periods=6),
+        "sign": [1.0] * 6,
+        **{f"exc_{h}": [0.0] * 6 for h in ev.HORIZONS},
+    })
+    pairs = ev.pair_study(events)
+    assert list(pairs["company"]) == ["A"]  # B's firings are 60 sessions apart
+    assert pairs.iloc[0]["i"] == 15 and pairs.iloc[0]["entry_signal"] == "a"
