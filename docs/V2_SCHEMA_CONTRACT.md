@@ -2742,7 +2742,13 @@ cut verified rows 241 -> 207 on 3 pages; the registry entries `<id>@openrouter` 
 pages. In r3c 373 of 442 rows matched hy4 (84.4%), with 308 verified, 134 unverified and 0 quarantined; 437/442 values
 are in the text layer. It runs at 1.9 pages/min with 3 workers (median 15.9 s, p90 60.8 s) and uses 9,608 in / 5,151 out
 tokens per page. Particle-1 `:free` kept 4/8 at 1.1 pages/min. Only 199 of 228 golden pages can be scored on this PC:
-`tg_build/decks403` was replaced by `full394`, losing 29 pages (60 golden lines).
+`tg_build/decks403` was replaced by `full394`, losing 29 pages (60 golden lines). Hand-read by a non-author grader (Hydrogen high, page images, `r3c/grade/grade.md`). Of Nemotron VL's 40
+disagreement rows, 15 were RIGHT, 18 MINOR and 7 WRONG, with 0 invented numbers. On the 4 rows where hy4's value
+differed, hy4 was RIGHT 4/4. The WRONG rows are label or scope errors: an ASEAN export macro figure stored as revenue,
+140+ tools stored as a plant count, gas reserves stored as production, and "Other current financial assets" taken
+for "Other current assets". **Verdict:** Nemotron VL `@openrouter` is the best free reader alive, but it is below
+hy4 on quality and its capacity is 50 pages/day, so the loops cannot restart on it. The next step needs Shivam:
+re-issued Kilo keys (Nemotron VL read 20.9 pages/min on Kilo, 22 Nov) or 10 OpenRouter credits (1,000/day).
 
 #### 17.w T-238: the OCR-routed pages (22 Nov 2026)
 
