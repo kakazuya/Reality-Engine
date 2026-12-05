@@ -753,7 +753,7 @@ event packs (regress against `events.t242_events` golden lines) before any bulk 
 90 RIGHT golden lines (fund_raise fresh10 55 + order_win fresh7 35), hy4 baseline rebuilt cache-only on `f2b4689a`:
 `nvidia/nemotron-3-ultra-550b-a55b:free` kept 81 (90.0%, at the bar), 3 newly broken, no invented amounts, median 28 s;
 `baidu/ernie-5.5-flash-preview:free` 80 (88.9%, fail); `stealth/glyph-cluster` 38 (42.2%, 202 of 256 calls 429, fail).
-Ultra is the free reader. Known defect: NEWGEN #50 stores printed USD 2,500,372 as `amount_usd_mn=2500372` (scale, not
+Ultra's 3 newly broken lines are minor (ow7#7 and #28 shorter or missing customer names, ow7#52 drops Rs 28 cr), and it corrects hy4 errors on ow7#11 (annual value x 35 years), fr10#37 (25 crore shares read as Rs 25 cr), #40 (promoter OFS added to the raise) and #56 (10x share count). Ultra is the free reader. Known defect: NEWGEN #50 stores printed USD 2,500,372 as `amount_usd_mn=2500372` (scale, not
 invention); do not use `amount_usd_mn` from a Kilo build until the unit check catches it. Both Kilo keys hit the rolling
 "free model usage limit" 429 during the 673-document read; the run switched `kilo:` -> `kilo2:` (same model id, same
 cache fingerprint) and finished 672 of 673 (the last is no longer a model-first candidate on main).
