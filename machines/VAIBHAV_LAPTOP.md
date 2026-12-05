@@ -21,6 +21,9 @@ Optional helper, as `machines/PERFECT_MACHINE.md` says: use it when online, neve
   in the background; anyone on the LAN or tailnet can reach its port, with the pairing code as the only lock.
 - Tests must not run in the main checkout (T-255: they write to the live stores).
 - When the laptop is returned: remove the 51 moved key variables and the copied data (T-253).
+- Telegram is not signed in here: run Telegram fetching on Perfect_Machine (Shivam, 5 Dec). Battery sleep setting
+  updated by Shivam (5 Dec). The move's temporary rclone servers on the PC were stopped 5 Dec 19:15 IST; the key
+  bundle files are gone. The stale T3 projects for the two old clones were archived (5 Dec).
 - Three clones of the repo sit on this laptop; only the one above is live. `C:/Users/agarw/OneDrive/Documents/T3 Info
   Diffusion/Reality-Engine` (T3 project "Reality-Engine", no stores, old `.mcp.json` naming retired servers) and
   `C:/Users/agarw/Reality-Engine` (old clone at `2eeb693f`) are stale. A session opened there loads old rules, so

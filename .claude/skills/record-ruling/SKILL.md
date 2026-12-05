@@ -20,7 +20,7 @@ description: Record a new rule or correction from Shivam without losing a word -
    hook (`reality_engine/scripts/doc_ledger.py staged`) appends every added/removed line to the ledger and
    regenerates `RULINGS_FULL.md` in the same commit.
 3. Memory: a feedback memory with the rule, **Why:**, **How to apply:**.
-4. Tell the other manager (Eagle/Wolf) in 2-3 lines.
+4. If other T3 threads are running work the ruling changes, tell them with `t3_thread_send` in 2-3 lines.
 5. If the rule changes how work is done, update or add the skill that covers it (`.claude/skills/`).
 
 ## Looking up an exact earlier rule

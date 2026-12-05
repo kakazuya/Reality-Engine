@@ -34,5 +34,5 @@ Read the delegated task's final report (it arrives as a notification; never poll
 git merge --no-ff --no-commit <branch>; git rm -q --cached PROGRESS_NOTES.md; rm -f PROGRESS_NOTES.md
 python -m pytest -q <files>
 ```
-Append a `tasks/efficiency/worker_reviews.jsonl` row (id, ticket, stage, reviewer, verdict, evidence, lesson), add or update the STATE line (STATE <= 4,000 chars), docs updated in the same merge (no docs, no merge), and a commit message naming the ticket and ending `By: Wolf` (or Eagle).
-Then `git worktree remove --force <wt>`, `git branch -D <branch>`, and tell the other manager in 2–3 lines.
+Append a `tasks/efficiency/worker_reviews.jsonl` row (id, ticket, stage, reviewer, verdict, evidence, lesson), add or update the STATE line (STATE <= 4,000 chars), docs updated in the same merge (no docs, no merge), and a commit message naming the ticket.
+Then `git worktree remove --force <wt>`, `git branch -D <branch>`. (Wolf and Eagle, the two dsh-era managers, are gone since 5 Dec: one Claude session in T3 reviews.)

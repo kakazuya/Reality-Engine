@@ -2,7 +2,8 @@
 
 **5 Dec 2026 (T-253, Shivam):** until at least 10 Jan 2027 the laptop `agavaibh` (`machines/VAIBHAV_LAPTOP.md`) is the main
 workstation and this PC is a helper; agents run only through T3 Code. The master copy of the stores is on the laptop since 5 Dec: this PC works on
-copies and does not swap or load stores. The text below describes the 3-5 Dec setup.
+copies and does not swap or load stores. Telegram fetching runs here, because the Telegram session stayed on this
+PC (Shivam, 5 Dec). The text below describes the 3-5 Dec setup.
 
 Shivam, 3 Dec 2026: this PC is the main workstation. The MSI laptop (`Sumit`) and Vaibhav's laptop
 (Tailscale `agavaibh`) are optional helpers: use them whenever they are online, never depend on them.

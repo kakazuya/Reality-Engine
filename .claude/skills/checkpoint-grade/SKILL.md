@@ -6,7 +6,7 @@ description: Strict 60-row non-author grade of an hy4 (or any model) reading che
 # Checkpoint grade (maker-checker-verifier)
 
 Bar: >= 70% R and <= 5% W+J of 60 rows. Which checkpoints (Shivam 27 Nov, T-246): an output whose last 2 grades passed is graded every 5th checkpoint only; after any fail, every checkpoint until 2 pass in a row (`read_gate.grade_needed`; ops_gate lists only the ones needed). The author of the prompt/gates never grades or records their own work:
-Eagle wrote transcript v3 + obs_speaker -> Wolf records transcript grades; Wolf owns deck + AR prompts -> Eagle or a non-author records those.
+The grade is recorded by a non-author: a session or model that did not write the reader, prompt or gate under test (historically Eagle wrote transcript v3 + obs_speaker and Wolf the deck + AR prompts; both dsh-era managers are gone since 5 Dec).
 
 ## 1. Build the pack
 ```
@@ -26,7 +26,7 @@ Checkpoint rows first, then a seeded fill (one company per row where possible, <
 ```
 python -m reality_engine.v2.read_gate grade --ckpt <ckpt> --verdict pass|fail --reviewer <name> --counts R/P/W/J
 ```
-The author of the FIX that a re-grade tests also counts as author: a pass after Wolf's fix is recorded by Eagle (and vice versa). A fail needs `ckpt_NNNN.fix.md` first: each W/J kind with one example row, the structural cause, the gate or prompt fix. Delete the `.grading.md` marker after recording.
+The author of the FIX that a re-grade tests also counts as author: a pass after one session's fix is recorded by another session or model. A fail needs `ckpt_NNNN.fix.md` first: each W/J kind with one example row, the structural cause, the gate or prompt fix. Delete the `.grading.md` marker after recording.
 
 ## 4. After a fail
 Fix = structural rule (never per company), measured on a COPY: count changed verified rows, 20 random changed rows (seed 7), 0 graded R rows may change, stop if a rule changes > 3% of verified rows. Then `--recheck` a copy, fresh grade by a non-author, then swap + load (skill `hy4-store-load`).
