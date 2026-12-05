@@ -2,7 +2,7 @@
 
 Read-only on the store.  For every page that carries both a served ``script_cell`` row and a model ``page_cell`` row
 with ``status='verified'``, each script cell is paired with the model cell printed on the same box (the centre of
-one box inside the other, widened by ``TOL`` points); when either side has no box, a script cell pairs with the one
+one box inside the other, widened by ``TOL`` points; the largest shared area wins); when either side has no box, a script cell pairs with the one
 model cell on that page printing the same figure (unique on both sides).  Counts:
 
 - ``agree``: same box, same figure (sign, digits; separators and brackets normalised);
@@ -51,6 +51,13 @@ def _inside(a: dict[str, Any], b: dict[str, Any]) -> bool:
     return c_in(a, b) or c_in(b, a)
 
 
+def _overlap(a: dict[str, Any], b: dict[str, Any]) -> float:
+    """Shared area of two boxes; a pair whose centres meet only through the slack scores a token 1e-9."""
+    w = min(a["x1"], b["x1"]) - max(a["x0"], b["x0"])
+    h = min(a["y1"], b["y1"]) - max(a["y0"], b["y0"])
+    return w * h if w > 0 and h > 0 else 1e-9
+
+
 def pair_page(script: list[dict[str, Any]], model: list[dict[str, Any]]) -> tuple[list[tuple], list[dict], list[dict]]:
     """(pairs as (script, model, "box"|"figure"), script_unpaired, model_unpaired) for one page; each model cell
     pairs at most once."""
@@ -60,10 +67,12 @@ def pair_page(script: list[dict[str, Any]], model: list[dict[str, Any]]) -> tupl
     for s in script:
         hit = None
         if _boxed(s):
+            # the largest overlap wins, never the first touch: a 12 pt glyph box reaches 2 pt into the row above
+            # (5 Dec, c16 p9: script 337.43 first paired with the 45.07 cell over it and counted as a disagreement)
+            best = 0.0
             for j, m in enumerate(model):
-                if j not in used and _boxed(m) and _inside(s, m):
-                    hit = j
-                    break
+                if j not in used and _boxed(m) and _inside(s, m) and (area := _overlap(s, m)) > best:
+                    hit, best = j, area
         if hit is None:
             left.append(s)
         else:

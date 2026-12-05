@@ -1910,8 +1910,12 @@ box, eval scripts `.tmp/sf/eval2.py` + `.tmp/sf/regate.py` (Eagle's checkout):
   LongCat; T-225 Haiku c09-c19: Haiku, Dots, HY4; every match 100% of the reader's documents). Totals are per
   store-reader pair (a store with three readers counts three times). Verified script cells: 1,873 agree with a
   model-verified cell on the same box, **0 disagree**; coverage of the model-verified cells 7.4%. All served cells
-  (verified + unverified): 2,537 agree, 2 disagree (one unverified c16 KRYSTAL cell, page 9, against two readers),
-  precision against the model 99.9%, coverage 10.1%. 98.5% of pairs were made on the box (`paired_by_box`), so the
+  (verified + unverified): 2,537 agree, 2 "disagree", coverage 10.1%. The 2 were one unverified c16 KRYSTAL cell
+  (page 9, "(c) Catering and Related services" 337.43, Q2FY26) against two readers; a hand read of the word
+  positions found the script cell right (2,453.40 + 45.07 + 337.43 - 1.90 = the printed 2,834.00) and both models
+  holding the same 337.43 on the identical box. The tool had paired it with the first box touching it, the 45.07
+  line above (a 12 pt glyph box reaches 2 pt into it); `pair_page` now takes the largest shared area. So no
+  script cell, verified or unverified, disagrees with a model-verified cell. 98.5% of pairs were made on the box (`paired_by_box`), so the
   model boxes and the script boxes share one coordinate space. Coverage stays the script reader's limit: most
   model-verified cells sit in single-filing columns the cross-filing gate cannot witness.
 - SSD protocol (T-248, 5 Dec): `write_store` loads the rows sorted by (symbol, period_end, basis) and builds the

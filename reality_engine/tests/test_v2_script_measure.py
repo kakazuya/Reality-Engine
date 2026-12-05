@@ -87,3 +87,14 @@ def test_model_cells_from_a_separate_reader_db(tmp_path):
     assert (r["agree"], r["disagree"], r["model_verified"]) == (2, 1, 4)
     assert "missing" in sm.measure_store(store, model_db=tmp_path / "none.db")["error"]
     assert sm.main([f"{store}::{full}", "--json", str(tmp_path / "o.json")]) == 0
+
+
+def test_largest_overlap_wins_over_first_touch():
+    """5 Dec, c16 KRYSTAL p9 (word boxes as printed): the 6 pt-tall 45.07 line above touches the 12 pt-tall 337.43
+    box; the first-touch pairing counted a right script cell as a disagreement."""
+    s = {"value_text": "337.43", "x0": 249.2, "y0": 205.3, "x1": 266.2, "y1": 217.3}
+    above = {"value_text": "45.07", "x0": 252.5, "y0": 201.4, "x1": 266.3, "y1": 207.4}
+    same = {"value_text": "337.43", "x0": 249.2, "y0": 205.3, "x1": 266.2, "y1": 217.3}
+    pairs, s_left, m_left = sm.pair_page([s], [above, same])
+    assert [(p[1]["value_text"], p[2]) for p in pairs] == [("337.43", "box")]
+    assert m_left == [above] and s_left == []
