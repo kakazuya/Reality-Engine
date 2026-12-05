@@ -164,7 +164,9 @@ drifted lines (each `broken_before` detail says what moved) so the strict count 
 **First use (5 Dec, `C:/RealityEngine/t242/t233_r3g_r9b/`).** r3g results gates (scoped recheck, 487 pages): 2 RIGHT
 lines broken that main's code keeps right (`results_pilot#22` verified -> unverified; `results_pilot_r5#28` gains
 segment `current`), plus 150 rows verified on main left unverified and 448 segment changes: **not merged**, back to a
-fix round. r9b transcript statements (scoped reparse, 4,626 pages): the identical 96-line failing set as main, 17
+fix round. **r3h** (same selector, `--baseline` = main's code): 0 newly broken (still right 97, broken before 31),
+both lines and 146 of the 150 kept verified (4 ASTRAL joint-venture shares stay unverified, page-visible), 18 status /
+261 segment / 47 measure changes vs main: **merged 5 Dec** with r3g (`tasks/t242_results_measure.md`). r9b transcript statements (scoped reparse, 4,626 pages): the identical 96-line failing set as main, 17
 period values differ, none on a graded row: **no golden-visible effect; passes the gate**.
 
 ## Costs and tests

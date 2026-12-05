@@ -5,12 +5,12 @@ History `docs/state_history/` (previous: `STATE_2026-12-03_2120.md`); method `do
 - Never block reading (26 Nov): XBRL + arithmetic check layers move status at load; `docs/CONTINUOUS_STORE_ARCHITECTURE.md`.
 - T-233 fast fix loop (`docs/FIX_LOOP.md`): 28 graded T-242 packs became 1,675 golden lines (`tests/golden/*.t242_*.jsonl`, `scripts/golden_from_grades.py`); `regress --baseline` now gates only lines the baseline (main's code, same selector) held right; drift since the grades shows as `broken_before`.
 - Grades 5 Dec (agy Hydrogen high, in read_gate): results ckpt6 PASS 47/10/3/0; AR ckpt6 FAIL 40/8/10/2 (scope: related-party/named person/subsidiary; subset as total; label year as period) -> r7; fund_raise fresh10 PASS 55/2/3/0 -> `VERIFIED_KINDS` = order_win + fund_raise (share counts in crore and offer-for-sale no longer read as the raise).
-- r3g results gates: NOT merged (2 graded-right lines broken only by r3g, 150 verified rows lost). r9b transcript statements: passes (no golden-visible change vs main); merge on PC pending.
+- Results gates r3g+r3h merged on the branch (r3h: 0 newly broken vs main's code, 146/150 verified kept). r9b transcript statements: passes (no golden-visible change vs main); merge on PC pending.
 - `OPS_PAUSED.txt` still set (27 Nov); Go HY4 Flash not free (3 Dec): no hy4 reading until a free reader is picked. read_gate: transcript BLOCKED; deck, AR, results pass.
 
 ## Next action
 1. Merge branch `t3/t242-t233-fast-fix-loop-unblock` to main on the PC; merge r9b (`Wolf-agy-20261127T014801Z-13e37148`, conflicts only in `tasks/`).
-2. Run map `tasks/handoff/T-239_T-229_T-228_runmap_2026-12-05.md`: full results recheck on a copy with main's code -> regress -> swap -> load_symbols; r3h RUNNING on PC (brief `tasks/handoff/T-242_r3h_results_brief_2026-12-05.md`, out `gdrive:InfoDiffusion_archive/handoff_2026-12-05/r3h/`); AR recheck copy (r5/r6 never applied live) -> regress -> swap; AR r7 for the ckpt6 kinds; transcript full reparse -> fresh grade.
+2. Run map `tasks/handoff/T-239_T-229_T-228_runmap_2026-12-05.md`: full results recheck on a copy with the r3h code -> regress -> swap -> load_symbols; AR recheck copy (r5/r6 never applied live) -> regress -> swap; AR r7 for the ckpt6 kinds; transcript full reparse -> fresh grade.
 3. Events: rebuild fresh5-10 and the 91 (`T228_STORE_ROOT=D:/RealityEngine/tg_build/measure10`) cache-only with the new gate (`C:/RealityEngine/t242/fresh10_r3/run_guarded.py` blocks live calls); T-229 D2 ran 5 Dec: inconclusive, 673 of 1,096 candidates uncached (needs a reader: free or paid with Shivam's OK), no ev_* factor reaches coverage (`docs/research/T-229_factor_store91.md` 11.5), then trial 3 (T-239).
 4. Golden drift: re-grade/re-key `broken_before` lines so the strict count falls toward 0.
 5. T-248 SSD: 67 legacy findings worst-first; MSI cleanup after Shivam OK.

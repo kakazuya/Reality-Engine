@@ -559,3 +559,96 @@ The full recheck of the baseline copy did start (`--recheck --baseline .tmp/t242
 
 Accept (`pytest -q <file>` each separately): test_results_gates.py 72 passed (7 new r3f tests), test_observations.py 177
 passed, test_ar_sections.py 42 passed, test_deck_guards.py 37 passed.
+
+## results gates r3g (27 Nov 2026, T-242, obs_results_fy27.db sqlite3 backup)
+
+From `D:/RealityEngine/hy4_out/obs_results_fy27.db.audit/ckpt_0005.fix.md` (45R/4P/11W/0J; pack
+`C:/RealityEngine/t242/results_ckpt5/pack.jsonl`). Five structural rules added in `apply_results_row_gates`
+(`reality_engine/v2/observations.py`; no model, no fetch, rows end `unverified`/`quarantined` or with the sectioned
+measure, never deleted):
+
+1. **Sectioned BS line** (`RESULTS_SECTIONED_TWINS`, `_results_current_mismatch_reason`, `_results_bs_line_matches`,
+   `_results_bs_side_has_both_and_single`): bare totals under `Non-current`/`Current`/`Long-term`/`Short-term` map to
+   their dictionary twin (`loans` -> `short_term_loans_and_advances` `#9 ALKYLAMINE`; `provisions` ->
+   `long_term_provisions` `#41 AEONXDIGI`) or store the section in `segment` and set `unverified` (`#23 ABFRL`
+   `deposits`, `#40 ADJIA` `Short Term Borrowings`, `#53 BANSALWIRE` `lease_liabilities`). `Total ...` rows and single-occurrence
+   lines on pages printing both sections of that side (`#29 ARUNAHTEL` `(i) Borrowings`) keep their bare measure.
+2. **Component, not block total** (`_results_component_not_total_reason`): PPE/gross-block components under a printed
+   total (`#6 ATHARVA` `Furniture & Fixtures`), working-capital movement lines (`#43 APTUS` `Increase in Provisions`),
+   and OCI sub-lines (`#48 AJANTPHARM` `Items that will not be reclassified...`) -> `unverified`; printed totals keep
+   their measure.
+3. **Auditor-note scope** (`_results_audit_note_scope_reason`): figures inside an auditor's paragraph about a
+   subsidiary/JV (`Group's share of total assets`, `financial statements of <subsidiary> ... reflect`) move from
+   `company` to `subsidiary`/`associate` + `unverified` (`#5 ATIL` `2182.21`), sparing `count.*` counts and rows
+   already scoped `subsidiary` (`#28 ASTEC`).
+4. **Statute threshold** (`RESULTS_STATUTE_THRESHOLD_RE` in `results_junk_reason`): `not more than 10% / 25% of ...
+   paid-up capital / free reserves` -> `quarantined` (`#27 ADVENZYMES` `10%`).
+5. **CF movement** (`RESULTS_CF_MOVEMENT_START_RE` in `_results_change_not_balance_reason` + `RESULTS_CASH_FLOW_LINE_RE`):
+   cash-flow lines starting `Change in` / `(Increase)/decrease in` / `Movement in` never keep a balance measure, setting
+   `value_kind='change'` and `unverified` (`#39 ARENTERP` `other_bank_balances` -> `NEW:..._cash_flow`,
+   `value_kind='change'`, `unverified`).
+
+**Pack check (`C:/RealityEngine/t242/results_ckpt5/pack.jsonl`):** 0/45 graded-R changes (0 status changes), 0/4 P
+changes, and all 11/11 W rows fixed (`#5`, `#6`, `#9`, `#23`, `#27`, `#39`, `#40`, `#41`, `#43`, `#48`, `#53`).
+
+**Seeded measurement (`.tmp/obs_results_fy27.db` backup of `D:/RealityEngine/hy4_out/obs_results_fy27.db`, 283,834
+number rows, store `doc_page` context from `C:/RealityEngine/tg_build/universe_fy27`):**
+
+| rule | changed (seed-7, 200 rows) | changed (seed-7, 10,000 rows) | judged right / sampled |
+|---|---:|---:|---|
+| 1. Sectioned BS line | 4 (0 verified lost) | 277 (42 verified lost) | 10/10 right (`ACCELERATE`, `ARL`, `ATAM`, `BCCFUBA`, `AJAXENGG`, `AMJLAND`, `ALKALI`, `AVG`, `AXISCADES`, `ANANTRAJ`) |
+| 2. Component, not block total | 0 | 15 (15 verified lost) | 10/10 right (`AJRINFRA`, `ATUL`, `APTUS` x3, `AARCON`, `ATHARVA` x3, `BLUESTONE`) |
+| 3. Auditor-note scope | 0 | 13 (10 verified lost) | 10/10 right (`3IINFOLTD`, `BIKAJI`, `B2BSOFT`, `ADOR`, `BOROSCI`, `AVANTIFEED`, `BENARA`, `AMBER`, `ABANSENT`, `AEPL`) |
+| 4. Statute threshold | 0 | 0 | 1/1 across 266 `%` limit candidates in full DB (`#27 ADVENZYMES`) |
+| 5. CF movement | 0 | 7 (4 verified lost) | 7/7 right (5 CF movement `A1L`, `ADROITINFO`, `AMBICAAGAR`, `BLT`, `AMRAFIN` + 2 r3f `'grew by'` `BANKBARODA`, `ABCAPITAL`) |
+
+Full `--recheck` deferred (operations stop 08:00 IST, T-245).
+Accept (`pytest -q <file>` each separately): `test_results_gates.py` 77 passed (5 new r3g tests),
+`test_observations.py` 177 passed, `test_ar_sections.py` 42 passed, `test_deck_guards.py` 37 passed.
+
+## results gates r3h (5 Dec 2026, T-242, obs_results_fy27.db sqlite3 backup, main-code control)
+
+r3g failed its review: on the 5 Dec results selector (`C:/RealityEngine/t242/t233_r3g_r9b/sel_results.json`, 487 pages /
+15,357 rows) it broke two rows the golden set grades RIGHT -- `results_pilot#22` (BBTCL `Decrease / (Increase) in
+Other non current financial assets`, stored `changes_in_working_capital`) and `results_pilot_r5#28` (AADIIND
+`Borrowings` on a page that prints only Current Liabilities) -- and demoted 150 rows that the main code verifies. r3h
+narrows the five r3g rules so a verified row is not demoted without a page-visible defect, while keeping the r3g
+measure/segment/scope corrections:
+
+1. **Sectioned BS line** (`_results_current_mismatch_reason`, `_results_bs_side_sections`): a bare line under
+   `Non-current`/`Current` still takes its dictionary twin (`loans` -> `short_term_loans_and_advances`,
+   `provisions` -> `long_term_provisions`); with no twin the section goes in `segment` (only for a bare measure,
+   only when the page prints both sides of that statement and the noun is not exclusive to one) and the row keeps
+   `verified`. A single-side page keeps `segment=''` (`results_pilot_r5#28`); a sectioned twin remap keeps
+   `verified`.
+2. **Component, not block total** (`_results_component_not_total_reason`): the PPE/gross-block and OCI component
+   demotions stay; a `changes_in_working_capital` line is not a block total and stays verified
+   (`results_pilot#22` BBTCL, `#43 APTUS` no longer demoted).
+3. **Auditor-note scope** (`_results_audit_note_scope_reason`): moves `company` to `subsidiary`/`associate`
+   for figures inside an auditor's paragraph about a subsidiary/JV (`Group's share of net loss` added to the label
+   regex) and keeps the status; the long-standing `gate_not_company` invariant then holds an *unnamed* JV/associate
+   figure unverified (4 ASTRAL rows), while a named subsidiary's auditor-note `total_assets` stays verified with
+   `entity_scope='subsidiary'`.
+4. **Statute threshold** (`RESULTS_STATUTE_THRESHOLD_RE` in `results_junk_reason`): unchanged; statutory limit
+   percents stay `quarantined` (`#27 ADVENZYMES`).
+5. **CF movement**: r3g's extension is reverted -- `RESULTS_CF_MOVEMENT_START_RE` and the `changes?|movements? in`
+   branch of `RESULTS_CASH_FLOW_LINE_RE` are removed, so `Change in ...` / `Movement in ...` lines keep main's
+   measure and status; the r3f `... by ...` cue rule still applies.
+
+**Main-code control:** `refs/bundle/t233-branch` alone exported to `src_main` and run with the same command
+(`--recheck --stores-root D:/RealityEngine/tg_build/universe_fy27 --baseline base.db --out main.db --only
+sel_results.json`) gives 487 pages / 15,357 rows, 59 upgraded / 153 downgraded, stop 209. The r3h candidate from
+`src` (t233-branch + r3g + r3h fixes) gives 59 upgraded / 143 downgraded, stop 209.
+
+**Diff vs `main.db` (same observation ids):** 312,025 common rows; 18 status (14 current-`Provisions` rows main
+demoted are now verified; the 4 ASTRAL JV-share rows are re-scoped to `associate` and held unverified by
+`gate_not_company`), 47 measure, 261 segment, 12 entity_scope, 0 period, 0 basis, 0 unit/scale differences. Of the
+150 rows r3g demoted that main verified: **146 kept verified**, 4 still demoted (ASTRAL p11
+`Group's share of net loss` / `Group's share of total comprehensive loss` -- the page-visible auditor paragraph
+says they are a joint venture's shares, and `gate_not_company` never verifies an unnamed associate figure).
+
+**Gate (verbatim):** `python -m reality_engine.scripts.regress observations --db r3h.db --baseline main.db` ->
+`GATE: pass - nothing that was right is wrong now` (still_right 97, newly_broken 0, broken_before 31, still_wrong 31,
+changed 21; added 46, removed 46, status changed 18).
+
+Tests (`pytest -q` together): `test_results_gates.py` 78, `test_observations.py` 177, `test_regress.py` 19, `test_golden_from_grades.py` 7 -- 281 passed.
