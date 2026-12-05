@@ -97,3 +97,6 @@ Wolf's recommendation he answered: "grade every 5th checkpoint for transcripts a
 ## 2026-12-05 (Models and keys: reading models)
 - "use the free ones from Kilo which have passed the test (see other threads to know which models+gateways+harness to choose)" (HY4 Flash is no longer free on Go)
 - DeepSeek jobs may be started when needed (relayed by the orchestrating session; not his exact words)
+
+- 2026-12-05 (T-253, DeepSeek hours): "let's keep the off-peak rule, we will use Antigravity through T3 on peak timings"
+- 2026-12-05 (T-247): "close"

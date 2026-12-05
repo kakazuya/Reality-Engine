@@ -12,7 +12,7 @@
 - Unpublished data (9 Nov): the answer says 'data not found' with what was searched, plus the nearest supporting point labelled as such; graded right when the search holds up.
 
 ## Models and keys
-- DeepSeek via OpenCode in T3 at max effort, off-peak only (peak Mon-Fri 06:30-09:30, 11:30-15:30 IST; read the clock); start DeepSeek jobs when needed (5 Dec). Extraction judged by row precision goes to DeepSeek. Branches: read-only grader, then Claude's tests+sample. Free models only while free [check: free_model_check]. No headless Opus unless asked. Go key (5 Dec): whichever answers now (keys rotate monthly).
+- DeepSeek via OpenCode in T3 at max effort, off-peak only (peak Mon-Fri 06:30-09:30, 11:30-15:30 IST; read the clock); start when needed; peak work: Antigravity in T3 (5 Dec). Row-precision extraction: DeepSeek. Branches: read-only grader, then Claude's tests+sample. Free models only while free [check: free_model_check]. No headless Opus unless asked. Go key (5 Dec): whichever answers now (keys rotate monthly).
 - Reasoning ladder (5 Dec): errands -> free Go models; harder -> DeepSeek off-peak, agy Hydrogen in peak; weak or failing rounds -> Hydrogen high; review -> Opus medium; hardest only -> Neon 4 high/xhigh, sparingly. Reading (5 Dec): Kilo free models that passed the test, same model+gateway+harness. Go HY4 Flash not free (3 Dec).
 
 ## How we work
