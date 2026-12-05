@@ -6,6 +6,23 @@ from the PC: manifest `C:/RealityEngine/move_2026-12-05/`.
 
 Optional helper, as `machines/PERFECT_MACHINE.md` says: use it when online, never depend on it.
 
+## Setup as main (5 Dec 2026, T-253)
+- Master copy of the stores. Do not write to the PC's stores. Repo `C:/Users/warri/Downloads/Info_Diffusion_Model`
+  (T3 project "Reality-Engine (laptop main)"); the older `C:/Users/agarw/OneDrive/...` checkout is not to be used for
+  new work.
+- `D:` is a `subst` of `C:/RealityEngine_D`, restored at boot by `C:/RealityEngine/setup_admin.ps1`. User variable
+  `REALITY_DATA_ROOT` points at the repo's `reality_engine/data`.
+- 5,894 junctions recreated (`C:/RealityEngine/move_2026-12-05/junctions.py`). Copy tools there: `pull.py`,
+  `final.py`, `manifest.json`. The PC served files read-only with `rclone` over the direct cable (10.77.0.1).
+- Checked 5 Dec: `quick_check` ok on equity_intelligence, results_xbrl, results_notes, concall_facts, ar_facts,
+  deck_figures, bse_announcements; `reality-data` (35 tools) and `code-tools` answer. `chunks_v2.db` was on neither
+  machine.
+- T3 providers: Claude, OpenCode (Go and Kilo), Antigravity SV (Hydrogen), Antigravity Neo. T3 runs as `t3 serve`
+  in the background; anyone on the LAN or tailnet can reach its port, with the pairing code as the only lock.
+- Tests must not run in the main checkout (T-255: they write to the live stores).
+- When the laptop is returned: remove the 51 moved key variables and the copied data (T-253).
+- The Access notes below were written for the helper period (4 Dec) and have not been re-checked.
+
 ## Access
 - Tailscale `agavaibh` (100.107.119.117). T3 environment link `agavaibh` (full access, expires 2 Jan 2027):
   start work there with `delegate_task` (`target.environmentId` + projectId of `delegation-scratch`,
