@@ -1,4 +1,4 @@
-# STATE: the one live state. Max 4,000 characters, overwrite in place. Last updated 2026-12-06 05:30 IST (Antigravity, agavaibh, T-260a)
+# STATE: the one live state. Max 4,000 characters, overwrite in place. Last updated 2026-12-06 05:32 IST (Antigravity, agavaibh, T-260c)
 History `docs/state_history/` (previous: `STATE_2026-12-05_1615.md`); method `docs/PILOT3_BLUEPRINT.md`; v2 `docs/V2_SCHEMA_CONTRACT.md`; run ledger `D:/RealityEngine/ledger/ledger.db`.
 
 ## Now
@@ -6,6 +6,7 @@ History `docs/state_history/` (previous: `STATE_2026-12-05_1615.md`); method `do
 - 5 Dec e2e check passed (`machines/VAIBHAV_LAPTOP.md`); PC T-242 outputs copied to `C:/RealityEngine/t242/` (`ar_full.db`, `results_r3.db`), quick_check ok.
 - Factor work 5 Dec: T-211 `factor_rewards_monthly.py` (`FACTOR_REWARDS_MONTHLY.md`); T-235 flow r3 vetoes only (V1 bad Q, V2 vol spike), H03 = T-257; T-027 `trading_limits.py`, runner = T-258.
 - T-260a merged 6 Dec (`forward_fundamentals_store.py`, `docs/research/T-260_forward_store.md`): PIT panel `D:/RealityEngine/t260/forward_panel.parquet` (99,284 rows, 2,307 cos, 95 mos, leak_rows=0); local 15:30 IST & `nse_symbol_isin` fixes.
+- T-260c merged 6 Dec (`forward_ocf_check.py`, `forward_miss_audit.py`, `docs/research/T-260_miss_audit.md`): `results_facts` vs `ar_facts` OCF/Equity parity 86.1%/85.7% exact (`18,186` checks); 38-case free-Kilo miss audit (`60.7%` one-off, `21.4%` margin shock, `18.8%` cheap fwd-PE traps split-distorted).
 - Results gates: laptop r3h governs (merged code not yet regressed on 487-page selector). Tx statements r3-r9c on main; no reparse yet. T-233 fast fix loop: 1,675 golden lines (`docs/FIX_LOOP.md`).
 - 5 Dec grades: results ckpt6 PASS 47/10/3/0; AR ckpt6 FAIL -> r7 merged (356 tests); fund_raise PASS (`VERIFIED_KINDS` = order_win + fund_raise).
 - Readers (T-234 r3): Kilo revoked (401), Go lapsed (403); OpenRouter `:free` 50/day only (`OPS_PAUSED.txt`). Note: Kilo `nvidia/nemotron-3-ultra-550b-a55b:free` worked via Kilo gateway when available. read_gate: transcript BLOCKED; deck/AR/results pass.
