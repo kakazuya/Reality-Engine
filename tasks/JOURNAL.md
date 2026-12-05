@@ -6,6 +6,25 @@ architecture / execution / output. Every new session reads the latest entry firs
 "Carry forward" bullets). Transcripts and the run ledger keep WHAT happened; this file keeps WHY and what we learned.
 Keep entries short; facts with numbers; no repetition of STATE or tickets.
 
+## 2026-12-05 16:20 Claude (agavaibh): T-253 switchover, PC to laptop
+
+Work done: repo, about 200 GB of stores, 51 keys and 5,894 junctions moved over a direct cable; dsh/agy plugins retired; PC
+commits merged; seven databases pass quick_check; both MCPs answer. Isolated test run: 5,312 passed, 161 failed, 18 errors;
+files that failed only on the new code pass when run alone, except two that need pilot data.
+
+What worked: one pass with sizes unchecked and many transfers for small files, then a size-only verify, then a size+time pass
+for files changed on the PC. Asking the thread that was driving the PC to hold its store swap.
+
+What did not: running the full test suite in the main checkout wrote test rows into the live equity DB (T-255); the untouched
+.db file and an open reader that blocked a checkpoint made recovery possible. Copying began while PC sessions were still
+writing and pushing, so commits and results kept arriving. The first PC staging errand ran in the wrong (nested) clone:
+name the exact path in errands.
+
+Carry forward:
+- Never run pytest in a checkout that holds live data (until T-255).
+- Before moving a store, list who is writing to it (other threads, not only processes) and tell them first.
+- Brief remote errands with absolute paths.
+
 ## 2026-11-27 05:05 Eagle wrap-up (sv-review-wolf-s-ungraded-work): non-author reviews and grades through the night
 
 Work done: reviewed 13 branches written to Wolf's briefs: results r3b FAIL, r3c PASS, r3e PASS (blocked on r3d), r3d2 PASS, r3f PASS;
