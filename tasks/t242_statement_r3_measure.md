@@ -372,3 +372,57 @@ the guidance "for the year" needs a guidance noun or a forward word within 25 ch
 
 ### r9 FAILED (Eagle, 27 Nov 06:05) - r9b after cleanup, branch dsh/20261127T002143Z-c59dbb00 kept
 - [Q4 FY26] "We expected revenue for the year to be INR 1,100 crores, and it came in at INR 1,200 crores." -> FY27 (main: empty; right: FY26). The forward-word-before rule matches past-tense "expected". r9b: forward words exclude past tense (expected/targeted/guided/planned as a recap); test this line and its present-tense twin ("We expect revenue for the year to be INR 1,100 crores" -> FY27).
+- [x] [Q4 FY26] "Revenue for the year was INR 1,200 crores and we expect 15% growth next year" and "EBITDA for the year stood at INR 300 crores, and we will continue to invest" -> FY26 (own reported figure; today empty). r9: the reporting verb and its figure before any forward word make "for the year" the call's FY (FY26).
+- [x] [Q4 FY26] "We expect revenue for the year to be around INR 1,500 crores" -> FY27 (forward word before "for the year"; today empty). r9: a forward word before the phrase in its clause makes it the guidance year (FY27).
+- [ ] After cleanup: count transcript rows read since the r6/r7 merges whose period came from a non-consecutive "FYnn - NN" span (e.g. FY20 on text naming FY27) in obs_transcripts_394_v3; re-anchor with r8b.
+
+## r9 follow-up (27 Nov 2026, DeepSeek): reported "for the year" vs the guidance year
+
+Eagle's r9 review found the r8b-review fix over-correcting: it saved the reported "for the year" from the coming
+FY only by requiring a forward word or a `guidance` noun, so a reported figure followed later by a forward clause
+stayed empty. r9 changes only `reality_engine/v2/obs_speaker.py` (`_explicit_own_period`'s guidance-year branch,
+new `_REPORTING_YEAR_VERB_RE` and `_reported_year_before_forward`):
+
+- **Reported year.** A "for the year" followed by a reporting verb (was, were, stood, grew, rose, declined, is at)
+  and its figure, with no forward word between them, is the call's own FY on a Q4 call: "Revenue for the year was
+  INR 1,200 crores and we expect 15% growth next year" and "EBITDA for the year stood at INR 300 crores, and we will
+  continue to invest" are FY26 (both were empty; the later forward word blocked the r8b path). On a Q1-Q3 call the
+  same wording is a year-to-date figure and never becomes the call's FY: "Revenue for the year was INR 1,200 crores
+  and we expect 15% growth next year" on Q2 FY27 stays empty (r3-r8b's forward-less fallback still reads "Revenue
+  for the year was INR 1,200 crores." as FY27).
+- **Guidance year.** A forward word before "for the year" in its clause is the guidance year: "We expect revenue for
+  the year to be around INR 1,500 crores" is FY27 on Q4 FY26 (was empty) and FY27 on Q2 FY27. The keep-cases are
+  unchanged: "For the year we expect 18% growth." (Q4 FY26) -> FY27; "This compares with 15% in the same period last
+  year; for the year we expect 18%" (Q2 FY27) -> FY27; HINDZINC's growth-capex guidance (Q4 FY26) -> FY27;
+  "Finance costs for the year stood at 562 million." (Q2 FY27) -> FY27; "Revenue for the year a year ago was 900
+  crores." (Q4 FY26) -> empty.
+
+Tests: `reality_engine/tests/test_obs_speaker.py` adds
+`test_r9_reported_for_the_year_before_a_forward_word_is_the_q4_call_year` and
+`test_r9_forward_word_before_for_the_year_takes_the_guidance_year`: 92 passed;
+`python -m pytest -q reality_engine/tests/test_observations.py` 177 passed. No reparse measure this round:
+operations stop 08:00.
+
+## r9b follow-up (27 Nov 2026, agy Gemini 4 Hydrogen, Wolf): past-tense forward verbs are recaps, not guidance
+
+r9's forward-word-before-"for the year" branch in `_explicit_own_period` matched `_FORWARD_CUE_RE` on past-tense
+verb forms (`expected`, `targeted`) and `"had"` + participle, giving a recap of prior expectations the coming
+guidance year (`FY27`). r9b changes `reality_engine/v2/obs_speaker.py` (`_search_forward_cue`,
+`_is_past_forward_cue`, `_has_present_guidance_noun`, `_PRESENT_AUX_BEFORE_RE`, `_PAST_AUX_BEFORE_RE`,
+`_PRENOMINAL_DET_BEFORE_RE`, `_PAST_CLAUSE_VERB_RE`) across all `_FORWARD_CUE_RE` callers (`_sentence_blocked_for_anchor`,
+`_completed_action_keeps_call`, `_explicit_own_period`, `anchored_period`):
+
+- **Past-tense recap exclusion.** Active past tense (`We expected...`, `We targeted...`), past passive
+  (`was/were expected`, `was/were targeted`), past perfect (`had expected/targeted/guided/projected/forecast`),
+  past continuous (`was/were targeting`, `were expecting`), and retrospective comparatives (`than/as expected`)
+  are excluded from forward cues, while present/future passive (`is/are/be expected`) and present/future
+  active forms (`We expect...`, `will`, `guidance`) remain forward cues.
+- **Evidence (Q4 FY26):**
+  1. `"We expected revenue for the year to be INR 1,100 crores, and it came in at INR 1,200 crores."` -> `FY26` (was `FY27`).
+  2. `"We expect revenue for the year to be INR 1,100 crores."` -> `FY27` (present-tense twin).
+  3. `"We had targeted EBITDA for the year of INR 300 crores and delivered INR 320 crores."` -> `FY26` (was `FY27`).
+
+Tests: `reality_engine/tests/test_obs_speaker.py` adds
+`test_r9b_past_tense_forward_verb_recap_never_takes_guidance_year`: 93 passed;
+`python -m pytest -q reality_engine/tests/test_observations.py` 177 passed. No reparse measure this round:
+operations stop 08:00.
