@@ -21,6 +21,7 @@ Optional helper, as `machines/PERFECT_MACHINE.md` says: use it when online, neve
   in the background; anyone on the LAN or tailnet can reach its port, with the pairing code as the only lock.
 - Tests must not run in the main checkout (T-255: they write to the live stores).
 - When the laptop is returned: remove the 51 moved key variables and the copied data (T-253).
+- Heartbeat (Shivam, 5 Dec, standing): T3 scheduled task `heartbeat-55m (keep caches warm)` (`scheduled-task:02d4e67c-666f-4c2e-8532-cb5ee00b8ba9`, project "Reality-Engine (laptop main)", every 3,300,000 ms) pings every unsettled or working thread on this laptop and the PC: `steer` for running threads, `auto` for idle ones, finished delegated children skipped. Check it with `list_scheduled_tasks`; keep it enabled.
 - Telegram is not signed in here: run Telegram fetching on Perfect_Machine (Shivam, 5 Dec). Battery sleep setting
   updated by Shivam (5 Dec). The move's temporary rclone servers on the PC were stopped 5 Dec 19:15 IST; the key
   bundle files are gone. The stale T3 projects for the two old clones were archived (5 Dec).
