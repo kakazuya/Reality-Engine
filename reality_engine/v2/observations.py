@@ -1039,7 +1039,8 @@ JUNK_MEASURE = re.compile(
     r"registered|corporate|membership|stock)"
     r"(?:[._][a-z0-9]+)*$", re.I)
 LAKH_CRORE_RE = re.compile(r"\b(?:lakhs?|lacs?)\s*(?:crores?|crs?|cr)\b", re.I)
-SCALE_WORDS = ((r"\bhundreds?\b", 100.0), (r"thousands?", 1e3), (r"'000|000s", 1e3), (r"\blakhs?\b|\blacs?\b", 1e5),
+SCALE_WORDS = ((r"\bhundreds?\b", 100.0), (r"['\u2018\u2019]00(?!\d)|00s\b", 100.0), (r"thousands?", 1e3),
+               (r"['\u2018\u2019]000|000s", 1e3), (r"\blakhs?\b|\blacs?\b", 1e5),
                (r"\bcrores?\b|\bcrs?\b|\bcr\.", 1e7), (r"\bmillions?\b|\bmn\b|\bmm\b", 1e6),
                (r"\bbillions?\b|\bbn\b", 1e9),
                (r"\btrillions?\b|(?:rs\.?|inr|\u20b9|\$|usd|us\$)\s*(?:in\s*)?\btn\b", 1e12))
@@ -3790,16 +3791,32 @@ def apply_ar_statement_gate(rows: list[dict[str, Any]]) -> None:
 
 
 AR_SCALE_NOTE_RE = re.compile(
-    r"\(\s*[^()]{0,35}?\bin\s+(?:(?:[\u20b9`]|rs\.?|inr)\s*)?(lakhs?|lacs?|crores?|crs?|millions?|billions?|thousands?|hundreds?)\b[^()]{0,90}\)"
+    r"\(\s*[^()]{0,35}?\bin\s+(?:(?:[\u20b9`]|rs\.?|inr)\s*)?(lakhs?|lacs?|crores?|crs?|millions?|billions?|thousands?|hundreds?|['\u2018\u2019]?000?['\u2018\u2019]?s?)\b[^()]{0,90}\)"
     r"|\(\s*times\s*\)", re.I)
 AR_UNBRACKETED_SCALE_NOTE_RE = re.compile(
-    r"(?:^|\n)\s*(?:all\s+)?(?:amounts?|figures?)\s+(?:are\s+)?in\s+"
+    r"(?:^|\n|[^.\n]{0,60}?)\b(?:all\s+)?(?:amounts?|figures?)\s+(?:are\s+)?in\s+"
     r"(?:indian\s+rupees\s*(?:\([^)]{0,12}\)\s*)?|rupees\s+in\s+|rs\.?\s*|inr\s*|`\s*|\u20b9\s*)?"
+    r"(lakhs?|lacs?|crores?|crs?|millions?|billions?|thousands?|hundreds?|['\u2018\u2019]?000?['\u2018\u2019]?s?)(?:\b|['\u2018\u2019])",
+    re.I,
+)
+AR_INLINE_CURRENCY_SCALE_RE = re.compile(
+    r"(?:\b(?:rs\.?|inr)(?!\w)|\u20b9|`)\s*[\d,]+(?:\.\d+)?(?:/-)?\s*"
     r"(lakhs?|lacs?|crores?|crs?|millions?|billions?|thousands?|hundreds?)\b",
     re.I,
 )
+AR_PROSE_STANDALONE_RE = re.compile(
+    r"\bstandalone\s+(?:entity|basis|business|company|operations?|journey)\b",
+    re.I,
+)
+AR_HEADING_STANDALONE_RE = re.compile(
+    r"(?:\bnotes?\s+(?:annexed\s+to(?:\s+and\s+forming\s+part\s+of)?|to|forming\s+part\s+of)\s+(?:the\s+)?)?"
+    r"\bstandalone\s+(?:financial|statement|balance|profit|cash|results?|accounts?|notes?)\b|"
+    r"\(\s*(?:on\s+)?standalone\s*(?:basis)?\s*\)",
+    re.I,
+)
 AR_NOT_MONEY_CUE_RE = re.compile(
-    r"\b(?:ratio|turnover|times|rank|margin|count|number of|shares?|units?|employees?)\b|%", re.I)
+    r"\b(?:ratio|turnover|times|rank|margin|count|number of|shares?|units?|employees?|"
+    r"return\s+on|roi|roe|roce|roic|roa|yield|payback|days)\b|%", re.I)
 AR_RATIO_CUE_RE = re.compile(r"\b(?:ratio|turnover|coverage|times)\b", re.I)
 AR_PER_UNIT_RE = re.compile(r"\bper\s+(?:equity\s+)?(?:share|unit|tonne|ton|kg|km|mt)\b|/ ?(?:share|unit|tonne|ton|kg|km|mt)\b",
                             re.I)
@@ -4231,6 +4248,9 @@ def junk_ordinal_reason(row: dict[str, Any], deck: bool = False, page_text: str 
         return statute_reason
     if r6_reason := _junk_r6_reason(row, measure, label, value_text, page_text):
         return r6_reason
+    if re.fullmatch(r"\d{1,2}\s*:\s*\d{2}(?:\s*[ap]\.?m\.?)?", value_text, re.I) \
+            and not _has_real_unit(norm_space(row.get("unit"))):
+        return f"junk_clock_time: {value_text!r} is a clock time, not a figure"
     if deck:
         return deck_junk_reason(row)
     return ""
@@ -4443,7 +4463,7 @@ AR_REL_BEG_FY_RE = re.compile(
     re.I,
 )
 AR_REL_PREV_FY_RE = re.compile(
-    r"^(?:P\.?Y\.?|(?:during\s+(?:the\s+)?|figures\s+for\s+(?:the\s+)?)?previous\s+"
+    r"^(?:P\.?Y\.?|(?:during\s+(?:the\s+)?|figures\s+for\s+(?:the\s+)?)?(?:the\s+)?previous\s+"
     r"(?:year|financial\s+year|reporting\s+period)|"
     r"(?:the\s+)?(?:last|immediately\s+preceding|prior)\s+(?:financial\s+)?year)$",
     re.I,
@@ -4629,19 +4649,27 @@ AR_TEXT_PERIOD_COL_RE = re.compile(
 
 
 def _ar_period_from_text_column_reason(row: dict[str, Any], page_text: str, previous_text: str) -> str:
-    """T-242 r5: a period equal to a non-period text column ('Period to which amounts relates', 'Year of dispute', 'Forum') -> unverified."""
+    """T-242 r5/r7: a period equal to a non-period text column or a dispute year inside the label -> unverified."""
     period_s = norm_space(row.get("period"))
     if not period_s or not _ar_has_year(period_s):
         return ""
+    axis_s = norm_space(row.get("printed_axis"))
+    label = norm_space(row.get("printed_label"))
+    axis_disagrees = bool(
+        axis_s and _ar_has_year(axis_s)
+        and not period_in_text(period_s, axis_s) and not period_in_text(axis_s, period_s)
+    )
+    if axis_disagrees and label and period_in_text(period_s, label) and re.search(
+            r"\b(?:as\s+(?:at|on)|year\s+ended|ended|31\s*(?:st)?\s*mar|march\s+31|31\.03)\b", axis_s, re.I):
+        return (f"ar_period_from_text_column: {period_s!r} comes from the row label, "
+                f"not the value column ({axis_s!r})")
     combined = norm_space(f"{previous_text[-1000:]}\n{page_text}")
     col_match = AR_TEXT_PERIOD_COL_RE.search(combined)
     if not col_match:
         return ""
-    axis_s = norm_space(row.get("printed_axis"))
-    if axis_s and _ar_has_year(axis_s) and not period_in_text(period_s, axis_s) and not period_in_text(axis_s, period_s):
+    if axis_disagrees:
         return (f"ar_period_from_text_column: {period_s!r} comes from a non-period text column, "
                 f"not the value column ({axis_s!r})")
-    label = norm_space(row.get("printed_label"))
     value_text = norm_space(row.get("value_text"))
     pt_norm = norm_space(page_text)
     if label and value_text:
@@ -4767,6 +4795,25 @@ def _ar_has_consolidated_heading(row: dict[str, Any], page_text: str) -> bool:
     return any(_ar_is_consolidated_heading_line(ln) for ln in (page_text or "").splitlines())
 
 
+def _ar_has_standalone_heading(row: dict[str, Any], page_text: str) -> bool:
+    if row.get("basis_source") in ("page_heading", "previous_page_heading", "page_footnote", "deck"):
+        return True
+    for key in ("series_title", "printed_axis", "group_path"):
+        val = norm_space(row.get(key))
+        if val and re.search(r"\bstandalone\b", val, re.I) \
+                and (AR_HEADING_STANDALONE_RE.search(val) or not AR_PROSE_STANDALONE_RE.search(val)):
+            return True
+    for ln in (page_text or "").splitlines():
+        s = norm_space(ln)
+        if not s or not re.search(r"\bstandalone\b", s, re.I):
+            continue
+        if AR_HEADING_STANDALONE_RE.search(s):
+            return True
+        if not AR_PROSE_STANDALONE_RE.search(s) and len(s) <= 90 and not s.endswith("."):
+            return True
+    return False
+
+
 AR_OWN_ISSUANCE_RE = re.compile(
     r"\b(?:issue[d]?\s+and\s+allot(?:ted|ment)|allotment\s+of\s+(?:non[\s-]*convertible\s+debentures|"
     r"ncds?|equity\s+shares?|shares?|debentures?|warrants?)|preferential\s+issue|rights\s+issue|"
@@ -4837,7 +4884,12 @@ def _ar_rpt_relationship_and_category(row: dict[str, Any], page_text: str, previ
     measure = norm_space(row.get("measure")).lower()
     label = norm_space(row.get("printed_label"))
     combined_raw = f"{previous_text[-4500:]}\n{page_text}"
-    if not (AR_RPT_BLOCK_RE.search(f"{series} {group} {measure.replace('_', ' ')}")
+    kmp_or_rpt = bool(
+        re.search(r"\b(?:key\s+management\s+personnel|key\s+managerial\s+personnel|\bkmp\b)\b",
+                  f"{series} {group}", re.I)
+    )
+    if not (kmp_or_rpt
+            or AR_RPT_BLOCK_RE.search(f"{series} {group} {measure.replace('_', ' ')}")
             or AR_RPT_BLOCK_RE.search(norm_space(page_text)[:1200])
             or AR_RPT_BLOCK_RE.search(norm_space(previous_text)[-4500:])):
         return ""
@@ -4950,6 +5002,33 @@ def _ar_rpt_relationship_and_category(row: dict[str, Any], page_text: str, previ
                             r"\b(?:sale|rendering|receiving)\s+of\s+services?\b", low_h) and "goods" not in low_h:
                         return f"ar_rpt_category_mismatch: {measure} sits under printed category {ln!r}"
                     break
+    is_kmp_comp_measure = bool(
+        re.search(r"(?:remuneration|sitting_fees?|commission_to_directors|director_commission|emoluments)", measure, re.I)
+        and not re.search(r"(?:auditor|audit_fee|remuneration_increase)", measure, re.I)
+    )
+    if not reason and is_kmp_comp_measure and str(row.get("entity_scope") or "") == "company" \
+            and not norm_space(row.get("segment")) and label \
+            and not re.search(r"\b(?:board|committee)_meetings\b|\bcsr_", measure):
+        rpt_person_ctx = f"{series} {group}"
+        is_kmp_hdr = bool(re.search(r"\b(?:key\s+management\s+personnel|key\s+managerial\s+personnel|\bkmp\b|"
+                                    r"director\s+sitting\s+fees|sitting\s+fees)\b", rpt_person_ctx, re.I)
+                          or (re.search(r"\bremuneration\b", rpt_person_ctx, re.I)
+                              and AR_RPT_BLOCK_RE.search(norm_space(f"{previous_text[-1500:]}\n{page_text}"))))
+        is_agg = bool(re.match(r"^(?:sub[\s-]*total|grand\s+total|total|all|others?|key\s+management|directors?)\b", label, re.I)
+                      or AR_SUBSIDIARY_NAME_RE.search(label))
+        is_comp_item = bool(re.search(
+            r"\b(?:audit|statutory|tax|fees?|total|balance|loan|deposit|dividend|expenses?|reimbursement|"
+            r"contribution|provident|gratuity|perquisites?|allowances?|salary|salaries|commission|bonus|benefits?)\b",
+            label, re.I))
+        looks_person = bool(
+            re.match(r"^(?:Late\s+)?(?:Mr|Mrs|Ms|Miss|Dr|Shri|Smt|Prof)\.?\s+[A-Z]", label, re.I)
+            or (is_kmp_hdr and not is_comp_item
+                and re.fullmatch(r"[A-Za-z][A-Za-z.\- ]{3,60}", label) and 2 <= len(label.split()) <= 6)
+        )
+        if is_kmp_hdr and not is_agg and looks_person:
+            if not row.get("customer"):
+                row["customer"] = label
+            return f"ar_rpt_named_person: named KMP/individual {label!r} in RPT disclosure, not company total"
     return reason
 
 
@@ -5097,6 +5176,9 @@ AR_HEADLINE_HEAD_NOUNS: dict[str, tuple[str, ...]] = {
     "equity_share_capital": ("capital",),
     "raw_material_cost": ("raw", "material", "materials", "cost"),
     "capital_work_in_progress": ("capital", "work", "cwip", "progress"),
+    "other_financial_assets": ("other", "financial", "assets"),
+    "other_non_current_financial_assets": ("other", "financial", "assets"),
+    "other_current_financial_assets": ("other", "financial", "assets"),
 }
 AR_CURRENCY_TOKEN_RE = re.compile(
     r"^(?:USD|EUR|EURO|GBP|SGD|CAD|JPY|CHF|AUD|AED|CNY|RMB|HKD|NZD|SEK|NOK|DKK|MYR|THB|SAR|QAR)$", re.I
@@ -5250,6 +5332,11 @@ def _ar_subset_as_total_reason(row: dict[str, Any], page_text: str = "") -> str:
     # T-242 r5: an 'Other Equity' / 'Grand Total' row never maps to a single reserve (#39 ARSSINFRA)
     if AR_GRAND_OR_OTHER_EQUITY_RE.match(lbl) and AR_ONE_RESERVE_RE.search(bl) and not AR_ONE_RESERVE_RE.search(ax):
         return f"ar_subset_as_total: Other Equity/Grand Total row {lbl!r} cannot map to reserve {measure}"
+    if bl == "count.outlets" and lbl and not re.search(r"\boutlets?\b", lbl, re.I) and page_text:
+        idx = page_text.lower().find(lbl.lower())
+        win = page_text[max(0, idx - 150):idx + 150] if idx >= 0 else ""
+        if win and re.search(r"\boutlets?\b[^.\n]{0,40}\b(?:comprising|including|of\s+which)\b", win, re.I):
+            return f"ar_subset_as_total: {lbl!r} is a subset of total outlets"
     # T-242 r5: a single foreign-currency column/row slice stored without currency on a canonical measure (#10 ACCELYA)
     for cur_tok in (ax, lbl):
         if cur_tok and AR_CURRENCY_TOKEN_RE.match(cur_tok) and not seg \
@@ -5392,7 +5479,8 @@ def _ar_is_company_section_scope(row: dict[str, Any], page_text: str, previous_t
     sec_ctx = f"{page_head} {norm_space(row.get('series_title'))} {norm_space(row.get('group_path'))}"
     if AR_SUB_COMPANY_SECTION_RE.search(sec_ctx):
         return True
-    if AR_STANDALONE_HEAD_RE.search(page_head):
+    head_clean = SUBSIDIARY_RE.sub("", page_head)
+    if AR_STANDALONE_HEAD_RE.search(head_clean):
         return True
     return bool(
         has_consolidated
@@ -5406,18 +5494,39 @@ def ar_scale_note(page_text: str) -> tuple[str, str, float] | None:
     kinds: set[tuple[str, float]] = set()
     normed = norm_space(page_text)
     for match in AR_SCALE_NOTE_RE.finditer(normed):
-        word = (match.group(1) or "times").lower()
+        word = (match.group(1) or "times").lower().strip("'‘’")
         if word == "times":
             kinds.add(("ratio", 1.0))
+        elif word in ("00", "00s"):
+            kinds.add(("money", 100.0))
+        elif word in ("000", "000s"):
+            kinds.add(("money", 1000.0))
         else:
             factor = _scale_factor(word)
             if factor:
                 kinds.add(("money", float(factor)))
     if not kinds and page_text:
         for match in AR_UNBRACKETED_SCALE_NOTE_RE.finditer(str(page_text)):
-            factor = _scale_factor(match.group(1).lower())
+            tok = match.group(1).lower().strip("'‘’")
+            if tok in ("00", "00s"):
+                factor = 100.0
+            elif tok in ("000", "000s"):
+                factor = 1000.0
+            else:
+                factor = _scale_factor(tok)
             if factor:
                 kinds.add(("money", float(factor)))
+    if not kinds and page_text:
+        inline_hits = [m.group(1).lower() for m in AR_INLINE_CURRENCY_SCALE_RE.finditer(normed)]
+        if len(inline_hits) >= 2:
+            inline_factors = {_scale_factor(h) for h in inline_hits if _scale_factor(h)}
+            all_scale_words = {
+                _scale_factor(m.group(0))
+                for m in re.finditer(r"\b(?:lakhs?|lacs?|crores?|crs?|millions?|billions?|thousands?|hundreds?)\b", normed, re.I)
+                if _scale_factor(m.group(0))
+            }
+            if len(inline_factors) == 1 and inline_factors == all_scale_words:
+                kinds.add(("money", float(inline_factors.pop())))
     if len(kinds) != 1:
         return None
     family, factor = kinds.pop()
@@ -5606,6 +5715,36 @@ def ar_measure_family(row: dict[str, Any]) -> str:
     return AR_NEW_NODE_FAMILY.get(node, "")
 
 
+def _ar_matches_company_abbr(abbr: str, company: str) -> bool:
+    if not abbr or not company:
+        return False
+    if _is_own_entity(abbr, company):
+        return True
+    cleaned = re.sub(r"[^a-z0-9]+", " ", norm_space(company).lower()).strip()
+    words = [w for w in cleaned.split() if w and w not in ("the", "and", "of", "in")]
+    core = [w for w in words if w not in ("limited", "ltd", "private", "pvt", "company", "co", "corp", "corporation", "inc", "llp")]
+    initials_core = "".join(w[0] for w in core).upper()
+    initials_full = "".join(w[0] for w in words).upper()
+    a = re.sub(r"[^A-Za-z0-9]", "", abbr).upper()
+    return bool(a) and a in (initials_core, initials_full)
+
+
+def _ar_possessive_subsidiary_abbr(row: dict[str, Any], company: str) -> str:
+    """Return acronym <ABBR> when row's own heading names '<ABBR>'s standalone ...' of another entity (e.g. BHFL)."""
+    if not company:
+        return ""
+    for key in ("series_title", "group_path", "printed_axis"):
+        val = norm_space(row.get(key))
+        if not val:
+            continue
+        m = SUBSIDIARY_RE.search(val)
+        if m:
+            abbr = m.group(1).strip()
+            if abbr and not _ar_matches_company_abbr(abbr, company):
+                return abbr
+    return ""
+
+
 def heading_basis(page_text: str, pattern: re.Pattern[str] = AR_HEADING_BASIS_RE, chars: int = 300) -> str:
     """The single standalone/consolidated basis named in the first ``chars`` characters of ``page_text``."""
     head = norm_space(page_text)[:chars]
@@ -5679,6 +5818,7 @@ def apply_ar_row_gates(rows: list[dict[str, Any]], page_text: str = "", company:
     company_is_holding = bool(not other_entity and _ar_company_is_holding(page_text, company))
     cons_group_head = bool(AR_CONS_GROUP_HEAD_RE.search(text[:300]))
     has_prose_consolidated = bool(CONSOLIDATED_RE.search(page_text) or CONSOLIDATED_PAGE_RE.search(page_text))
+    has_prose_standalone = bool(AR_PROSE_STANDALONE_RE.search(page_text))
     fy_spec = _parse_ar_fy_spec(report_fy) if report_fy else _parse_ar_fy_spec(
         ar_report_fy_from_text(page_text, previous_text))
     jv_scope = _ar_jv_scope(page_text, previous_text)
@@ -5702,6 +5842,18 @@ def apply_ar_row_gates(rows: list[dict[str, Any]], page_text: str = "", company:
                 and not _ar_has_consolidated_heading(row, page_text):
             row["basis"] = ""
             row["basis_source"] = ""
+        if row.get("basis") == "standalone" and has_prose_standalone \
+                and not _ar_has_standalone_heading(row, page_text):
+            row["basis"] = ""
+            row["basis_source"] = ""
+        poss_sub = _ar_possessive_subsidiary_abbr(row, company)
+        if poss_sub:
+            row["entity_scope"] = "subsidiary"
+            if not norm_space(row.get("segment")):
+                row["segment"] = poss_sub
+            if row.get("basis") == "standalone" and row.get("basis_source") != "page_heading":
+                row["basis"] = ""
+                row["basis_source"] = ""
         unnamed_subsidiary = False
         scope_unbacked = ""
         rpt_reason = ""
@@ -5710,7 +5862,7 @@ def apply_ar_row_gates(rows: list[dict[str, Any]], page_text: str = "", company:
             row["scope_source"] = "own_issuance"
         else:
             rpt_reason = _ar_rpt_relationship_and_category(row, page_text, previous_text)
-        if str(row.get("entity_scope") or "") == "subsidiary" \
+        if not poss_sub and str(row.get("entity_scope") or "") == "subsidiary" \
                 and not _ar_keep_subsidiary_scope(row, page_text, company):
             if cons_group_head:
                 row["entity_scope"] = "company"
@@ -5758,7 +5910,7 @@ def apply_ar_row_gates(rows: list[dict[str, Any]], page_text: str = "", company:
             if note_family == "ratio":
                 fits = fits and (measure_family == "ratio" or bool(AR_RATIO_CUE_RE.search(cues)))
             elif not measure_family:
-                fits = fits and not AR_NOT_MONEY_CUE_RE.search(cues)
+                fits = fits and not AR_NOT_MONEY_CUE_RE.search(cues.replace("_", " "))
             if fits:
                 row["unit"], row["unit_family"], row["scale"] = note_unit, note_family, note_scale
                 unit = note_unit
@@ -5789,11 +5941,18 @@ def apply_ar_row_gates(rows: list[dict[str, Any]], page_text: str = "", company:
         elif unit_family in ("count", "capacity", "length", "area", "energy") \
                 and AR_MONEY_MEASURE_RE.search(measure) and not AR_QUANTITY_MEASURE_RE.search(measure):
             reason = f"ar_unit_unknown: {unit!r} is the row's label noun, not the money unit the measure needs"
+        elif unit_family == "money" and not AR_MONEY_MEASURE_RE.search(measure) \
+                and re.search(r"followers|subscribers|users|clients|employees|branches|outlets|stores|"
+                              r"meetings|members|patents|downloads|visitors", measure, re.I) \
+                and (not page_text or not re.search(rf"\b{re.escape(unit)}\b", page_text, re.I)):
+            reason = f"ar_unit_unknown: {unit!r} is a money unit on count measure {measure}"
         label = norm_space(row.get("printed_label"))
         # AR ckpt_0001 (25 Nov) J/W: a GRI index page number, a clause "(1)", the "3" of "in the past 3 years",
         # and an industry projection were verified as the company's figures
         if reason:
             pass
+        elif measure.startswith("NEW:unlabelled_"):
+            reason = f"ar_unlabelled_row: {measure} has no printed row label"
         elif AR_REFERENCE_MEASURE_RE.search(measure):
             reason = f"ar_not_a_figure: {measure!r} is a reference number (page, clause, note, section), not a figure"
         elif _label_duration_echo(row):
@@ -5821,6 +5980,8 @@ def apply_ar_row_gates(rows: list[dict[str, Any]], page_text: str = "", company:
             cash_measure = measure[len(NEW_PREFIX):] if measure.startswith(NEW_PREFIX) else measure
             if cash_measure.startswith("net_debt") and AR_NET_CASH_LABEL_RE.search(cash_label):
                 reason = f"ar_net_cash_sign: {cash_label!r} is net cash, the opposite of {measure}"
+        if not reason and poss_sub:
+            reason = f"ar_other_entity: {poss_sub!r} standalone financials, not {company}"
         if not reason and (other_entity or company_is_holding):
             row_ctx = " ".join(norm_space(row.get(k)) for k in ("measure", "series_title", "group_path", "printed_label"))
             non_stmt_row = bool(AR_SUB_COMPANY_SECTION_RE.search(row_ctx) or AR_OTHER_ENTITY_NON_STMT_RE.search(row_ctx)
@@ -8343,7 +8504,9 @@ AR_REFERENCE_MEASURE_RE = re.compile(
 AR_OUTSIDE_SCOPES = ("industry", "country", "peer")     # "customer" left alone: often the company's own split
 AR_DURATION_RE = re.compile(
     r"\b(?:past|last|preceding|previous|next|period\s+of)\s+(?P<n1>\w+)\s+(?:financial\s+)?years?\b"
-    r"|\b(?P<n2>\w+)\s+(?:financial\s+)?years?\s+(?:immediately\s+)?(?:preceding|before|prior|ago)\b",
+    r"|\b(?P<n2>\w+)\s+(?:financial\s+)?years?\s+(?:immediately\s+)?(?:preceding|before|prior|ago)\b"
+    r"|\b(?P<n3>\d+|one|two|three|four|five|six|seven|eight|nine|ten)\s*-\s*"
+    r"(?:hours?|hrs?|minutes?|mins?|days?|months?|years?)\b",
     re.I,
 )
 _NUMBER_WORDS = {
@@ -8363,7 +8526,7 @@ def _label_duration_echo(row: dict[str, Any]) -> bool:
         return False
     cue = " ".join(norm_space(row.get(key)).replace("_", " ") for key in ("printed_label", "period", "measure"))
     for match in AR_DURATION_RE.finditer(cue):
-        word = (match.group("n1") or match.group("n2") or "").lower()
+        word = (match.group("n1") or match.group("n2") or match.group("n3") or "").lower()
         number = _NUMBER_WORDS.get(word) or (int(word) if word.isdigit() else None)
         if number is not None and value == float(number):
             return True

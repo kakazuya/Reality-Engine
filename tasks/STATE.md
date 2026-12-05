@@ -6,12 +6,12 @@ History `docs/state_history/` (previous: `STATE_2026-12-05_1615.md`); method `do
 - End-to-end check 5 Dec 19:00 passed (`machines/VAIBHAV_LAPTOP.md`): junctions, D:, Python, gh, rclone, reality-data, git hooks. PC's final T-242 outputs copied to `C:/RealityEngine/t242/` (`ar_full.db`, `results_r3.db`, REPORTs), quick_check ok.
 - Results gates: laptop r3h governs; merged code not yet regressed on the 487-page selector. Tx statements r3-r9c on main; no reparse yet.
 - T-233 fast fix loop: 1,675 golden lines; `regress --baseline` gates only lines the baseline held right (`docs/FIX_LOOP.md`).
-- Grades 5 Dec: results ckpt6 PASS 47/10/3/0; AR ckpt6 FAIL 40/8/10/2 -> r7 (branch `t3/t242-ar-r7`, worktree `C:/Users/warri/Downloads/wt_ar_r7`, gate pass 0 newly broken, NOT merged); fund_raise PASS -> `VERIFIED_KINDS` = order_win + fund_raise.
+- Grades 5 Dec: results ckpt6 PASS 47/10/3/0; AR ckpt6 FAIL 40/8/10/2 -> r7 merged to main 5 Dec (scoped gate pass 0 newly broken; 356 tests); fund_raise PASS -> `VERIFIED_KINDS` = order_win + fund_raise.
 - Readers: Go HY4 Flash not free; reading uses Kilo free models that passed the bake-off; both Kilo keys hit the free limit 5 Dec. `OPS_PAUSED.txt` set. read_gate: transcript BLOCKED; deck, AR, results pass.
 
 ## Next action
-1. Switchover tail: stop the PC's two rclone servers (port 8765 still answers) and confirm the PC key bundle is gone; T-255 (tests write live DB) before any test run in the main checkout. Main is 41+ commits ahead of GitHub: push (merged main is pre-approved, 3 Nov).
-2. Merge AR r7 (`t3/t242-ar-r7`). Results: scoped r3 gate pass 97 right / 2 disputed (r5#31, #33) -> swap + load_symbols on the LAPTOP from `C:/RealityEngine/t242/results_swap_2026-12-05/results_r3.db`. AR full r2: not swap-ready, 8 newly broken (`full_recheck_r2_2026-12-05/REPORT.md`) -> fix -> regress. Transcript full reparse -> fresh grade.
+1. Switchover tail done 5 Dec: PC rclone servers stopped, key bundle gone, main pushed. T-255 (tests write live DB) before any test run in the main checkout. Telegram fetching runs on the PC (Shivam 5 Dec).
+2. Results: scoped r3 gate pass 97 right / 2 disputed (r5#31, #33) -> swap + load_symbols on the LAPTOP from `C:/RealityEngine/t242/results_swap_2026-12-05/results_r3.db`. AR full r2: not swap-ready, 8 newly broken (`full_recheck_r2_2026-12-05/REPORT.md`) -> fix -> regress. Transcript full reparse -> fresh grade.
 3. Events: ultra-550b free read 672/673 (81/90 RIGHT); D2 rerun no signal (`docs/research/T-229_factor_store91.md` 11.5). Next: trial 3 (T-239).
 4. Golden drift: re-grade or re-key `broken_before` lines. T-254 (fill printed gaps from script_cell) is Shivam's call.
 5. T-248 SSD: 67 legacy findings, worst first; MSI cleanup after Shivam's OK.
