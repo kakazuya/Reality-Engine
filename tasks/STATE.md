@@ -1,4 +1,4 @@
-# STATE: the one live state. Max 4,000 characters, overwrite in place. Last updated 2026-12-05 16:00 IST (Claude, agavaibh, T-233/T-242/T-231)
+# STATE: the one live state. Max 4,000 characters, overwrite in place. Last updated 2026-12-05 16:45 IST (Claude, agavaibh, T-233/T-242/T-231)
 History `docs/state_history/` (previous: `STATE_2026-12-05_0534.md`, `STATE_2026-12-03_2120.md`); method `docs/PILOT3_BLUEPRINT.md`; v2 `docs/V2_SCHEMA_CONTRACT.md`; run ledger `D:/RealityEngine/ledger/ledger.db`.
 
 ## Now
@@ -11,7 +11,7 @@ History `docs/state_history/` (previous: `STATE_2026-12-05_0534.md`, `STATE_2026
 
 ## Next action
 1. Merge branch `t3/t242-t233-fast-fix-loop-unblock` to main on the PC.
-2. Run map `tasks/handoff/T-239_T-229_T-228_runmap_2026-12-05.md`: full results recheck (5 Dec, copy, PC) FAILED 3 golden lines: cash-flow title rule fixed on the branch (`tasks/t242_results_measure.md` last section); full results recheck r2 + AR full recheck RUNNING on PC since 12:40 IST (`C:/RealityEngine/t242/full_recheck_r2_2026-12-05/`, ~7 h; copies only) -> regress -> swap -> load_symbols; AR r7 for the ckpt6 kinds; transcript full reparse -> fresh grade.
+2. Run map `tasks/handoff/T-239_T-229_T-228_runmap_2026-12-05.md`: full results recheck r2 (5 Dec, PC copy) clean on the golden gate (97 still right; only disputed r5#31/#33 newly broken; ckpt6#19 fixed) (`tasks/t242_results_measure.md`); residual segment-title misfire fixed on main `04d4101f`; scoped fix run + swap + load_symbols RUNNING on PC (`C:/RealityEngine/t242/results_swap_2026-12-05/`). AR full recheck RUNNING since ~15:52 IST (~3.5 h, `full_recheck_r2_2026-12-05/ar_full.db`) -> regress -> swap; AR r7 for the ckpt6 kinds; transcript full reparse -> fresh grade.
 3. Events: free Kilo reader picked 5 Dec: `nvidia/nemotron-3-ultra-550b-a55b:free` 81/90 RIGHT (90.0%), 3 newly broken, all minor (2 shorter customer names, ow7#52 drops Rs 28 cr), while it fixes hy4 errors ow7#11, fr10#37/#40/#56; NEWGEN USD mis-scaled into `amount_usd_mn`. 672 of the 673 uncached read; T-229 D2 rerun: `ev_raise_12m` reaches coverage only with unverified rows (36 cos), IC ~0, no signal (`docs/research/T-229_factor_store91.md` 11.5, `T-231_filing_events.md` s12). Both Kilo keys hit the free usage limit. Next: trial 3 (T-239).
 4. Golden drift: re-grade/re-key `broken_before` lines so the strict count falls toward 0.
 5. T-248 SSD: 67 legacy findings worst-first; MSI cleanup after Shivam OK.
