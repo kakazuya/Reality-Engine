@@ -1,5 +1,8 @@
 # data-gather MCP server
 
+> 5 Dec 2026: dsh is retired as a worker route, and this server was never in the root `.mcp.json`. It still
+> imports the feed registry and supervisor from `plugins/dsh-worker` (kept on disk for that reason).
+
 Typed tools for DeepSeek/dsh workers to **see feed freshness, run one approved
 feed, and verify what the run actually wrote**. Claude reviews the reports; the
 workers do the gathering.

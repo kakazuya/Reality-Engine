@@ -105,7 +105,7 @@ def read_pack(path: str | Path) -> list[dict[str, Any]]:
 
 def read_grades(path: str | Path) -> dict[str, tuple[str, str]]:
     """``{id: (grade, reason)}`` from a CSV with ``id,grade[,reason]`` (header required) or a JSONL of
-    ``{"id", "grade", "reason"}`` objects (the gemini-worker grader's ``grade_*.jsonl``)."""
+    ``{"id", "grade", "reason"}`` objects (the grader's ``grade_*.jsonl``, first written by the retired gemini-worker)."""
     out: dict[str, tuple[str, str]] = {}
     if str(path).lower().endswith(".jsonl"):
         for text in Path(path).read_text(encoding="utf-8-sig").splitlines():

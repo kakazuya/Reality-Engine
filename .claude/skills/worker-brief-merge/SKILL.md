@@ -1,12 +1,16 @@
 ---
 name: worker-brief-merge
-description: Brief a code worker (dsh DeepSeek, agy Hydrogen) prescriptively, then review and merge its branch with docs, tests and the review log. Use whenever handing code work to a worker or when job_watch shows "FINISHED, NEEDS REVIEW".
+description: Brief a code worker (T3 delegate_task - DeepSeek through OpenCode, Hydrogen through Antigravity, Claude) prescriptively, then review and merge its branch with docs, tests and the review log. Use whenever handing code work to a worker or when a delegated task reports back.
 ---
 
 # Brief -> review -> merge
 
 ## Choose the worker
-DeepSeek (dsh) off-peak only (peak Mon-Fri 06:30-09:30, 11:30-15:30 IST); Hydrogen (agy) any hour, each job to whoever does it better; max 4 code workers; read-only for audits. Every start names `permission`.
+Start every worker with T3 Code's `delegate_task` (Shivam 5 Dec 2026; dsh, agy-worker and gemini-worker are retired), with
+`isolation: "worktree"` for code. DeepSeek (`opencode`, `opencode-go/deepseek-v4-pro`) off-peak only (peak Mon-Fri
+06:30-09:30, 11:30-15:30 IST); Hydrogen (`antigravity`, `gemini-4-hydrogen`) any hour, each job to whoever does it
+better; errands on a free `opencode-go/...` model (skill `model-ladder`); max 4 code workers; read-only for audits,
+and the brief says so.
 
 ## Brief template (scout first: Opus finds the rows, file:line and a fast check)
 ```
@@ -23,7 +27,7 @@ Budget: <minutes>.  Ticket: T-<n>
 `test_cmd`: `python -m pytest -q <files>` — per file, not the whole suite (RAM).
 
 ## Review
-Read `worker_result` (never result.md via grep), then the diff. Run the tests yourself, then your own sample on real data (the worker's self-check overstates). Fix small defects yourself in the worktree and say so in the review row.
+Read the delegated task's final report (it arrives as a notification; never poll it), then the diff of its branch. Run the tests yourself, then your own sample on real data (the worker's self-check overstates). Fix small defects yourself in the worktree and say so in the review row.
 
 ## Merge (main checkout)
 ```
@@ -31,4 +35,4 @@ git merge --no-ff --no-commit <branch>; git rm -q --cached PROGRESS_NOTES.md; rm
 python -m pytest -q <files>
 ```
 Append a `tasks/efficiency/worker_reviews.jsonl` row (id, ticket, stage, reviewer, verdict, evidence, lesson), add or update the STATE line (STATE <= 4,000 chars), docs updated in the same merge (no docs, no merge), and a commit message naming the ticket and ending `By: Wolf` (or Eagle).
-Then `git worktree remove --force <wt>`, `git branch -D <branch>`, `python reality_engine/scripts/job_watch.py ack <job> --note merged`, and tell the other manager in 2–3 lines.
+Then `git worktree remove --force <wt>`, `git branch -D <branch>`, and tell the other manager in 2–3 lines.

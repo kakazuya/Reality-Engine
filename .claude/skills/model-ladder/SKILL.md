@@ -1,31 +1,39 @@
 ---
 name: model-ladder
-description: Which model/worker gets a job (Shivam's 26 Nov reasoning ladder) - Gemma on gemini-worker for errands, DeepSeek off-peak / Hydrogen in peak, Hydrogen high on repeated fails, Opus medium for hard review, Neon 4 sparingly; question search on Flash 3.8. Use before starting any worker, grader or model call.
+description: Which model gets a job (Shivam's 26 Nov reasoning ladder, routed through T3 Code since 5 Dec) - free OpenCode Go models for errands, DeepSeek through OpenCode off-peak / Hydrogen through Antigravity in peak, Hydrogen on repeated fails, Opus medium for hard review, Neon sparingly. Use before starting any worker, grader or model call.
 ---
 
 # Reasoning ladder (Shivam 26 Nov 2026; his words in `docs/rulings/RULINGS_VERBATIM.md`)
 
-| Rung | Job | Where |
+Route (Shivam 5 Dec 2026): every agent worker starts through T3 Code's `delegate_task`, never dsh, the agy CLI
+worker, gemini-worker or a raw CLI call. The dsh-worker, agy-worker and gemini-worker MCP servers are retired;
+Gemma is being retired. Call `orchestrator_capabilities` once per thread first: it lists the providers and models the
+current sign-ins really have. Settings (model, effort) go in `target.options`.
+
+| Rung | Job | `delegate_task` provider / model |
 |---|---|---|
-| 1 | Simple errands (formatting, lookups, short classification) | gemini-worker MCP `gemma-4-31b-it` / `gemma-4-26b-a4b-it` - only if responding and quick |
-| 2 | Slightly harder (code to a prescriptive brief, extraction fixes, grading) | DeepSeek (`dsh`, max effort) OFF-PEAK; agy `gemini-4-hydrogen-high` in PEAK |
-| 3 | DeepSeek weak or failing repeated rounds (even off-peak) | agy `gemini-4-hydrogen-high` |
-| 4 | Higher reasoning / review | Claude itself (Opus medium) |
-| 5 | Hardest reasoning / review, only when Opus cannot work it out | agy `gemini-4-neon-high` / `gemini-4-neon-xhigh`, sparingly |
-| - | Company investor-question search | agy `gemini-3.8-flash-medium` while its lifetime lasts. Never Argon. |
+| 1 | Simple errands (formatting, lookups, short classification) | `opencode`, a free `opencode-go/...` model (free per `free_model_check`, skill `free-model-bakeoff`) |
+| 2 | Slightly harder (code to a prescriptive brief, extraction fixes, grading) | `opencode` DeepSeek (`opencode-go/deepseek-v4-pro`, or `deepseek-v4.1-flash` for lighter work) OFF-PEAK; `antigravity` `gemini-4-hydrogen` in PEAK |
+| 3 | DeepSeek weak or failing repeated rounds (even off-peak) | `antigravity` `gemini-4-hydrogen` (high effort) |
+| 4 | Higher reasoning / review | Claude itself (Opus medium), or `claudeAgent` for a separate checkout |
+| 5 | Hardest reasoning / review, only when Opus cannot work it out | `antigravity` `gemini-4-neon` (or `gemini-4-carbon`) where that sign-in has them, sparingly |
+| - | Company investor-question search | `antigravity` Flash 3.8 where the sign-in has it. Never Argon. |
 
 Peak: Mon-Fri 06:30-09:30 and 11:30-15:30 IST - read the clock (`date` in Git Bash is IST).
 
-## Limits measured (26 Nov)
-- gemini-worker AI Studio pool (37 keys): Hydrogen/Argon 10 req/key/day (pool 370) - near useless; Gemma 31B 14,000
-  req/key/day, 25 rpm. Measured: a 5k-token grading prompt hit 429 (per-minute) or 503 on 191 of 214 calls, median 42 s
-  -> Gemma fails "quick enough" for page grading; use it for short prompts only, move up a rung otherwise.
-- agy allowlist (`plugins/agy-worker/server/agy_core.py MODELS`): hydrogen-high, neon-high, neon-xhigh,
-  flash-3.8-medium, opus-5-5-medium. After an allowlist change: `/mcp` reconnect agy-worker.
+## Free models
+- A model counts as free only when the OpenCode pricing table shows Free in every price cell
+  (`python -m reality_engine.scripts.free_model_check`; add the id to `WATCHED` if absent) AND one gate call reports
+  zero cost (skill `free-model-bakeoff`). An id ending `-free` is not proof: some Zen `-free` ids are billed.
 - Free OpenCode Go readers (bake-off 26 Nov): only `hy4-flash-free` reads images fast; beam/iceman text-only and slower.
+- `deepseek-v4-pro` on OpenCode Go is a subscription model, not a free one.
+
+## Not agent workers (unchanged)
+Pipeline readers that call a model API directly are not routed through T3: the hy4 / kilo readers
+(`--reader kilo:<model>`), and `reality_engine/answer/agy_call.py` (one headless `agy -p` run for the T-205
+answer/grade arms; it owns the agy stream-json parser `parse_events`).
 
 ## Every start
-- dsh: `permission` named, brief with Goal/Files/Accept/Evidence/Stop if/Budget/Ticket (skill `worker-brief-merge`).
-- agy grader: brief line `permission: read-only`, `use_worktree=false`.
-- Paid models only with Shivam's OK. Set `REALITY_READ_HARNESS` when a harness (agy, Claude Code, dsh) reads pages
-  (skill `read-provenance`).
+- Brief with Goal/Files/Accept/Evidence/Stop if/Budget/Ticket (skill `worker-brief-merge`); read-only work says so.
+- Paid models only with Shivam's OK. Set `REALITY_READ_HARNESS` when a harness (agy, Claude Code, opencode) reads
+  pages (skill `read-provenance`).

@@ -4,7 +4,8 @@
 agy:gemini-4-hydrogen-high``), the seeded tool arm (``seeded_run``), the plan step (``pack_recall --plan-model``) and
 the blind grader (``blind_grade``). It spawns ``agy -p <prompt> --model <id> --output-format stream-json
 --dangerously-skip-permissions`` with no shell and a hidden window (MSI rule), and parses the event log with
-``plugins/agy-worker/server/agy_core.parse_events`` -- the one parser, not a second one.
+``parse_events`` below -- the one agy stream-json parser in the repo (moved here from the retired agy-worker plugin,
+5 Dec 2026; ``job_watch`` imports it too).
 
 Two rules the round-13 brief fixes:
 
@@ -25,14 +26,13 @@ import json
 import os
 import re
 import subprocess
-import sys
 import tempfile
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Any, Callable
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-AGY_SERVER = REPO_ROOT / "plugins" / "agy-worker" / "server"
 CREATE_NO_WINDOW = 0x08000000
 PREFIX = "agy:"
 MAX_PROMPT_CHARS = 24000          # below the 32767 Windows command-line cap, with room for the other flags
@@ -57,12 +57,53 @@ def agy_bin() -> Path:
     return Path(os.environ.get("AGY_BIN") or (Path(os.environ.get("LOCALAPPDATA", "")) / "agy" / "bin" / "agy.exe"))
 
 
-def _parser():
-    """``agy_core.parse_events``: the agy-worker's own stream-json reader (one parser in the repo)."""
-    if str(AGY_SERVER) not in sys.path:
-        sys.path.insert(0, str(AGY_SERVER))
-    import agy_core
-    return agy_core.parse_events
+def parse_events(path: Path) -> dict:
+    """Tool calls by tool, tokens, last tool, denials and the final response from an agy stream-json log."""
+    tools, denied, tok = Counter(), [], Counter()
+    last_tool, final, steps, errors, conv = None, None, 0, [], None
+    if not path.exists():
+        return {"tool_calls": 0}
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            e = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        su = e.get("step_update") or {}
+        if su.get("state") == "DONE":
+            steps += 1
+            if su.get("usage"):
+                tok.update({k: v for k, v in su["usage"].items() if isinstance(v, int)})
+            if su.get("step_type") == "tool":
+                name = su.get("tool_name") or "?"
+                p = (su.get("tool_info") or {}).get("parameters") or {}
+                if name == "call_mcp_tool":
+                    name = f"mcp:{p.get('ServerName')}/{p.get('ToolName')}"
+                tools[name] += 1
+                last_tool = name
+                err = (su.get("tool_info") or {}).get("error") or su.get("error")
+                if err:
+                    errors.append(str(err.get("message") if isinstance(err, dict) else err)[:300])
+        if e.get("event") == "result" and isinstance(e.get("result"), dict):
+            final = e["result"]
+        elif "response" in e:
+            final = e
+        if (e.get("init") or {}).get("conversation_id") or su.get("conversation_id"):
+            conv = (e.get("init") or {}).get("conversation_id") or su.get("conversation_id")
+        if su.get("state") == "ERROR":
+            msg = ((su.get("tool_info") or {}).get("error") or {}).get("message") or ""
+            errors.append(f"{su.get('tool_name')}: {msg[:200]}")
+        denied += e.get("denied_actions") or []
+        if isinstance(e.get("result"), dict):
+            denied += e["result"].get("denied_actions") or []
+    out = {"tool_calls": sum(tools.values()), "tool_calls_by_tool": dict(tools.most_common()), "steps": steps,
+           "tokens": dict(tok), "last_tool": last_tool, "denied_actions": denied[-10:], "tool_errors": errors[-5:],
+           "conversation_id": conv}
+    if final:
+        out["final_status"] = final.get("status")
+        out["response"] = final.get("response")
+        if final.get("usage"):
+            out["tokens_final"] = final["usage"]
+    return out
 
 
 def _tool_name(raw: str) -> str:
@@ -112,7 +153,7 @@ def _one_run(prompt: str, model: str, cwd: Path, timeout: int, log_path: Path,
             rc = -9
     events: dict[str, Any] = {}
     try:
-        events = _parser()(log_path)
+        events = parse_events(log_path)
     except Exception as exc:  # a broken log is a transport fault, never a model answer
         events = {"error": f"event log unreadable: {exc}"[:300]}
     text = str(events.get("response") or "")

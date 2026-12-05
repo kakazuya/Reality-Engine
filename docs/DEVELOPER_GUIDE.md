@@ -69,7 +69,7 @@ repo root/
 │   ├── contracts.py        # Typed write contracts for the pilot measures
 │   ├── raw_store.py        # Content-addressed raw files; RawStore fetches Drive-only files (T-102)
 │   └── config.py           # Paths, PRAGMAs, API headers, and thresholds
-├── plugins/                # MCP servers: reality-data, dsh-worker, agy-worker (Antigravity/Gemini coding jobs, T-112; README there; allowlist in plugins/agy-worker/server/agy_core.py MODELS and plugins/agy-worker/server/agy_worker_mcp.py text, 26 Nov: Hydrogen high default, Neon 4 high/xhigh for the hardest work only, Flash 3.8 medium for question search, Argon dropped), gemini-worker (plugins/gemini-worker/gemini_worker.py, AI Studio key pool, 37 keys; default gemma-4-31b-it since 26 Nov because Hydrogen/Argon free tier is only 10 req/key/day, pool 370, while Gemma 31B gets 14,000/key; use Hydrogen there only for a few hard grades) and others
+├── plugins/                # MCP servers in .mcp.json: reality-data and code-tools (paths machine-independent since 5 Dec 2026: `python` on PATH, script path `${CLAUDE_PROJECT_DIR:-.}/plugins/...`, data root from the machine's REALITY_DATA_ROOT else the checkout). Agent workers start through T3 Code `delegate_task` (skill model-ladder); agy-worker, gemini-worker, gemini-web and the dsh/agy worker panes were deleted 5 Dec. plugins/dsh-worker stays on disk, unregistered, only because the feed registry (jobs.yaml + supervisor, used by data-gather), hp_worker and gap_loop tiers still import it
 ├── machines/               # How to operate each computer
 ├── tasks/                  # State, rulings, tickets, plans, reports
 ├── .kilo/
@@ -453,10 +453,10 @@ with no model call and no network call. A `UserPromptSubmit` hook in
 `.claude/settings.json` runs it on every prompt, so its lines reach the session: `status` also prints one
 `RUNNING agy <job_id> (<model>) Nm, S steps, T tool calls, tokens in / cached / out / thinking` line per live
 agy (Hydrogen) job (`agy_lines`, 14 Nov), parsed from the job's `events.jsonl` with `parse_events` in
-plugins/agy-worker/server/agy_core.py; `wait` ignores agy jobs (register one with `add` and `--pid`).
-The `agy-workers` mod (`plugins/agy-workers-pane/`, README there; installed user scope on both accounts from
-the repo's `reality-engine` marketplace) pins the same counts above the prompt, one row per running agy job, next
-to the dsh-workers band.
+`reality_engine/answer/agy_call.py`; `wait` ignores agy jobs (register one with `add` and `--pid`). The agy-worker
+plugin that wrote those job folders, its `agy-workers` pane, the `dsh-workers` pane and the repo's
+`.claude-plugin/marketplace.json` were deleted on 5 Dec 2026 (workers now start through T3 Code), so the agy line
+is normally empty; T3 shows its own delegated tasks.
 
 ```bash
 python -m reality_engine.scripts.job_watch status   # at most 12 lines; silent when healthy
@@ -909,7 +909,7 @@ se_shp_xbrl_universe` (27,307 files, 0.3 GB) went to `gdrive:InfoDiffusion_archi
 
 **Session-start budget (8 Nov 2026).** `load_context.py` reserves the ticket card and the `More state` footer before adding optional STATE sections, and adds the decision-log headings last, only while under `LIMIT` (9,800; Claude Code cuts hook output at 10,000). The rulings and STATE's `Now` / `Next action` always print whole. The two caps (RULINGS 8,000 + STATE 4,000) exceed the hook budget together, so keep the pair under ~9,000 in practice (8 Nov: 6,943 + 2,363). Since 13 Nov it also prints one pointer line to the newest `tasks/JOURNAL.md` entry (`latest_journal`; `JOURNAL_LINES` carry-forward bullets, 0 while RULINGS sits at its 8,000 cap; test `test_latest_journal_points_to_the_newest_entry`). The journal (Shivam, 13 Nov) keeps the WHY across sessions: work done, what worked, what failed and why, improvements; written at ~400k context and at wrap-up.
 
-**Standing-rules sheet (Shivam, 8 Nov 2026).** `reality_engine/scripts/standing_rules_report.py` writes `D:\RealityEngine\reports\standing_rules.xlsx` (+ `.html`): every ruling in `tasks/RULINGS.md` with how it reaches each session: session-start prompt (`load_context.py`), MCP `project_rules`, the dsh context pack, the code gate that refuses the action (`[check: ...]` tags via `CODE_GATES`, untagged ones via `CODE_EXTRA` regexes) and the Claude memory files sharing its words (keyword score >= 0.25); sheet Mechanisms says where each lives, whom it reaches and whether it is enforced. The post-commit hook rewrites it when a main commit touches `tasks/RULINGS.md`; `python -m reality_engine.scripts.ruling add ...` rewrites it in the same command that appends a new ruling (T-127). Test `reality_engine/tests/test_standing_rules_report.py`. The `code_worker_limit` gate text says max 4 (10 Nov; `DSH_WORKER_MAX_CODE_WORKERS` overrides).
+**Standing-rules sheet (Shivam, 8 Nov 2026).** `reality_engine/scripts/standing_rules_report.py` writes `D:\RealityEngine\reports\standing_rules.xlsx` (+ `.html`): every ruling in `tasks/RULINGS.md` with how it reaches each session: session-start prompt (`load_context.py`), MCP `project_rules`, the dsh context pack, the code gate that refuses the action (`[check: ...]` tags via `CODE_GATES`, untagged ones via `CODE_EXTRA` regexes) and the Claude memory files sharing its words (keyword score >= 0.25); sheet Mechanisms says where each lives, whom it reaches and whether it is enforced. The post-commit hook rewrites it when a main commit touches `tasks/RULINGS.md`; `python -m reality_engine.scripts.ruling add ...` rewrites it in the same command that appends a new ruling (T-127). Test `reality_engine/tests/test_standing_rules_report.py`. The `code_worker_limit` gate text says max 4 (10 Nov; `DSH_WORKER_MAX_CODE_WORKERS` overrides). 5 Dec 2026: the agy-worker `CODE_EXTRA` row is gone with that plugin and the Skill / plugin mechanism row names `.claude/skills/*`, `reality-data` and `code-tools`; the dsh-worker gate rows remain in the code but the dsh-worker server is unregistered, so they no longer refuse anything.
 
 **Per-run answer report (Shivam, 8 Nov 2026).** Every question/answer run ends with `python -m reality_engine.scripts.answer_run_report --run <graded.jsonl> --name <topic>`: `D:\RealityEngine\reports\YYYY-MM-DD_<topic>.xlsx` (sheets Summary, Answers, Errors, Documents, Root causes, Wishlist) and `..._answers.csv`. One JSONL object per question: run_id, qid, symbol, question, reframed_question, as_of, use, kind, tools, answer, sources [{doc_key, doc_type, page, known_at}], grade (right/partly/wrong/not_held/scope_out), error, root_cause (raw_missing, not_extracted, wrong_row, quarantined, routing, reading, compute, question), fix, source_if_missing; an unknown grade or root cause is refused. Test `reality_engine/tests/test_answer_run_report.py`.
 
@@ -2878,8 +2878,8 @@ both through the `agy` CLI; DeepSeek builds and smoke-tests only, Claude launche
 
 **The agy route (`agy_call.run_agy`).** `agy -p <prompt> --model <id> --mode accept-edits --output-format
 stream-json --print-timeout <n>s --disable-slash-commands --dangerously-skip-permissions`, no shell, stdout to the
-event log and `CREATE_NO_WINDOW` (MSI rule). The event log is parsed by the agy-worker's own
-``parse_events` in plugins/agy-worker/server/agy_core.py` (one parser in the repo). One retry on a transport error (no final
+event log and `CREATE_NO_WINDOW` (MSI rule). The event log is parsed by `agy_call.parse_events` (one parser in the
+repo; moved here from the retired agy-worker plugin on 5 Dec 2026). One retry on a transport error (no final
 response, the process failed to start); a run that produced a final answer is NEVER retried. Windows caps a command
 line at 32,767 characters while a pack reading copy is ~75,000, so a prompt over 24,000 characters is written to
 `<cwd>/.tmp/agy_prompts/prompt_<stamp>_<chars>.txt` and the argv carries a one-line pointer that the model reads
@@ -2915,7 +2915,7 @@ GRADING_1.md with the shell's `p3ask` swapped for the same `pilot3_*` MCP tools,
 data-tool calls, 3 model calls, 204,091 input / 22,898 output tokens, median 52.85 s. Arm S: 3/3 answered, 47 tool
 calls, 0 unparsed, 233 s total. One Opus batch: 6/6 grades parsed, both sets 3/3 right, 3/3 agreement. Files under
 `.tmp/r13_smoke/`. Stop rule checked before building: agy runs in the sandbox and `pilot3_fact` resolves BLUESTARCO to
-`D:\RealityEngine\bluestar\bluestar.db` through the store registry. Tests: `python -m pytest plugins/agy-worker/tests
+`D:\RealityEngine\bluestar\bluestar.db` through the store registry. Tests: `python -m pytest
 reality_engine/tests/test_answer_step.py reality_engine/tests/test_plan_model.py reality_engine/tests/test_agy_call.py
 reality_engine/tests/test_seeded_run.py reality_engine/tests/test_blind_grade.py -q` (63 passed, 1 skipped).
 
