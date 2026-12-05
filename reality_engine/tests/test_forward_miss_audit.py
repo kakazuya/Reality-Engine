@@ -486,3 +486,55 @@ def test_duckdb_native_results_notes_table_pit(tmp_path: Path):
     assert len(case.snippets) == 1
     assert "Discontinued operations" in case.snippets[0].text
 
+
+def test_flag_split_between_filing_and_date(tmp_path: Path):
+    duck_path = tmp_path / "duck_split.duckdb"
+    con = duckdb.connect(str(duck_path))
+    try:
+        con.execute("CREATE TABLE entity (entity_id VARCHAR, latest_isin VARCHAR)")
+        con.execute("CREATE TABLE adj_factor (entity_id VARCHAR, ex_date TIMESTAMP, kind VARCHAR, price_factor DOUBLE)")
+        con.execute("CREATE TABLE results_key (trading_isin VARCHAR, period_end VARCHAR, known_at_utc TIMESTAMP)")
+        con.execute("INSERT INTO entity VALUES ('INE999A', 'INE999A01010'), ('INE888A', 'INE888A01010')")
+        # INE999A split on 2023-08-10, AFTER latest PIT filing period_end 2023-06-30 and BEFORE as_of 2023-08-31
+        # INE888A split on 2023-02-01, BEFORE latest PIT filing period_end 2023-06-30 (already reflected in filing!)
+        con.execute("""
+            INSERT INTO adj_factor VALUES
+            ('INE999A', TIMESTAMP '2023-08-10 00:00:00', 'split', 0.1),
+            ('INE888A', TIMESTAMP '2023-02-01 00:00:00', 'split', 0.5)
+        """)
+        con.execute("""
+            INSERT INTO results_key VALUES
+            ('INE999A01010', '2023-06-30', TIMESTAMP '2023-08-01 10:00:00'),
+            ('INE888A01010', '2023-06-30', TIMESTAMP '2023-08-01 10:00:00')
+        """)
+    finally:
+        con.close()
+
+    c_hit = fma.AuditCase(
+        case_id="C01", bucket="cheap_pe_trap", isin="INE999A01010", symbol="SPLITCO", sector="Tech",
+        as_of_date="2023-08-31", as_of_utc=fma.as_of_cutoff_utc("2023-08-31"),
+        est_pat_1y=50.0, fwd_1y_pat=50.0, pat_miss_pct=0.0,
+        est_rev_1y=None, fwd_1y_rev=None, rev_miss_pct=None,
+        fwd_ey_1y=0.40, fwd_ret_1y=-0.50, scale_label="raw",
+    )
+    c_clean = fma.AuditCase(
+        case_id="C02", bucket="cheap_pe_trap", isin="INE888A01010", symbol="CLEANCO", sector="Tech",
+        as_of_date="2023-08-31", as_of_utc=fma.as_of_cutoff_utc("2023-08-31"),
+        est_pat_1y=50.0, fwd_1y_pat=50.0, pat_miss_pct=0.0,
+        est_rev_1y=None, fwd_1y_rev=None, rev_miss_pct=None,
+        fwd_ey_1y=0.20, fwd_ret_1y=-0.40, scale_label="raw",
+    )
+    panel = pd.DataFrame([
+        {"entity_id": "INE999A", "isin": "INE999A01010", "date": "2023-08-31", "fwd_ey_1y": 4.2},
+        {"entity_id": "INE888A", "isin": "INE888A01010", "date": "2023-08-31", "fwd_ey_1y": 2.1},
+    ])
+    res = fma.flag_split_between_filing_and_date([c_hit, c_clean], duck_path, panel=panel)
+    assert c_hit.split_between_filing_and_date is True
+    assert "split@2023-08-10" in c_hit.split_detail
+    assert c_clean.split_between_filing_and_date is False
+    assert res["cases_flagged"] == 1
+    assert res["traps_flagged"] == 1
+    assert res["ey_outliers_total"] == 2
+    assert res["ey_outliers_split_driven"] == 1
+
+

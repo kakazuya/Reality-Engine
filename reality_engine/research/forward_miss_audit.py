@@ -32,9 +32,11 @@ import json
 import os
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import threading
 from typing import Any, Callable
 
 import duckdb
@@ -183,6 +185,8 @@ class AuditCase:
     evidence_quote: str = ""
     explanation: str = ""
     kilo_cached: bool = False
+    split_between_filing_and_date: bool = False
+    split_detail: str = ""
 
 
 # --------------------------------------------------------------------------- #
@@ -672,6 +676,133 @@ def fetch_pit_snippets_for_cases(
     return counts
 
 
+def flag_split_between_filing_and_date(
+    cases: list[AuditCase],
+    snapshot_path: Path,
+    panel: pd.DataFrame | None = None,
+    *,
+    max_sane_ey: float = 1.5,
+) -> dict[str, Any]:
+    """Flag any selected case (and optional panel ``fwd_ey_1y > max_sane_ey`` rows) where a split/bonus
+    occurred in ``adj_factor`` between the latest PIT filing ``period_end`` and ``as_of_date``.
+    """
+    summary: dict[str, Any] = {
+        "cases_flagged": 0,
+        "traps_flagged": 0,
+        "misses_flagged": 0,
+        "ey_outliers_total": 0,
+        "ey_outliers_split_driven": 0,
+        "flagged_case_ids": [],
+    }
+    if not cases and panel is None:
+        return summary
+
+    con = duckdb.connect(str(snapshot_path), read_only=True)
+    try:
+        tables = {r[0] for r in con.execute("SHOW TABLES").fetchall()}
+        if not {"adj_factor", "results_key"} <= tables:
+            return summary
+
+        # Load split/bonus events keyed by entity_id (first 7 chars of ISIN or entity.entity_id)
+        af = con.execute("""
+            SELECT entity_id, CAST(ex_date AS DATE) AS ex_date, kind, price_factor
+            FROM adj_factor
+            WHERE LOWER(kind) IN ('split', 'bonus')
+        """).fetchdf()
+        if af.empty:
+            return summary
+        af["ex_date"] = pd.to_datetime(af["ex_date"])
+        af_by_ent: dict[str, list[tuple[pd.Timestamp, str, float]]] = {}
+        for ent, exd, kind, pf in zip(af["entity_id"], af["ex_date"], af["kind"], af["price_factor"]):
+            af_by_ent.setdefault(str(ent), []).append((exd, str(kind), float(pf) if pd.notna(pf) else float("nan")))
+
+        # Collect all ISINs we need to check (selected cases + panel fwd_ey_1y outliers)
+        target_isins = {c.isin for c in cases}
+        ey_outliers = pd.DataFrame()
+        if panel is not None and {"isin", "date", "fwd_ey_1y"} <= set(panel.columns):
+            ey_vals = pd.to_numeric(panel["fwd_ey_1y"], errors="coerce")
+            ey_outliers = panel[ey_vals > max_sane_ey][["isin", "date", "fwd_ey_1y"] + (["entity_id"] if "entity_id" in panel.columns else [])].copy()
+            summary["ey_outliers_total"] = int(len(ey_outliers))
+            target_isins.update(ey_outliers["isin"].dropna().astype(str).unique())
+
+        if not target_isins:
+            return summary
+
+        isin_list = sorted(target_isins)
+        ph = ",".join(["?"] * len(isin_list))
+        rk = con.execute(
+            f"""
+            SELECT trading_isin AS isin, period_end, known_at_utc
+            FROM results_key
+            WHERE trading_isin IN ({ph}) AND period_end IS NOT NULL AND known_at_utc IS NOT NULL
+            """,
+            isin_list,
+        ).fetchdf()
+
+        # Map isin -> entity_id (via entity table if present, else ISIN[:7])
+        ent_map: dict[str, str] = {}
+        if "entity" in tables:
+            for isin, ent in con.execute(
+                f"SELECT latest_isin, entity_id FROM entity WHERE latest_isin IN ({ph})",
+                isin_list,
+            ).fetchall():
+                if isin and ent:
+                    ent_map[str(isin)] = str(ent)
+    finally:
+        con.close()
+
+    rk_by_isin: dict[str, list[tuple[datetime, pd.Timestamp]]] = {}
+    if not rk.empty:
+        for isin, pe, kat in zip(rk["isin"], rk["period_end"], rk["known_at_utc"]):
+            dt_kat = to_utc_datetime(kat, naive_tz=timezone.utc)
+            dt_pe = pd.to_datetime(pe, errors="coerce")
+            if dt_kat is not None and pd.notna(dt_pe):
+                rk_by_isin.setdefault(str(isin), []).append((dt_kat, dt_pe))
+
+    def _check_one(isin: str, ent_hint: str | None, as_of_date: str, cutoff_utc: datetime) -> str:
+        ent = ent_hint or ent_map.get(isin) or isin[:7]
+        events = af_by_ent.get(ent)
+        if not events:
+            return ""
+        filings = rk_by_isin.get(isin)
+        if not filings:
+            return ""
+        pit_pes = [pe for kat, pe in filings if kat <= cutoff_utc]
+        if not pit_pes:
+            return ""
+        latest_pe = max(pit_pes)
+        as_of_ts = pd.Timestamp(as_of_date)
+        hits = [
+            f"{k}@{exd.strftime('%Y-%m-%d')}(pf={pf:.4g})"
+            for exd, k, pf in events
+            if latest_pe < exd <= as_of_ts
+        ]
+        return "; ".join(hits)
+
+    for c in cases:
+        detail = _check_one(c.isin, None, c.as_of_date, c.as_of_utc)
+        if detail:
+            c.split_between_filing_and_date = True
+            c.split_detail = detail
+            summary["cases_flagged"] += 1
+            summary["flagged_case_ids"].append(f"{c.case_id}:{c.symbol or c.isin}({detail})")
+            if "cheap_pe_trap" in c.bucket:
+                summary["traps_flagged"] += 1
+            if "miss" in c.bucket:
+                summary["misses_flagged"] += 1
+
+    if not ey_outliers.empty:
+        split_hits = 0
+        for _, r in ey_outliers.iterrows():
+            dstr = pd.Timestamp(r["date"]).strftime("%Y-%m-%d")
+            ent_h = str(r["entity_id"]) if "entity_id" in r.index and pd.notna(r["entity_id"]) else None
+            if _check_one(str(r["isin"]), ent_h, dstr, as_of_cutoff_utc(dstr)):
+                split_hits += 1
+        summary["ey_outliers_split_driven"] = split_hits
+
+    return summary
+
+
 # --------------------------------------------------------------------------- #
 # Stage 1: Deterministic classifier
 # --------------------------------------------------------------------------- #
@@ -869,7 +1000,7 @@ def _default_kilo_http_call(
     model: str,
     api_key: str,
     prompt: str,
-    timeout: float = 90.0,
+    timeout: float = 60.0,
 ) -> tuple[int, str, float]:
     """Single HTTP POST to Kilo gateway ``/chat/completions`` -> ``(status_code, content_or_err, retry_after_s)``."""
     import requests
@@ -883,11 +1014,11 @@ def _default_kilo_http_call(
     payload = {
         "model": model,
         "temperature": 0,
-        "max_tokens": 600,
+        "max_tokens": 4000,
         "messages": [{"role": "user", "content": prompt}],
     }
     try:
-        r = requests.post(f"{base.rstrip('/')}/chat/completions", headers=headers, json=payload, timeout=timeout)
+        r = requests.post(f"{base.rstrip('/')}/chat/completions", headers=headers, json=payload, timeout=(15.0, timeout))
     except Exception as exc:
         return -1, f"{type(exc).__name__}: {exc}"[:300], 0.0
     if r.status_code != 200:
@@ -898,7 +1029,8 @@ def _default_kilo_http_call(
         return r.status_code, r.text[:400], ra
     try:
         j = r.json()
-        content = j["choices"][0]["message"]["content"] or ""
+        msg = j["choices"][0]["message"]
+        content = msg.get("content") or ""
         return 200, str(content), 0.0
     except Exception:
         return 502, r.text[:400], 0.0
@@ -911,14 +1043,17 @@ def run_kilo_on_unresolved(
     base: str = KILO_BASE,
     cache_path: Path | None = DEFAULT_CACHE,
     max_live_calls: int = 30,
+    workers: int = 4,
+    max_consecutive_errors: int = 4,
     allow_live: bool = True,
     chat_fn: Callable[[str, str, str, str], tuple[int, str, float]] | None = None,
     keys_override: list[tuple[str, str]] | None = None,
 ) -> dict[str, Any]:
     """Tag unresolved cases with PIT snippets via verified Kilo ``:free`` model + JSON cache.
 
-    Skips gracefully on missing key, 401/402/403 auth/billing errors, or 429 quota exhaustion.
-    NEVER falls back to any paid model.
+    Runs up to ``workers`` concurrent requests (when ``workers > 1``), caches every reply
+    atomically, and skips gracefully on missing key, 401/402/403 auth/billing errors,
+    429 quota exhaustion, or repeated gateway timeouts. NEVER falls back to any paid model.
     """
     validate_free_kilo_model(model, base)
     cache = _load_json_cache(cache_path)
@@ -939,97 +1074,19 @@ def run_kilo_on_unresolved(
         return stats
 
     keys = keys_override if keys_override is not None else _resolve_kilo_keys()
-    key_idx = 0
     caller = chat_fn if chat_fn is not None else (lambda b, m, k, p: _default_kilo_http_call(b, m, k, p))
+    lock = threading.Lock()
+    state: dict[str, Any] = {"key_idx": 0, "consecutive_errors": 0, "stop": False}
 
+    # First resolve all cached hits synchronously (zero network)
+    uncached: list[AuditCase] = []
     for case in targets:
         ckey = _cache_key(model, case)
         cached_entry = cache.get(ckey)
-        raw_reply: str | None = None
-
         if isinstance(cached_entry, dict) and cached_entry.get("raw"):
-            raw_reply = str(cached_entry["raw"])
             stats["cache_hits"] += 1
             case.kilo_cached = True
-        else:
-            if not allow_live:
-                stats["status"] = "skipped_no_live"
-                stats["stop_reason"] = "live calls disabled (--no-kilo)"
-                continue
-            if stats["live_calls"] >= max_live_calls:
-                stats["status"] = "capped_max_calls"
-                stats["stop_reason"] = f"reached max_live_calls={max_live_calls}"
-                break
-            if key_idx >= len(keys):
-                stats["status"] = "skipped_no_key" if not keys else stats["status"]
-                if not stats["stop_reason"]:
-                    stats["stop_reason"] = "KILO_API_KEY not set in environment"
-                break
-
-            prompt = build_kilo_prompt(case)
-            success = False
-            while key_idx < len(keys):
-                env_name, api_key = keys[key_idx]
-                code, body, retry_after = caller(base, model, api_key, prompt)
-                stats["live_calls"] += 1
-                if code == 200 and body:
-                    raw_reply = body
-                    cache[ckey] = {
-                        "model": model,
-                        "prompt_version": PROMPT_VERSION,
-                        "isin": case.isin,
-                        "symbol": case.symbol,
-                        "as_of_date": case.as_of_date,
-                        "raw": raw_reply,
-                    }
-                    _save_json_cache(cache_path, cache)
-                    success = True
-                    break
-
-                code_s = str(code)
-                stats["http_errors"][code_s] = stats["http_errors"].get(code_s, 0) + 1
-
-                if code in (401, 402, 403):
-                    # Auth/revoked key or billing gate -> try next free Kilo key if present, else stop cleanly
-                    key_idx += 1
-                    if key_idx >= len(keys):
-                        stats["status"] = f"skipped_http_{code}"
-                        stats["stop_reason"] = f"Kilo free key rejected (HTTP {code} on {env_name}); skipped without paid fallback"
-                        break
-                    continue
-                if code == 429:
-                    if 0 < retry_after <= MAX_RETRY_WAIT_S:
-                        time.sleep(retry_after)
-                        code2, body2, _ = caller(base, model, api_key, prompt)
-                        stats["live_calls"] += 1
-                        if code2 == 200 and body2:
-                            raw_reply = body2
-                            cache[ckey] = {
-                                "model": model,
-                                "prompt_version": PROMPT_VERSION,
-                                "isin": case.isin,
-                                "symbol": case.symbol,
-                                "as_of_date": case.as_of_date,
-                                "raw": raw_reply,
-                            }
-                            _save_json_cache(cache_path, cache)
-                            success = True
-                            break
-                    # Switch to backup Kilo free key if available, else stop gracefully
-                    key_idx += 1
-                    if key_idx >= len(keys):
-                        stats["status"] = "skipped_quota_429"
-                        stats["stop_reason"] = f"Kilo free quota exhausted (HTTP 429 on {env_name}); skipped without paid fallback"
-                        break
-                    continue
-                # Transient transport/5xx error: skip this case but don't hammer
-                break
-
-            if not success and key_idx >= len(keys):
-                break
-
-        if raw_reply is not None:
-            parsed = parse_kilo_json_reply(raw_reply)
+            parsed = parse_kilo_json_reply(str(cached_entry["raw"]))
             if parsed:
                 case.final_reason = parsed["primary_reason"]
                 case.secondary_reason = parsed["secondary_reason"]
@@ -1040,6 +1097,141 @@ def run_kilo_on_unresolved(
                 stats["tagged"] += 1
             else:
                 stats["parse_errors"] += 1
+        else:
+            uncached.append(case)
+
+    if not uncached:
+        return stats
+    if not allow_live:
+        stats["status"] = "skipped_no_live"
+        stats["stop_reason"] = "live calls disabled (--no-kilo)"
+        return stats
+    if not keys:
+        stats["status"] = "skipped_no_key"
+        stats["stop_reason"] = "KILO_API_KEY not set in environment"
+        return stats
+
+    def _process_one(case: AuditCase) -> None:
+        ckey = _cache_key(model, case)
+        prompt = build_kilo_prompt(case)
+        raw_reply: str | None = None
+
+        while True:
+            with lock:
+                if state["stop"]:
+                    return
+                if stats["live_calls"] >= max_live_calls:
+                    stats["status"] = "capped_max_calls"
+                    stats["stop_reason"] = f"reached max_live_calls={max_live_calls}"
+                    state["stop"] = True
+                    return
+                kidx = state["key_idx"]
+                if kidx >= len(keys):
+                    state["stop"] = True
+                    return
+                env_name, api_key = keys[kidx]
+
+            t0 = time.monotonic()
+            code, body, retry_after = caller(base, model, api_key, prompt)
+            elapsed = time.monotonic() - t0
+
+            with lock:
+                stats["live_calls"] += 1
+                if code == 200 and body:
+                    state["consecutive_errors"] = 0
+                    raw_reply = body
+                    cache[ckey] = {
+                        "model": model,
+                        "prompt_version": PROMPT_VERSION,
+                        "isin": case.isin,
+                        "symbol": case.symbol,
+                        "as_of_date": case.as_of_date,
+                        "raw": raw_reply,
+                    }
+                    _save_json_cache(cache_path, cache)
+                    break
+
+                code_s = str(code)
+                stats["http_errors"][code_s] = stats["http_errors"].get(code_s, 0) + 1
+                print(
+                    f"[kilo] {case.case_id} {case.symbol or case.isin} HTTP {code} ({elapsed:.1f}s): {body[:120]}",
+                    flush=True,
+                )
+
+                if code in (401, 402, 403):
+                    if state["key_idx"] == kidx:
+                        state["key_idx"] += 1
+                    if state["key_idx"] >= len(keys):
+                        stats["status"] = f"skipped_http_{code}"
+                        stats["stop_reason"] = f"Kilo free key rejected (HTTP {code} on {env_name}); skipped without paid fallback"
+                        state["stop"] = True
+                        return
+                    continue
+
+                if code == 429:
+                    if 0 < retry_after <= MAX_RETRY_WAIT_S:
+                        sleep_s = retry_after
+                    else:
+                        sleep_s = 0.0
+                        if state["key_idx"] == kidx:
+                            state["key_idx"] += 1
+                        if state["key_idx"] >= len(keys):
+                            stats["status"] = "skipped_quota_429"
+                            stats["stop_reason"] = f"Kilo free quota exhausted (HTTP 429 on {env_name}); skipped without paid fallback"
+                            state["stop"] = True
+                            return
+                        continue
+                else:
+                    # Transient timeout / 5xx / empty 200
+                    sleep_s = 0.0
+                    state["consecutive_errors"] += 1
+                    if state["consecutive_errors"] >= max_consecutive_errors:
+                        stats["status"] = f"skipped_http_{code}"
+                        stats["stop_reason"] = f"{max_consecutive_errors} consecutive gateway errors (last HTTP {code}); skipped without paid fallback"
+                        state["stop"] = True
+                    return
+
+            if sleep_s > 0:
+                time.sleep(sleep_s)
+                continue
+
+        if raw_reply is not None:
+            parsed = parse_kilo_json_reply(raw_reply)
+            with lock:
+                if parsed:
+                    case.final_reason = parsed["primary_reason"]
+                    case.secondary_reason = parsed["secondary_reason"]
+                    case.confidence = parsed["confidence"]
+                    case.evidence_quote = parsed["evidence_quote"]
+                    case.explanation = parsed["explanation"]
+                    case.method = "kilo_free"
+                    stats["tagged"] += 1
+                    print(
+                        f"[kilo] {case.case_id} {case.symbol or case.isin} -> {parsed['primary_reason']} ({parsed['confidence']}, {elapsed:.1f}s)",
+                        flush=True,
+                    )
+                else:
+                    stats["parse_errors"] += 1
+                    print(
+                        f"[kilo] {case.case_id} {case.symbol or case.isin} parse_error ({elapsed:.1f}s): {raw_reply[:120]}",
+                        flush=True,
+                    )
+
+    # Probe first uncached item sequentially to catch immediate 401/429 without firing a burst of dead requests
+    _process_one(uncached[0])
+    rest = uncached[1:]
+    if rest and not state["stop"]:
+        eff_workers = max(1, min(workers, len(rest)))
+        if eff_workers == 1:
+            for case in rest:
+                if state["stop"]:
+                    break
+                _process_one(case)
+        else:
+            with ThreadPoolExecutor(max_workers=eff_workers) as pool:
+                futs = [pool.submit(_process_one, c) for c in rest]
+                for f in as_completed(futs):
+                    f.result()
 
     return stats
 
@@ -1054,6 +1246,7 @@ def _render_report(
     snip_counts: dict[str, int],
     kilo_stats: dict[str, Any],
     cases: list[AuditCase],
+    split_summary: dict[str, Any] | None = None,
 ) -> str:
     """Render ``docs/research/T-260_miss_audit.md``."""
     det_n = sum(1 for c in cases if c.method == "deterministic")
@@ -1072,6 +1265,8 @@ def _render_report(
         f"- **Resolution breakdown:** deterministic=**{det_n}**, Kilo `:free`=**{kilo_n}**, no PIT evidence=**{no_ev_n}**, unresolved=**{unres_n}**",
         f"- **Kilo `:free` run (`{kilo_stats['model']}`):** status=`{kilo_stats['status']}`, eligible={kilo_stats['eligible_unresolved']}, cache_hits={kilo_stats['cache_hits']}, live_calls={kilo_stats['live_calls']}, tagged={kilo_stats['tagged']}"
         + (f" — _{kilo_stats['stop_reason']}_" if kilo_stats.get("stop_reason") else ""),
+        f"- **Split/bonus-between-filing-and-date audit (T-260a 996-row check):** selected cases flagged=**{(split_summary or {}).get('cases_flagged', 0)}/{len(cases)}** (`traps={(split_summary or {}).get('traps_flagged', 0)}`, `misses={(split_summary or {}).get('misses_flagged', 0)}`); panel `fwd_ey_1y > 1.5` outliers split-driven=**{(split_summary or {}).get('ey_outliers_split_driven', 0)}/{(split_summary or {}).get('ey_outliers_total', 0)}**)"
+        + (f" — flagged: {', '.join((split_summary or {}).get('flagged_case_ids', []))}" if (split_summary or {}).get("flagged_case_ids") else ""),
         "",
         "## 0. Deterministic OCF & Equity Cross-Check Summary (`ocf_equity_audit.md`)",
         "",
@@ -1104,8 +1299,8 @@ def _render_report(
         "",
         "## 2. Case-by-Case Audit Table",
         "",
-        "| ID | Bucket | Symbol | As-Of | Est/Act PAT (Cr) | PAT Miss | Fwd EY | 1y ExRet | PIT Snips | Method | Tag | Evidence / Cue |",
-        "|---|---|---|---|---|---:|---:|---:|---:|---|---|---|",
+        "| ID | Bucket | Symbol | As-Of | Est/Act PAT (Cr) | PAT Miss | Fwd EY | 1y ExRet | Split Flag | PIT Snips | Method | Tag | Evidence / Cue |",
+        "|---|---|---|---|---|---:|---:|---:|---|---:|---|---|---|",
     ])
     for c in cases:
         pat_pair = (
@@ -1116,9 +1311,10 @@ def _render_report(
         pm = f"{c.pat_miss_pct:.1f}x" if c.pat_miss_pct is not None else "-"
         ey = f"{100.0 * c.fwd_ey_1y:.1f}%" if c.fwd_ey_1y is not None else "-"
         rt = f"{100.0 * c.fwd_ret_1y:+.1f}%" if c.fwd_ret_1y is not None else "-"
+        sp = c.split_detail[:32] if c.split_between_filing_and_date else "-"
         ev = (c.evidence_quote or c.det_quote or c.explanation or "-").replace("|", "/").replace("\n", " ")[:95]
         lines.append(
-            f"| {c.case_id} | `{c.bucket}` | `{c.symbol or c.isin}` | {c.as_of_date} | {pat_pair} | {pm} | {ey} | {rt} | {len(c.snippets)} | `{c.method}` | `{c.final_reason}` | {ev} |"
+            f"| {c.case_id} | `{c.bucket}` | `{c.symbol or c.isin}` | {c.as_of_date} | {pat_pair} | {pm} | {ey} | {rt} | {sp} | {len(c.snippets)} | `{c.method}` | `{c.final_reason}` | {ev} |"
         )
 
     lines.extend([
@@ -1173,6 +1369,7 @@ def run_miss_audit(
         results_notes_db=results_notes_db,
         lookback_days=lookback_days,
     )
+    split_summary = flag_split_between_filing_and_date(cases, snapshot_path, panel=panel)
 
     # Stage 1: Deterministic classification
     for c in cases:
@@ -1232,6 +1429,8 @@ def run_miss_audit(
             "secondary_reason": c.secondary_reason,
             "confidence": c.confidence,
             "kilo_cached": c.kilo_cached,
+            "split_between_filing_and_date": c.split_between_filing_and_date,
+            "split_detail": c.split_detail,
             "det_scores": json.dumps(c.det_scores),
             "evidence_quote": c.evidence_quote,
             "explanation": c.explanation,
@@ -1242,7 +1441,7 @@ def run_miss_audit(
         cases_csv_path.parent.mkdir(parents=True, exist_ok=True)
         pd.DataFrame(rows_out).to_csv(cases_csv_path, index=False)
 
-    report_md = _render_report(panel_path, snapshot_path, sel_meta, snip_counts, kilo_stats, cases)
+    report_md = _render_report(panel_path, snapshot_path, sel_meta, snip_counts, kilo_stats, cases, split_summary=split_summary)
     if report_path is not None:
         report_path.parent.mkdir(parents=True, exist_ok=True)
         report_path.write_text(report_md, encoding="utf-8")
@@ -1251,6 +1450,7 @@ def run_miss_audit(
         "cases": cases,
         "selection_meta": sel_meta,
         "snippet_counts": snip_counts,
+        "split_summary": split_summary,
         "kilo_stats": kilo_stats,
         "cases_csv_path": cases_csv_path,
         "report_path": report_path,
