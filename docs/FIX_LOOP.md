@@ -136,7 +136,36 @@ graded as if verified. Without `--write` it only prints counts and problems (ung
 pack). `--write` appends to `reality_engine/tests/golden/<pipeline>.<set>.jsonl` and skips a (key, source) already
 there. `regress` now reads `<pipeline>.jsonl` plus every `<pipeline>.*.jsonl` beside it, so each pack family keeps
 its own file and the per-document skip keeps the AR, results and transcript lines out of each other's DBs.
-A pack where more than 10% of rows carry no usable grade (`ERR`, "no valid reply", missing) is refused: the fresh9 Gemma grades (56-58 of 60 `ERR`) are not a graded read. Grades may be a CSV or a `grade_*.jsonl`. Tests: `reality_engine/tests/test_golden_from_grades.py` (6).
+A pack where more than 10% of rows carry no usable grade (`ERR`, "no valid reply", missing) is refused: the fresh9 Gemma grades (56-58 of 60 `ERR`) are not a graded read. Grades may be a CSV or a `grade_*.jsonl`. Tests: `reality_engine/tests/test_golden_from_grades.py` (7).
+
+**Sets converted 5 Dec** (28 packs; the 3 graded on 5 Dec read from their pack folders; the other 25 whose per-row grades survive, from the Drive lean archive `lean_2026-11-26/t242/`
+and `D:/RealityEngine/t242/grades/*.md`; list in `gdrive:InfoDiffusion_archive/handoff_2026-12-05/t233_out/graded_packs.csv`;
+34 local packs had no per-row grade file and 6 audit folders hold counts only):
+
+| file | lines | RIGHT / MINOR / WRONG | packs |
+|---|---|---|---|
+| `observations.t242_ar.jsonl` | 240 | 199 / 15 / 26 | ar_grade_ckpt2, ar_grade_fresh, ar_grade_fresh2, ar_grade_ckpt6 |
+| `observations.t242_deck.jsonl` | 180 | 156 / 18 / 6 | audit_deck1, decks_wide_ckpt3/4 |
+| `observations.t242_results.jsonl` | 180 | 128 / 33 / 19 | results_pilot, results_pilot_r5, results_ckpt6 |
+| `observations.t242_transcript.jsonl` | 480 | 400 / 63 / 17 | tx394_ckpt6/9/10/11, audit_tx394, v3_grade, regrade_fy27_r3, tx_fy27_surprise1 |
+| `events.t242_events.jsonl` | 595 | 391 / 72 / 132 | events_grade_fresh3/4, fundraise (+fresh5/7/10), audit_orderwin_r5/fresh5/6/7 |
+
+**The gate is relative to `--baseline` (5 Dec).** Many grades were taken on older pilot DBs, and the stores have drifted
+since (period now printed in full, e.g. `Year ended March 31, 2026` against the graded `March 31, 2026`; transcript
+statements now carry an anchored period where the grade saw none; cash-flow lines moved to their own `NEW:*_cash_flow`
+measures). On the live DBs against these sets: results 30 lines fail, transcripts 394 32, AR 94, decks fy27 44, events
+fresh5 39 - before any branch is applied. A branch's real breaks hid in that noise (r3g: 34 failing, of which 32 also
+fail on main's code). So with `--baseline`, a RIGHT line that fails here **and** fails on the baseline DB is
+`broken_before` (counted, listed in `--json`, not gated); only a line the baseline still held right is `newly_broken`.
+The baseline must be the same selector run on **main's** code (not the untouched live DB), or main's own drift
+counts as the branch's. Without `--baseline` the check stays strict. Worth a separate round: re-grade or re-key the
+drifted lines (each `broken_before` detail says what moved) so the strict count falls back towards 0.
+
+**First use (5 Dec, `C:/RealityEngine/t242/t233_r3g_r9b/`).** r3g results gates (scoped recheck, 487 pages): 2 RIGHT
+lines broken that main's code keeps right (`results_pilot#22` verified -> unverified; `results_pilot_r5#28` gains
+segment `current`), plus 150 rows verified on main left unverified and 448 segment changes: **not merged**, back to a
+fix round. r9b transcript statements (scoped reparse, 4,626 pages): the identical 96-line failing set as main, 17
+period values differ, none on a graded row: **no golden-visible effect; passes the gate**.
 
 ## Costs and tests
 

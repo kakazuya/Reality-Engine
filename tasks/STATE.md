@@ -1,22 +1,22 @@
-# STATE: the one live state. Max 4,000 characters, overwrite in place. Last updated 2026-12-03 21:20 IST (Claude on Perfect_Machine, T-247/T-248)
-History `docs/state_history/` (previous: `STATE_2026-11-27_0950.md`); method `docs/PILOT3_BLUEPRINT.md`; v2 `docs/V2_SCHEMA_CONTRACT.md` (sections 12-15); run ledger `D:/RealityEngine/ledger/ledger.db`.
+# STATE: the one live state. Max 4,000 characters, overwrite in place. Last updated 2026-12-05 06:30 IST (Claude, agavaibh, T-233/T-242/T-231)
+History `docs/state_history/` (previous: `STATE_2026-12-03_2120.md`); method `docs/PILOT3_BLUEPRINT.md`; v2 `docs/V2_SCHEMA_CONTRACT.md`; run ledger `D:/RealityEngine/ledger/ledger.db`.
 
-## Now (Shivam 11 Nov: settle extraction for every page; DeepSeek ~USD 100-200/month, free models first)
-- 26 Nov Shivam: never block reading; XBRL (`v2/xbrl_crosscheck.py`) + arithmetic (`v2/arith_checks.py`) check layers move status at load; provenance columns; ledgers `docs/ledgers/`. `docs/CONTINUOUS_STORE_ARCHITECTURE.md`.
-- Extraction: `v2/page_words.py`->`page_layout.py`->`page_route.py`->`reference_geom.py` (T-185)->`page_reader.py` -> `page_cell` verified/unverified/quarantined, served by `pilot3_cells`. T-199 atoms (`page_atom` v10): `PILOT3_BLUEPRINT.md`.
-- Retrieval audits 4-10 (`docs/grading/`); audit10 (26 Nov, first after results/AR loads, 48 q): 34R/2P/4W/7M, statements 16/16; next: asked-duration match, AR NEW-code reach, auditor-note scope (`C:/RealityEngine/t242/retrieval_audit10/report.md`).
-- Tx statements r3-r8b merged (27 Nov): stored anchored 11,296 (r6 10,190); r9 failed; no reparse yet (detail `docs/state_history/STATE_2026-11-27_0950.md`).
-- 26 Nov results gates r2-r3f merged (two-values-one-date, component/total, CF section, BS no duration, note scope, OCR brackets/split digits, garbled quarantine, change vs balance); full --recheck owed after cleanup (`tasks/t242_results_measure.md`).
-- AR gates r4 swapped; r5+r6 merged (subset-as-total, related-party scope, other-entity blocks, column periods); live AR DB not rechecked (6 h) - swap after a fresh recheck; r7 for ckpt_0004 kinds.
-- XBRL check covers `fin_quarter_xbrl` + `fin_annual_line`; match only at the printed digit (`xbrl_near` otherwise).
+## Now
+- Never block reading (26 Nov): XBRL + arithmetic check layers move status at load; `docs/CONTINUOUS_STORE_ARCHITECTURE.md`.
+- T-233 fast fix loop (`docs/FIX_LOOP.md`): 28 graded T-242 packs became 1,675 golden lines (`tests/golden/*.t242_*.jsonl`, `scripts/golden_from_grades.py`); `regress --baseline` now gates only lines the baseline (main's code, same selector) held right; drift since the grades shows as `broken_before`.
+- Grades 5 Dec (agy Hydrogen high, in read_gate): results ckpt6 PASS 47/10/3/0; AR ckpt6 FAIL 40/8/10/2 (scope: related-party/named person/subsidiary; subset as total; label year as period) -> r7; fund_raise fresh10 PASS 55/2/3/0 -> `VERIFIED_KINDS` = order_win + fund_raise (share counts in crore and offer-for-sale no longer read as the raise).
+- r3g results gates: NOT merged (2 graded-right lines broken only by r3g, 150 verified rows lost). r9b transcript statements: passes (no golden-visible change vs main); merge on PC pending.
+- `OPS_PAUSED.txt` still set (27 Nov); Go HY4 Flash not free (3 Dec): no hy4 reading until a free reader is picked. read_gate: transcript BLOCKED; deck, AR, results pass.
 
-## Next action (Shivam 15 Nov: Telegram companies first, on-demand build; fix known issues in 1-2 days, then build)
-0000000. T-247 (3 Dec): PC is main (`machines/PERFECT_MACHINE.md`); handoff done and checked (1,413 items, 7 stores ok, MCPs up, 3 worker branches restored for review). Go HY4 Flash not free: pick a reader before hy4 restarts (OPS_PAUSED kept). T-248: `docs/SSD_WRITE_PROTOCOL.md` enforced (commit lint, shell guard, budget); next: 67 legacy findings worst-first, MSI cleanup after PC check + Shivam OK.
-000000. T-245 done 27 Nov (~128 GB to Drive). Keep reading AND fixing AR (ckpt3-5 W+J 20/27/30%, unverified). T-246: steady outputs graded every 5th ckpt (read_gate.grade_needed). Operations STOPPED 27 Nov 07:45 (loops; `hy4_ctl start` resumes with --resume, then delete `D:/RealityEngine/hy4_out/OPS_PAUSED.txt`). Waiting review after cleanup (Eagle): results r3g `Wolf-agy-20261127T012253Z-120563ac`, tx r9b `Wolf-agy-20261127T014801Z-13e37148`; grades AR+results ckpt_0006 (packs `C:/RealityEngine/t242/{ar_grade_ckpt6,results_ckpt6}`). Then: results/AR --recheck + swap, tx reparse with r8b+ (count FY20-type span misreads), load.
-00000. 26 Nov events: order_win gated (fresh9 55/3/1/1); fund_raise r3 merged (fresh9 W/P/J 11/11 fixed, 0 R changed), fresh10 grade next. filing_events needs T228_STORE_ROOT.
-0. Roles (16 Nov): Claude writes store design and code; DeepSeek and Flash 3.8 medium boilerplate only; agy runs the model Shivam names. Go key 1 only.
-1. T-214/T-218 Telegram build: plan `tasks/handoff/T-214_TG_BUILD_PLAN.md`, queue `D:/RealityEngine/tg_build/build_queue.csv`, stores `tg_build/measure10/c01..c91`; repair notes `tasks/store_repair/INDEX.md`, grid `reports/store_repair_grid.xlsx`.
+## Next action
+1. Merge branch `t3/t242-t233-fast-fix-loop-unblock` (6 commits) to main on the PC; merge r9b (`Wolf-agy-20261127T014801Z-13e37148`, conflicts only in `tasks/`).
+2. Run map `tasks/handoff/T-239_T-229_T-228_runmap_2026-12-05.md`: full results recheck on a copy with main's code -> regress -> swap -> load_symbols; brief r3h; AR recheck copy (r5/r6 never applied live) -> regress -> swap; AR r7 for the ckpt6 kinds; transcript full reparse -> fresh grade.
+3. Events: rebuild fresh5-10 and the 91 (`T228_STORE_ROOT=D:/RealityEngine/tg_build/measure10`) cache-only with the new gate (`C:/RealityEngine/t242/fresh10_r3/run_guarded.py` blocks live calls); then T-229 D2 (`factor_store91_stagec --event-status`), then trial 3 (T-239).
+4. Golden drift: re-grade/re-key `broken_before` lines so the strict count falls toward 0.
+5. T-248 SSD: 67 legacy findings worst-first; MSI cleanup after Shivam OK.
+
+## Standing pointers
+Telegram build T-214/T-218: `tasks/handoff/T-214_TG_BUILD_PLAN.md`, queue `D:/RealityEngine/tg_build/build_queue.csv`, repairs `tasks/store_repair/INDEX.md`. Retrieval audit10 (26 Nov) 34R/2P/4W/7M: `C:/RealityEngine/t242/retrieval_audit10/report.md`. PC is main (`machines/PERFECT_MACHINE.md`). Steady outputs graded every 5th ckpt (T-246).
 
 ## Recipes
-Store copy: checkpoint -> copy to D:/RealityEngine/<set>/ -> `PRAGMA journal_mode=DELETE`. Merge: grader row first; merge_worker; drop root PROGRESS_NOTES.md; tests per file; docs; remove worktree; log in worker_reviews.jsonl. 
-26 Nov handoffs: `tasks/handoff/T-242_wolf_handoff_2026-11-26.md`, `T-242_eagle_handoff_2026-11-26_1300.md`.
+Store copy: checkpoint -> copy to D:/RealityEngine/<set>/ -> `PRAGMA journal_mode=DELETE` (copy_db refuses a live `-wal`; use sqlite backup). Merge: grader row first; merge_worker; tests per file; docs; remove worktree; log in worker_reviews.jsonl. PC workers: no `isolation: worktree` on the linked PC; run code from `git archive` exports, move files via `gdrive:InfoDiffusion_archive/handoff_2026-12-05/`.

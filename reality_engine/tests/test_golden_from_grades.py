@@ -124,6 +124,19 @@ def test_regress_gates_on_the_converted_set(tmp_path):
     assert regress.run("observations", fixed_statement, golden_dir=golden)["counts"].get("changed") == 1
 
 
+def test_baseline_makes_the_gate_relative(tmp_path):
+    pack, csv = _pack(tmp_path, [NUMBER], "1,R,ok\n")
+    golden = _golden(tmp_path)
+    gfg.append(gfg.convert("observations", pack, csv, "t242/x")[0], golden / "observations.t242.jsonl")
+    right = _db(tmp_path, [NUMBER])
+    drifted = _db(tmp_path, [{**NUMBER, "period": "Year ended FY26"}])
+    assert regress.run("observations", drifted, golden_dir=golden)["newly_broken"] == 1         # no baseline: strict
+    before = regress.run("observations", drifted, baseline=drifted, golden_dir=golden)       # main fails it too
+    assert before["newly_broken"] == 0 and before["counts"] == {"broken_before": 1}
+    assert "baseline also fails" in before["verdicts"][0]["detail"][-1]
+    assert regress.run("observations", drifted, baseline=right, golden_dir=golden)["newly_broken"] == 1
+
+
 def test_event_pack_lines_gate_amount_and_customer(tmp_path):
     pack, csv = _pack(tmp_path, [EVENT], "7,R,Rs 52.5 crore NTPC\n")
     golden = _golden(tmp_path)

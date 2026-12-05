@@ -13,7 +13,12 @@ database id, which a rebuild changes.  ``--db`` is matched against those keys an
     gone             a WRONG/MINOR row is no longer emitted  (often a fix; read the diff)
     ambiguous        the identity matched more than one row and none matches the expectation
 
-``--baseline`` adds the global diff (rows added / removed / status changed, by measure, node or kind).
+    broken before    (``--baseline`` only) a RIGHT row that fails here AND already failed on the baseline DB: drift
+                     since the read (a format change, an older fix), not this change; counted, not gated
+
+``--baseline`` adds the global diff (rows added / removed / status changed, by measure, node or kind) and makes the
+gate relative: a RIGHT line is newly broken only if the baseline DB still held it right (5 Dec 2026: on the live
+results and transcript DBs 32 and 96 lines already failed on main's own code, which buried a branch's 2 real breaks).
 The whole run is model-free and takes seconds.
 
 Usage::
@@ -366,6 +371,26 @@ def applicable_golden(entries: Sequence[Mapping[str, Any]], symbols: set[str],
     return kept, len(entries) - len(kept)
 
 
+def _relative_to_baseline(verdicts: list[dict[str, Any]], pipeline: Pipeline, baseline: str | Path,
+                          golden: Sequence[Mapping[str, Any]]) -> None:
+    """Re-label a newly broken line ``broken_before`` when the baseline DB fails the same line (any way)."""
+    if not any(v["verdict"] == "newly_broken" for v in verdicts):
+        return
+    base = connect_ro(baseline, timeout_s=60)
+    try:
+        _require_table(base, pipeline.table, baseline)
+        for verdict, entry in zip(verdicts, golden):
+            if verdict["verdict"] != "newly_broken":
+                continue
+            before = grade_entry(base, pipeline, entry)
+            if before["verdict"] != "still_right":
+                verdict["verdict"] = "broken_before"
+                verdict["detail"] = list(verdict.get("detail") or []) + [
+                    "baseline also fails: " + "; ".join(before.get("detail") or [before["verdict"]])[:200]]
+    finally:
+        base.close()
+
+
 def run(pipeline_name: str, db: str | Path, baseline: str | Path | None = None,
         golden_dir: str | Path = DEFAULT_GOLDEN) -> dict[str, Any]:
     """Grade one DB and return the report dict (``newly_broken`` is the gate)."""
@@ -381,6 +406,8 @@ def run(pipeline_name: str, db: str | Path, baseline: str | Path | None = None,
         diff = diff_against(con, pipeline, baseline, golden) if baseline else None
     finally:
         con.close()
+    if baseline:
+        _relative_to_baseline(verdicts, pipeline, baseline, golden)
     counts: dict[str, int] = {}
     for verdict in verdicts:
         counts[verdict["verdict"]] = counts.get(verdict["verdict"], 0) + 1
@@ -401,7 +428,7 @@ def lines(report: Mapping[str, Any]) -> list[str]:
            f"golden: {report['rows']} rows + {report['pages']} pages from reality_engine/tests/golden"
            + (f"  ({report['skipped_other_db']} lines skipped: companies/documents not in this DB)"
               if report.get("skipped_other_db") else "")]
-    order = ("still_right", "newly_broken", "fixed", "still_wrong", "changed", "gone", "ambiguous")
+    order = ("still_right", "newly_broken", "broken_before", "fixed", "still_wrong", "changed", "gone", "ambiguous")
     out.append("  ".join(f"{name}: {counts.get(name, 0)}" for name in order if counts.get(name)))
     for verdict in report["verdicts"]:
         if verdict["verdict"] in ("newly_broken", "ambiguous", "changed"):
@@ -422,7 +449,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="T-233: golden regression check for one pipeline DB")
     parser.add_argument("pipeline", choices=sorted(PIPELINES))
     parser.add_argument("--db", required=True, help="the output DB to check (read-only)")
-    parser.add_argument("--baseline", default="", help="an older output DB to diff against")
+    parser.add_argument("--baseline", default="", help="an older output DB (main's code) to diff against;"
+                        " the gate then counts only lines the baseline still held right")
     parser.add_argument("--golden", default=str(DEFAULT_GOLDEN), help="golden JSONL directory")
     parser.add_argument("--json", action="store_true", help="print the full report as JSON")
     args = parser.parse_args(argv)
