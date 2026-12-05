@@ -1,4 +1,4 @@
-# STATE: the one live state. Max 4,000 characters, overwrite in place. Last updated 2026-12-05 19:10 IST (Claude, agavaibh, T-253)
+# STATE: the one live state. Max 4,000 characters, overwrite in place. Last updated 2026-12-05 20:05 IST (Claude, agavaibh, T-242/T-234)
 History `docs/state_history/` (previous: `STATE_2026-12-05_1615.md`); method `docs/PILOT3_BLUEPRINT.md`; v2 `docs/V2_SCHEMA_CONTRACT.md`; run ledger `D:/RealityEngine/ledger/ledger.db`.
 
 ## Now
@@ -8,14 +8,14 @@ History `docs/state_history/` (previous: `STATE_2026-12-05_1615.md`); method `do
 - Results gates: laptop r3h governs; merged code not yet regressed on the 487-page selector. Tx statements r3-r9c on main; no reparse yet.
 - T-233 fast fix loop: 1,675 golden lines; `regress --baseline` gates only lines the baseline held right (`docs/FIX_LOOP.md`).
 - Grades 5 Dec: results ckpt6 PASS 47/10/3/0; AR ckpt6 FAIL 40/8/10/2 -> r7 merged to main 5 Dec (scoped gate pass 0 newly broken; 356 tests); fund_raise PASS -> `VERIFIED_KINDS` = order_win + fund_raise.
-- Readers: Go HY4 Flash not free; reading uses Kilo free models that passed the bake-off; both Kilo keys hit the free limit 5 Dec. `OPS_PAUSED.txt` set. read_gate: transcript BLOCKED; deck, AR, results pass.
+- Readers (T-234 r3 merged 5 Dec, `D:/RealityEngine/t234/r3c/results.md`): Kilo keys revoked (401), Go sub lapsed (403); only OpenRouter `:free` (free tier, 50 req/day); Nemotron VL golden RIGHT 8/13 vs hy4 13/13. `OPS_PAUSED.txt` set. read_gate: transcript BLOCKED; deck, AR, results pass.
 
 ## Next action
-1. Switchover tail done 5 Dec: PC rclone servers stopped, key bundle gone, main pushed. T-255 (tests write live DB) before any test run in the main checkout. Telegram fetching runs on the PC (Shivam 5 Dec).
-2. Results: scoped r3 gate pass 97 right / 2 disputed (r5#31, #33) -> swap + load_symbols on the LAPTOP from `C:/RealityEngine/t242/results_swap_2026-12-05/results_r3.db`. AR full r2: not swap-ready, 8 newly broken (`full_recheck_r2_2026-12-05/REPORT.md`) -> fix -> regress. Transcript full reparse -> fresh grade.
-3. Events: ultra-550b free read 672/673 (81/90 RIGHT); D2 rerun no signal (`docs/research/T-229_factor_store91.md` 11.5). Next: trial 3 (T-239).
-4. Golden drift: re-grade or re-key `broken_before` lines. T-254 (fill printed gaps from script_cell) is Shivam's call.
-5. T-248 SSD: 67 legacy findings, worst first; MSI cleanup after Shivam's OK.
+1. Results r4 full recheck running on the laptop (PID 33728, `C:/RealityEngine/t242/laptop_r4_2026-12-05/res/`, ~3 h from 19:32) -> `regress results --baseline base_results.db` (PYTHONUTF8=1), check ATALREAL 36 rows -> back up + swap `D:/RealityEngine/hy4_out/obs_results_fy27.db` -> load_symbols.
+2. AR r8 (Hydrogen, delegated): 7 newly broken after r7 (wide-table on movement tables; money scale on non-money rows; prose 'consolidated') in `laptop_r4_2026-12-05/ar/seven_rows.json` -> merge at 0 newly broken -> full AR recheck -> swap.
+3. Then factor studies (Shivam 5 Dec, the core): T-239 trial 3, T-229 events, T-211 monthly run, T-257 H03 flow vetoes, T-258 runner. No new extractor rounds unless a study is blocked.
+4. T-255 (tests write live DB) before tests in the main checkout. Telegram fetching runs on the PC.
+5. T-248 SSD: 67 legacy findings, worst first.
 
 ## Standing pointers
 Telegram build T-214/T-218: `tasks/handoff/T-214_TG_BUILD_PLAN.md`, queue `D:/RealityEngine/tg_build/build_queue.csv`, repairs `tasks/store_repair/INDEX.md`. Machines: `machines/VAIBHAV_LAPTOP.md` (main), `machines/PERFECT_MACHINE.md` (helper). Run map `tasks/handoff/T-239_T-229_T-228_runmap_2026-12-05.md`.

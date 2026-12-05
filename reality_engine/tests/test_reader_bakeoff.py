@@ -63,3 +63,13 @@ def test_report_writes_csv_and_md_from_score_files():
     rows = (tmp_path / "bakeoff.csv").read_text(encoding="utf-8").splitlines()
     assert len(rows) == 2 and rows[0].startswith("model,kind,pages,rows")
     assert "120/158 (76%)" in rows[1]
+
+
+def test_openrouter_free_entries_are_free_ids_with_reasoning_off():
+    from reality_engine.scripts.extract_deck_figures import MODELS
+    for name in ("nvidia/nemotron-3.5-super-vl:free@openrouter", "particle-ai/particle-1:free@openrouter"):
+        e = MODELS[name]
+        assert e["id"].endswith(":free") and e["price"] == (0.0, 0.0)
+        assert e["base"] == "https://openrouter.ai/api/v1" and e["key_env"] == "OPENROUTER_API_KEY"
+        # T-234 r3c: 16000 truncated a dense page; reasoning on cost verified rows
+        assert e["body"]["max_tokens"] == 32000 and e["body"]["reasoning"] == {"enabled": False}

@@ -2761,6 +2761,29 @@ Nemotron VL 5,156/6,786). On `KILO_API_KEY_2` (`@kilo2` entries): Particle-1 on 
 pages) matched hy4 on only 335/1,170 rows. ERNIE needs reasoning on (Kilo 400 "Reasoning is mandatory"): its entries
 no longer send `reasoning: {enabled: false}`.
 
+Round 3 (5 Dec, Perfect_Machine, $0; `D:/RealityEngine/t234/r3`, `r3b`, `r3c`, each with `results.md`). Go hy4 is no
+longer free (3 Dec), so the question was which free reader can restart the loops. **Routes:** both Kilo keys and
+OpenCode's stored Kilo login answer chat with 401 INVALID_TOKEN (the JWTs run to 2031, so the keys were revoked;
+Kilo `/models` answers 200 even without a key and proves nothing). OpenCode Go answers 403 "subscription ended" (the
+stored Go login gets 401); `beam-free`, `longcat-2.5-free` and `hungerg-free` are 410 deprecated. Google AI Studio:
+Gemma 4 31B read 1 page in 532 s, then 30 x 429 over 34 min; Gemma 4 26B gave no JSON in 362 s. **OpenRouter `:free`
+is the only live route.** The account is free tier (`is_free_tier`, `X-RateLimit-Limit: 50`): **50 requests/day**,
+reset 05:30 IST, 20/min; 1,000/day needs 10 credits bought, which is Shivam's call. Usage stayed at its starting value
+throughout. **Truncation:** at `max_tokens` 16000 a dense page ended `finish_reason=length`; reasoning effort low
+cut verified rows 241 -> 207 on 3 pages; the registry entries `<id>@openrouter` therefore use 32000 with reasoning off
+(0 length stops, 0 reasoning tokens). **Scores, Nemotron 3.5 Super VL `:free` on OpenRouter:** golden RIGHT kept
+5/8 (r3b, 12 pages) + 3/5 (r3c, 13 pages before the daily cap), against 8/8 + 5/5 for hy4's stored rows on the same
+pages. In r3c 373 of 442 rows matched hy4 (84.4%), with 308 verified, 134 unverified and 0 quarantined; 437/442 values
+are in the text layer. It runs at 1.9 pages/min with 3 workers (median 15.9 s, p90 60.8 s) and uses 9,608 in / 5,151 out
+tokens per page. Particle-1 `:free` kept 4/8 at 1.1 pages/min. Only 199 of 228 golden pages can be scored on this PC:
+`tg_build/decks403` was replaced by `full394`, losing 29 pages (60 golden lines). Hand-read by a non-author grader (Hydrogen high, page images, `r3c/grade/grade.md`). Of Nemotron VL's 40
+disagreement rows, 15 were RIGHT, 18 MINOR and 7 WRONG, with 0 invented numbers. On the 4 rows where hy4's value
+differed, hy4 was RIGHT 4/4. The WRONG rows are label or scope errors: an ASEAN export macro figure stored as revenue,
+140+ tools stored as a plant count, gas reserves stored as production, and "Other current financial assets" taken
+for "Other current assets". **Verdict:** Nemotron VL `@openrouter` is the best free reader alive, but it is below
+hy4 on quality and its capacity is 50 pages/day, so the loops cannot restart on it. The next step needs Shivam:
+re-issued Kilo keys (Nemotron VL read 20.9 pages/min on Kilo, 22 Nov) or 10 OpenRouter credits (1,000/day).
+
 #### 17.w T-238: the OCR-routed pages (22 Nov 2026)
 
 The T-237 Opus deep read found hy4 reading only 56 of SOMANYCERA's 172 deck pages: 72 skipped pages were routed

@@ -2583,7 +2583,10 @@ are in `tasks/handoff/T-214_TG_BUILD_PLAN.md`.
   Nemotron 3.5 VL read 120/228 pages (golden RIGHT 54/86, accuracy 71/130, 76% hy4 agreement, 20.9 pages/min,
   7,969/8,808 tokens per page), Gemma 1 page (240-300 s/page), and Ling, Particle, ERNIE and Ultra got 429 before
   their first page; the text set did not run. Details in `docs/V2_SCHEMA_CONTRACT.md` section 17.y; artifacts
-  `.tmp/t234/`.
+  `.tmp/t234/`. Round 3 (5 Dec): the Kilo keys are revoked (401) and the Go subscription has lapsed (403), so the
+  only live free image route is OpenRouter. Its MODELS entries are `nvidia/nemotron-3.5-super-vl:free@openrouter` and
+  `particle-ai/particle-1:free@openrouter` (`OPENROUTER_API_KEY`, `max_tokens` 32000, reasoning off). This account is
+  capped at 50 free requests a day (one call per page).
 - **T-242: free Go reader bake-off vs hy4 (26 Nov 2026).** All four free OpenCode Go ids read the same 40-page
   sample (seed 1127: 15 transcript, 15 deck `table_or_chart`, 10 results pages from
   `C:/RealityEngine/tg_build/universe_fy27`) with the production reader (`python -m
