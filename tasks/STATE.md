@@ -1,19 +1,18 @@
-# STATE: the one live state. Max 4,000 characters, overwrite in place. Last updated 2026-12-06 05:32 IST (Antigravity, agavaibh, T-260c)
+# STATE: the one live state. Max 4,000 characters, overwrite in place. Last updated 2026-12-06 05:35 IST (Antigravity, agavaibh, T-260)
 History `docs/state_history/` (previous: `STATE_2026-12-05_1615.md`); method `docs/PILOT3_BLUEPRINT.md`; v2 `docs/V2_SCHEMA_CONTRACT.md`; run ledger `D:/RealityEngine/ledger/ledger.db`.
 
 ## Now
 - T-253: `agavaibh` = main (>=10 Jan 2027), PC helper, agents via T3. Work ONLY in `C:/Users/warri/Downloads/Info_Diffusion_Model` (OneDrive/`C:/Users/agarw/Reality-Engine` stale). `D:` = subst `C:/RealityEngine_D`. MCPs: reality-data, code-tools.
 - 5 Dec e2e check passed (`machines/VAIBHAV_LAPTOP.md`); PC T-242 outputs copied to `C:/RealityEngine/t242/` (`ar_full.db`, `results_r3.db`), quick_check ok.
 - Factor work 5 Dec: T-211 `factor_rewards_monthly.py` (`FACTOR_REWARDS_MONTHLY.md`); T-235 flow r3 vetoes only (V1 bad Q, V2 vol spike), H03 = T-257; T-027 `trading_limits.py`, runner = T-258.
-- T-260a merged 6 Dec (`forward_fundamentals_store.py`, `docs/research/T-260_forward_store.md`): PIT panel `D:/RealityEngine/t260/forward_panel.parquet` (99,284 rows, 2,307 cos, 95 mos, leak_rows=0); local 15:30 IST & `nse_symbol_isin` fixes.
-- T-260c merged 6 Dec (`forward_ocf_check.py`, `forward_miss_audit.py`, `docs/research/T-260_miss_audit.md`): `results_facts` vs `ar_facts` OCF/Equity parity 86.1%/85.7% exact (`18,186` checks); 38-case free-Kilo miss audit (`60.7%` one-off, `21.4%` margin shock, `18.8%` cheap fwd-PE traps split-distorted).
+- T-260 merged 6 Dec (`forward_fundamentals_store.py`, `forward_backtest.py`, `forward_ocf_check.py`, `forward_miss_audit.py`; `docs/research/T-260_*.md`): `D:/RealityEngine/t260/forward_panel.parquet` (99,284 rows, 2,307 cos, 95 mos, leak_rows=0). Technicals (`tech_52w_high_prox` 12m IC +0.126) > trailing EY/OCFY (+0.070/+0.060) > fwd EY/OCFY (+0.054/+0.036); all 6 FRAMEWORK 100%-eq 20-stock books hit >8% DD kill (V1+V2 vetoes improve survival/DD); 60.7% misses one-off, 18.8% cheap fwd-PE traps split-distorted.
 - Results gates: laptop r3h governs (merged code not yet regressed on 487-page selector). Tx statements r3-r9c on main; no reparse yet. T-233 fast fix loop: 1,675 golden lines (`docs/FIX_LOOP.md`).
 - 5 Dec grades: results ckpt6 PASS 47/10/3/0; AR ckpt6 FAIL -> r7 merged (356 tests); fund_raise PASS (`VERIFIED_KINDS` = order_win + fund_raise).
 - Readers (T-234 r3): Kilo revoked (401), Go lapsed (403); OpenRouter `:free` 50/day only (`OPS_PAUSED.txt`). Note: Kilo `nvidia/nemotron-3-ultra-550b-a55b:free` worked via Kilo gateway when available. read_gate: transcript BLOCKED; deck/AR/results pass.
 
 ## Next action
 1. T-242 swapped 6 Dec 00:02: `obs_results_fy27.db` <- r4 (ATALREAL p13 126/43), `obs_ar_fy27.db` <- r8 (105 right, 0 broken); backups `*_before_r4/r8_2026-12-06.db`. Reload 636/636 ok (`C:/RealityEngine/t242/load_2026-12-06/load.log`). Pilot stores (u8) still need `_before_` copies + load.
-2. Factor studies first (Shivam 5 Dec). T-259 info speed r1 done (`docs/research/T-259_info_speed.md`): results drift (Q5-Q1 3.1% d0 -> 8.3% d60), order wins immediate, promoter/SAST buys drift; next: tradable cuts + idea cards to T-258, order-win size from T-231. Then T-239, T-229, T-257.
+2. Factor studies first (Shivam 5 Dec). T-259 info speed r1 done (`T-259_info_speed.md`); T-260 v1 done (`D:/RealityEngine/reports/2026-12-06_t260_forward_backtest.html`) -> v2 queue: fix upstream 15:30 IST cutoff & `truth_2026-12-05.symbol_isin_history` gap, exclude exceptional/split traps (`DHARAN`/`STEELXIND`/`NDL`), clip `PAT/Rev` margin, run T-258 portfolio books with technicals + V1/V2 + position sizing. Then T-239, T-229, T-257.
 3. T-255 (tests write live DB) before main-checkout tests. Telegram fetching on PC. T-248 SSD: 67 legacy findings.
 
 ## Standing pointers
