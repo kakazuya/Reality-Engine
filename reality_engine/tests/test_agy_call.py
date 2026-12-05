@@ -108,3 +108,29 @@ def test_last_json_reads_the_last_object(tmp_path):
     assert agy_call.last_json("no json here") is None
     assert agy_call.model_id("agy:gemini-4-hydrogen-high") == "gemini-4-hydrogen-high"
     assert agy_call.is_agy_model("agy:x") and not agy_call.is_agy_model("gemini-4-hydrogen-high")
+
+
+def test_parse_events_counts_tools_tokens_and_final(tmp_path):
+    """Moved from the retired plugins/agy-worker tests (5 Dec 2026): agy_call owns the one agy stream-json parser."""
+    import json
+    rows = [
+        {"event": "init", "init": {"model": "gemini-3.8-flash-medium"}},
+        {"event": "step_update", "step_update": {"state": "DONE", "step_type": "tool", "tool_name": "view_file",
+                                                 "tool_info": {"parameters": {"Path": "a.py"}}}},
+        {"event": "step_update", "step_update": {"state": "DONE", "step_type": "tool", "tool_name": "call_mcp_tool",
+                                                 "tool_info": {"parameters": {"ServerName": "reality-data",
+                                                                              "ToolName": "pilot3_fact"}}}},
+        {"event": "step_update", "step_update": {"state": "DONE", "step_type": "agent_response",
+                                                 "usage": {"input_tokens": 100, "output_tokens": 7}}},
+        {"event": "step_update", "step_update": {"state": "DONE", "step_type": "agent_response",
+                                                 "usage": {"input_tokens": 50, "output_tokens": 3}}},
+        {"status": "SUCCESS", "response": "done", "usage": {"total_tokens": 160}},
+    ]
+    p = tmp_path / "events.jsonl"
+    p.write_text("\n".join(json.dumps(r) for r in rows) + "\nnot json\n", encoding="utf-8")
+    out = agy_call.parse_events(p)
+    assert out["tool_calls"] == 2
+    assert out["tool_calls_by_tool"] == {"view_file": 1, "mcp:reality-data/pilot3_fact": 1}
+    assert out["tokens"]["output_tokens"] == 10 and out["tokens"]["input_tokens"] == 150
+    assert out["response"] == "done" and out["final_status"] == "SUCCESS"
+    assert agy_call.parse_events(tmp_path / "missing.jsonl") == {"tool_calls": 0}

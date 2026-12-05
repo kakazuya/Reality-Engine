@@ -15,7 +15,7 @@ part can be re-read.
 | `reader` | `hy4-flash-free` | MODELS registry key |
 | `read_model` | `opencode-go/hy4-flash-free` | `observations.read_provenance()` |
 | `read_gateway` | `opencode-go`, `opencode-zen`, `kilo-gateway`, `google-ai-studio`, `deepseek-api`, `local-cli` | `observations.gateway_of(entry)` from the entry's base URL |
-| `read_harness` | `reality_engine.v2.observations (direct HTTP)`, `agy`, `claude-code`, `dsh`, `opencode` | env `REALITY_READ_HARNESS` (default our script) |
+| `read_harness` | `reality_engine.v2.observations (direct HTTP)`, `agy`, `claude-code`, `opencode`, `dsh` (historic rows only; retired 5 Dec) | env `REALITY_READ_HARNESS` (default our script) |
 | `prompt_fp` | `results:e6d289ddd672` | `read_gate.fingerprint(doc_type)` per run |
 | `read_at` | ISO timestamp | at write |
 

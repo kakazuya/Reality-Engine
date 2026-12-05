@@ -3,6 +3,10 @@
 Optional helper from 3 Dec 2026 (main machine until then; see `PERFECT_MACHINE.md`), hostname `Sumit`. Use it whenever it is online, never depend on it. Until 3 Dec it ran Claude, dsh workers, merges, GPU work and source data. Personal broker files stay here only, outside the workspace, in `D:\Shivam_Private\Manual Dumps`.
 
 ## Workers
+> **Retired 5 Dec 2026 (Shivam):** dsh, the agy-worker and gemini-worker MCP servers are no longer worker routes;
+> workers start through T3 Code `delegate_task` (skill `model-ladder`). The `start_worker` notes below describe the
+> old dsh-worker MCP, now unregistered in `.mcp.json`; its code stays on disk only for the feed registry, `hp_worker`
+> and `gap_loop` tiers.
 - At most 2 code workers at once (`tasks/RULINGS.md`); `start_worker` now refuses the third with `code_worker_limit` (read-only and `host='hp'` starts are not counted), gate in `plugins/dsh-worker/server/core.py`. Keep at least 2.5 GB free. Uses Go account 2 by default.
 - `start_worker` requires `permission` explicitly (`workspace-write` to write, `read-only` to read); a start without it is refused as `permission_required`. Read `permission` in the start result. The gate is in `plugins/dsh-worker/server/plugin_server.py` and `plugins/dsh-worker/server/core.py`.
 - Every brief must carry `Goal:`, `Files:`, `Accept:` (or `Test command(s):`), `Stop if:` and `Budget:`; a missing field refuses the start as `brief_incomplete`. `small_fix=true` allows a one-line brief with an accept command. The check is in `plugins/dsh-worker/server/core.py` and `plugins/dsh-worker/server/context_pack.py`.
@@ -100,7 +104,7 @@ The generated pack is `tasks/worker_context/CONTEXT.md`: about 5.7 KB (limit 20,
 
 ## Answer arms and blind grading (T-205 round 13, 13 Nov 2026)
 - `reality_engine/answer/agy_call.py` — `run_agy(prompt, model, cwd=, timeout=, log_path=)`: one headless `agy` run,
-  hidden window, no shell, stream-json log parsed by ``parse_events` in plugins/agy-worker/server/agy_core.py` (one parser);
+  hidden window, no shell, stream-json log parsed by `agy_call.parse_events` (one parser; moved from the retired agy-worker 5 Dec 2026);
   one retry on a transport error and never on a model answer; a prompt over 24,000 chars goes to
   `<cwd>/.tmp/agy_prompts/*.txt` with a read-me pointer (Windows 32,767-char argv cap); `client_for` adapts to the
   `answer_step` / `plan_model` client signature. Tests fake the binary via an argv list.
@@ -112,10 +116,10 @@ The generated pack is `tasks/worker_context/CONTEXT.md`: about 5.7 KB (limit 20,
 - `reality_engine/answer/blind_grade.py` — `make` (N sets, labels A.., seeded shuffle, key in `key_private/`, batches of
   8), `run` (Opus 5.5 medium via agy, strict one-JSON-line-per-grade, one re-ask), `decode` (per-set totals,
   per-question table, pairwise agreement).
-- `plugins/agy-worker/server/agy_core.py` + `runner.py` + `agy_worker_mcp.py` — `MODELS` allowlist
+- `plugins/agy-worker/` (deleted 5 Dec 2026; git history keeps it) held the agy coding-job MCP and its `MODELS` allowlist
   - 17 Nov (Shivam): agy is logged in to the Hydrogen account (neo47verma, Google AI Pro; Hydrogen, Argon, Flash and Opus/Sonnet listed). `MODELS`: `gemini-4-hydrogen-high` (coding and reasoning, default `MODEL`), `gemini-4-argon-medium` (searching questions for companies), `gemini-4-argon-high`, `gemini-3.8-flash-medium`, `claude-opus-5-5-medium` (blind grader); none dropped. The model in use is stored in `plugins/agy-worker/runtime/current_model.txt` (`set_current_model()` / `current_model()`, taken by `start_worker` when no model is passed); now `gemini-4-hydrogen-high`. A job may pass `model` on `start`/`resume`; anything else is refused. Restart the agy-worker MCP server to load a change. One Windows user holds one agy login (Credential Manager entry `gemini:antigravity`).
-- Tests: `reality_engine/tests/test_agy_call.py`, `test_seeded_run.py`, `test_blind_grade.py`,
-  `plugins/agy-worker/tests/test_agy_core.py`. In the dsh sandbox `tmp_path` dirs are created 0700 and cannot be
+- Tests: `reality_engine/tests/test_agy_call.py` (includes the `parse_events` test), `test_seeded_run.py`,
+  `test_blind_grade.py`. In the dsh sandbox `tmp_path` dirs are created 0700 and cannot be
   listed: run `python -m pytest ... --basetemp=<dir>` with a `mkdir`-mode plugin (`-p`) or unsandboxed.
 
 ## Hardware
@@ -131,5 +135,6 @@ page reader). `-b 1`/`-ub 1` breaks the vision encoder, so the default ubatch st
 ## Storage
 Raw data lived on `D:\RealityEngine`; since T-102 (7 Nov 2026) the raw files are uploaded to `gdrive:InfoDiffusion_archive` (`msi_raw/<root>/<rel>`, manifest `D:\RealityEngine\drive_index\raw_to_drive.db`) and the local copies are deleted by `raw_to_drive.py delete` (`D:\RealityEngine\raw\user_research` stays local). Jobs read them on demand through `reality_engine/raw_store.py`: one `rclone copy --files-from` per company into a temp folder, md5-checked and deleted after, so a build works with no raw files on disk. C holds operations and processed databases. Avoid sustained heavy disk work. T-241 (23 Nov): `reality_engine/scripts/universe_to_drive.py` polls `D:\RealityEngine\tg_build\universe_fy27` and, for each finished `cNN` company (state `<root>/to_drive.db`), uploads `cNN.db`/`pages.db` to `gdrive:InfoDiffusion_archive/universe_fy27/stores/cNN_<SYM>/` (sqlite backup snapshot, md5-checked on Drive) and moves its ISIN's raw files with `raw_to_drive --files-from`, deleting a local raw file only after the md5+size check and only once that company's measure json exists; all rclone calls run with CREATE_NO_WINDOW and no shell.
 
+- gemini-web and gemini-worker: both deleted 5 Dec 2026 (Gemma retired; errands go to free OpenCode Go models through T3). Notes kept for history.
 - gemini-web (26 Nov 2026): `plugins/gemini-web/gemini_web.py` - Playwright/Edge driver for the Gemini web app (Shivam's choice). PARKED: Google rejects sign-in in an automated browser; not worked around. Browser profile deleted. Route for extra Gemini capacity = an AI Studio API key (`GEMINI_API_KEY`), not built yet.
 - gemini-worker (26 Nov 2026): `plugins/gemini-worker/gemini_worker.py`, project MCP `gemini-worker` (tools gemini_ask, gemini_status). AI Studio key pool (GEMINI_API_KEY, _2.._37, user env; never printed), per-key/model pacing under free-tier limits, 429 rests the key, 503 moves on. Default model gemini-4-hydrogen (free tier works, ~10 s); gemini-3.8-flash overloaded 26 Nov. Usage log C:/RealityEngine/gemini_worker/usage.jsonl. Built on the mcp 2.x `MCPServer` API (like code-tools).

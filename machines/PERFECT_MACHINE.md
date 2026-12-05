@@ -47,12 +47,20 @@ Shivam, 3 Dec 2026: this PC is the main workstation. The MSI laptop (`Sumit`) an
   the machine's real name (`platform.node()`) as `host` for Claude sessions instead of a fixed `msi`.
 
 ## Workers
-- `dsh` 0.2.1-rc.2, `opencode` 2.1.1, `gemini` CLI 0.71.1 (bun global), matching the MSI.
+- Shivam, 5 Dec 2026: dsh, agy-worker and gemini-worker are retired. Every worker starts through T3 Code
+  `delegate_task`: providers `claudeAgent`, `opencode` (free `opencode-go/...` models for errands, free per
+  `free_model_check`; DeepSeek as `opencode-go/deepseek-v4-pro` or `deepseek-v4.1-flash`) and `antigravity`
+  (`gemini-4-hydrogen`; `gemini-4-neon` / `gemini-4-carbon` where the sign-in has them). Skill `model-ladder`.
+- `.mcp.json` holds only `reality-data` and `code-tools`, with machine-independent paths (`python` on PATH,
+  `${CLAUDE_PROJECT_DIR:-.}/plugins/...`). Set the user env var `REALITY_DATA_ROOT` to this checkout's
+  `reality_engine\data` so a worktree session reads the live stores (without it the server reads its own checkout's
+  `reality_engine/data`); `REALITY_PILOT3_STORES` defaults to `D:/RealityEngine/stores.json`.
+- Installed CLIs (3 Dec): `dsh` 0.2.1-rc.2 (no longer used), `opencode` 2.1.1, `gemini` CLI 0.71.1 (bun global).
 - Python package `mcp` must be 2.3.0, as on the MSI: the servers in `plugins/` import `mcp.server.MCPServer`, which
   1.29 lacks (3 Dec: every MCP failed to connect until `pip install mcp==2.3.0`). Restart Claude/T3 sessions after.
 - agy: start agy sessions through T3 (`delegate_task`, provider `antigravity`: Gemini 4 Hydrogen/Neon/Carbon,
   `thought_level` option). This uses T3's own sign-in (kept in `~\.t3\userdata\providers\antigravity\...`);
-  tested 3 Dec (Hydrogen low: "AGY OK"). The command-line `agy -p` (and so `plugins/agy-worker`) keeps a separate
+  tested 3 Dec (Hydrogen low: "AGY OK"). The command-line `agy -p` (used only by `reality_engine/answer/agy_call.py`) keeps a separate
   sign-in under `~\.gemini\antigravity-cli` and is not signed in here; `AGY_BIN` points at T3's `agy.exe`
   (`~\.t3\tools\antigravity-acp\win32-x64\versions\<hash>\agy.exe`) in case that sign-in is ever wanted.
 - Scheduled tasks `RealityEngine-*` are disabled since 21 Oct; enable them only on Shivam's word.

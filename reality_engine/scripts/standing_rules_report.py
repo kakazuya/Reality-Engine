@@ -47,7 +47,6 @@ CODE_GATES = {
 #: Code that enforces a ruling without a ``[check: ...]`` tag in its text (regex on the ruling -> gate).
 CODE_EXTRA = [
     (r"off-peak", "dsh-worker `start_worker` refuses a DeepSeek start in peak hours"),
-    (r"`agy` runs only", "agy-worker MCP pins the model to gemini-3.8-flash-medium"),
     (r"ticket first", "`.claude/settings.json` denies hand edits of tasks/TASKS.md; only `task_board` writes it"),
     (r"Shivam_Private", "`.claude/settings.json` denies Read of D:/Shivam_Private/**"),
     (r"Push without", "dsh-worker `push` refuses without confirm=true"),
@@ -57,14 +56,14 @@ MECHANISMS = [
     ("Prompt (session start)", "`.claude/settings.json` SessionStart -> `load_context.py` prints `tasks/RULINGS.md` whole, then STATE and the ticket card",
      "every Claude session, Wolf and Eagle, incl. after compaction", "model must follow it (not enforced)"),
     ("MCP tool", "`project_rules(topic)`, `project_state()` on reality-data (`reality_engine/scripts/project_context.py`)",
-     "Claude, dsh and agy workers that load reality-data (after /mcp restart)", "same source for every model; model must ask"),
+     "Claude and every T3 delegate that loads reality-data (after /mcp restart)", "same source for every model; model must ask"),
     ("Worker context pack", "`tasks/worker_context/CONTEXT.md` prepended to every dsh brief",
      "every dsh worker", "pointer only; brief carries the task-specific limits"),
     ("Code gate / hook", "git hooks (pre-commit, commit-msg, post-commit), dsh start gate, Stop hook, tests",
      "everyone committing on main or starting a worker", "ENFORCED: the action is refused"),
     ("Memory file", "Claude auto-memory (`MEMORY.md` index loaded at start, files read when relevant)",
      "Claude sessions on both accounts (shared folder)", "model recall; not enforced"),
-    ("Skill / plugin", "`plugins/dsh-worker/skills/dsh-worker/SKILL.md`, plugins `dsh-worker`, `reality-data`, `code-tools`, `agy-worker`",
+    ("Skill / plugin", "`.claude/skills/*` (model-ladder: T3 `delegate_task` routes), plugins `reality-data`, `code-tools`",
      "Claude when it uses those tools", "tool behaviour is code; skill text is guidance"),
 ]
 STOP = set("the a an and or of to in on for is are be by with from it its at as this that not no only any every each "

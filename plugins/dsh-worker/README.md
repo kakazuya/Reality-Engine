@@ -1,5 +1,11 @@
 # dsh-worker — local Codex plugin
 
+> **Retired as a worker route, 5 Dec 2026 (Shivam).** Workers start through T3 Code `delegate_task`. This server
+> is no longer in the root `.mcp.json`. The code stays only because these still import it: the feed registry and
+> runner (`jobs.yaml`, `server/jobs.py`, `server/supervisor.py`, `core.Manager.start_job`) used by
+> `plugins/data-gather`, `reality_engine/scripts/hp_worker.py`, `reality_engine/gap_loop/tiers.py`, and the
+> `job_watch` / `run_ledger` / `worker_review` readers of `runtime/jobs`. Move the feed runner out, then delete this folder.
+
 Deterministic, desktop-only control plane for DeepSeek/dsh implementation
 workers in this repository. It wraps the existing
 `reality_engine/scripts/run_deepseek_harness.py`; it does not change the model,

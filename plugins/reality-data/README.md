@@ -159,7 +159,10 @@ tier-3 dense leg falls back to FTS until a valid key is installed.
 
 ## Registration
 
-- Claude / root: `.mcp.json` → server `reality-data` (absolute Python + script paths).
+- Claude / root: `.mcp.json` → server `reality-data`: `python` on PATH and
+  `${CLAUDE_PROJECT_DIR:-.}/plugins/reality-data/server/server.py`, so the same file works on every machine
+  (5 Dec 2026). The data root comes from the machine's `REALITY_DATA_ROOT` (inherited), else this checkout.
+  The dsh profile registration below is historic: dsh is retired as a worker route.
 - dsh `headless` and `web` profiles: `cordis.patch.yml` inserts
   `mcp-reality-data` (`@deepseek-ai/dsh-mcp-client`, stdio). Tool names are
   `mcp__reality-data__catalog`, `__resolve`, `__price`, `__facts`,

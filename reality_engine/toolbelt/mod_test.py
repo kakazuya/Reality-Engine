@@ -7,11 +7,11 @@ runner hits the sandbox's EPERM spawn).  The per-file
 ``claude-plugin-test-report`` JSON lines are merged into one summary.
 
 Examples:
-    python -m reality_engine.toolbelt.mod_test plugins/dsh-workers-pane
-    python -m reality_engine.toolbelt.mod_test plugins/dsh-workers-pane --skip-tsc
+    python -m reality_engine.toolbelt.mod_test plugins/<mod>
+    python -m reality_engine.toolbelt.mod_test plugins/<mod> --skip-tsc
 
     from reality_engine.toolbelt.mod_test import run
-    result = run("plugins/dsh-workers-pane")
+    result = run("plugins/<mod>")
 """
 from __future__ import annotations
 

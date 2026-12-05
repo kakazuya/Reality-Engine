@@ -3,6 +3,7 @@ History `docs/state_history/` (previous: laptop `STATE_2026-12-05_1313.md`, PC `
 
 ## Now
 - T-253 (5 Dec, one month): laptop `agavaibh` is main, PC helper, agents only through T3 Code. PC `main` (25 unpushed commits) merged into laptop `main`. Data copy from the PC in progress (manifest `C:/RealityEngine/move_2026-12-05/`).
+- 5 Dec 14:55: dsh/agy/gemini worker plugins retired (merged; `.mcp.json` = reality-data + code-tools). `plugins/dsh-worker` stays on disk (data-gather runner imports it). Hooks installed. Owed: ops_gate rules, SSD budget for agavaibh, hy4 default reader, llm_go key choice.
 - Results gates: the PC's and the laptop's r3h rounds are merged. The laptop r3h governs; the PC fixes kept are Fixed Assets, period headers and nearest-entity auditor scope (`docs/DEVELOPER_GUIDE.md`). The merged code has not been regressed on the 487-page selector yet.
 - Tx statements r3-r9c on main (r9c from the PC: 15 right / 0 wrong on 4,548 real statements); no reparse yet.
 - T-233 fast fix loop: 1,675 golden lines; `regress --baseline` gates only lines the baseline held right (`docs/FIX_LOOP.md`).

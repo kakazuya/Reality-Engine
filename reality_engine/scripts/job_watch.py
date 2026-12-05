@@ -847,7 +847,8 @@ def _k(n: Any) -> str:
 def agy_lines(jobs_dir: Path | None = None, now: datetime | None = None) -> list[str]:
     """One RUNNING line per live agy (Hydrogen) job: elapsed, steps, tool calls and tokens.
 
-    Read from the job's own ``events.jsonl`` with the agy-worker parser (no model call);
+    Read from the job's own ``events.jsonl`` with ``agy_call.parse_events`` (no model call); the agy-worker
+    plugin that wrote these jobs is retired (5 Dec 2026), so the folder is normally absent and this returns nothing;
     shown by ``status`` only, so ``wait`` semantics are unchanged.  Any failure yields no line.
     """
     now = now or datetime.now(timezone.utc)
@@ -855,11 +856,9 @@ def agy_lines(jobs_dir: Path | None = None, now: datetime | None = None) -> list
     if not root.is_dir():
         return []
     try:
-        import importlib.util
-        spec = importlib.util.spec_from_file_location(
-            "_agy_core_for_watch", REPO_ROOT / "plugins" / "agy-worker" / "server" / "agy_core.py")
-        core = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(core)  # type: ignore[union-attr]
+        if str(REPO_ROOT) not in sys.path:   # the hook runs this file as a script
+            sys.path.insert(0, str(REPO_ROOT))
+        from reality_engine.answer.agy_call import parse_events
     except Exception:
         return []
     lines: list[str] = []
@@ -868,7 +867,7 @@ def agy_lines(jobs_dir: Path | None = None, now: datetime | None = None) -> list
         if not isinstance(job, dict) or job.get("phase") != "running" or (job_dir / "exit.json").exists():
             continue
         try:
-            ev = core.parse_events(job_dir / "events.jsonl")
+            ev = parse_events(job_dir / "events.jsonl")
         except Exception:
             continue
         tok = ev.get("tokens") or {}

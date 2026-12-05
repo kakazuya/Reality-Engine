@@ -33,7 +33,7 @@ This folder is about running the machines, not about the Reality Engine itself. 
 
 | File | What it covers |
 |---|---|
-| `PERFECT_MACHINE.md` | The PC: main workstation from 3 Dec 2026, layout, MSI handoff (T-247), workers |
+| `PERFECT_MACHINE.md` | The PC: main workstation 3-5 Dec 2026, a helper since (`agavaibh` is main for a month), layout, MSI handoff (T-247), workers (T3 `delegate_task`) |
 | `HP_LAPTOP.md` | HP OmniBook: access, starting jobs, the headless rule, the TextRecognizer package |
 | `MSI_LAPTOP.md` | MSI laptop: optional helper from 3 Dec 2026 (main until then); workers, hardware limits |
 | `REMOTE_ACCESS_SETUP.md` | Setting up SSH and RDP on a new machine, and known traps |
