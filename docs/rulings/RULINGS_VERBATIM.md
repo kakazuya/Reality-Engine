@@ -76,3 +76,5 @@ Wolf's recommendation he answered: "grade every 5th checkpoint for transcripts a
 - "Also you can use AGY's Quota as well Since I believe you can start new sessions by your own and Orchestrate"
 - "Opencode go has stopped serving HY4 Flash as free now"
 - "Going forward, we will use T3 Code directly wherever possible instead of Powershell commands straight ... we have Claude, Opencode and Agy authentications handy on T3"
+
+- 2026-12-05 (T-250, laptop move): "let's move our whole operation to the laptop for a month and we will use the PC as a helper instead okay? Since the RAM is main bottleneck and GPU isn't gonna help much anyways, we will use Laptop as our primary workstation. let go of dsh, agy and other stuff, we will use T3 code and orchestrate the agy, claude, opencode and other through it only | for running errands, use free models of opencode go, gemma is being retired | opencode inside T3 | keep it | Parallelize the work wherever possible, I don't want any more delay than the work which can't be avoided or worked around due to the laws of physics."
