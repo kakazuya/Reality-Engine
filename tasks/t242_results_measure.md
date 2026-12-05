@@ -652,3 +652,23 @@ says they are a joint venture's shares, and `gate_not_company` never verifies an
 changed 21; added 46, removed 46, status changed 18).
 
 Tests (`pytest -q` together): `test_results_gates.py` 78, `test_observations.py` 177, `test_regress.py` 19, `test_golden_from_grades.py` 7 -- 281 passed.
+
+## Full recheck with r3h (5 Dec 2026, PC) and the cash-flow title fix
+
+Full results `--recheck` on a copy of `obs_results_fy27.db` with branch `f1160ff7` (11,381 pages / 2,245 docs,
+store root `D:/RealityEngine/tg_build/universe_fy27`, 3 h 04 min after a store `prefetch()` of the PDFs; report
+`gdrive:InfoDiffusion_archive/handoff_2026-12-05/full_recheck/REPORT.md`): verified 70,378 -> 68,946, unverified
+232,049 -> 229,392, quarantined 9,706 -> 9,716, rows 312,133 -> 308,054 (4,079 repeats dropped). Regress vs the live
+copy: still right 96, **newly broken 3**, broken before 29. Not swapped.
+- `results_ckpt6#19` (BIRLANU p21 'Walls', `revenue.mix`, verified): the cash-flow statement ends on that page and
+  'Segment information' starts below it; `_results_cash_flow_reason` treated any cash-flow title above a line as
+  "still the statement" and stored `NEW:walls_cash_flow` (unverified). Across the store `NEW:*_cash_flow` rows went
+  12,293 -> 15,217 and 1,103 verified rows were demoted by that rule. Fix (`reality_engine/v2/observations.py`,
+  `_results_last_title_before` + `RESULTS_NON_CF_TITLE_LINE_RE`): the **nearest** statement title above the line
+  governs; a segment / balance-sheet / assets-and-liabilities / P&L / changes-in-equity title ends the cash-flow
+  statement, and also blocks the carry from the previous page's tail. A bare 'financial results' title does not (a
+  running header on continuation pages). Test `test_a_segment_line_below_the_cash_flow_statement_keeps_its_measure`.
+- `results_pilot_r5#31`, `#33` ('Investment in equity (shares)' -> `NEW:investment(s)_in_equity(_shares)_cash_flow`):
+  they fail on main's code too (5 Dec control). They are investing-section lines, so a cash-flow id is arguably right
+  and the r5 grade's `investments` wrong: **disputed, owed a non-author page re-read** before the golden line is
+  re-keyed. Next: re-run the full recheck with the fix and count the 1,103 again.

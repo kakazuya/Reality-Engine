@@ -6460,7 +6460,10 @@ def _results_cash_flow_reason(row: dict[str, Any], page_text: str, previous_page
     head_ctx = " ".join((norm_space(page_text)[:1500], norm_space(previous_page_text)[:600],
                          norm_space(previous_page_text)[-800:],
                          norm_space(row.get("series_title")), norm_space(row.get("group_path"))))
-    continuation = _results_cf_title_before(page_text, label) or _results_cf_title_in_tail(previous_page_text)
+    nearest = _results_last_title_before(page_text, label)
+    if nearest == "other":
+        return ""           # another statement's title (segment information, balance sheet) sits between
+    continuation = nearest == "cf" or _results_cf_title_in_tail(previous_page_text)
     if not RESULTS_CASH_FLOW_HEADING_RE.search(head_ctx) and not continuation:
         return ""
     measure = norm_space(row.get("measure"))
@@ -8017,13 +8020,36 @@ def _results_column_period_reason(row: dict[str, Any], page_text: str,
             f"({new_period}), not {old_period!r}")
 
 
-def _results_cf_title_before(page_text: str, label: str) -> bool:
-    """True when a cash-flow statement's title line is printed above ``label`` on the same page."""
+# T-242 (5 Dec full recheck): a page that prints the cash-flow statement and then segment information / a balance
+# sheet / the P&L: the nearer title governs ('Walls', a BIRLANU segment under 'Segment information' below the cash
+# flow statement, was stored as NEW:walls_cash_flow and lost its verified status).
+RESULTS_NON_CF_TITLE_LINE_RE = re.compile(
+    r"^\s*(?:part\s+\w+\s*[-–:]\s*)?(?:\(?[a-z0-9]{1,3}[.)]\s*)?(?:(?:audited|unaudited|reviewed|standalone|"
+    r"consolidated|interim|annual)\s+)*(?:"
+    r"segment[\s-]*(?:wise\s+)?(?:information|revenue|results?|reporting|assets|liabilities)|"
+    r"(?:statement\s+of\s+)?assets?\s*(?:&|and)\s*liabilities|balance\s*sheet|"
+    r"statement\s+of\s+(?:profit|changes\s+in\s+equity))", re.I)
+# A bare 'financial results' title is left out on purpose: it is a running header on cash-flow continuation pages.
+
+
+def _results_last_title_before(page_text: str, label: str) -> str:
+    """'cf' / 'other' for the nearest statement title printed above ``label`` on its page, '' when none."""
     text = str(page_text or "")
     line_index, _ = _results_line_index(text, label)
     if line_index < 0:
-        return False
-    return any(RESULTS_CF_TITLE_LINE_RE.match(norm_space(line)) for line in text.splitlines()[:line_index])
+        return ""
+    for line in reversed(text.splitlines()[:line_index]):
+        line = norm_space(line)
+        if RESULTS_CF_TITLE_LINE_RE.match(line):
+            return "cf"
+        if RESULTS_NON_CF_TITLE_LINE_RE.match(line):
+            return "other"
+    return ""
+
+
+def _results_cf_title_before(page_text: str, label: str) -> bool:
+    """True when the nearest statement title above ``label`` on its page is a cash-flow statement's."""
+    return _results_last_title_before(page_text, label) == "cf"
 
 
 def _results_cf_title_in_tail(previous_page_text: str) -> bool:

@@ -842,6 +842,27 @@ def test_r3e_cf_line_under_a_title_carried_from_the_previous_page_is_remapped():
     assert "results_cash_flow_measure" in income["status_reason"]
 
 
+def test_a_segment_line_below_the_cash_flow_statement_keeps_its_measure():
+    # BIRLANU p21 (results_ckpt6#19, graded RIGHT): the cash-flow statement ends and 'Segment information' starts on
+    # the same page; 'Walls' is a segment's revenue, not a cash-flow line.
+    page = ("Statement of Cash Flows\nNet cash from operating activities\n120.00\n"
+            "Segment information\nSegment revenue\nWalls\n45.10\nRoofs\n30.20")
+    seg = row(measure="revenue.mix", printed_label="Walls", value_text="45.10", value=45.10,
+              period="Year ended March 31, 2026", status="verified")
+    obs.apply_results_row_gates([seg], page)
+    assert seg["measure"] == "revenue.mix" and seg["status"] == "verified"
+    previous = "XYZ LIMITED\nStatement of Cash Flows"
+    carried = row(measure="revenue.mix", printed_label="Walls", value_text="45.10", value=45.10,
+                  period="Year ended March 31, 2026", status="verified")
+    obs.apply_results_row_gates([carried], "Segment information\nWalls\n45.10", previous_page_text=previous)
+    assert carried["measure"] == "revenue.mix" and carried["status"] == "verified"
+    running = row(measure="finance_income", printed_label="Interest Received", value_text="10.16", value=10.16,
+                  period="FOR YEAR ENDED 31 MARCH, 2025")
+    obs.apply_results_row_gates([running], "Audited Financial Results\nPARTICULARS\nInterest Received\n10.16",
+                                previous_page_text=previous)
+    assert running["measure"] == "NEW:interest_received_cash_flow"     # a running header does not end the CF
+
+
 def test_r3e_interest_received_on_a_profit_and_loss_page_keeps_its_measure():
     page = "Statement of Profit and Loss\nRevenue from operations\n100.00\nInterest Received\n9.92"
     previous = "Statement of Profit and Loss\nRevenue from operations\n90.00"
