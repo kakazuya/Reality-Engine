@@ -1,6 +1,6 @@
 ---
 name: model-ladder
-description: Which model gets a job (Shivam's 26 Nov reasoning ladder, routed through T3 Code since 5 Dec) - free OpenCode Go models for errands, DeepSeek through OpenCode off-peak / Hydrogen through Antigravity in peak, Hydrogen on repeated fails, Opus medium for hard review, Neon sparingly. Use before starting any worker, grader or model call.
+description: Which model gets a job (Shivam's 26 Nov reasoning ladder, routed through T3 Code since 5 Dec) - free OpenCode Go models for errands, DeepSeek through OpenCode off-peak / Hydrogen through Antigravity in peak, Hydrogen on repeated fails, Opus medium for hard review; Neon medium when Hydrogen high does not finish the job. Use before starting any worker, grader or model call.
 ---
 
 # Reasoning ladder (Shivam 26 Nov 2026; his words in `docs/rulings/RULINGS_VERBATIM.md`)
@@ -14,9 +14,9 @@ current sign-ins really have. Settings (model, effort) go in `target.options`.
 |---|---|---|
 | 1 | Simple errands (formatting, lookups, short classification) | `opencode`, a free `opencode-go/...` model (free per `free_model_check`, skill `free-model-bakeoff`) |
 | 2 | Slightly harder (code to a prescriptive brief, extraction fixes, grading) | `opencode` DeepSeek (`opencode-go/deepseek-v4-pro`, or `deepseek-v4.1-flash` for lighter work) OFF-PEAK; `antigravity` `gemini-4-hydrogen` in PEAK |
-| 3 | DeepSeek weak or failing repeated rounds (even off-peak) | `antigravity` `gemini-4-hydrogen` (high effort) |
+| 3 | DeepSeek weak or failing repeated rounds (even off-peak) | `antigravity_neo` `gemini-4-hydrogen` (high); if that does not do the job, `antigravity_neo` `gemini-4-neon` (medium). Shivam 5 Dec: this account has generous limits |
 | 4 | Higher reasoning / review | Claude itself (Opus medium), or `claudeAgent` for a separate checkout |
-| 5 | Hardest reasoning / review, only when Opus cannot work it out | `antigravity` `gemini-4-neon` (or `gemini-4-carbon`) where that sign-in has them, sparingly |
+| 5 | Hardest reasoning / review, only when Opus cannot work it out | `antigravity_neo` `gemini-4-neon` (or `gemini-4-carbon`); `antigravity` (first account) offers Hydrogen only |
 | - | Company investor-question search | `antigravity` Flash 3.8 where the sign-in has it. Never Argon. |
 
 Peak: Mon-Fri 06:30-09:30 and 11:30-15:30 IST - read the clock (`date` in Git Bash is IST).

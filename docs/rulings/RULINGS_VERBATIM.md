@@ -100,3 +100,4 @@ Wolf's recommendation he answered: "grade every 5th checkpoint for transcripts a
 
 - 2026-12-05 (T-253, DeepSeek hours): "let's keep the off-peak rule, we will use Antigravity through T3 on peak timings"
 - 2026-12-05 (T-247): "close"
+- 2026-12-05 (T-253, Antigravity Neo): "no, you can use hydrogen models as well on high, if it doesn't get the job done then use Neon at medium. This account has generous limits"

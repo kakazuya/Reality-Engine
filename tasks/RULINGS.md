@@ -13,7 +13,7 @@
 
 ## Models and keys
 - DeepSeek via OpenCode in T3 at max effort, off-peak only (peak Mon-Fri 06:30-09:30, 11:30-15:30 IST; read the clock); start when needed; peak work: Antigravity in T3 (5 Dec). Row-precision extraction: DeepSeek. Branches: read-only grader, then Claude's tests+sample. Free models only while free [check: free_model_check]. No headless Opus unless asked. Go key (5 Dec): whichever answers now (keys rotate monthly).
-- Reasoning ladder (5 Dec): errands -> free Go models; harder -> DeepSeek off-peak, agy Hydrogen in peak; weak or failing rounds -> Hydrogen high; review -> Opus medium; hardest only -> Neon 4 high/xhigh, sparingly. Reading (5 Dec): Kilo free models that passed the test, same model+gateway+harness. Go HY4 Flash not free (3 Dec).
+- Reasoning ladder (5 Dec): errands -> free Go models; harder -> DeepSeek off-peak, agy Hydrogen in peak; weak/failing -> Hydrogen high, then Neon medium (`antigravity_neo`: generous limits); review -> Opus medium. Reading (5 Dec): Kilo free models that passed the test, same model+gateway+harness. Go HY4 Flash not free (3 Dec).
 
 ## How we work
 - Claude reviews, workers build; Opus writes ~20-25% (design, tests, review, one working example). Briefs carry evidence (rows, file:line, a fast check), numbered steps, limits, pitfalls, budget and a stop rule; unknown method -> Opus prototypes first. Check a finished worker on Opus's own tests and sample, log, merge [check: worker_review] [check: merge_tests]. No pilot bank reasoning to workers. Page-reading subagents: batches of 8 pages, under 100k context, Haiku medium.
