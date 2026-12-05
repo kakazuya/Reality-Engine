@@ -11163,8 +11163,8 @@ def process_page(store_db: str | Path, doc_key: str, page: int,
                                         reply_rows=reply_rows, doc_owner_symbol=owner,
                                         companies=companies,
                                         deck_asof="" if transcript else deck_period(store_db, doc_key, check_text),
-                                        deck_basis=deck_basis(str(store_db), str(doc_key))
-                                        if meta.get("doc_type") == "deck" else "",
+                                        deck_basis="" if transcript or meta.get("doc_type") == "annual_report"
+                                        else deck_basis(str(store_db), str(doc_key)),  # r8: AR only; results keep it
                                         ocr_text=result["ocr_text"], ocr_page=ocr_read,
                                         transcript_v2=transcript and transcript_v2_mode(),
                                         deck_guards=meta.get("doc_type") == "deck")
@@ -11702,7 +11702,7 @@ def recheck_db(con: sqlite3.Connection, store_dbs: Iterable[str | Path],
         text = norm_space(raw_text)
         head = page_head(raw_text)
         deck_asof = deck_period(store_db, doc_key, raw_text)
-        allow_deck_basis = (meta is None or meta["doc_type"] == "deck")
+        allow_deck_basis = (meta is None or meta["doc_type"] != "annual_report")  # r8: AR only; results keep it
         page_deck_basis = deck_basis(str(store_db), str(doc_key)) if allow_deck_basis else ""
         owner = ""
         try:
