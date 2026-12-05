@@ -9,9 +9,9 @@ History `docs/state_history/` (previous: `STATE_2026-12-03_2120.md`); method `do
 - `OPS_PAUSED.txt` still set (27 Nov); Go HY4 Flash not free (3 Dec): no hy4 reading until a free reader is picked. read_gate: transcript BLOCKED; deck, AR, results pass.
 
 ## Next action
-1. Merge branch `t3/t242-t233-fast-fix-loop-unblock` (6 commits) to main on the PC; merge r9b (`Wolf-agy-20261127T014801Z-13e37148`, conflicts only in `tasks/`).
+1. Merge branch `t3/t242-t233-fast-fix-loop-unblock` to main on the PC; merge r9b (`Wolf-agy-20261127T014801Z-13e37148`, conflicts only in `tasks/`).
 2. Run map `tasks/handoff/T-239_T-229_T-228_runmap_2026-12-05.md`: full results recheck on a copy with main's code -> regress -> swap -> load_symbols; r3h RUNNING on PC (brief `tasks/handoff/T-242_r3h_results_brief_2026-12-05.md`, out `gdrive:InfoDiffusion_archive/handoff_2026-12-05/r3h/`); AR recheck copy (r5/r6 never applied live) -> regress -> swap; AR r7 for the ckpt6 kinds; transcript full reparse -> fresh grade.
-3. Events: rebuild fresh5-10 and the 91 (`T228_STORE_ROOT=D:/RealityEngine/tg_build/measure10`) cache-only with the new gate (`C:/RealityEngine/t242/fresh10_r3/run_guarded.py` blocks live calls); 91-store rebuild + T-229 D2 RUNNING on PC (out `C:/RealityEngine/t229/d2_2026-12-05/`, Drive `.../t229_d2/`), then trial 3 (T-239).
+3. Events: rebuild fresh5-10 and the 91 (`T228_STORE_ROOT=D:/RealityEngine/tg_build/measure10`) cache-only with the new gate (`C:/RealityEngine/t242/fresh10_r3/run_guarded.py` blocks live calls); T-229 D2 ran 5 Dec: inconclusive, 673 of 1,096 candidates uncached (needs a reader: free or paid with Shivam's OK), no ev_* factor reaches coverage (`docs/research/T-229_factor_store91.md` 11.5), then trial 3 (T-239).
 4. Golden drift: re-grade/re-key `broken_before` lines so the strict count falls toward 0.
 5. T-248 SSD: 67 legacy findings worst-first; MSI cleanup after Shivam OK.
 

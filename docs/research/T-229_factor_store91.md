@@ -642,12 +642,27 @@ covers 52 companies.
 - Outputs: `.tmp/t229d/{coverage_c,ic_c,placebo_c,power_c,incremental_c}.csv` and
   `.tmp/t229d/stage_c.md`.
 
-### 11.5 D2: model-first events (planned 5 Dec 2026)
+### 11.5 D2: model-first events (run 5 Dec 2026, inconclusive)
 
 Stage D read the script-only `t231/events.db`. The model-first filing events (T-231 section 9-10) keep every
-row `unverified` until a kind's fresh grade passes (`VERIFIED_KINDS` is empty), so a verified-only run sees none
+row `unverified` until a kind's fresh grade passes (`VERIFIED_KINDS` was empty until 5 Dec; now order_win + fund_raise), so a verified-only run sees none
 of them. `load_events(..., statuses)` and `--event-status` (default `verified`, unchanged) let D2 admit
 `verified,unverified` rows; the run prints a NOTE and is reported apart from stage D, never as its result;
 quarantined rows never enter. Test `test_events_admit_unverified_only_when_asked` (10 tests in
 `test_factor_store91_stagec.py`). Run order and commands: `tasks/handoff/T-239_T-229_T-228_runmap_2026-12-05.md`.
+
+**Run 5 Dec (PC, branch `8624473`, cache-only; `C:/RealityEngine/t229/d2_2026-12-05/REPORT.md`, Drive
+`handoff_2026-12-05/t229_d2/`).** 11,522 documents, 1,096 model candidates: 423 answered from the union of the six
+hy4 reply caches (same prompt fingerprint, 0 conflicts), **673 (61%) uncached and blocked** (no paid reader since
+3 Dec). 278 events: order_win 133 verified / 6 unverified / 8 quarantined; fund_raise 40 / 46 / 4; capacity 20,
+capex 11, amendment 10 unverified. D2 verified-only 164 usable rows, `verified,unverified` 255: **no `ev_*` factor
+passes the coverage gate** (`ev_order_inflow_12m` 7-8 companies, `ev_capex_12m` 0-6, `ev_raise_12m` 12-14; no month
+reaches 20 names), so no event IC or incremental row exists. Stage D's `ev_raise_12m` pass (script events, 37
+companies) is not reproduced from cache. Verdict: inconclusive, a cache-only lower bound. Next: the 673 reads need a
+reader, either free or paid with Shivam's OK; then re-run D2.
+Regress (t231 golden, 31 lines overlap): 4 RIGHT lines fail on base and candidate alike. #11, #12 and #15 are status only:
+order_amendment and capex_approval load `unverified` until their own grade passes (26 Nov ruling), so this is not a
+defect. #22 is a real reading difference: the model reads 59.0 (two LOIs, 59.0 + 13.69) where the page total is
+72.69; the cross-check holds it unverified. Offline pitfall: with every uncached call failing, the 5% error stop
+trips at request 21 and skips later *cached* candidates too; the guarded run lifts `ERROR_STOP_SHARE` offline only.
 
