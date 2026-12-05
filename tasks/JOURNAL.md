@@ -10,7 +10,7 @@ Keep entries short; facts with numbers; no repetition of STATE or tickets.
 
 Work done: repo, about 200 GB of stores, 51 keys and 5,894 junctions moved over a direct cable; dsh/agy plugins retired; PC
 commits merged; seven databases pass quick_check; both MCPs answer. Isolated test run: 5,312 passed, 161 failed, 18 errors;
-files that failed only on the new code pass when run alone, except two that need pilot data.
+files that failed only on the new code pass when run alone, except two that need pilot data; dsh stress and sandbox fail alone too, identically on pre-move code (25 and 9).
 
 What worked: one pass with sizes unchecked and many transfers for small files, then a size-only verify, then a size+time pass
 for files changed on the PC. Asking the thread that was driving the PC to hold its store swap.
