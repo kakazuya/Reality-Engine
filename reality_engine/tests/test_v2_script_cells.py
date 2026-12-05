@@ -51,3 +51,30 @@ def test_fiscal_period_labels():
     f = sc.fiscal_period
     assert [f("2025-09-30", "quarter", 3), f("2026-03-31", "year", 3), f("2025-09-30", "half", 3),
             f("2025-12-31", "quarter", 12), f("2025-03-31", "as_at", 3)] == ["Q2FY26", "FY26", "H1FY26", "Q4FY25", ""]
+
+
+def test_page_words_one_keep_per_document(monkeypatch):
+    """5 Dec: a Drive-only results PDF was downloaded again for every page; now once per document."""
+    import contextlib
+    from types import SimpleNamespace
+
+    from reality_engine import raw_store
+    from reality_engine.v2 import page_words
+    from reality_engine.v2 import script_cells as sc
+
+    entered: list[int] = []
+
+    class Store:
+        @contextlib.contextmanager
+        def keep(self):
+            entered.append(1)
+            yield
+
+    calls: list[tuple] = []
+    monkeypatch.setattr(raw_store, "default_store", lambda: Store())
+    monkeypatch.setattr(page_words, "words_for",
+                        lambda db, d, p, o: calls.append((d, p, len(entered))) or SimpleNamespace(words=[(d, p)]))
+    got = list(sc._page_words("s.db", [("a", 1), ("a", 2), ("a", 3), ("b", 1), ("b", 2)], []))
+    assert [g[:2] for g in got] == [("a", 1), ("a", 2), ("a", 3), ("b", 1), ("b", 2)]
+    assert len(entered) == 2
+    assert [c[2] for c in calls] == [1, 1, 1, 2, 2]
