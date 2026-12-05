@@ -196,6 +196,14 @@ MODELS = {
                                                  "base": "https://api.kilo.ai/api/gateway", "key_env": "KILO_API_KEY_2",
                                                  "price": (0.0, 0.0), "capped": False, "ceiling": 30,
                                                  "body": {"temperature": 0, "max_tokens": 16000}},
+    # T-234 round 3 (5 Dec 2026): both Kilo keys answer 401 INVALID_TOKEN (revoked) and the OpenCode Go subscription
+    # lapsed (403), so OpenRouter `:free` is the only live free image route. The account is free tier:
+    # 50 requests/day (X-RateLimit-Limit 50, reset 05:30 IST), 20/min. Reasoning off and max_tokens 32000: with 16000 a
+    # dense page ended finish_reason=length; reasoning effort low cost 34 verified rows on 3 pages (D:/RealityEngine/t234/r3c).
+    **{f"{_m}@openrouter": {"api": "chat", "id": _m, "base": "https://openrouter.ai/api/v1", "key_env": "OPENROUTER_API_KEY",
+                            "price": (0.0, 0.0), "capped": False, "ceiling": 4, "timeout": 600,
+                            "body": {"temperature": 0, "max_tokens": 32000, "reasoning": {"enabled": False}}}
+       for _m in ("nvidia/nemotron-3.5-super-vl:free", "particle-ai/particle-1:free")},
     # "Space Bunny" (free, OpenCode Zen; the only Zen free model the API accepts: the others answer "free tier can only be
     # used from within OpenCode"). 2026-10-11, 40-page test vs Haiku with reasoning_effort low: 40/40 answered, ~97%
     # identifiable, ~99.7% of Haiku's numbers, no unsupported numbers, median ~6 s; with the default effort 13/40 came

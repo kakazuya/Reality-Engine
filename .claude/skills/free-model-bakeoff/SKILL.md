@@ -27,6 +27,7 @@ Per model: figure recall (right figure with right label / truth), precision (out
 
 Run tips (25 Nov bake-off): use `opencode run --standalone` per call (parallel calls through the shared service drop sockets); pick figure-dense pages (that sample had 3 of 15 with figures); never stop a stuck run by process name, only by its PID; fetch raw PDFs via `raw_store`, never scan the disk.
 Last result (25 Nov, OCR of image-only deck slides, 15 pages / 52 figures): Nemotron 3.5 Super VL (opencode `-free` = kilo `:free`) recall 49/52, precision 55/56, 58 s/page; DeepSeek V4.1 Flash Free 45/49, 41 s/page. No image input: kilo-auto, big-pickle, flint-40b, iceman, tidepool-alpha, nemotron-3.5-lightning. Gemma 4 31B on OpenRouter: 429 shared pool. Results: `C:/RealityEngine/t242/ocr_bakeoff/results.md`.
+Routes on 5 Dec (T-234 r3): Kilo keys revoked (401 on chat; Kilo `/models` answers 200 without a key, so test chat), Go subscription lapsed (403), Gemma on Google AI Studio 429 after 1 page. OpenRouter `:free` works but this account is free tier, 50 requests/day: read `/api/v1/key` (`is_free_tier`) before planning a run. Set `max_tokens` 32000 with reasoning off, since 16000 truncated dense pages.
 
 ## 5. Decide
 Winner = highest recall with precision >= 0.95 and zero invented numbers; speed breaks ties. Name a runner-up for when the winner's cap trips.
