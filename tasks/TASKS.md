@@ -19,6 +19,7 @@ One row per line, kept in its section.
 - T-233 | DOING Claude | P1 | Fast fix loop: golden regression sets from every hand read + selector-scoped re-runs for observations, filing events and claims | accept: Shivam | from: Shivam 21 Nov | opened 2026-11-21
 - T-243 | DOING Wolf | P1 | Skills catalog + rule hooks: repeatable workflows as project skills; standing rules enforced by a PreToolUse hook | accept: python -m pytest -q reality_engine/tests/test_rule_guard.py | from: Shivam 25 Nov 21:20 | opened 2026-11-25
 - T-244 | OPEN | P2 | dsh launcher: heartbeat control channel fails to bind at start (exit 126) | accept: python -m pytest plugins/dsh-worker/tests -q -k control_bind | from: manual | opened 2026-11-26
+- T-255 | OPEN | P1 | Test suite writes test rows into the live stores; make tests unable to touch reality_engine/data | accept: python -c "import pathlib;assert chr(82)+\"EALITY_DATA_ROOT\" in pathlib.Path(\"reality_engine/tests/conftest.py\").read_text()" | from: manual | opened 2026-12-05
 
 ## Data
 
@@ -35,6 +36,7 @@ One row per line, kept in its section.
 - T-236 | OPEN Wolf | P1 | Market data backfill 2010-2018: NSE/BSE prices + delivery, bulk/block, insider/SAST, corporate actions, FII/DII, NSDL FPI, indices | accept: Shivam | from: Shivam 22 Nov | opened 2026-11-22
 - T-240 | DOING Wolf | P1 | Full store build for the 394 Telegram companies outside the 91: raw fetch (BSE+NSE since FY25), T-214 recipe stores in shards, then hy4 reads (transcripts, results, OCR'd decks; ARs after) | accept: Shivam | from: Shivam 23 Nov | opened 2026-11-23
 - T-241 | DOING Wolf | P1 | Universe store build for FY2026-27: every company that filed on BSE/NSE since 2026-04-01 (~5,170), raw fetch + script stores in shards + observations where hy4 quota allows, uploaded to gdrive by 27 Nov | accept: Shivam | from: Shivam 23 Nov | opened 2026-11-23
+- T-256 | OPEN | P2 | search_docs fails on some queries: chunk id like tg:... is passed to int() | accept: python -c "import sys;sys.path.insert(0,\"plugins/reality-data/server\");import search_docs as s;assert s.search_docs(\"capacity expansion guidance\",limit=2)" | from: manual | opened 2026-12-05
 
 ## OCR and extraction
 
