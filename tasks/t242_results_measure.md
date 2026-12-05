@@ -672,3 +672,13 @@ copy: still right 96, **newly broken 3**, broken before 29. Not swapped.
   they fail on main's code too (5 Dec control). They are investing-section lines, so a cash-flow id is arguably right
   and the r5 grade's `investments` wrong: **disputed, owed a non-author page re-read** before the golden line is
   re-keyed. Next: re-run the full recheck with the fix and count the 1,103 again.
+
+## Full recheck r2 (5 Dec, PC, with the nearest-title fix)
+`C:/RealityEngine/t242/full_recheck_r2_2026-12-05/`: regress vs the live copy still right 97, **newly broken 2**
+(only the disputed r5#31/#33, which fail on main too); ckpt6#19 BIRLANU 'Walls' is right again. Residual found by
+the worker: 36 verified rows still demoted in the works-contract / real-estate families, e.g. ATALREAL p13 under the
+title 'Segment Value of Sales and Services (Revenue)', which the segment pattern did not match (it wanted 'segment'
+directly before 'revenue'). Fix: `RESULTS_NON_CF_TITLE_LINE_RE` lets up to six words sit between 'segment' and
+information/revenue/results/reporting/assets/liabilities; test case added to
+`test_a_segment_line_below_the_cash_flow_statement_keeps_its_measure`. Swap: r2 is clean on the golden gate, but
+these 36 rows argue for a scoped `--only` re-run of the affected doc_keys with this fix before the swap.
