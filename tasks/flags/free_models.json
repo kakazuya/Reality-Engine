@@ -4,5 +4,11 @@
     "checked_at": "2026-11-26T05:45:48+00:00",
     "source": "https://opencode.ai/docs/zen/",
     "row": "Beam Free | Free | Free | Free"
+  },
+  "beam-contributor": {
+    "free": true,
+    "checked_at": "2026-12-03T23:54:54+00:00",
+    "source": "https://opencode.ai/zen/go/v1/models",
+    "row": "beam-contributor | Go cost block | max price 0.0"
   }
 }

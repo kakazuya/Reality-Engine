@@ -52,26 +52,16 @@
   }
  },
  "go": {
-  "longcat-2.5-preview-free": {
-   "first_seen": "2026-10-12T18:41:57",
-   "last_seen": "2026-10-19T17:52:19",
-   "info": {}
-  },
-  "beam-free": {
-   "first_seen": "2026-10-16T20:18:22",
-   "last_seen": "2026-10-19T17:52:19",
-   "info": {}
-  },
-  "minimax-m3.1-flash-free": {
-   "first_seen": "2026-10-19T17:52:19",
-   "last_seen": "2026-10-19T17:52:19",
+  "iceman-contributor-free": {
+   "first_seen": "2026-12-04T04:30:08",
+   "last_seen": "2026-12-04T04:30:08",
    "info": {}
   }
  },
  "kilo": {
   "kilo-auto/free": {
    "first_seen": "2026-10-12T18:41:57",
-   "last_seen": "2026-10-19T17:52:19",
+   "last_seen": "2026-12-04T04:30:08",
    "info": {
     "free": true,
     "discount": null,
@@ -80,25 +70,7 @@
   },
   "nvidia/nemotron-3-ultra-550b-a55b:free": {
    "first_seen": "2026-10-12T18:41:57",
-   "last_seen": "2026-10-19T17:52:19",
-   "info": {
-    "free": true,
-    "discount": null,
-    "image": false
-   }
-  },
-  "dots-studio/dots-3-note-preview:free": {
-   "first_seen": "2026-10-12T18:41:57",
-   "last_seen": "2026-10-19T17:52:19",
-   "info": {
-    "free": true,
-    "discount": null,
-    "image": true
-   }
-  },
-  "poolside/laguna-s-2.1:free": {
-   "first_seen": "2026-10-12T18:41:57",
-   "last_seen": "2026-10-19T17:52:19",
+   "last_seen": "2026-12-04T04:30:08",
    "info": {
     "free": true,
     "discount": null,
@@ -107,16 +79,7 @@
   },
   "stealth/glyph-cluster": {
    "first_seen": "2026-10-12T18:41:57",
-   "last_seen": "2026-10-19T17:52:19",
-   "info": {
-    "free": true,
-    "discount": null,
-    "image": false
-   }
-  },
-  "liquid/lfm-2.5-2.6b:free": {
-   "first_seen": "2026-10-12T18:41:57",
-   "last_seen": "2026-10-19T17:52:19",
+   "last_seen": "2026-12-04T04:30:08",
    "info": {
     "free": true,
     "discount": null,
@@ -125,52 +88,16 @@
   },
   "nvidia/nemotron-3.5-lightning:free": {
    "first_seen": "2026-10-12T18:41:57",
-   "last_seen": "2026-10-19T17:52:19",
+   "last_seen": "2026-12-04T04:30:08",
    "info": {
     "free": true,
     "discount": null,
     "image": false
-   }
-  },
-  "thinkingmachines/inkling-small:free": {
-   "first_seen": "2026-10-12T18:41:57",
-   "last_seen": "2026-10-19T17:52:19",
-   "info": {
-    "free": true,
-    "discount": null,
-    "image": true
-   }
-  },
-  "poolside/laguna-xs-2.1:free": {
-   "first_seen": "2026-10-12T18:41:57",
-   "last_seen": "2026-10-19T17:52:19",
-   "info": {
-    "free": true,
-    "discount": null,
-    "image": false
-   }
-  },
-  "cohere/north-mini-code:free": {
-   "first_seen": "2026-10-12T18:41:57",
-   "last_seen": "2026-10-19T17:52:19",
-   "info": {
-    "free": true,
-    "discount": null,
-    "image": false
-   }
-  },
-  "nvidia/nemotron-3.5-content-safety:free": {
-   "first_seen": "2026-10-12T18:41:57",
-   "last_seen": "2026-10-19T17:52:19",
-   "info": {
-    "free": true,
-    "discount": null,
-    "image": true
    }
   },
   "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free": {
    "first_seen": "2026-10-12T18:41:57",
-   "last_seen": "2026-10-19T17:52:19",
+   "last_seen": "2026-12-04T04:30:08",
    "info": {
     "free": true,
     "discount": null,
@@ -179,7 +106,7 @@
   },
   "google/lyria-3-pro-preview": {
    "first_seen": "2026-10-12T18:41:57",
-   "last_seen": "2026-10-19T17:52:19",
+   "last_seen": "2026-12-04T04:30:08",
    "info": {
     "free": true,
     "discount": null,
@@ -188,25 +115,16 @@
   },
   "google/lyria-3-clip-preview": {
    "first_seen": "2026-10-12T18:41:57",
-   "last_seen": "2026-10-19T17:52:19",
+   "last_seen": "2026-12-04T04:30:08",
    "info": {
     "free": true,
     "discount": null,
     "image": true
    }
   },
-  "nvidia/nemotron-3-super-120b-a12b:free": {
-   "first_seen": "2026-10-12T18:41:57",
-   "last_seen": "2026-10-19T17:52:19",
-   "info": {
-    "free": true,
-    "discount": null,
-    "image": false
-   }
-  },
   "openrouter/free": {
    "first_seen": "2026-10-12T18:41:57",
-   "last_seen": "2026-10-19T17:52:19",
+   "last_seen": "2026-12-04T04:30:08",
    "info": {
     "free": true,
     "discount": null,
@@ -215,38 +133,83 @@
   },
   "nvidia/nemotron-3.5-super-vl:free": {
    "first_seen": "2026-10-15T22:05:24",
-   "last_seen": "2026-10-19T17:52:19",
+   "last_seen": "2026-12-04T04:30:08",
    "info": {
     "free": true,
     "discount": null,
     "image": true
    }
   },
-  "reflection/beam-free": {
-   "first_seen": "2026-10-17T02:27:46",
-   "last_seen": "2026-10-19T17:52:19",
+  "recursive/flint-v1.1:free": {
+   "first_seen": "2026-12-04T04:30:08",
+   "last_seen": "2026-12-04T04:30:08",
    "info": {
     "free": true,
     "discount": null,
     "image": false
    }
   },
-  "xingchen-agi/xing4.0-29b-a4b:free": {
-   "first_seen": "2026-10-17T02:27:46",
-   "last_seen": "2026-10-19T17:52:19",
+  "scaledown/toolcall:free": {
+   "first_seen": "2026-12-04T04:30:08",
+   "last_seen": "2026-12-04T04:30:08",
    "info": {
     "free": true,
     "discount": null,
     "image": false
    }
   },
-  "minimax/minimax-m3.1-flash:free": {
-   "first_seen": "2026-10-19T17:52:19",
-   "last_seen": "2026-10-19T17:52:19",
+  "baidu/ernie-5.5-flash-preview:free": {
+   "first_seen": "2026-12-04T04:30:08",
+   "last_seen": "2026-12-04T04:30:08",
+   "info": {
+    "free": true,
+    "discount": null,
+    "image": false
+   }
+  },
+  "liquid/lfm-3-1.7b:free": {
+   "first_seen": "2026-12-04T04:30:08",
+   "last_seen": "2026-12-04T04:30:08",
+   "info": {
+    "free": true,
+    "discount": null,
+    "image": false
+   }
+  },
+  "particle-ai/particle-1:free": {
+   "first_seen": "2026-12-04T04:30:08",
+   "last_seen": "2026-12-04T04:30:08",
    "info": {
     "free": true,
     "discount": null,
     "image": true
+   }
+  },
+  "recursive/flint-v1.1": {
+   "first_seen": "2026-12-04T04:30:08",
+   "last_seen": "2026-12-04T04:30:08",
+   "info": {
+    "free": true,
+    "discount": null,
+    "image": false
+   }
+  },
+  "reflection/beam-contributor": {
+   "first_seen": "2026-12-04T04:30:08",
+   "last_seen": "2026-12-04T04:30:08",
+   "info": {
+    "free": true,
+    "discount": null,
+    "image": false
+   }
+  },
+  "scaledown/toolcall": {
+   "first_seen": "2026-12-04T04:30:08",
+   "last_seen": "2026-12-04T04:30:08",
+   "info": {
+    "free": true,
+    "discount": null,
+    "image": false
    }
   }
  },

@@ -12,7 +12,7 @@ History `docs/state_history/` (previous: `STATE_2026-12-05_1615.md`); method `do
 
 ## Next action
 1. Results r4 full recheck running on the laptop (PID 33728, `C:/RealityEngine/t242/laptop_r4_2026-12-05/res/`, ~3 h from 19:32) -> `regress results --baseline base_results.db` (PYTHONUTF8=1), check ATALREAL 36 rows -> back up + swap `D:/RealityEngine/hy4_out/obs_results_fy27.db` -> load_symbols.
-2. AR r8 merged 5 Dec (scoped gate: 105 right, 0 newly broken, 17 still wrong; `laptop_r4_2026-12-05/r8/`) -> full AR recheck on the laptop -> regress -> swap.
+2. AR r8 merged 5 Dec (scoped gate: 105 right, 0 newly broken, 17 still wrong; `laptop_r4_2026-12-05/r8/`). Full AR recheck running from 20:07 (`laptop_r4_2026-12-05/ar_full/`, 681 docs, ~7 h, wrapper PID 24104) -> regress vs `base_ar.db` -> swap.
 3. Then factor studies (Shivam 5 Dec, the core): T-239 trial 3, T-229 events, T-211 monthly run, T-257 H03 flow vetoes, T-258 runner. No new extractor rounds unless a study is blocked.
 4. T-255 (tests write live DB) before tests in the main checkout. Telegram fetching runs on the PC.
 5. T-248 SSD: 67 legacy findings, worst first.
