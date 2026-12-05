@@ -2057,7 +2057,7 @@ Script checks, independent of the model:
 Faithful to the T-230 stop line: a model-computed number (a sum, a share the slide did not print) is never verified;
 an industry/country figure keeps `entity_scope`; an unmapped measure is kept and marked, never guessed.
 
-Stage-A CLI:
+Stage-A CLI (since T-253 a reading run also needs `--reader <name>`; there is no default):
 
 ```bash
 python -m reality_engine.v2.observations --stores-root D:/RealityEngine/tg_build/measure10 \
@@ -2720,8 +2720,9 @@ known ~4% error, labelled as such in any factor study.
 
 #### 17.y T-234 reader option and the free-model bake-off (22 Nov 2026)
 
-`reality_engine/v2/observations.py` reads with another MODELS entry: `--reader <name>` (default
-`hy4-flash-free`, behaviour unchanged; a recheck of 5 pages reproduced every stored status). It creates
+`reality_engine/v2/observations.py` reads with another MODELS entry: `--reader <name>` (since T-253,
+5 Dec, there is no default: a reading run must name one, because `hy4-flash-free` is paid; at T-234 it was the default
+and a recheck of 5 pages reproduced every stored status). It creates
 `<name>@obs` from the registry entry's own body with `max_tokens` 16000, and the entry's optional `timeout` is
 honoured in `post_once` (Gemma needs 900 s). `--text-only` sends the stored text layer and no page image. A run's
 stats now carry `in_tok`, `out_tok`, `latencies` (per successful call), `median_seconds` and `p90_seconds`; the

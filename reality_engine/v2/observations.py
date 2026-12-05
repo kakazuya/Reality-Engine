@@ -12059,7 +12059,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="send the stored text layer only, no page image (T-234 text readers; transcript "
                              "pages are text-only already)")
     args = parser.parse_args(argv)
-    if args.reader is None and not (args.reparse or args.recheck):
+    if not args.reader and not (args.reparse or args.recheck):
         parser.error(NO_READER_MESSAGE)
     try:
         set_reader(args.reader or LEGACY_READER)

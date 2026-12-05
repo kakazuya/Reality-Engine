@@ -124,3 +124,13 @@ def test_refused_key_is_used_last_while_remembered():
     assert llm_go.go_key({"OPENCODE_GO_API_KEY_2": "k2"}) == "k2"     # the only key set is still used
     llm_go.note_status("KILO_API_KEY", 401)                            # other names are ignored
     assert set(llm_go._MEMORY["refused"]) == {"OPENCODE_GO_API_KEY_2"}
+
+
+def test_a_caller_holding_a_key_value_moves_to_the_key_that_answers():
+    llm_go.reset_memory()
+    env = {"OPENCODE_GO_API_KEY": "k1", "OPENCODE_GO_API_KEY_2": "k2"}
+    assert llm_go.current_key("k2", env) == "k2"
+    llm_go.note_key("k2", 401, env)
+    assert llm_go.current_key("k2", env) == "k1"
+    assert llm_go.current_key("not-a-go-key", env) == "not-a-go-key"
+    llm_go.reset_memory()

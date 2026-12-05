@@ -26,7 +26,7 @@ import requests
 
 from reality_engine.answer import agy_call
 from reality_engine.scripts.go_session import session_id
-from reality_engine.llm_go import GO_KEY_ENVS, go_headers
+from reality_engine.llm_go import GO_KEY_ENVS, REFUSED, current_key, go_headers, go_key, note_key, stored_env
 
 URL = "https://opencode.ai/zen/go/v1/chat/completions"
 MODEL = "beam-contributor"   # T-249 (4 Dec): beam-free left Go
@@ -160,12 +160,7 @@ class RateLimited(RuntimeError):
 
 # --- model call ---------------------------------------------------------------------------------------
 def resolve_key() -> str:
-    try:
-        from reality_engine.scripts.resource_watchdog import user_env
-        env = user_env()
-    except Exception:                    # a non-Windows shell has no registry to read
-        env = dict(os.environ)
-    return next((env[name] for name in KEY_ENVS if env.get(name)), "")
+    return go_key(stored_env())
 
 
 def call_model(system: str, user: str, key: str, *, model: str = MODEL, timeout: int = 240) -> dict:
@@ -178,6 +173,7 @@ def call_model(system: str, user: str, key: str, *, model: str = MODEL, timeout:
     if REASONING_EFFORT:
         body["reasoning_effort"] = REASONING_EFFORT
     for attempt in range(5):
+        key = current_key(key)
         try:
             response = requests.post(URL, timeout=timeout,
                                      headers=go_headers(session_id(JOB, model, key), key),
@@ -187,6 +183,10 @@ def call_model(system: str, user: str, key: str, *, model: str = MODEL, timeout:
             time.sleep(3 * (attempt + 1))
             continue
         text = response.text or ""
+        note_key(key, response.status_code)
+        if response.status_code in REFUSED and current_key(key) != key:
+            last = f"HTTP {response.status_code}: key refused"
+            continue
         if response.status_code == 429:
             if attempt < len(RATE_WAITS):
                 time.sleep(RATE_WAITS[attempt])

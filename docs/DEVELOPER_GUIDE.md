@@ -584,9 +584,10 @@ client to send its own User-Agent: `go_headers(session=None, key=None)` (Authori
 
 Callers on it: the shared model post in `reality_engine/v2/reference_pages.py` `_model_call` and
 `reality_engine/v2/observations.py` `post_once` post Go URLs through `go_post` (the one retry; T-253); the rest build
-their own request from `go_headers`/`go_key`/`resolve_key`, so they use the key that answered last in the process but
-do not retry yet: `answer_step`, `plan_model`,
-`second_read`, `map_vocab_beam`, `promote_vocab`, `driver_claims`, `extract60`, `ar_queue` (`go:` readers),
+their own request from `go_headers`/`go_key`/`resolve_key`, so they use the key that answered last in the process.
+`answer/answer_step.py`, `answer/plan_model.py`, `pilot3/second_read.py` and `query/v4/map_vocab_beam.py` take their
+key from `go_key(stored_env())` (environment plus registry), and in each attempt use `current_key(key)` and
+`note_key(key, status)`, so a 401/403 moves them to the other key. These do not retry yet: `promote_vocab`, `driver_claims`, `extract60`, `ar_queue` (`go:` readers),
 `concall_pilot`, `concall_deepseek` (`--keys`, default `OPENCODE_GO_API_KEY_2`, resolved to the key in use), `deepseek_heartbeat`,
 `extract_deck_figures`, `extract_news_prices` (its residue pass sent no session header before), `ingest_annual_reports`
 (`go_keys` in `reality_engine/scripts/reader_profiles.json` name `OPENCODE_GO_API_KEY_2`, which resolves to the key in use; one reader per distinct key),
@@ -2603,8 +2604,10 @@ are in `tasks/handoff/T-214_TG_BUILD_PLAN.md`.
   `hy4-flash-free@low` carry `"paid": True` and `price` None (Go bills them on the subscription; no per-token price on
   our sheet; cost sums show NaN rather than $0), and `reality_engine/v2/reference_pages.py` `_is_free` refuses any entry
   marked `paid` (so `v2/page_reader.py` and the reference transcriber refuse hy4). Not changed here, still defaulting to
-  hy4 and waiting for Shivam's reader choice: `research/driver_claims.py` MODEL and `research/filing_events.py`'s
-  no-`--reader` default. Tests: `test_reading_run_without_reader_refuses`, `test_paid_hy4_is_never_free`
+  hy4: `research/driver_claims.py` MODEL, which now needs `--allow-paid-hy4` for extraction (not for `--dry-run` or
+  `--judge-only`). `research/filing_events.py` `main` refuses a run without `--reader` unless `--no-model` or
+  `--report`; `REALITY_EVENT_READER` still counts as naming one. `v2/observations.py` treats an empty `--reader` as
+  missing. Tests: `test_reading_run_without_reader_refuses`, `test_paid_hy4_is_never_free`
   (`reality_engine/tests/test_observations.py`), `test_is_free_refuses_entries_marked_paid`
   (`reality_engine/tests/test_v2_reference_pages.py`).
 - **T-234: `beam-contributor` reader entry (4 Dec 2026).** `beam-free` and `hy4-flash-free` left the free Go list;
@@ -2624,7 +2627,7 @@ are in `tasks/handoff/T-214_TG_BUILD_PLAN.md`.
   read Beam from the Zen price table (the row is gone), so `GO_WATCHED` ids are checked against the Go model list's
   own cost block (`go_cost_free`: every price 0 = free; absent from the list = not free) and
   `run_deepseek_harness.free_model_refusal` gates `beam-contributor` on it. `research/driver_claims.py` MODEL is
-  still `hy4-flash-free`, which is now paid: it waits for Shivam's reader choice. Local readers: an entry whose
+  still `hy4-flash-free`, which is now paid: extraction needs `--allow-paid-hy4` (T-253). Local readers: an entry whose
   `base` is `http://127.0.0.1` or `http://localhost` gets no key header (`v2/reference_pages.py`,
   `v2/observations.py` `post_once`); `bonsai-2.5-27b` (Bonsai 2.5 27B PQ2_0-mtp + mmproj on the RX 6700 XT, port
   8080, one slot, thinking off) is in the MODELS registry for the 40-page test.

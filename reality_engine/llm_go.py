@@ -113,6 +113,32 @@ def is_go_url(url: str | None) -> bool:
     return "opencode.ai/zen/go" in u or "opencode.ai/inference/go" in u
 
 
+def stored_env() -> Mapping[str, str]:
+    """The environment plus keys saved in the Windows registry after this process started."""
+    try:
+        from reality_engine.scripts.resource_watchdog import user_env  # noqa: PLC0415
+
+        return user_env()
+    except Exception:  # a non-Windows shell has no registry to read
+        return dict(os.environ)
+
+
+def _name_of(key: str, env: Mapping[str, str]) -> str | None:
+    return next((n for n in GO_KEY_ENVS if key and env.get(n) == key), None)
+
+
+def current_key(key: str, env: Mapping[str, str] | None = None) -> str:
+    """For a caller holding a key value: the Go key to use now. A value that is not a stored Go key is returned as is."""
+    env = stored_env() if env is None else env
+    return go_key(env) if _name_of(key, env) else key
+
+
+def note_key(key: str, status: int | None, env: Mapping[str, str] | None = None) -> None:
+    """``note_status`` for a caller holding the key value instead of its name."""
+    env = stored_env() if env is None else env
+    note_status(_name_of(key, env), status)
+
+
 def go_headers(session: str | None = None, key: str | None = None) -> dict[str, str]:
     """Headers for one OpenCode Go request. ``key`` defaults to ``go_key()``; ``session`` to the per-process id."""
     return {

@@ -2,7 +2,8 @@
 
 This folder is about running the machines, not about the Reality Engine itself. Put new setup, access and operating notes here. Live work status stays in `tasks/STATE.md`.
 
-**hy4 reading loops, remote control (26 Nov 2026, Eagle; for after the move, over Tailscale/SSH):**
+**hy4 reading loops (26 Nov 2026): RETIRED since 3 Dec, when HY4 Flash became paid. Do not start them.** The text below
+is kept only for reading old logs and stopping a stray loop. Laptop `agavaibh` is the main machine since 5 Dec (T-253).
 `pwsh -File reality_engine/scripts/hy4_ctl.ps1 status|start|stop|adopt [transcripts|ar|results]`.
 - Three loops:
   - `transcripts`: `.tmp/hy4_always.sh`, log `D:/RealityEngine/hy4_out/hy4_lowssd.log`;

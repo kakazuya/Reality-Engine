@@ -41,7 +41,7 @@ import requests
 
 from reality_engine.db.readonly import connect_ro
 from reality_engine.scripts.go_session import session_id
-from reality_engine.llm_go import GO_KEY_ENVS, go_headers
+from reality_engine.llm_go import GO_KEY_ENVS, REFUSED, current_key, go_headers, go_key, note_key, stored_env
 from reality_engine.toolbelt.cost_ledger import record_usage
 
 HERE = Path(__file__).resolve().parent
@@ -345,6 +345,7 @@ def call_beam(system: str, user: str, key: str, *, timeout: int = 300,
     if REASONING_EFFORT:
         body["reasoning_effort"] = REASONING_EFFORT
     for attempt in range(3):
+        key = current_key(key)
         try:
             r = requests.post(
                 URL, timeout=timeout,
@@ -355,6 +356,10 @@ def call_beam(system: str, user: str, key: str, *, timeout: int = 300,
             time.sleep(3 * (attempt + 1))
             continue
         body = r.text or ""
+        note_key(key, r.status_code)
+        if r.status_code in REFUSED and current_key(key) != key:
+            last = f"HTTP {r.status_code}: key refused"
+            continue
         if r.status_code == 429:
             raise RateLimited(body[:120])
         if r.status_code == 200:
@@ -886,7 +891,7 @@ def main(argv=None) -> int:
         print(json.dumps(write_reports(con, ROOT / "tasks" / "arch_v4", root), indent=1))
         return 0
 
-    key = next((os.environ[e] for e in KEY_ENVS if os.environ.get(e)), "")
+    key = go_key(stored_env())
     if not key:
         print("no OPENCODE_GO_API_KEY_2 / OPENCODE_GO_API_KEY in the environment",
               file=sys.stderr)
