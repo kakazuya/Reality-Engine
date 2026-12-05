@@ -3815,8 +3815,17 @@ AR_HEADING_STANDALONE_RE = re.compile(
     re.I,
 )
 AR_NOT_MONEY_CUE_RE = re.compile(
-    r"\b(?:ratio|turnover|times|rank|margin|count|number of|shares?|units?|employees?|"
-    r"return\s+on|roi|roe|roce|roic|roa|yield|payback|days)\b|%", re.I)
+    r"\b(?:ratio|gearing|life(?!\s+insurance\b)|tenure|percentage|percent|turnover|times|rank|margin|"
+    r"count|number of|shares?|units?|employees?|return\s+on|roi|roe|roce|roic|roa|yield|payback|days)\b|%",
+    re.I,
+)
+AR_NON_MONEY_DURATION_RE = re.compile(
+    r"\b(?:in\s+years|years?\s+outstanding|remaining\s+(?:life|period|tenure|years?)|"
+    r"useful\s+life|vesting\s+period|conversion\s+period|lock[\s-]*in\s+period|"
+    r"credit\s+period|collection\s+period|holding\s+period|grace\s+period|repayment\s+period|"
+    r"payback\s+period|average\s+(?:period|years?)|weighted\s+average\s+(?:period|years?))\b",
+    re.I,
+)
 AR_RATIO_CUE_RE = re.compile(r"\b(?:ratio|turnover|coverage|times)\b", re.I)
 AR_PER_UNIT_RE = re.compile(r"\bper\s+(?:equity\s+)?(?:share|unit|tonne|ton|kg|km|mt)\b|/ ?(?:share|unit|tonne|ton|kg|km|mt)\b",
                             re.I)
@@ -4785,7 +4794,7 @@ def _ar_is_consolidated_heading_line(line: str) -> bool:
 
 
 def _ar_has_consolidated_heading(row: dict[str, Any], page_text: str) -> bool:
-    if row.get("basis_source") in ("page_heading", "previous_page_heading", "page_footnote", "deck"):
+    if row.get("basis_source") in ("page_heading", "previous_page_heading", "page_footnote"):
         return True
     for key in ("series_title", "printed_axis", "group_path"):
         val = norm_space(row.get(key))
@@ -4796,7 +4805,7 @@ def _ar_has_consolidated_heading(row: dict[str, Any], page_text: str) -> bool:
 
 
 def _ar_has_standalone_heading(row: dict[str, Any], page_text: str) -> bool:
-    if row.get("basis_source") in ("page_heading", "previous_page_heading", "page_footnote", "deck"):
+    if row.get("basis_source") in ("page_heading", "previous_page_heading", "page_footnote"):
         return True
     for key in ("series_title", "printed_axis", "group_path"):
         val = norm_space(row.get(key))
@@ -5060,11 +5069,126 @@ def _ar_authorised_shares_update(row: dict[str, Any], page_text: str) -> None:
             row["new_driver_node"] = "equity"
 
 
-def _ar_wide_table_misaligned_reason(row: dict[str, Any], page_text: str) -> str:
-    """T-242 r5: wide (>8 col) tables with unequal cell counts or header-vs-row mismatch -> unverified (#59)."""
+_AR_MONTH_END_RE = re.compile(
+    r"\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|"
+    r"jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)$",
+    re.I,
+)
+_AR_DAY_YEAR_WRAP_RE = re.compile(r"^\d{1,2},\s*(?:19|20)\d{2}$")
+
+
+def _ar_wide_header_columns(lines: list[list[tuple[float, float, float, float, str]]],
+                            data_idx: int, first_cell_x: float) -> list[tuple[float, float]]:
+    """Extract leaf header column x-intervals above ``data_idx`` without merging across super-headers."""
+    bands: list[list[tuple[float, list[tuple[float, float, float, float, str]]]]] = []
+    cur_band: list[tuple[float, list[tuple[float, float, float, float, str]]]] = []
+    for k in range(data_idx - 1, -1, -1):
+        line = lines[k]
+        ly = sum(w[1] + w[3] for w in line) / (2 * len(line))
+        right = [w for w in line if w[2] >= first_cell_x - 25.0]
+        if not right:
+            if cur_band:
+                bands.append(cur_band)
+                cur_band = []
+            continue
+        num_cells = sum(1 for w in right if AR_TABLE_CELL_TOKEN_RE.fullmatch(w[4]))
+        alpha_words = [w for w in right if any(c.isalpha() for c in w[4])]
+        if num_cells >= 2 or not alpha_words:
+            if cur_band:
+                bands.append(cur_band)
+                cur_band = []
+            continue
+        if cur_band and (cur_band[-1][0] - ly) > 18.0:
+            bands.append(cur_band)
+            cur_band = []
+        cur_band.append((ly, right))
+    if cur_band:
+        bands.append(cur_band)
+    for band in bands:
+        cols: list[tuple[float, float]] = []
+        for _, ws in band:
+            line_spans: list[tuple[float, float]] = []
+            cur = [ws[0][0], ws[0][2]]
+            for w in ws[1:]:
+                if w[0] - cur[1] <= 3.5:
+                    cur[1] = max(cur[1], w[2])
+                else:
+                    line_spans.append((cur[0], cur[1]))
+                    cur = [w[0], w[2]]
+            line_spans.append((cur[0], cur[1]))
+            for sx0, sx1 in line_spans:
+                hits = [i for i, (cx0, cx1) in enumerate(cols) if sx0 <= cx1 + 1.0 and cx0 <= sx1 + 1.0]
+                if not hits:
+                    cols.append((sx0, sx1))
+                elif len(hits) == 1:
+                    idx = hits[0]
+                    cols[idx] = (min(cols[idx][0], sx0), max(cols[idx][1], sx1))
+        cols.sort()
+        if len(cols) >= 4:
+            return cols
+    return []
+
+
+def _ar_wide_table_row_aligned_by_words(row: dict[str, Any],
+                                        words: Iterable[tuple[float, float, float, float, str]]) -> bool:
+    """True when the row's wide (>8 col) data cells each align with a distinct header column by x-position."""
+    word_list = list(words)
+    if not word_list:
+        return False
+    vt = norm_space(row.get("value_text"))
+    vt_clean = vt.replace(",", "").strip("()")
+    label = norm_space(row.get("printed_label")).lower()
+    if not vt:
+        return False
+    lines = _line_words(word_list)
+    box = _value_box(row.get("region") or "")
+    data_idx = -1
+    if box is not None:
+        by = (box[1] + box[3]) / 2
+        best_dist = 999.0
+        for idx, ln in enumerate(lines):
+            ly = sum(w[1] + w[3] for w in ln) / (2 * len(ln))
+            dist = abs(ly - by)
+            if dist <= 6.0 and dist < best_dist and any(
+                    w[4] == vt or w[4].replace(",", "").strip("()") == vt_clean for w in ln):
+                data_idx = idx
+                best_dist = dist
+    if data_idx < 0 and label:
+        label_words = [t for t in re.findall(r"[a-z]+", label) if len(t) >= 3]
+        for idx, ln in enumerate(lines):
+            ln_low = " ".join(w[4].lower() for w in ln)
+            if any(w[4] == vt or w[4].replace(",", "").strip("()") == vt_clean for w in ln) and (
+                    not label_words or sum(1 for t in label_words if t in ln_low) >= min(2, len(label_words))):
+                data_idx = idx
+                break
+    if data_idx < 0:
+        return False
+    ln = lines[data_idx]
+    last_alpha = -1
+    for wi, w in enumerate(ln):
+        if any(c.isalpha() for c in w[4]) and w[4].lower() != "nil":
+            last_alpha = wi
+    start = last_alpha + 1
+    while start < len(ln) and re.fullmatch(r"(?:19|20)\d{2}|\d{1,2},?", ln[start][4]) \
+            and (ln[start][0] - ln[start - 1][2]) < 15.0:
+        start += 1
+    cells = [w for w in ln[start:] if AR_TABLE_CELL_TOKEN_RE.fullmatch(w[4]) and not w[4].endswith(",")]
+    if len(cells) <= 8:
+        return False
+    hcols = _ar_wide_header_columns(lines, data_idx, cells[0][0])
+    if len(cells) != len(hcols):
+        return False
+    return all(c[0] <= h[1] + 10.0 and h[0] <= c[2] + 10.0 for c, h in zip(cells, hcols))
+
+
+def _ar_wide_table_misaligned_reason(row: dict[str, Any], page_text: str,
+                                     words: Iterable[tuple[float, float, float, float, str]] = ()) -> str:
+    """T-242 r5/r8: wide (>8 col) tables with unequal cell counts or header-vs-row mismatch -> unverified (#59)."""
     vt = norm_space(row.get("value_text"))
     label = norm_space(row.get("printed_label"))
     if not vt or not page_text or not label:
+        return ""
+    if _ar_wide_table_row_aligned_by_words(row, words):
         return ""
     vt_clean = vt.replace(",", "").strip("()")
     # 1. Pipe-delimited tables
@@ -5084,7 +5208,8 @@ def _ar_wide_table_misaligned_reason(row: dict[str, Any], page_text: str) -> str
                     return (f"ar_wide_table_misaligned: row has {len(data_cells)} cells under "
                             f"{header_cols}-column header")
     # 2. Line-per-cell / multi-cell tables
-    cell_line_re = re.compile(r"^(?:\(?[\d,]+(?:\.\d+)?\)?|-|–|—|nil)(?:\s+(?:\(?[\d,]+(?:\.\d+)?\)?|-|–|—|nil))*$", re.I)
+    cell_line_re = re.compile(
+        r"^(?:\(?\d+(?:,\d+)*(?:\.\d+)?\)?|-|–|—|nil)(?:\s+(?:\(?\d+(?:,\d+)*(?:\.\d+)?\)?|-|–|—|nil))*$", re.I)
     entries: list[tuple[str, list[str]]] = []
     cur_label = ""
     cur_cells: list[str] = []
@@ -5092,6 +5217,9 @@ def _ar_wide_table_misaligned_reason(row: dict[str, Any], page_text: str) -> str
     for raw_ln in page_text.splitlines():
         ln = raw_ln.strip()
         if not ln:
+            continue
+        if _AR_DAY_YEAR_WRAP_RE.match(ln) and _AR_MONTH_END_RE.search(cur_label):
+            cur_label = norm_space(f"{cur_label} {ln}")
             continue
         if cell_line_re.match(ln):
             cur_cells.extend(AR_TABLE_CELL_TOKEN_RE.findall(ln))
@@ -5652,57 +5780,38 @@ def _ar_company_is_holding(page_text: str, company: str) -> bool:
 
 def _ar_note_context(store_db: str | Path, doc_key: str, page: int,
                      page_text: str, previous_text: str, company: str) -> tuple[tuple[str, str, float] | None, str]:
-    """Resolve multi-page AR note scale fallback and bound subsidiary entity across preceding pages."""
-    note_fallback: tuple[str, str, float] | None = None
+    """Resolve bound subsidiary entity across preceding pages (scale stays current + facing page only)."""
     other_entity_hint = ""
     if not store_db or not doc_key:
-        return note_fallback, other_entity_hint
-    text_norm = norm_space(page_text)
-    cur_basis = heading_basis(text_norm) or (heading_basis(norm_space(previous_text)) if previous_text else "")
-    need_scale = (ar_scale_note(text_norm) is None and not AR_SCALE_NOTE_RE.search(text_norm)
-                  and (not previous_text or ar_scale_note(norm_space(previous_text)) is None))
+        return None, other_entity_hint
     need_entity = bool(company and not _ar_other_entity_in(page_text, previous_text, company)
                        and not _ar_other_entity_single_page(page_text, company)[1]
                        and not AR_CONS_GROUP_HEAD_RE.search(page_text[:350])
                        and AR_OTHER_ENTITY_STMT_HEAD_RE.search(page_text[:350]))
-    if not need_scale and not need_entity:
-        return note_fallback, other_entity_hint
+    if not need_entity:
+        return None, other_entity_hint
     try:
         con = connect_ro(store_db, timeout_s=60)
         try:
             cur = con.execute(
                 "SELECT page, text FROM doc_page WHERE doc_key=? AND page BETWEEN ? AND ? ORDER BY page DESC",
-                (str(doc_key), max(1, int(page) - 12), max(1, int(page) - 2)),
+                (str(doc_key), max(1, int(page) - 6), max(1, int(page) - 2)),
             )
             rows = [(int(r[0]), str(r[1] or "")) for r in cur] if cur is not None else []
         finally:
             con.close()
     except Exception:
-        return note_fallback, other_entity_hint
-    for pg, pg_txt in rows:
-        pg_norm = norm_space(pg_txt)
-        if need_entity and int(page) - pg <= 6:
-            if AR_CONS_GROUP_HEAD_RE.search(pg_txt[:350]) or _ar_is_non_other_entity_page(pg_txt):
-                need_entity = False
-            else:
-                ent, own_head = _ar_other_entity_single_page(pg_txt, company)
-                if own_head:
-                    need_entity = False
-                elif ent:
-                    other_entity_hint = ent
-                    need_entity = False
-        if need_scale:
-            pg_basis = heading_basis(pg_norm)
-            if cur_basis and pg_basis and pg_basis != cur_basis:
-                need_scale = False
-                continue
-            cand = ar_scale_note(pg_txt)
-            if cand is not None and cand[1] == "money":
-                note_fallback = cand
-                need_scale = False
-        if not need_scale and not need_entity:
+        return None, other_entity_hint
+    for _, pg_txt in rows:
+        if AR_CONS_GROUP_HEAD_RE.search(pg_txt[:350]) or _ar_is_non_other_entity_page(pg_txt):
             break
-    return note_fallback, other_entity_hint
+        ent, own_head = _ar_other_entity_single_page(pg_txt, company)
+        if own_head:
+            break
+        if ent:
+            other_entity_hint = ent
+            break
+    return None, other_entity_hint
 
 
 def ar_measure_family(row: dict[str, Any]) -> str:
@@ -5759,7 +5868,8 @@ def apply_ar_row_gates(rows: list[dict[str, Any]], page_text: str = "", company:
                        previous_text: str = "", report_fy: str = "",
                        has_consolidated: bool = False,
                        note_fallback: tuple[str, str, float] | None = None,
-                       other_entity_hint: str = "") -> None:
+                       other_entity_hint: str = "",
+                       words: Iterable[tuple[float, float, float, float, str]] = ()) -> None:
     """T-242: the annual-report number errors a script can catch from the row and its page.
 
     A fresh strict grade after the AR statement gate was 49 right / 4 partial / 7 wrong: a >3-year ageing bucket
@@ -5833,6 +5943,9 @@ def apply_ar_row_gates(rows: list[dict[str, Any]], page_text: str = "", company:
             continue                     # T-242 r4/r6: edition ordinal / appointment term / FY / boilerplate dropped
         kept.append(row)
         _ar_authorised_shares_update(row, page_text)
+        if row.get("basis_source") == "deck":
+            row["basis"] = ""
+            row["basis_source"] = ""
         stated_basis = str(row.get("basis") or "")
         if basis and (stated_basis != basis or (basis_source == "page_heading" and not row.get("basis_source"))) \
                 and (basis_source == "page_heading" or not stated_basis):
@@ -5899,8 +6012,10 @@ def apply_ar_row_gates(rows: list[dict[str, Any]], page_text: str = "", company:
                 cur_scale = 1.0
             if cur_scale == 1.0 and (unit_factor := _scale_factor(unit)):
                 row["scale"] = float(unit_factor)
+        measure_name = norm_space(row.get("measure"))
         cues = " ".join(norm_space(row.get(key)) for key in
                         ("measure", "printed_label", "printed_axis", "series_title"))
+        measure_label = f"{measure_name.replace('_', ' ')} {norm_space(row.get('printed_label'))}"
         if not unit and note and not _is_target_year(row):
             note_unit, note_family, note_scale = note
             measure_family = ar_measure_family(row)
@@ -5909,8 +6024,10 @@ def apply_ar_row_gates(rows: list[dict[str, Any]], page_text: str = "", company:
                     else family_ok(measure_family, "money"))
             if note_family == "ratio":
                 fits = fits and (measure_family == "ratio" or bool(AR_RATIO_CUE_RE.search(cues)))
-            elif not measure_family:
-                fits = fits and not AR_NOT_MONEY_CUE_RE.search(cues.replace("_", " "))
+            elif not measure_family or measure_name.startswith(NEW_PREFIX):
+                fits = (fits
+                        and not AR_NOT_MONEY_CUE_RE.search(cues.replace("_", " "))
+                        and not AR_NON_MONEY_DURATION_RE.search(measure_label))
             if fits:
                 row["unit"], row["unit_family"], row["scale"] = note_unit, note_family, note_scale
                 unit = note_unit
@@ -6007,7 +6124,7 @@ def apply_ar_row_gates(rows: list[dict[str, Any]], page_text: str = "", company:
         if not reason:
             reason = _ar_current_mismatch_reason(row)
         if not reason:
-            reason = _ar_wide_table_misaligned_reason(row, page_text)
+            reason = _ar_wide_table_misaligned_reason(row, page_text, words=words)
         if not reason and scope_unbacked:
             reason = scope_unbacked
         if not reason and str(row.get("entity_scope") or "") in ("jv", "associate") \
@@ -9167,7 +9284,8 @@ def apply_number_gates(rows: list[dict[str, Any]], doc_type: str, transcript_v2:
                        report_fy: str = "", has_consolidated: bool = False,
                        stats: dict[str, Any] | None = None, previous_page_text: str = "",
                        store_db: str = "", doc_key: str = "", deck_asof: str = "",
-                       page: int = 0) -> None:
+                       page: int = 0,
+                       words: Iterable[tuple[float, float, float, float, str]] = ()) -> None:
     """T-242: the number gates that depend on the document type (a call number, an AR statement line, an AR row, a deck row, a results row).
 
     ``previous_text`` is the page before this one, for the AR row gates' carried basis and the results rows'
@@ -9183,7 +9301,8 @@ def apply_number_gates(rows: list[dict[str, Any]], doc_type: str, transcript_v2:
             store_db, doc_key, page, page_text, previous_text, company) if (store_db and doc_key and page) else (None, "")
         apply_ar_row_gates(rows, page_text, company, previous_text, report_fy=report_fy,
                            has_consolidated=has_consolidated,
-                           note_fallback=note_fallback, other_entity_hint=other_entity_hint)
+                           note_fallback=note_fallback, other_entity_hint=other_entity_hint,
+                           words=words)
     elif doc_type == "deck":
         apply_deck_row_gates(rows, page_text, company=company, deck_asof=deck_asof)
     elif doc_type == "results":
@@ -10520,14 +10639,15 @@ def reparse_db(con: sqlite3.Connection, store_dbs: Iterable[str | Path], only: A
                                       known_at=meta["known_at"], page_text=check_text, words=words,
                                       reply_rows=reply_rows, doc_owner_symbol=owner, companies=companies,
                                       deck_asof=deck_period(store_db, doc_key, check_text),
-                                      deck_basis=deck_basis(str(store_db), str(doc_key)),
+                                      deck_basis="",
                                       ocr_text=str(ocr_row[0] or "") if ocr_row else "", ocr_page=ocr_page)
             prev_txt = page_text_of(store_db, doc_key, int(page) - 1)
             apply_number_gates(rows, doc_type, page_text=check_text,       # T-242: AR statement line + row gates
                                company=(company_names.get(str(meta["symbol"])) or [""])[0],
                                previous_text=prev_txt,
                                report_fy=ar_report_fy(store_db, doc_key, check_text, prev_txt),
-                               has_consolidated=_ar_doc_has_consolidated(store_db, doc_key))
+                               has_consolidated=_ar_doc_has_consolidated(store_db, doc_key),
+                               words=words)
             stats["ar_pages"] += 1
         else:
             ctx_key = (store_db, str(doc_key))
@@ -10577,7 +10697,7 @@ def reparse_db(con: sqlite3.Connection, store_dbs: Iterable[str | Path], only: A
         write_rows(con, rows)
         con.execute("INSERT OR REPLACE INTO page_read VALUES (?,?,?,?,?)",
                     (doc_key, int(page), "rows" if rows else "empty", len(rows), ist_now()))
-        con.commit()
+        con.commit()  # ssd-ok: pre-existing per-page commit in reparse_db (not changed by r8); T-248 legacy finding
         stats["pages"] += 1
         stats["v2_pages"] += int(v2)
         stats["rows_after"] += len(rows)
@@ -11043,7 +11163,8 @@ def process_page(store_db: str | Path, doc_key: str, page: int,
                                         reply_rows=reply_rows, doc_owner_symbol=owner,
                                         companies=companies,
                                         deck_asof="" if transcript else deck_period(store_db, doc_key, check_text),
-                                        deck_basis="" if transcript else deck_basis(str(store_db), str(doc_key)),
+                                        deck_basis="" if transcript or meta.get("doc_type") == "annual_report"
+                                        else deck_basis(str(store_db), str(doc_key)),  # r8: AR only; results keep it
                                         ocr_text=result["ocr_text"], ocr_page=ocr_read,
                                         transcript_v2=transcript and transcript_v2_mode(),
                                         deck_guards=meta.get("doc_type") == "deck")
@@ -11063,7 +11184,8 @@ def process_page(store_db: str | Path, doc_key: str, page: int,
                        if doc_type == "results" else "",
                        store_db=str(store_db) if doc_type in ("results", "annual_report") else "",
                        doc_key=str(doc_key), page=int(page),
-                       deck_asof=deck_period(store_db, doc_key, check_text) if doc_type == "deck" else "")
+                       deck_asof=deck_period(store_db, doc_key, check_text) if doc_type == "deck" else "",
+                       words=words)
     if text_source:                     # T-242: a jumbled deck layer read as such, not as a clean text layer
         for row in result["rows"]:
             if row.get("text_source") == "text_layer":
@@ -11580,7 +11702,8 @@ def recheck_db(con: sqlite3.Connection, store_dbs: Iterable[str | Path],
         text = norm_space(raw_text)
         head = page_head(raw_text)
         deck_asof = deck_period(store_db, doc_key, raw_text)
-        page_deck_basis = deck_basis(str(store_db), str(doc_key))
+        allow_deck_basis = (meta is None or meta["doc_type"] != "annual_report")  # r8: AR only; results keep it
+        page_deck_basis = deck_basis(str(store_db), str(doc_key)) if allow_deck_basis else ""
         owner = ""
         try:
             owner = doc_owner(store_db, doc_key, companies, store_symbol.get(store_db, ""))
@@ -11853,7 +11976,8 @@ def recheck_db(con: sqlite3.Connection, store_dbs: Iterable[str | Path],
                                report_fy=ar_report_fy(store_db, doc_key, raw_text, prev_txt),
                                has_consolidated=_ar_doc_has_consolidated(store_db, doc_key),
                                note_fallback=note_fallback,
-                               other_entity_hint=other_entity_hint)
+                               other_entity_hint=other_entity_hint,
+                               words=words)
             for row in before_ar:
                 if all(row is not kept_row for kept_row in updated):
                     con.execute("DELETE FROM observation WHERE observation_id=?", (int(row["observation_id"]),))

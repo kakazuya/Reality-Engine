@@ -343,6 +343,12 @@ def test_w48_abfrl_authorised_shares_rewritten_from_count_shares():
 
 
 def test_w59_bmwentltd_wide_table_misaligned_is_unverified():
+    """Retargeted from 'Balance as at 01 April 2025' to 'Add : Additions' (golden ckpt2#52).
+
+    On BMWVENTLTD p85, page_words confirms all 4 'Balance as at' rows align across all 13 header columns
+    (and ckpt2#52 'Balance as at 31 March 2025' is hand-graded RIGHT), whereas 'Add : Additions' omits blank
+    zero cells (12 cells under a 13-column header) and remains misaligned -> unverified.
+    """
     from reality_engine.v2 import observations as obs
     page = (
         "BMW VENTURES LIMITED\nNotes to the financial statements (continued)\n(Rs in lakhs)\n"
@@ -355,9 +361,9 @@ def test_w59_bmwentltd_wide_table_misaligned_is_unverified():
         "(1,248.78)\n(43.00)\n(25.71)\n(1,317.49)\n"
     )
     row = _ar_r5_row(
-        measure="NEW:gross_block_equipments_for_rental", printed_label="Balance as at 01 April 2025",
-        printed_axis="Equipments for Rental", group_path="Gross block",
-        value=894.71, value_text="894.71", unit="Rs in lakhs", scale=1e5, period="01 April 2025",
+        measure="NEW:gross_block_additions_lease_hold_land", printed_label="Add : Additions",
+        printed_axis="Lease Hold land", group_path="Gross block",
+        value=103.15, value_text="103.15", unit="Rs in lakhs", scale=1e5, period="FY 2025-26",
     )
     obs.apply_ar_row_gates([row], page, "BMW Ventures Limited")
     assert row["status"] == "unverified" and "ar_wide_table_misaligned" in row["status_reason"]
@@ -786,5 +792,202 @@ def test_r7_units_relative_period_prose_standalone_and_unlabelled():
     )
     assert r_avg["status"] == "verified" and "ar_rpt_named_person" not in r_avg.get("status_reason", "")
     assert r_aud["status"] == "verified" and "ar_rpt_named_person" not in r_aud.get("status_reason", "")
+
+
+# ------------------------------------------------- T-242 AR gates r8 (7 newly-broken RIGHT rows)
+
+
+def _wide_words_row(y: float, label_words: list[tuple[float, float, str]],
+                    cells: list[tuple[float, float, str]]) -> list[tuple[float, float, float, float, str]]:
+    out = [(x0, y, x1, y + 8.0, txt) for x0, x1, txt in label_words]
+    out.extend((x0, y, x1, y + 8.0, txt) for x0, x1, txt in cells)
+    return out
+
+
+def test_r8_wide_table_aligned_movement_rows_pass_while_uneven_rows_fail():
+    """Class A: aligned 13-col PPE balance rows & wrapped-date 9-col equity rows stay verified; uneven rows fail."""
+    from reality_engine.v2 import observations as obs
+
+    # Positive 1: BMWVENTLTD p85 Balance as at 31 March 2025 (ckpt2#52) & Balance as at 01 April 2025 aligned across 13 cols
+    ppe_page = (
+        "BMW VENTURES LIMITED\n(Rs in lakhs)\n4 Property, plant and equipment\nGross block\n"
+        "Balance as at 31 March 2025\n"
+        "210.00\n1,145.63\n7,596.60\n2,753.75\n176.76\n206.22\n534.90\n395.71\n199.14\n143.05\n894.71\n14,256.46\n66.62\n"
+        "Balance as at 01 April 2025\n"
+        "210.00\n1,145.63\n7,596.60\n2,753.75\n176.76\n206.22\n534.90\n395.71\n199.14\n143.05\n894.71\n14,256.46\n66.62\n"
+        "Add : Additions\n"
+        "103.15\n189.65\n785.65\n-\n5.70\n202.99\n45.58\n16.12\n2.76\n-\n1,351.61\n3.50\n"
+        "Less : Disposals/Transfer\n(1,248.78)\n(43.00)\n(25.71)\n(1,317.49)\n"
+    )
+    cols_x = [(124, 153), (159, 185), (200, 224), (229, 268), (278, 303), (311, 339), (348, 369),
+              (375, 398), (406, 432), (436, 457), (462, 491), (495, 531), (536, 555)]
+    hdr_names = ["Lease", "Free", "Buildings", "Plant", "Solar", "Fittings", "Vehicles",
+                 "Office", "Electrical", "Computers", "Rental", "Total", "Software"]
+    words = [(75.0, 105.0, 96.0, 113.0, "Description")]
+    words.extend((x0, 105.0, x1, 113.0, nm) for (x0, x1), nm in zip(cols_x, hdr_names))
+    vals_13 = ["210.00", "1,145.63", "7,596.60", "2,753.75", "176.76", "206.22", "534.90",
+               "395.71", "199.14", "143.05", "894.71", "14,256.46", "66.62"]
+    words.extend(_wide_words_row(
+        138.0, [(50.0, 64.0, "Balance"), (65.0, 69.0, "as"), (70.0, 74.0, "at"), (75.0, 79.0, "31"),
+                (80.0, 92.0, "March"), (93.0, 102.0, "2025")],
+        [(x0 + 4.0, x1, v) for (x0, x1), v in zip(cols_x, vals_13)],
+    ))
+    words.extend(_wide_words_row(
+        152.0, [(50.0, 64.0, "Balance"), (65.0, 69.0, "as"), (70.0, 74.0, "at"), (75.0, 79.0, "01"),
+                (80.0, 92.0, "April"), (93.0, 102.0, "2025")],
+        [(x0 + 4.0, x1, v) for (x0, x1), v in zip(cols_x, vals_13)],
+    ))
+    vals_12 = ["103.15", "189.65", "785.65", "-", "5.70", "202.99", "45.58", "16.12", "2.76", "-", "1,351.61", "3.50"]
+    words.extend(_wide_words_row(
+        166.0, [(50.0, 57.0, "Add"), (58.0, 59.0, ":"), (60.0, 77.0, "Additions")],
+        [(x0 + 4.0, x1, v) for (x0, x1), v in zip(cols_x[1:], vals_12)],
+    ))
+    r_land = _ar_r5_row(
+        measure="NEW:gross_block_free_hold_land", printed_label="Balance as at 31 March 2025",
+        printed_axis="Free Hold land", group_path="Gross block",
+        value=1145.63, value_text="1,145.63", unit="Rs in lakhs", scale=1e5, period="31 March 2025",
+        region="163,138,185,146",
+    )
+    r_rental = _ar_r5_row(
+        measure="NEW:gross_block_equipments_for_rental", printed_label="Balance as at 01 April 2025",
+        printed_axis="Equipments for Rental", group_path="Gross block",
+        value=894.71, value_text="894.71", unit="Rs in lakhs", scale=1e5, period="01 April 2025",
+        region="466,152,491,160",
+    )
+    r_add = _ar_r5_row(
+        measure="NEW:gross_block_additions", printed_label="Add : Additions",
+        printed_axis="Free Hold land", group_path="Gross block",
+        value=103.15, value_text="103.15", unit="Rs in lakhs", scale=1e5, period="FY 2025-26",
+        region="163,166,185,174",
+    )
+    obs.apply_ar_row_gates([r_land, r_rental, r_add], ppe_page, "BMW Ventures Limited", words=words)
+    assert r_land["status"] == "verified", r_land["status_reason"]
+    assert r_rental["status"] == "verified", r_rental["status_reason"]
+    assert r_add["status"] == "unverified" and "ar_wide_table_misaligned" in r_add["status_reason"]
+
+    # Positive 2: ANANDRATHI p215 wrapped date "Balance as at March\n31, 2026" has 9 cells, not 11
+    eq_page = (
+        "Ind AS Consolidated Statement of Changes in Equity\n(₹ in Lakhs)\n"
+        "Profit for the year\n-\n-\n39,591.15\n-\n-\n-\n-\n39,591.15\n152.91\n"
+        "Total\n249.54\n3,295.94\n1,01,861.32\n-\n-\n(576.80)\n(2,075.68)\n1,02,772.83\n1,520.58\n"
+        "Less : Dividend Paid\n-\n-\n(10,792.68)\n-\n-\n-\n-\n(10,792.68)\n-\n"
+        "Balance as at March\n31, 2026\n-\n3,295.94\n91,068.64\n3,933.79\n-\n(576.80)\n(2,075.68)\n95,664.39\n1,370.10\n"
+    )
+    r_eq = _ar_r5_row(
+        measure="NEW:movement_in_non_controlling_interest_due_to_change_in_shareholding",
+        printed_label="Balance as at March 31, 2026",
+        printed_axis="Movement in Non Controlling Interest due to change in Shareholding",
+        value=-2075.68, value_text="(2,075.68)", unit="₹ in Lakhs", scale=1e5,
+        period="March 31, 2026", basis="consolidated",
+    )
+    obs.apply_ar_row_gates([r_eq], eq_page, "Anand Rathi Wealth Limited")
+    assert r_eq["status"] == "verified", r_eq["status_reason"]
+
+
+def test_r8_non_money_measures_abstain_from_scale_and_no_multipage_note_fallback():
+    """Class B: non-money NEW measures abstain from money scales; note_fallback stays current + facing page only."""
+    import tempfile
+    from pathlib import Path
+    from reality_engine.v2 import observations as obs
+
+    # Positive 1: INDIGO life-in-years with new_driver_node='equity' abstains on (Rupees in millions...)
+    r_life = _ar_r5_row(
+        measure="NEW:weighted_average_remaining_life_of_options_outstanding",
+        printed_label="ESOS 2023", printed_axis="As at 31 March 2026",
+        series_title="40. Share-based payment arrangements (Contd..)",
+        value=4.89, value_text="4.89", period="As at 31 March 2026",
+        basis="standalone", new_driver_node="equity",
+    )
+    # Positive 2: ASRL capital_gearing_ratio with new_driver_node='debt' abstains on (Rs. in Lakhs)
+    r_gear = _ar_r5_row(
+        measure="NEW:capital_gearing_ratio",
+        printed_label="Capital Gearing Ratio", printed_axis="Year ended March 31, 2026",
+        series_title="Key ratio of the company are as under:",
+        value=0.01, value_text="0.01", period="Year ended March 31, 2026",
+        new_driver_node="debt",
+    )
+    # Positive 3: conversion_period (years) abstains; Negative: previous_period & ageing_1_to_2_years inherit Lakhs
+    r_conv = _ar_r5_row(
+        measure="NEW:ccd_conversion_period", printed_label="Conversion period",
+        value=3.0, value_text="3", period="As at 31 March 2026", new_driver_node="debt",
+    )
+    r_tax_prev = _ar_r5_row(
+        measure="NEW:tax_related_to_previous_period", printed_label="Tax related to previous period",
+        value=12.5, value_text="12.50", period="FY 2025-26", new_driver_node="cost",
+    )
+    r_age = _ar_r5_row(
+        measure="NEW:trade_payables_others_1_2_years", printed_label="(ii) Others",
+        value=45.0, value_text="45.00", period="31 March 2026", new_driver_node="working_capital",
+    )
+    obs.apply_ar_row_gates([r_life], "(Rupees in millions, except for share data)\nESOS 2023 4.89", "InterGlobe Aviation Limited")
+    obs.apply_ar_row_gates([r_gear, r_conv, r_tax_prev, r_age], "(Rs. in Lakhs)\nCapital Gearing Ratio 0.01", "Add-Shop ERetail Ltd")
+    assert (r_life["unit"], r_life["scale"]) == ("", 1.0)
+    assert (r_gear["unit"], r_gear["scale"]) == ("", 1.0)
+    assert (r_conv["unit"], r_conv["scale"]) == ("", 1.0)
+    assert (r_tax_prev["unit"], r_tax_prev["scale"]) == ("Lakhs", 1e5)
+    assert (r_age["unit"], r_age["scale"]) == ("Lakhs", 1e5)
+
+    # Multi-page note_fallback beyond page - 1 must not propagate (AMWILL p129 vs p127)
+    import sqlite3
+    with tempfile.TemporaryDirectory() as tmp:
+        dbp = Path(tmp) / "store.db"
+        con = sqlite3.connect(dbp)
+        con.execute("CREATE TABLE doc_page (doc_key TEXT, page INTEGER, text TEXT)")
+        con.execute("INSERT INTO doc_page VALUES ('d1', 127, '(All Amount in Indian Rupees and in lakhs)')")
+        con.execute("INSERT INTO doc_page VALUES ('d1', 128, 'Transactions with related parties')")
+        con.execute("INSERT INTO doc_page VALUES ('d1', 129, 'Advance salary 0.30')")
+        con.commit()
+        con.close()
+        nf, _ = obs._ar_note_context(dbp, "d1", 129, "Advance salary 0.30", "Transactions with related parties", "Amwill")
+        assert nf is None
+
+
+def test_r8_ar_does_not_inherit_deck_basis_while_heading_basis_works():
+    """Class C: deck_basis never applies to annual_report documents; heading_basis still sets AR basis."""
+    import sqlite3
+    import tempfile
+    from pathlib import Path
+    from reality_engine.v2 import observations as obs
+
+    # Positive: recheck_db on an annual_report with incidental 'consolidated' prose leaves unheaded tables unbased
+    with tempfile.TemporaryDirectory() as tmp:
+        store_db = Path(tmp) / "ar_store.db"
+        scon = sqlite3.connect(store_db)
+        scon.execute("CREATE TABLE company (symbol TEXT, name TEXT)")
+        scon.execute("CREATE TABLE doc (doc_key TEXT, symbol TEXT, doc_type TEXT, title TEXT, known_at TEXT)")
+        scon.execute("CREATE TABLE doc_page (doc_key TEXT, page INTEGER, text TEXT)")
+        scon.execute("INSERT INTO company VALUES ('ARCEEIN', 'Arcee Industries Ltd')")
+        scon.execute("INSERT INTO doc VALUES ('ar1', 'ARCEEIN', 'annual_report', 'Annual Report 2025-26', '2026-09-08')")
+        p18_txt = "DIRECTORS REPORT\nFINANCIAL HIGHLIGHTS\n(Rs. in Lacs)\n2025-2026\nBalance brought forward (365.26)"
+        p19_txt = "Notes to Consolidated Financial Statements\n(Rs. in Lacs)\n2025-2026\nRevenue 100.00"
+        scon.execute("INSERT INTO doc_page VALUES ('ar1', 9, 'The consolidated scrutinizer report shall be placed on website.')")
+        scon.execute("INSERT INTO doc_page VALUES ('ar1', 18, ?)", (p18_txt,))
+        scon.execute("INSERT INTO doc_page VALUES ('ar1', 19, ?)", (p19_txt,))
+        scon.commit()
+        scon.close()
+        obs.deck_basis.cache_clear()
+        con = obs.create_db(":memory:")
+        r18 = obs.build_observations(
+            symbol="ARCEEIN", doc_key="ar1", page=18, known_at="2026-09-08", page_text=p18_txt,
+            reply_rows=[{"measure": "NEW:balance_brought_forward", "printed_label": "Balance brought forward",
+                         "printed_axis": "2025-2026", "series_title": "FINANCIAL HIGHLIGHTS",
+                         "value_text": "(365.26)", "unit": "Rs. in Lacs", "period": "2025-2026",
+                         "new_definition": "Balance brought forward", "new_driver_node": "none"}],
+        )
+        r19 = obs.build_observations(
+            symbol="ARCEEIN", doc_key="ar1", page=19, known_at="2026-09-08", page_text=p19_txt,
+            reply_rows=[{"measure": "revenue.value", "printed_label": "Revenue",
+                         "printed_axis": "2025-2026", "series_title": "Notes to Consolidated Financial Statements",
+                         "value_text": "100.00", "unit": "Rs. in Lacs", "period": "2025-2026"}],
+        )
+        obs.write_rows(con, r18)
+        obs.write_rows(con, r19)
+        stats = obs.recheck_db(con, [str(store_db)])
+        got = {pg: (b, bs) for pg, b, bs in con.execute("SELECT page, basis, basis_source FROM observation ORDER BY page")}
+        con.close()
+        assert got[18] == ("", "")
+        assert got[19] == ("consolidated", "page_heading")
+        assert stats["basis_deck"] == 0
+
 
 
