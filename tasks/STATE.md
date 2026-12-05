@@ -1,4 +1,4 @@
-# STATE: the one live state. Max 4,000 characters, overwrite in place. Last updated 2026-12-05 20:30 IST (Claude, agavaibh, T-242/T-234)
+# STATE: the one live state. Max 4,000 characters, overwrite in place. Last updated 2026-12-05 22:55 IST (Claude, agavaibh, T-242/T-234)
 History `docs/state_history/` (previous: `STATE_2026-12-05_1615.md`); method `docs/PILOT3_BLUEPRINT.md`; v2 `docs/V2_SCHEMA_CONTRACT.md`; run ledger `D:/RealityEngine/ledger/ledger.db`.
 
 ## Now
@@ -13,7 +13,7 @@ History `docs/state_history/` (previous: `STATE_2026-12-05_1615.md`); method `do
 ## Next action
 1. Results r4 full recheck running on the laptop (PID 33728, `C:/RealityEngine/t242/laptop_r4_2026-12-05/res/`, ~3 h from 19:32) -> `regress results --baseline base_results.db` (PYTHONUTF8=1), check ATALREAL 36 rows -> back up + swap `D:/RealityEngine/hy4_out/obs_results_fy27.db` -> load_symbols.
 2. AR r8 merged 5 Dec (scoped gate: 105 right, 0 newly broken, 17 still wrong; `laptop_r4_2026-12-05/r8/`). Full AR recheck running from 20:07 (`laptop_r4_2026-12-05/ar_full/`, 681 docs, ~7 h, wrapper PID 24104) -> regress vs `base_ar.db` -> swap.
-3. Then factor studies (Shivam 5 Dec, the core): T-239 trial 3, T-229 events, T-211 monthly run, T-257 H03 flow vetoes, T-258 runner. No new extractor rounds unless a study is blocked.
+3. Factor studies first (Shivam 5 Dec). T-259 info speed r1 done (`docs/research/T-259_info_speed.md`, `C:/RealityEngine/t259/r1_2026-12-05/`): results priced slowly on good news (Q5-Q1 3.1% day 0 -> 8.3% day 60), order wins at once, promoter buys/sells and SAST buys drift; next: tradable cut points + idea cards to T-258, order-win size from T-231. Then T-239, T-229, T-257.
 4. T-255 (tests write live DB) before tests in the main checkout. Telegram fetching runs on the PC.
 5. T-248 SSD: 67 legacy findings, worst first.
 
