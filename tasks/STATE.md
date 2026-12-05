@@ -1,4 +1,4 @@
-# STATE: the one live state. Max 4,000 characters, overwrite in place. Last updated 2026-12-05 22:55 IST (Claude, agavaibh, T-242/T-234)
+# STATE: the one live state. Max 4,000 characters, overwrite in place. Last updated 2026-12-06 00:10 IST (Claude, agavaibh, T-242/T-234)
 History `docs/state_history/` (previous: `STATE_2026-12-05_1615.md`); method `docs/PILOT3_BLUEPRINT.md`; v2 `docs/V2_SCHEMA_CONTRACT.md`; run ledger `D:/RealityEngine/ledger/ledger.db`.
 
 ## Now
@@ -11,11 +11,10 @@ History `docs/state_history/` (previous: `STATE_2026-12-05_1615.md`); method `do
 - Readers (T-234 r3 merged 5 Dec, `D:/RealityEngine/t234/r3c/results.md`): Kilo keys revoked (401), Go sub lapsed (403); only OpenRouter `:free` (free tier, 50 req/day); Nemotron VL golden RIGHT 8/13 vs hy4 13/13. `OPS_PAUSED.txt` set. read_gate: transcript BLOCKED; deck, AR, results pass.
 
 ## Next action
-1. Results r4 full recheck running on the laptop (PID 33728, `C:/RealityEngine/t242/laptop_r4_2026-12-05/res/`, ~3 h from 19:32) -> `regress results --baseline base_results.db` (PYTHONUTF8=1), check ATALREAL 36 rows -> back up + swap `D:/RealityEngine/hy4_out/obs_results_fy27.db` -> load_symbols.
-2. AR r8 merged 5 Dec (scoped gate: 105 right, 0 newly broken, 17 still wrong; `laptop_r4_2026-12-05/r8/`). Full AR recheck running from 20:07 (`laptop_r4_2026-12-05/ar_full/`, 681 docs, ~7 h, wrapper PID 24104) -> regress vs `base_ar.db` -> swap.
-3. Factor studies first (Shivam 5 Dec). T-259 info speed r1 done (`docs/research/T-259_info_speed.md`, `C:/RealityEngine/t259/r1_2026-12-05/`): results priced slowly on good news (Q5-Q1 3.1% day 0 -> 8.3% day 60), order wins at once, promoter buys/sells and SAST buys drift; next: tradable cut points + idea cards to T-258, order-win size from T-231. Then T-239, T-229, T-257.
-4. T-255 (tests write live DB) before tests in the main checkout. Telegram fetching runs on the PC.
-5. T-248 SSD: 67 legacy findings, worst first.
+1. T-242 swapped 6 Dec 00:02 on the laptop: `obs_results_fy27.db` <- results r4 full (regress: only disputed r5#31/#33; ATALREAL p13 back to 126/43) and `obs_ar_fy27.db` <- AR r8 full (regress pass, 105 right, 0 newly broken); backups `*_before_r4_2026-12-06.db`, `*_before_r8_2026-12-06.db`; exit 2 = expected unproven-upgrade stop. Reload of 636 symbols into tg_build stores: `C:/RealityEngine/t242/load_2026-12-06/load.log`. Pilot stores not reloaded (need `_before_` copies).
+2. Factor studies first (Shivam 5 Dec). T-259 info speed r1 done (`docs/research/T-259_info_speed.md`, `C:/RealityEngine/t259/r1_2026-12-05/`): results priced slowly on good news (Q5-Q1 3.1% day 0 -> 8.3% day 60), order wins at once, promoter buys/sells and SAST buys drift; next: tradable cut points + idea cards to T-258, order-win size from T-231. Then T-239, T-229, T-257.
+3. T-255 (tests write live DB) before tests in the main checkout. Telegram fetching runs on the PC.
+4. T-248 SSD: 67 legacy findings, worst first.
 
 ## Standing pointers
 Telegram build T-214/T-218: `tasks/handoff/T-214_TG_BUILD_PLAN.md`, queue `D:/RealityEngine/tg_build/build_queue.csv`, repairs `tasks/store_repair/INDEX.md`. Machines: `machines/VAIBHAV_LAPTOP.md` (main), `machines/PERFECT_MACHINE.md` (helper). Run map `tasks/handoff/T-239_T-229_T-228_runmap_2026-12-05.md`.
