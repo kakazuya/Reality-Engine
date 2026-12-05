@@ -724,3 +724,13 @@ rows (seed 2026; all `results_current_mismatch`, value located on the page in it
 
 Accept (`pytest -q <file>` each separately): `test_results_gates.py` 82 passed (5 new r3h tests),
 `test_observations.py` 177, `test_ar_sections.py` 42, `test_ar_row_guards.py` 28, `test_deck_guards.py` 37.
+
+## Full recheck r2 (5 Dec, PC, with the nearest-title fix)
+`C:/RealityEngine/t242/full_recheck_r2_2026-12-05/`: regress vs the live copy still right 97, **newly broken 2**
+(only the disputed r5#31/#33, which fail on main too); ckpt6#19 BIRLANU 'Walls' is right again. Residual found by
+the worker: 36 verified rows still demoted in the works-contract / real-estate families, e.g. ATALREAL p13 under the
+title 'Segment Value of Sales and Services (Revenue)', which the segment pattern did not match (it wanted 'segment'
+directly before 'revenue'). Fix: `RESULTS_NON_CF_TITLE_LINE_RE` lets up to six words sit between 'segment' and
+information/revenue/results/reporting/assets/liabilities; test case added to
+`test_a_segment_line_below_the_cash_flow_statement_keeps_its_measure`. Swap: r2 is clean on the golden gate, but
+these 36 rows argue for a scoped `--only` re-run of the affected doc_keys with this fix before the swap.

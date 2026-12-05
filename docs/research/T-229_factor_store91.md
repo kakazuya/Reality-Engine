@@ -666,3 +666,12 @@ defect. #22 is a real reading difference: the model reads 59.0 (two LOIs, 59.0 +
 72.69; the cross-check holds it unverified. Offline pitfall: with every uncached call failing, the 5% error stop
 trips at request 21 and skips later *cached* candidates too; the guarded run lifts `ERROR_STOP_SHARE` offline only.
 
+**Re-run 5 Dec with the free Kilo reader (T-231 section 12; `C:/RealityEngine/t231/kilo_2026-12-05/d2_summary.md`).**
+The 673 uncached were read by nemotron-3-ultra-550b (free) into a copy over the D2 DB (`--only` selector, regress vs
+D2: pass, added 454, removed 0): `events_91_kilo.db` 732 events (441 Kilo, 229 hy4, 62 script), a mixed-reader DB.
+Verified-only: still no `ev_*` factor passes (`ev_raise_12m` 33 companies, 2 months with 20+ names). With
+`verified,unverified`: **`ev_raise_12m` passes coverage** (36 companies, 23 months with 20+ names); IC 3m -0.062
+(t -1.16), 6m -0.055 (t -0.96), 12m +0.026 (t +0.43); placebo BH none, underpowered, incremental 2/1/0 months.
+`ev_order_inflow_12m` (21 companies, 0 months) and `ev_capex_12m` (6) still fail. Verdict: coverage reached for one
+factor, no signal; not a validated factor. Next: trial 3 (T-239).
+

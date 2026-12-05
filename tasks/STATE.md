@@ -1,4 +1,4 @@
-# STATE: the one live state. Max 4,000 characters, overwrite in place. Last updated 2026-12-05 15:22 IST (Claude, agavaibh, T-253 switchover)
+# STATE: the one live state. Max 4,000 characters, overwrite in place. Last updated 2026-12-05 16:05 IST (Claude, agavaibh, T-253 switchover)
 History `docs/state_history/` (previous: laptop `STATE_2026-12-05_1313.md`, PC `STATE_2026-12-04_2012.md`); method `docs/PILOT3_BLUEPRINT.md`; v2 `docs/V2_SCHEMA_CONTRACT.md`; run ledger `D:/RealityEngine/ledger/ledger.db`.
 
 ## Now
@@ -13,8 +13,8 @@ History `docs/state_history/` (previous: laptop `STATE_2026-12-05_1313.md`, PC `
 
 ## Next action
 1. After PC results recheck r2 ends (about 15:40 5 Dec; `C:/RealityEngine/t242/full_recheck_r2_2026-12-05/`): final-pass copy, size-verify pass (`pull.py 10.77.0.1 copy-now`), `junctions.py`, quick_check all DBs, bring PC untracked files and `.tmp` scripts, delete PC key bundle, stop PC rclone servers, tests, T-253 accept, review sheet to Shivam. Then Kilo reading; new reader rows load unverified until graded.
-2. Regress the merged results gates against main's baseline on the 487-page selector. Then regress the r2 recheck -> swap -> load_symbols. Then AR r7 for the ckpt6 kinds, then the transcript full reparse -> fresh grade.
-3. Events (T-231): free `nvidia/nemotron-3-ultra-550b-a55b:free` passed the bake-off at the bar (81/90, 3 newly broken); the PC is reading the 673 uncached candidates (`C:/RealityEngine/t231/kilo_2026-12-05/`). Then rebuild with the new gate, rerun T-229 D2 (`docs/research/T-229_factor_store91.md` 11.5), non-author look at the 3 broken lines, trial 3 (T-239).
+2. Results recheck r2 clean on the golden gate (only disputed r5#31/#33; `tasks/t242_results_measure.md`). Swap + load_symbols: run on the LAPTOP, not the PC (asked thread T-242/T-233 5 Dec). AR full recheck running on PC (copies only, ~19:30) -> regress -> swap; AR r7 for ckpt6 kinds; transcript full reparse -> fresh grade.
+3. Events: ultra-550b free read 672 of 673 (81/90 RIGHT; 3 minor breaks; `docs/research/T-231_filing_events.md` s12); D2 rerun shows no signal (`T-229_factor_store91.md` 11.5). Kilo keys hit the free limit. Next: trial 3 (T-239).
 4. Golden drift: re-grade or re-key the `broken_before` lines. T-254 (fill printed gaps from script_cell) is Shivam's call.
 5. T-248 SSD: 67 legacy findings, worst first; MSI cleanup after Shivam's OK.
 

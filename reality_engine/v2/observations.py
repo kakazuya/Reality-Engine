@@ -8076,7 +8076,7 @@ def _results_column_period_reason(row: dict[str, Any], page_text: str,
 RESULTS_NON_CF_TITLE_LINE_RE = re.compile(
     r"^\s*(?:part\s+\w+\s*[-–:]\s*)?(?:\(?[a-z0-9]{1,3}[.)]\s*)?(?:(?:audited|unaudited|reviewed|standalone|"
     r"consolidated|interim|annual)\s+)*(?:"
-    r"segment[\s-]*(?:wise\s+)?(?:information|revenue|results?|reporting|assets|liabilities)|"
+    r"segment[\s-]*(?:wise\s+)?(?:[\w&/,.-]+\s+){0,6}?\(?(?:information|revenue|results?|reporting|assets|liabilities)|"
     r"(?:statement\s+of\s+)?assets?\s*(?:&|and)\s*liabilities|balance\s*sheet|"
     r"statement\s+of\s+(?:profit|changes\s+in\s+equity))", re.I)
 # A bare 'financial results' title is left out on purpose: it is a running header on cash-flow continuation pages.

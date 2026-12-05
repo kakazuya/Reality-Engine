@@ -861,6 +861,14 @@ def test_a_segment_line_below_the_cash_flow_statement_keeps_its_measure():
     obs.apply_results_row_gates([running], "Audited Financial Results\nPARTICULARS\nInterest Received\n10.16",
                                 previous_page_text=previous)
     assert running["measure"] == "NEW:interest_received_cash_flow"     # a running header does not end the CF
+    # ATALREAL p13 (r2 full recheck): a segment table titled 'Segment Value of Sales and Services (Revenue)'.
+    previous_cf = "Statement of Cash Flows\nNet cash from operating activities\n12.00"
+    works = row(measure="revenue.mix", printed_label="- Works Contract / Government Contracting",
+                value_text="1,965.61", value=1965.61, period="Quarter ended September 30, 2026", status="verified")
+    obs.apply_results_row_gates([works], "1\nSegment Value of Sales and Services (Revenue)\n"
+                                "- Works Contract / Government Contracting\n1,965.61", previous_page_text=previous_cf)
+    assert works["measure"] == "revenue.mix" and works["status"] == "verified"
+    assert obs._results_last_title_before("Segment wise Revenue, Results and Capital Employed\nX", "X") == "other"
 
 
 def test_r3e_interest_received_on_a_profit_and_loss_page_keeps_its_measure():
