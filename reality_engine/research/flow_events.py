@@ -41,10 +41,12 @@ import numpy as np
 import pandas as pd
 
 from reality_engine.research.factor_weights import connect, default_snapshot, newey_west_tstat
-from reality_engine.research.flow_signals import load_shares, load_sectors
+from reality_engine.research.flow_signals import apply_cooldown, load_shares, load_sectors
 
 HORIZONS = (5, 20, 60, 120, 250)
 PLACEBO_SEEDS = 20
+PLACEBO_SALT = 20261205  # fixed: reruns on the same events draw the same placebo dates
+_HASH_P = 4_294_967_291  # prime below 2**32; hash % P / P is the uniform draw
 MIN_CELL_N = 20
 BH_Q = 0.10
 WINSOR_PCT = (1, 99)  # pooled per horizon, before any cell: one bad adjustment cannot move a mean
@@ -93,7 +95,10 @@ def cell_stats(frame: pd.DataFrame, keys: list[str]) -> pd.DataFrame:
     rows: list[dict] = []
     for name, group in frame.groupby(keys, sort=False, observed=True):
         name_tuple = name if isinstance(name, tuple) else (name,)
-        group = group.sort_values("date_known")
+        # Stable tie order: Newey-West t depends on row order, and rows sharing a
+        # date otherwise keep the DuckDB hash-join order (t moved up to 0.18).
+        order = [c for c in ("date_known", "company", "signal") if c in group.columns]
+        group = group.sort_values(order, kind="mergesort")
         for horizon in HORIZONS:
             raw = (group[f"exc_{horizon}"].to_numpy(dtype=float)
                    * group["sign"].to_numpy(dtype=float))
@@ -205,18 +210,25 @@ def event_returns(con: duckdb.DuckDBPyConnection, signals: pd.DataFrame) -> tupl
 
 def placebo_frame(con: duckdb.DuckDBPyConnection, events: pd.DataFrame,
                   horizon: int, seeds: int = PLACEBO_SEEDS,
-                  match_month: bool = False) -> pd.DataFrame:
+                  match_month: bool = False, salt: int | None = None) -> pd.DataFrame:
     """Per (signal, seed) mean signed excess at ``horizon`` on random same-stock,
     same-calendar-year dates (the null keeps the event's market regime). With
     ``match_month`` the draw also stays inside the event's calendar month, which
-    tests whether a signal only picks bad months for its own stock."""
+    tests whether a signal only picks bad months for its own stock.
+
+    Draws are a hash of (company, signal, date, seed, salt), not ``random()``, so a
+    rerun on the same events gives the same placebo (unseeded draws moved p by
+    one 1/21 step between runs, 5 Dec 2026)."""
+    if salt is None:
+        salt = PLACEBO_SALT + horizon + (1_000 if match_month else 0)
     columns = ["signal", "seed", "placebo_mean", "n"]
     if events.empty:
         return pd.DataFrame(columns=columns)
     sub = events[["company", "signal", "direction", "date_known"]].drop_duplicates().copy()
     sub["year"] = pd.to_datetime(sub["date_known"]).dt.year
     sub["month"] = pd.to_datetime(sub["date_known"]).dt.month
-    con.register("t235_ev_df", sub[["company", "signal", "direction", "year", "month"]])
+    sub["dk"] = pd.to_datetime(sub["date_known"]).dt.strftime("%Y-%m-%d")
+    con.register("t235_ev_df", sub[["company", "signal", "direction", "dk", "year", "month"]])
     if match_month:
         list_sql = "SELECT entity_id, year, month, count(*) AS n FROM t235_sess GROUP BY 1, 2, 3"
         list_join = "s.entity_id = e.company AND s.year = e.year AND s.month = e.month"
@@ -239,7 +251,8 @@ def placebo_frame(con: duckdb.DuckDBPyConnection, events: pd.DataFrame,
         con.execute(
             f"""CREATE OR REPLACE TEMP TABLE t235_pos AS
                 SELECT e.company, e.signal, e.direction, e.year, e.month, r.seed,
-                       1 + CAST(floor(random() * s.n) AS BIGINT) AS rn
+                       1 + CAST(floor((hash(e.company, e.signal, e.dk, r.seed, {int(salt)})
+                                       % {_HASH_P}) / {float(_HASH_P)} * s.n) AS BIGINT) AS rn
                 FROM t235_ev_df e
                 JOIN t235_list s ON {list_join}
                 CROSS JOIN (SELECT range AS seed FROM range({int(seeds)})) r"""
@@ -495,8 +508,25 @@ def _lift_p(observed: float, placebo: float, n: int) -> float:
 # --------------------------------------------------------------------------- #
 # Pairs
 # --------------------------------------------------------------------------- #
+def _confirmed_by(later: np.ndarray, earlier: np.ndarray, same_session: bool) -> np.ndarray:
+    """True where a firing in ``earlier`` lies in [later - PAIR_WINDOW, later]
+    (``same_session`` False excludes ``later`` itself, so a same-day pair counts once)."""
+    if len(earlier) == 0:
+        return np.zeros(len(later), dtype=bool)
+    hi = later if same_session else later - 1
+    pos = np.searchsorted(earlier, hi, side="right") - 1
+    ok = pos >= 0
+    ok[ok] &= earlier[pos[ok]] >= later[ok] - PAIR_WINDOW
+    return ok
+
+
 def pair_study(events: pd.DataFrame) -> pd.DataFrame:
-    """Same-direction pairs whose firings lie within 30 sessions (first firing = event)."""
+    """Same-direction pairs whose firings lie within 30 sessions.
+
+    The pair event is the LATER firing: the session the pair becomes knowable.
+    Until 5 Dec 2026 it was the first firing, which put the run-up between the two
+    firings (81-90% of the 2021-25 pair means) inside the forward return. Either
+    member may fire first; ``entry_signal`` names the one the pair is entered on."""
     rows: list[pd.DataFrame] = []
     for company, group in events.groupby("company"):
         per_signal = {key: sub.sort_values("i") for key, sub in group.groupby(["signal", "direction"])}
@@ -506,25 +536,28 @@ def pair_study(events: pd.DataFrame) -> pd.DataFrame:
                 if a_key[1] != b_key[1]:
                     continue
                 a_frame, b_frame = per_signal[a_key], per_signal[b_key]
-                first = a_frame["i"].to_numpy()
-                second = b_frame["i"].to_numpy()
-                order = np.searchsorted(second, first + 1)
-                ok = order < len(second)
-                ok[ok] &= second[order[ok]] <= first[ok] + PAIR_WINDOW
-                if not ok.any():
-                    continue
-                selected = a_frame[ok]
-                rows.append(pd.DataFrame({
-                    "company": company,
-                    "pair": f"{a_key[0]}+{b_key[0]}",
-                    "signal_a": a_key[0], "signal_b": b_key[0], "direction": a_key[1],
-                    "i": selected["i"].to_numpy(), "date_known": selected["date_known"].to_numpy(),
-                    "sign": selected["sign"].to_numpy(),
-                    **{f"exc_{h}": selected[f"exc_{h}"].to_numpy() for h in HORIZONS},
-                }))
+                a_i, b_i = a_frame["i"].to_numpy(), b_frame["i"].to_numpy()
+                for later, ok, entry in ((a_frame, _confirmed_by(a_i, b_i, True), a_key[0]),
+                                         (b_frame, _confirmed_by(b_i, a_i, False), b_key[0])):
+                    if not ok.any():
+                        continue
+                    selected = later[ok]
+                    rows.append(pd.DataFrame({
+                        "company": company,
+                        "pair": f"{a_key[0]}+{b_key[0]}",
+                        "signal_a": a_key[0], "signal_b": b_key[0], "direction": a_key[1],
+                        "entry_signal": entry,
+                        "i": selected["i"].to_numpy(), "date_known": selected["date_known"].to_numpy(),
+                        "sign": selected["sign"].to_numpy(),
+                        **{f"exc_{h}": selected[f"exc_{h}"].to_numpy() for h in HORIZONS},
+                    }))
     if not rows:
         return pd.DataFrame(columns=["pair", "signal_a", "signal_b", "direction", "horizon", "n"])
-    return pd.concat(rows, ignore_index=True)
+    out = pd.concat(rows, ignore_index=True)
+    # One pair event per company and pair per 30 sessions (a->b then b->a is one episode).
+    out["i_entry"] = out["i"]
+    out = apply_cooldown(out, ("company", "pair"))
+    return out.rename(columns={"i_entry": "i"})
 
 
 def summarise_pairs(pairs: pd.DataFrame, events: pd.DataFrame) -> pd.DataFrame:
@@ -665,6 +698,16 @@ def run(out_dir: Path, signals_path: Path, snapshot: Path, start: str, end: str,
             frame["q_bh"] = block["q_bh"].to_numpy()
             frame["bh_pass"] = block["bh_pass"].to_numpy()
 
+        # Row order follows DuckDB join order; sort so reruns write byte-stable files.
+        main = main.sort_values(["signal", "horizon"], kind="mergesort")
+        if not by_group.empty:
+            by_group = (by_group.assign(_g=by_group["group"].astype(str))
+                        .sort_values(["group_type", "signal", "_g", "horizon"], kind="mergesort")
+                        .drop(columns="_g"))
+        if not by_year.empty:
+            by_year = by_year.sort_values(["signal", "year", "horizon"], kind="mergesort")
+        if not pair_cells.empty:
+            pair_cells = pair_cells.sort_values(["pair", "horizon"], kind="mergesort")
         main.to_csv(out_dir / "after_signal.csv", index=False)
         by_group.to_csv(out_dir / "by_group.csv", index=False)
         by_year.to_csv(out_dir / "by_year.csv", index=False)
