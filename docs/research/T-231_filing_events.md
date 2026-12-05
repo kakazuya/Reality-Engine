@@ -748,3 +748,12 @@ it (`set_reader`, `read_provenance`; `driver_claims.Client` takes `base` and `ke
 same gates: its rows are `verified` only for kinds in `VERIFIED_KINDS`, and only after its own bake-off on the graded
 event packs (regress against `events.t242_events` golden lines) before any bulk run. Test
 `test_a_kilo_reader_caches_apart_and_names_its_gateway`.
+
+**Bake-off 5 Dec (PC, `C:/RealityEngine/t231/kilo_2026-12-05/REPORT.md`, Drive `handoff_2026-12-05/kilo_events/`).**
+90 RIGHT golden lines (fund_raise fresh10 55 + order_win fresh7 35), hy4 baseline rebuilt cache-only on `f2b4689a`:
+`nvidia/nemotron-3-ultra-550b-a55b:free` kept 81 (90.0%, at the bar), 3 newly broken, no invented amounts, median 28 s;
+`baidu/ernie-5.5-flash-preview:free` 80 (88.9%, fail); `stealth/glyph-cluster` 38 (42.2%, 202 of 256 calls 429, fail).
+Ultra is the free reader. Known defect: NEWGEN #50 stores printed USD 2,500,372 as `amount_usd_mn=2500372` (scale, not
+invention); do not use `amount_usd_mn` from a Kilo build until the unit check catches it. Both Kilo keys hit the rolling
+"free model usage limit" 429 during the 673-document read; the run switched `kilo:` -> `kilo2:` (same model id, same
+cache fingerprint) and finished 672 of 673 (the last is no longer a model-first candidate on main).
