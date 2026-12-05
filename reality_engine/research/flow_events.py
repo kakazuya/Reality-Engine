@@ -698,6 +698,16 @@ def run(out_dir: Path, signals_path: Path, snapshot: Path, start: str, end: str,
             frame["q_bh"] = block["q_bh"].to_numpy()
             frame["bh_pass"] = block["bh_pass"].to_numpy()
 
+        # Row order follows DuckDB join order; sort so reruns write byte-stable files.
+        main = main.sort_values(["signal", "horizon"], kind="mergesort")
+        if not by_group.empty:
+            by_group = (by_group.assign(_g=by_group["group"].astype(str))
+                        .sort_values(["group_type", "signal", "_g", "horizon"], kind="mergesort")
+                        .drop(columns="_g"))
+        if not by_year.empty:
+            by_year = by_year.sort_values(["signal", "year", "horizon"], kind="mergesort")
+        if not pair_cells.empty:
+            pair_cells = pair_cells.sort_values(["pair", "horizon"], kind="mergesort")
         main.to_csv(out_dir / "after_signal.csv", index=False)
         by_group.to_csv(out_dir / "by_group.csv", index=False)
         by_year.to_csv(out_dir / "by_year.csv", index=False)
