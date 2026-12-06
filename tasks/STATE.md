@@ -1,11 +1,12 @@
-# STATE: the one live state. Max 4,000 characters, overwrite in place. Last updated 2026-12-06 13:15 IST (Antigravity, agavaibh, T-260 v2)
+# STATE: the one live state. Max 4,000 characters, overwrite in place. Last updated 2026-12-06 14:10 IST (Antigravity, agavaibh, T-260 v3-a)
 History `docs/state_history/` (previous: `STATE_2026-12-05_1615.md`); method `docs/PILOT3_BLUEPRINT.md`; v2 `docs/V2_SCHEMA_CONTRACT.md`; run ledger `D:/RealityEngine/ledger/ledger.db`.
 
 ## Now
 - T-253: `agavaibh` = main (>=10 Jan 2027), PC helper, agents via T3. Work ONLY in `C:/Users/warri/Downloads/Info_Diffusion_Model` (OneDrive/`C:/Users/agarw/Reality-Engine` stale). `D:` = subst `C:/RealityEngine_D`. MCPs: reality-data, code-tools.
 - 5 Dec e2e check passed (`machines/VAIBHAV_LAPTOP.md`); PC T-242 outputs copied to `C:/RealityEngine/t242/` (`ar_full.db`, `results_r3.db`), quick_check ok.
 - Factor work 5 Dec: T-211 `factor_rewards_monthly.py` (`FACTOR_REWARDS_MONTHLY.md`); T-235 flow r3 vetoes only (V1 bad Q, V2 vol spike), H03 = T-257; T-027 `trading_limits.py`, runner = T-258.
-- T-260 v2 done 6 Dec (`factor_weights.py`, `forward_*.py`, `T-260_*.md`, `D:/RealityEngine/t260_v2/`): upstream 15:30 IST & `nse_symbol_windows` fixed; split-share agreement `97.6%`, 276 scale glitches blanked, AR equity `+1,904` (ROE `56.9%`); `non_financial` `fwd_ocf_yield_1y` 12m IC `+0.0890` (`ocf_yield` `+0.0803`), `earnings_yield_recurring` `+0.0773`, Live PAT MdAPE `25.07%` (beats naive/trend); `v2_combo_tranche_stop` survived 2021-24 (`max DD 8.13%` Prove, `8.26%` Live), split traps `18.8% -> 0%`.
+- T-260 v2 done 6 Dec (`factor_weights.py`, `forward_*.py`, `T-260_*.md`, `D:/RealityEngine/t260_v2/`): upstream 15:30 IST & `nse_symbol_windows` fixed; split-share `97.6%`, 276 scale glitches blanked, AR equity `+1,904` (ROE `56.9%`); `non_financial` `fwd_ocf_yield_1y` 12m IC `+0.0890`, `earnings_yield_recurring` `+0.0773`, Live PAT MdAPE `25.07%`; `v2_combo_tranche_stop` survived 2021-24 (`8.13%` DD), split traps `0%`.
+- T-260 v3-a merged 6 Dec (`bse_reg30_vetoes.py`, `T-260_bse_reg30_vetoes.md`): PIT 180d BSE Reg-30 vetoes (`D:/RealityEngine/t260_v3/bse_reg30_vetoes.parquet`, `8.99%` mean flagged, `2.9x` v1 trap lift, not return-alpha predictor; gate only).
 - Results gates: laptop r3h governs (merged code not yet regressed on 487-page selector). Tx statements r3-r9c on main; no reparse yet. T-233 fast fix loop: 1,675 golden lines (`docs/FIX_LOOP.md`).
 - 5 Dec grades: results ckpt6 PASS 47/10/3/0; AR ckpt6 FAIL -> r7 merged (356 tests); fund_raise PASS (`VERIFIED_KINDS` = order_win + fund_raise).
 - Readers (T-234 r3): Kilo revoked (401), Go lapsed (403); OpenRouter `:free` 50/day only (`OPS_PAUSED.txt`). Note: Kilo `nvidia/nemotron-3-ultra-550b-a55b:free` worked via Kilo gateway when available. read_gate: transcript BLOCKED; deck/AR/results pass.
