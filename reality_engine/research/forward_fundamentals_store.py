@@ -760,8 +760,73 @@ def own_margin_bounds(panel: pd.DataFrame, margin: pd.Series, floor: float) -> t
     return low, high
 
 
+_EST: dict = {}  # per-process fit context: set once by _init_est_worker (or in-process for workers=1)
+_BLAS_THREAD_VARS = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS")
+
+
+def _init_est_worker(ctx: dict) -> None:
+    """ProcessPoolExecutor initializer: one BLAS thread per worker, fit context stored once per process."""
+    for var in _BLAS_THREAD_VARS:
+        os.environ[var] = "1"
+    try:  # numpy is already loaded in a spawned child; the env vars alone would be too late
+        from threadpoolctl import threadpool_limits
+
+        threadpool_limits(limits=1)
+    except ImportError:  # pragma: no cover - sklearn depends on threadpoolctl
+        pass
+    _EST.clear()
+    _EST.update(ctx)
+
+
+def _fit_one(ctx: dict, t, name: str):
+    """One (month-end, target) fit: None when skipped, else (t, name, predict_idx, preds, n_train, max_known)."""
+    known = ctx["known"]
+    kind, design, y, base_ok, demean = ctx["fits"][name]
+    train = (known <= t) & np.isfinite(y)  # NaT compares False
+    n = int(train.sum())
+    if n < ctx["min_train"]:
+        return None
+    yt = _demean_by_date(y[train], ctx["date_codes"][train]) if demean else y[train]
+    low, high = np.quantile(yt, TARGET_CLIP)
+    yc = np.clip(yt, low, high)
+    predict = (ctx["dates"] == t) & base_ok
+    if not predict.any():
+        return None
+    if kind == "ridge":
+        intercept, beta = ridge_fit(design[train], yc)
+        preds = intercept + design[predict] @ beta
+    else:
+        preds = huber_fit_predict(design[train], yc, design[predict])
+    return t, name, np.flatnonzero(predict), preds, n, known[train].max()
+
+
+def _fit_task(task: tuple):
+    return _fit_one(_EST, *task)
+
+
+def _run_fits(ctx: dict, tasks: list[tuple], workers: int) -> list:
+    """Results in task order. workers<=1 runs in-process (no spawn); else a spawn pool, context sent once per worker."""
+    if workers <= 1 or len(tasks) < 2:
+        return [_fit_one(ctx, *task) for task in tasks]
+    from concurrent.futures import ProcessPoolExecutor
+
+    saved = {var: os.environ.get(var) for var in _BLAS_THREAD_VARS}
+    for var in _BLAS_THREAD_VARS:  # inherited by the children before they import numpy
+        os.environ[var] = "1"
+    try:
+        with ProcessPoolExecutor(max_workers=workers, initializer=_init_est_worker, initargs=(ctx,)) as pool:
+            return list(pool.map(_fit_task, tasks, chunksize=max(1, len(tasks) // (workers * 8))))
+    finally:
+        for var, value in saved.items():
+            if value is None:
+                os.environ.pop(var, None)
+            else:
+                os.environ[var] = value
+
+
 def expanding_estimates(
-    panel: pd.DataFrame, start: str = EST_START, min_train: int = MIN_TRAIN_ROWS, variants: bool = False
+    panel: pd.DataFrame, start: str = EST_START, min_train: int = MIN_TRAIN_ROWS, variants: bool = False,
+    workers: int = 1,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """est_*_1y per month-end, each fitted only on rows with fwd_1y_known_date <= that date.
 
@@ -779,6 +844,9 @@ def expanding_estimates(
     (Huber from reported PAT) and _est_pat_noclip (v3 PAT before the margin clips).
     Returns the panel with the estimate columns and a log of training sizes and the
     newest target date each fit saw.
+    workers>1 fits the (month-end, target) tasks in a ProcessPoolExecutor (T-260): each fit is
+    independent (it reads only rows known by its date, writes only its own date's rows), results
+    come back in the serial order, so estimates and log match workers=1 to float rounding.
     """
     out = panel.reset_index(drop=True).copy()
     x2 = build_features_v2(out)
@@ -798,28 +866,17 @@ def expanding_estimates(
     date_codes = np.unique(dates, return_inverse=True)[1]
     known = out["fwd_1y_known_date"].to_numpy(dtype="datetime64[ns]")
     estimates = {name: np.full(len(out), np.nan) for name in fits}
+    ctx = {"fits": {name: (kind, design, y_all.to_numpy(dtype=float), base_ok.to_numpy(), demean)
+                    for name, (kind, design, (y_all, base_ok), demean) in fits.items()},
+           "dates": dates, "date_codes": date_codes, "known": known, "min_train": min_train}
+    tasks = [(t, name) for t in np.unique(dates[dates >= np.datetime64(start, "ns")]) for name in fits]
     log = []
-    for t in np.unique(dates[dates >= np.datetime64(start, "ns")]):
-        usable = known <= t  # NaT compares False
-        now = dates == t
-        for name, (kind, design, (y_all, base_ok), demean) in fits.items():
-            y = y_all.to_numpy(dtype=float)
-            train = usable & np.isfinite(y)
-            n = int(train.sum())
-            if n < min_train:
-                continue
-            yt = _demean_by_date(y[train], date_codes[train]) if demean else y[train]
-            low, high = np.quantile(yt, TARGET_CLIP)
-            yc = np.clip(yt, low, high)
-            predict = now & base_ok.to_numpy()
-            if not predict.any():
-                continue
-            if kind == "ridge":
-                intercept, beta = ridge_fit(design[train], yc)
-                estimates[name][predict] = intercept + design[predict] @ beta
-            else:
-                estimates[name][predict] = huber_fit_predict(design[train], yc, design[predict])
-            log.append({"date": t, "target": name, "n_train": n, "max_known": known[train].max()})
+    for result in _run_fits(ctx, tasks, workers):
+        if result is None:
+            continue
+        t, name, idx, preds, n, max_known = result
+        estimates[name][idx] = preds
+        log.append({"date": t, "target": name, "n_train": n, "max_known": max_known})
 
     rev = out["ttm_rev"].to_numpy(dtype=float)
     anchor = revenue_anchor(out).to_numpy(dtype=float)
@@ -1257,7 +1314,7 @@ def attach_facts(
     return panel, stale
 
 
-def assemble(con, start: str, end: str) -> tuple[pd.DataFrame, dict]:
+def assemble(con, start: str, end: str, workers: int = 1) -> tuple[pd.DataFrame, dict]:
     cal = fw._init_price_tables(con, start, end)
     sessions = pd.DatetimeIndex(cal["date"])
     chosen, meta = load_filings(con, sessions)
@@ -1310,7 +1367,7 @@ def assemble(con, start: str, end: str) -> tuple[pd.DataFrame, dict]:
 
     panel = attach_forward(panel, quarters, ocf)
     panel = naive_estimates(panel)
-    panel, train_log = expanding_estimates(panel, variants=True)
+    panel, train_log = expanding_estimates(panel, variants=True, workers=workers)
     panel = derive_forward_valuation(panel)
 
     meta["ocf_ttm_points"] = len(ocf)
@@ -1625,7 +1682,7 @@ def write_panel(panel: pd.DataFrame, path: Path) -> None:
 
 
 def build(snapshot: Path, out_dir: Path, start: str = PANEL_START, end: str = PANEL_END,
-          v1_dir: Path | None = None, v2_dir: Path | None = None) -> dict:
+          v1_dir: Path | None = None, v2_dir: Path | None = None, workers: int = 1) -> dict:
     began = time.time()
     process = psutil.Process()
     written_before = process.io_counters().write_bytes
@@ -1634,7 +1691,7 @@ def build(snapshot: Path, out_dir: Path, start: str = PANEL_START, end: str = PA
     try:
         spill = (out_dir / "tmp").as_posix()
         con.execute(f"SET temp_directory='{spill}'")  # never spill next to the snapshot
-        panel, meta = assemble(con, start, end)
+        panel, meta = assemble(con, start, end, workers)
     finally:
         con.close()
     parquet = out_dir / "forward_panel.parquet"
@@ -1648,6 +1705,7 @@ def build(snapshot: Path, out_dir: Path, start: str = PANEL_START, end: str = PA
     memory = process.memory_info()
     summary["run"] = {
         "seconds": round(time.time() - began, 1),
+        "workers": workers,
         "peak_rss_gb": round(getattr(memory, "peak_wset", memory.rss) / 1e9, 2),
         "parquet_bytes": parquet.stat().st_size,
         "write_bytes": process.io_counters().write_bytes - written_before,  # before the summary file
@@ -1664,11 +1722,16 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--end", default=PANEL_END)
     parser.add_argument("--v1-dir", type=Path, help="v1 output folder for the comparison (read only)")
     parser.add_argument("--v2-dir", type=Path, help="v2 output folder for the estimator comparison (read only)")
+    parser.add_argument("--workers", type=int, default=1,
+                        help="processes for the expanding-window fits (default 1 = in-process; results identical)")
     args = parser.parse_args(argv)
+    if args.workers < 1:
+        parser.error("--workers must be >= 1")
     for label, folder in (("v1", args.v1_dir), ("v2", args.v2_dir)):
         if folder is not None and folder.resolve() == args.out.resolve():
             parser.error(f"--out must not be the {label} folder")
-    summary = build(args.snapshot or default_snapshot(), args.out, args.start, args.end, args.v1_dir, args.v2_dir)
+    summary = build(args.snapshot or default_snapshot(), args.out, args.start, args.end, args.v1_dir, args.v2_dir,
+                    args.workers)
     brief = {k: summary[k] for k in ("rows", "entities", "month_ends", "first_date", "last_date", "stats", "run")}
     print(json.dumps({**brief, "build": summary["build"]}, indent=1, default=str))
 

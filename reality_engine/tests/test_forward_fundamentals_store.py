@@ -154,6 +154,18 @@ def test_training_never_sees_a_target_published_after_t():
         np.testing.assert_allclose(again.loc[again["date"] <= t, col], before)
 
 
+def test_workers_give_the_same_estimates_as_in_process():
+    panel = _model_panel()
+    kw = dict(start="2021-01-01", min_train=100, variants=True)
+    serial, serial_log = ffs.expanding_estimates(panel, workers=1, **kw)
+    pooled, pooled_log = ffs.expanding_estimates(panel, workers=2, **kw)
+    assert serial["est_rev_1y"].notna().any() and len(serial_log) > 0
+    for col in ("est_rev_1y", "est_pat_1y", "est_ocf_1y"):
+        np.testing.assert_allclose(pooled[col].to_numpy(), serial[col].to_numpy(), rtol=0, atol=0, equal_nan=True)
+    pd.testing.assert_frame_equal(pooled_log, serial_log)
+    pd.testing.assert_frame_equal(pooled, serial)
+
+
 def test_no_estimate_without_enough_public_targets():
     out, log = ffs.expanding_estimates(_model_panel(), start="2021-01-01", min_train=10**6)
     assert log.empty

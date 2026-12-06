@@ -9,6 +9,25 @@ python -m reality_engine.research.forward_fundamentals_store --out D:/RealityEng
 
 Input: `truth_2026-12-05.duckdb`, read-only. Output: `forward_panel.parquet` (63 columns: the 57 v1 columns unchanged, then 6 v2 columns; one row per company per month-end, sorted by date then company) and `store_summary.json`. Money is in rupees. The code now builds v3. v3 changes only how `est_rev_1y` and `est_pat_1y` are computed; the columns are the same. v1 outputs stay in `D:/RealityEngine/t260/` and v2 outputs in `D:/RealityEngine/t260_v2/`. Neither is overwritten: `--out` may not equal `--v1-dir` or `--v2-dir`, and both are only read, for the comparison.
 
+## Multicore build: `--workers N` (6 Dec 2026)
+
+`--workers N` (default 1) fits the expanding-window models in a `ProcessPoolExecutor`; `build(..., workers=N)` and `expanding_estimates(..., workers=N)` take the same argument. Tasks are `(month-end, target)` pairs. The design matrices, targets, dates and known-dates go to each worker once, through the pool initializer into module globals (Windows `spawn` would otherwise re-pickle them per task). The initializer sets `OMP_NUM_THREADS`, `MKL_NUM_THREADS`, `OPENBLAS_NUM_THREADS` to 1 (also set in the parent around the pool so children inherit them before importing numpy) and calls `threadpool_limits(1)`. Workers return `(date, target, predict rows, predictions, n_train, max_known)`; the parent applies them in the serial task order, so the log and estimates match `workers=1`. `workers=1` runs in-process, no spawn.
+
+Measured on the laptop, same snapshot as the v3 build (`truth_2026-12-05.duckdb`, 99,284 rows, 63 columns):
+
+| Run | Seconds | Parent peak RAM | Written |
+|---|---|---|---|
+| v3, `workers=1` (default BLAS threads) | 352.0 | 2.84 GB | 25.3 MB |
+| v3, `workers=1`, 1 BLAS thread (check run) | 359.9 | 2.84 GB | 25.3 MB |
+| v3, `--workers 6` | **197.6** (1.8x) | 2.86 GB (parent only; each worker holds its own copy of the designs) | 25.3 MB parquet; 498 MB total process writes (includes the DuckDB spill, as in the single run, plus pool start-up; not separated) |
+
+Parity:
+- `workers=6` against the 1-BLAS-thread `workers=1` run: `DataFrame.equals` True, all 63 columns, bit for bit.
+- `workers=6` against the stored v3 build (`D:/RealityEngine/t260_v3`, default multi-thread BLAS): same shape and NaN pattern; `est_rev_1y` max abs diff 17,990 rupees (max relative 3.9e-9), `est_pat_1y` 11,162 (relative 3.4e-5, worst case a row where a margin clip amplifies the rounding), `est_ocf_1y` 664 (1.6e-7). Derived `fwd_*` columns differ at the 1e-5 level or below. The cause is BLAS summation order with multi-thread against single-thread, not the process split. No other column differs.
+- Unit test `test_workers_give_the_same_estimates_as_in_process`: `workers=2` against `workers=1` on the synthetic panel (with variants): `est_*` and the training log identical, exact.
+
+Gain is limited by the serial part (loading and assembly before the fits; its share of the run was not timed separately). Use `--workers 6` for repeat builds; the output is not a new version.
+
 ## v3 Build & Estimator Upgrade (6 Dec 2026)
 
 Build: 99,284 rows, 2,307 companies, 95 month-ends (same as v2). Run time 352 s, peak RAM 2.84 GB, 25,254,421 bytes written. Training rows with a target newer than the fit date: 0, across all nine fits. `ssd_write_lint`: 0 findings. Tests: 81 pass (store 53, backtest, miss audit), run with an empty `REALITY_DATA_ROOT`. Same 63 columns, so `forward_backtest.py` and `forward_miss_audit.py` work unchanged. The data cleaning is unchanged from v2 (same filings, shares and equity).

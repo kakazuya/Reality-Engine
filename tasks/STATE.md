@@ -1,4 +1,4 @@
-# STATE: the one live state. Max 4,000 characters, overwrite in place. Last updated 2026-12-06 14:28 IST (Antigravity, agavaibh, T-260 v3)
+# STATE: the one live state. Max 4,000 characters, overwrite in place. Last updated 2026-12-06 15:04 IST (Antigravity, agavaibh, T-260 mc)
 History `docs/state_history/` (previous: `STATE_2026-12-05_1615.md`); method `docs/PILOT3_BLUEPRINT.md`; v2 `docs/V2_SCHEMA_CONTRACT.md`; run ledger `D:/RealityEngine/ledger/ledger.db`.
 
 ## Now
@@ -12,7 +12,7 @@ History `docs/state_history/` (previous: `STATE_2026-12-05_1615.md`); method `do
 
 ## Next action
 1. T-242 swapped 6 Dec 00:02: `obs_results_fy27.db` <- r4 (ATALREAL p13 126/43), `obs_ar_fy27.db` <- r8 (105 right, 0 broken); backups `*_before_r4/r8_2026-12-06.db`. Reload 636/636 ok (`C:/RealityEngine/t242/load_2026-12-06/load.log`). Pilot stores (u8) still need `_before_` copies + load.
-2. Factor studies first (Shivam 5 Dec). T-259 info speed r1 done (`T-259_info_speed.md`); T-260 v3 done (`D:/RealityEngine/reports/2026-12-06_t260_forward_backtest.html`) -> next: add `--workers 6` `ProcessPoolExecutor` multicore speedup to `forward_backtest.py` + `forward_fundamentals_store.py`, combine `v3` regime gate + `v2` wide/mid-stop in `T-258` to clear Prove `<=8%` DD & B5 hurdle, and schedule `build_security_master.py` `symbol_isin_history` live rebuild under SSD protocol. Then T-239, T-229, T-257.
+2. Factor studies first (Shivam 5 Dec). T-259 info speed r1 done (`T-259_info_speed.md`); T-260 v3 + multicore store/backtester done (`D:/RealityEngine/reports/2026-12-06_t260_forward_backtest.html`) -> next: test breadth gate + `v2/v3` regime/stop combo in `T-258` to clear Prove `<=8%` DD & B5 hurdle, optional v4 store anchor (latest-Q YoY + `ttm_pat_recurring` level), and `build_security_master.py` `symbol_isin_history` live rebuild under SSD protocol. Then T-239, T-229, T-257.
 3. T-255 (tests write live DB) before main-checkout tests. Telegram fetching on PC. T-248 SSD: 67 legacy findings.
 
 ## Standing pointers
