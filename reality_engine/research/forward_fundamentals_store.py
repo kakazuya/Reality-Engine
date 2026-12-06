@@ -1,4 +1,4 @@
-"""T-260: point-in-time (PIT) 1-year forward fundamentals store (v2, 6 Dec 2026).
+"""T-260: point-in-time (PIT) 1-year forward fundamentals store (v3, 6 Dec 2026).
 
 Month-end panel (T-118 universe) with trailing facts as public that day, the
 realised TTM one year ahead (ground truth, stamped with the session it became
@@ -10,11 +10,16 @@ and discontinued items stripped), annual-report equity where XBRL has none,
 `is_financial`, and a robust (Huber) estimator anchored to each company's own
 margin range. v1 column names are unchanged; new columns are appended.
 
+v3 over v2 (estimators only; same 63 columns): revenue growth = the market's trailing
+growth on the date plus a cross-sectional excess fitted on date-demeaned targets with
+no date-level feature; PAT change scaled by the company's own PAT
+(max(|recurring PAT|, 2% of revenue)) with the implied margin held within +-10 points.
+
 Reads the dated DuckDB snapshot read-only and writes two files under --out:
 forward_panel.parquet and store_summary.json. Method: docs/research/T-260_forward_store.md.
 
-    python -m reality_engine.research.forward_fundamentals_store --out D:/RealityEngine/t260_v2 \
-        --v1-dir D:/RealityEngine/t260
+    python -m reality_engine.research.forward_fundamentals_store --out D:/RealityEngine/t260_v3 \
+        --v1-dir D:/RealityEngine/t260 --v2-dir D:/RealityEngine/t260_v2
 """
 
 from __future__ import annotations
@@ -33,6 +38,7 @@ import psutil
 
 from reality_engine.research import factor_weights as fw
 
+VERSION = "v3"
 SNAPSHOT_NAME = "truth_2026-12-05.duckdb"
 PANEL_START = "2019-01-01"  # earliest XBRL known_at in the snapshot is 2019-01-11
 PANEL_END = "2026-11-30"  # last complete month-end in the snapshot
@@ -80,6 +86,10 @@ REV_GROWTH_CLIP = (-0.5, 1.0)  # predicted 1-year revenue growth
 MARGIN_HISTORY_MONTHS = 60
 MARGIN_HISTORY_MIN = 6
 MARGIN_PAD_FLOOR = {"pat": 0.005, "ocf": 0.02}
+# v3 settings, fixed by the T-260 v3 brief before any v3 result was seen (pre-registered, 6 Dec 2026)
+PAT_DENOM_FLOOR = 0.02  # PAT change scaled by max(|recurring TTM PAT|, 2% of TTM revenue)
+MAX_MARGIN_CHANGE = 0.10  # implied net margin within +-10 points of the trailing recurring margin
+LIVE_FROM = "2026-01-01"  # rows from here on: the live preview (reported only, never used to choose)
 AR_EQUITY_ITEMS = (
     "total equity", "net worth", "networth", "total net worth", "shareholders funds",
     "shareholders' funds", "total shareholders' funds", "total equity attributable to owners",
@@ -589,11 +599,14 @@ def pat_base(panel: pd.DataFrame) -> pd.Series:
     return _col(panel, "ttm_pat_recurring", "ttm_pat")
 
 
-def build_features(panel: pd.DataFrame, pat_col: str = "ttm_pat", prev_col: str = "ttm_pat_prev") -> np.ndarray:
+def build_features(panel: pd.DataFrame, pat_col: str = "ttm_pat", prev_col: str = "ttm_pat_prev",
+                   date_level: bool = True) -> np.ndarray:
     """v1 design matrix from facts public on each row's date.
 
     Company facts are ranked within the date (centred, missing = 0). Sector and
     market medians of trailing growth and margin carry the reversion level.
+    date_level=False (v3 revenue): no column that is constant within a date; the
+    sector medians enter only relative to the market median of the same date.
     """
     scale = panel["ttm_rev"].where(panel["ttm_rev"] >= MIN_SCALE_REV)
     pat, prev = _col(panel, pat_col, "ttm_pat"), _col(panel, prev_col, "ttm_pat_prev")
@@ -622,23 +635,66 @@ def build_features(panel: pd.DataFrame, pat_col: str = "ttm_pat", prev_col: str 
         cols.append((values.groupby(panel["date"]).rank(pct=True) - 0.5).fillna(0.0).to_numpy())
         cols.append(values.isna().to_numpy(dtype=float))
     market_growth = rev_yoy.groupby(panel["date"]).transform("median")
-    for values in (sector_growth, sector_margin, market_growth):
+    if date_level:
+        level = (sector_growth, sector_margin, market_growth)
+    else:
+        market_margin = margin.groupby(panel["date"]).transform("median")
+        level = (sector_growth - market_growth, sector_margin - market_margin)
+    for values in level:
         cols.append(values.fillna(0.0).to_numpy())
     return np.column_stack(cols).astype(float)
 
 
-def build_features_v2(panel: pd.DataFrame) -> np.ndarray:
-    """v1 ranks on recurring PAT, plus raw trailing growth, raw margin and the exceptional share."""
+def _v2_raw_features(panel: pd.DataFrame) -> dict[str, pd.Series]:
     scale = panel["ttm_rev"].where(panel["ttm_rev"] >= MIN_SCALE_REV)
     base = pat_base(panel)
-    raw = {
+    return {
         "rev_yoy_raw": _col(panel, "ttm_rev_yoy").clip(*REV_GROWTH_CLIP),
         "margin_raw": _ratio(base, scale).clip(-0.5, 0.5),
         "exceptional_share": _ratio(_col(panel, "ttm_pat") - base, scale).clip(-0.5, 0.5),
     }
+
+
+def build_features_v2(panel: pd.DataFrame) -> np.ndarray:
+    """v1 ranks on recurring PAT, plus raw trailing growth, raw margin and the exceptional share."""
+    raw = _v2_raw_features(panel)
     extra = [v.replace([np.inf, -np.inf], np.nan).fillna(0.0).to_numpy() for v in raw.values()]
     ranks = build_features(panel, "ttm_pat_recurring", "ttm_pat_recurring_prev")
     return np.column_stack([ranks, *extra]).astype(float)
+
+
+def build_features_v3_rev(panel: pd.DataFrame) -> np.ndarray:
+    """v3 revenue design: every column is cross-sectional (no date-level level).
+
+    v2 design without the market / sector median columns (sector enters relative to
+    the market on the same date), and raw growth and margin demeaned by their date median.
+    """
+    raw = _v2_raw_features(panel)
+    extra = []
+    for name, values in raw.items():
+        values = values.replace([np.inf, -np.inf], np.nan)
+        if name != "exceptional_share":
+            values = values - values.groupby(panel["date"]).transform("median")
+        extra.append(values.fillna(0.0).to_numpy())
+    ranks = build_features(panel, "ttm_pat_recurring", "ttm_pat_recurring_prev", date_level=False)
+    return np.column_stack([ranks, *extra]).astype(float)
+
+
+def revenue_anchor(panel: pd.DataFrame) -> pd.Series:
+    """Per row, the market's trailing revenue growth on that date (public then).
+
+    Median of the clipped trailing growth over rows with revenue >= MIN_SCALE_REV on the same
+    date. v3 predicts revenue growth as this anchor plus the company's predicted excess.
+    """
+    ok = panel["ttm_rev"] >= MIN_SCALE_REV
+    growth = _col(panel, "ttm_rev_yoy").clip(*REV_GROWTH_CLIP).where(ok)
+    return growth.groupby(panel["date"]).transform("median")
+
+
+def pat_denominator(panel: pd.DataFrame) -> pd.Series:
+    """v3 PAT scale: max(|recurring TTM PAT|, PAT_DENOM_FLOOR x TTM revenue); revenue >= Rs 1 crore only."""
+    scale = panel["ttm_rev"].where(panel["ttm_rev"] >= MIN_SCALE_REV)
+    return np.fmax(pat_base(panel).abs(), PAT_DENOM_FLOOR * scale).where(scale.notna() & pat_base(panel).notna())
 
 
 def ridge_fit(x: np.ndarray, y: np.ndarray, alpha: float = RIDGE_ALPHA) -> tuple[float, np.ndarray]:
@@ -665,14 +721,24 @@ def huber_fit_predict(x: np.ndarray, y: np.ndarray, x_new: np.ndarray) -> np.nda
 
 
 def model_targets(panel: pd.DataFrame, pat_col: str = "ttm_pat") -> dict[str, tuple[pd.Series, pd.Series]]:
-    """name -> (scaled realised change, rows that have the base needed to predict)."""
+    """name -> (scaled realised change, rows that have the base needed to predict).
+
+    pat_col "ttm_pat" (v1) or "recurring" (v2): PAT change over revenue. "own" (v3): the
+    recurring PAT change over pat_denominator (the company's own PAT scale).
+    """
     scale = panel["ttm_rev"].where(panel["ttm_rev"] >= MIN_SCALE_REV)
-    base = pat_base(panel) if pat_col == "recurring" else panel["ttm_pat"]
+    base = panel["ttm_pat"] if pat_col == "ttm_pat" else pat_base(panel)
+    pat_scale = pat_denominator(panel) if pat_col == "own" else scale
     return {
         "rev": ((panel["fwd_1y_rev"] - panel["ttm_rev"]) / scale, scale.notna()),
-        "pat": ((panel["fwd_1y_pat"] - base) / scale, scale.notna() & base.notna()),
+        "pat": ((panel["fwd_1y_pat"] - base) / pat_scale, pat_scale.notna() & base.notna()),
         "ocf": ((panel["fwd_1y_ocf"] - panel["ttm_ocf"]) / scale, scale.notna() & panel["ttm_ocf"].notna()),
     }
+
+
+def _demean_by_date(y: np.ndarray, codes: np.ndarray) -> np.ndarray:
+    """y minus the median of y over the rows with the same date code (the rows given only)."""
+    return y - pd.Series(y).groupby(codes).transform("median").to_numpy()
 
 
 def own_margin_bounds(panel: pd.DataFrame, margin: pd.Series, floor: float) -> tuple[pd.Series, pd.Series]:
@@ -699,38 +765,52 @@ def expanding_estimates(
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """est_*_1y per month-end, each fitted only on rows with fwd_1y_known_date <= that date.
 
-    v2: Huber loss on the v2 design; PAT from the recurring base; revenue growth clipped
-    to REV_GROWTH_CLIP; PAT and OCF margins clipped to the company's own trailing range.
-    With variants=True also fills _est_*_ridge (the v1 estimator), _est_pat_rawbase
-    (Huber from reported PAT) and _est_pat_noclip, for the summary only.
+    v3 revenue: Huber on a design with no date-level column (build_features_v3_rev), the
+    training growth demeaned by the median growth of the training rows of its own date
+    (public rows only), so a crash year shifts no later prediction; the estimate is the
+    market's trailing growth on the row's date (revenue_anchor) plus the predicted excess,
+    clipped to REV_GROWTH_CLIP.
+    v3 PAT: Huber on the v2 design, target = recurring PAT change over pat_denominator;
+    the implied margin is clipped to the company's own trailing range (v2) and to
+    +-MAX_MARGIN_CHANGE of its trailing recurring margin before the PAT is formed.
+    OCF: v2 unchanged (Huber, change over revenue, own OCF margin range).
+    With variants=True also fills, for the summary only: _est_rev_v2 / _est_pat_v2 (the v2
+    estimators), _est_rev_anchor (anchor, zero excess), _est_*_ridge (v1), _est_pat_rawbase
+    (Huber from reported PAT) and _est_pat_noclip (v3 PAT before the margin clips).
     Returns the panel with the estimate columns and a log of training sizes and the
     newest target date each fit saw.
     """
     out = panel.reset_index(drop=True).copy()
-    x = build_features_v2(out)
-    targets = model_targets(out, "recurring")
-    fits = {name: ("huber", x, tgt) for name, tgt in targets.items()}
+    x2 = build_features_v2(out)
+    v2_targets = model_targets(out, "recurring")
+    fits = {"rev": ("huber", build_features_v3_rev(out), v2_targets["rev"], True),
+            "pat": ("huber", x2, model_targets(out, "own")["pat"], False),
+            "ocf": ("huber", x2, v2_targets["ocf"], False)}
     if variants:
+        fits["rev_v2"] = ("huber", x2, v2_targets["rev"], False)
+        fits["pat_v2"] = ("huber", x2, v2_targets["pat"], False)
         x1 = build_features(out)
         raw_targets = model_targets(out, "ttm_pat")
         for name, tgt in raw_targets.items():
-            fits[f"{name}_ridge"] = ("ridge", x1, tgt)
-        fits["pat_rawbase"] = ("huber", x1, raw_targets["pat"])
+            fits[f"{name}_ridge"] = ("ridge", x1, tgt, False)
+        fits["pat_rawbase"] = ("huber", x1, raw_targets["pat"], False)
     dates = out["date"].to_numpy(dtype="datetime64[ns]")
+    date_codes = np.unique(dates, return_inverse=True)[1]
     known = out["fwd_1y_known_date"].to_numpy(dtype="datetime64[ns]")
     estimates = {name: np.full(len(out), np.nan) for name in fits}
     log = []
     for t in np.unique(dates[dates >= np.datetime64(start, "ns")]):
         usable = known <= t  # NaT compares False
         now = dates == t
-        for name, (kind, design, (y_all, base_ok)) in fits.items():
+        for name, (kind, design, (y_all, base_ok), demean) in fits.items():
             y = y_all.to_numpy(dtype=float)
             train = usable & np.isfinite(y)
             n = int(train.sum())
             if n < min_train:
                 continue
-            low, high = np.quantile(y[train], TARGET_CLIP)
-            yc = np.clip(y[train], low, high)
+            yt = _demean_by_date(y[train], date_codes[train]) if demean else y[train]
+            low, high = np.quantile(yt, TARGET_CLIP)
+            yc = np.clip(yt, low, high)
             predict = now & base_ok.to_numpy()
             if not predict.any():
                 continue
@@ -742,17 +822,27 @@ def expanding_estimates(
             log.append({"date": t, "target": name, "n_train": n, "max_known": known[train].max()})
 
     rev = out["ttm_rev"].to_numpy(dtype=float)
-    out["est_rev_1y"] = np.maximum(rev * (1.0 + np.clip(estimates["rev"], *REV_GROWTH_CLIP)), 0.0)
+    anchor = revenue_anchor(out).to_numpy(dtype=float)
+    out["est_rev_1y"] = np.maximum(rev * (1.0 + np.clip(anchor + estimates["rev"], *REV_GROWTH_CLIP)), 0.0)
     rev_basis = out["est_rev_1y"].fillna(out["ttm_rev"])
     scale = out["ttm_rev"].where(out["ttm_rev"] >= MIN_SCALE_REV)
     base = pat_base(out)
-    pat_raw = base.to_numpy(dtype=float) + estimates["pat"] * rev
-    lo, hi = own_margin_bounds(out, _ratio(base, scale), MARGIN_PAD_FLOOR["pat"])
+    margin0 = _ratio(base, scale)
+    own_lo, own_hi = own_margin_bounds(out, margin0, MARGIN_PAD_FLOOR["pat"])
+    pat_raw = base.to_numpy(dtype=float) + estimates["pat"] * pat_denominator(out).to_numpy(dtype=float)
+    lo = np.fmax(own_lo, margin0 - MAX_MARGIN_CHANGE)
+    hi = np.fmin(own_hi, margin0 + MAX_MARGIN_CHANGE)
     out["est_pat_1y"] = (pd.Series(pat_raw) / rev_basis).clip(lo, hi) * rev_basis
     ocf_raw = out["ttm_ocf"].to_numpy(dtype=float) + estimates["ocf"] * rev
     lo, hi = own_margin_bounds(out, _ratio(out["ttm_ocf"], scale), MARGIN_PAD_FLOOR["ocf"])
     out["est_ocf_1y"] = (pd.Series(ocf_raw) / rev_basis).clip(lo, hi) * rev_basis
     if variants:
+        out["_est_rev_v2"] = np.maximum(rev * (1.0 + np.clip(estimates["rev_v2"], *REV_GROWTH_CLIP)), 0.0)
+        out["_est_rev_anchor"] = np.maximum(rev * (1.0 + np.clip(anchor, *REV_GROWTH_CLIP)), 0.0)
+        out.loc[np.isnan(estimates["rev"]), "_est_rev_anchor"] = np.nan  # same rows as the model
+        basis_v2 = out["_est_rev_v2"].fillna(out["ttm_rev"])
+        pat_v2 = pd.Series(base.to_numpy(dtype=float) + estimates["pat_v2"] * rev)
+        out["_est_pat_v2"] = (pat_v2 / basis_v2).clip(own_lo, own_hi) * basis_v2
         out["_est_rev_ridge"] = np.maximum(rev * (1.0 + estimates["rev_ridge"]), 0.0)
         out["_est_pat_ridge"] = out["ttm_pat"].to_numpy(dtype=float) + estimates["pat_ridge"] * rev
         out["_est_ocf_ridge"] = out["ttm_ocf"].to_numpy(dtype=float) + estimates["ocf_ridge"] * rev
@@ -1228,6 +1318,8 @@ def assemble(con, start: str, end: str) -> tuple[pd.DataFrame, dict]:
     meta["training"] = training_summary(train_log)
     meta["accuracy"] = accuracy(panel)
     meta["rev_growth_by_year"] = growth_by_year(panel)
+    meta["live_preview_mdape"] = live_preview(panel)
+    meta["thin_margin_check"] = thin_margin_check(panel)
     meta["examples"] = examples(panel)
     return panel.sort_values(["date", "entity_id"]).reset_index(drop=True), meta
 
@@ -1247,10 +1339,11 @@ def training_summary(log: pd.DataFrame) -> dict:
 
 
 ACCURACY_SETS = {
-    "rev": {"model": "est_rev_1y", "v1_ridge": "_est_rev_ridge", "naive": "est_rev_naive"},
-    "pat": {"model": "est_pat_1y", "v1_ridge": "_est_pat_ridge", "huber_reported_base": "_est_pat_rawbase",
-            "huber_no_margin_clip": "_est_pat_noclip", "naive": "est_pat_naive",
-            "naive_recurring": "_naive_recurring", "trend": "est_pat_trend"},
+    "rev": {"model": "est_rev_1y", "v2_huber": "_est_rev_v2", "anchor_only": "_est_rev_anchor",
+            "v1_ridge": "_est_rev_ridge", "naive": "est_rev_naive"},
+    "pat": {"model": "est_pat_1y", "v2_huber": "_est_pat_v2", "v1_ridge": "_est_pat_ridge",
+            "huber_reported_base": "_est_pat_rawbase", "v3_no_margin_clip": "_est_pat_noclip",
+            "naive": "est_pat_naive", "naive_recurring": "_naive_recurring", "trend": "est_pat_trend"},
     "ocf": {"model": "est_ocf_1y", "v1_ridge": "_est_ocf_ridge", "naive": "est_ocf_naive"},
 }
 
@@ -1288,14 +1381,59 @@ def growth_by_year(panel: pd.DataFrame) -> dict:
     for year, g in d.groupby(d["date"].dt.year):
         row = {"rows": int(len(g)), "realised": round(float((g["fwd_1y_rev"] / g["ttm_rev"] - 1).median()), 4),
                "model": round(float((g["est_rev_1y"] / g["ttm_rev"] - 1).median()), 4)}
-        if "_est_rev_ridge" in g:
-            row["v1_ridge"] = round(float((g["_est_rev_ridge"] / g["ttm_rev"] - 1).median()), 4)
+        for label, col in (("v2_huber", "_est_rev_v2"), ("anchor_only", "_est_rev_anchor"),
+                           ("v1_ridge", "_est_rev_ridge")):
+            if col in g:
+                row[label] = round(float((g[col] / g["ttm_rev"] - 1).median()), 4)
         out[str(year)] = row
+    return out
+
+
+LIVE_SETS = {"rev": ("est_rev_1y", "_est_rev_v2", "_est_rev_ridge", "est_rev_naive"),
+             "pat": ("est_pat_1y", "_est_pat_v2", "_est_pat_ridge", "est_pat_naive", "_naive_recurring"),
+             "ocf": ("est_ocf_1y", "_est_ocf_ridge", "est_ocf_naive")}
+
+
+def live_preview(panel: pd.DataFrame, since: str = LIVE_FROM) -> dict:
+    """Rows dated from `since` whose target is already realised: median |est - actual| / |actual|.
+
+    Reported only (a preview: few 2026 rows have a realised target); never used to set anything.
+    """
+    work = panel[panel["date"] >= pd.Timestamp(since)].assign(_naive_recurring=pat_base(panel))
+    out = {}
+    for name, cols in LIVE_SETS.items():
+        cols = [c for c in cols if c in work]
+        actual = work[f"fwd_1y_{name}"]
+        d = work[actual.abs() > 0].dropna(subset=[f"fwd_1y_{name}", *cols])
+        out[name] = {"rows": int(len(d))}
+        for col in cols:
+            ape = ((d[col] - d[f"fwd_1y_{name}"]) / d[f"fwd_1y_{name}"].abs()).abs()
+            out[name][col.lstrip("_")] = round(float(ape.median()), 4) if len(d) else None
     return out
 
 
 EXAMPLE_ENTITIES = {"RAJESHEXPO": "INE343B", "GEEKAYWIRE": "INE669X", "IRCTC": "INE335Y",
                     "DHARAN": "INE278R", "NDL": "INE875G", "STEELXIND": "INE503B"}
+THIN_MARGIN_CHECK = ("INE343B", "2023-10-31")  # RAJESHEXPO: v2 est_pat_1y / realised = 130x (diagnostic only)
+
+
+def thin_margin_check(panel: pd.DataFrame, entity: str = THIN_MARGIN_CHECK[0],
+                      date: str = THIN_MARGIN_CHECK[1]) -> dict:
+    """One company-date: trailing and realised PAT against each PAT estimate (no estimator reads this)."""
+    g = panel[panel["entity_id"].eq(entity) & panel["date"].eq(pd.Timestamp(date))]
+    if g.empty:
+        return {"found": False}
+    row = g.iloc[0]
+    cols = ["ttm_rev", "ttm_pat", "ttm_pat_recurring", "fwd_1y_pat", "est_rev_1y", "est_pat_1y",
+            "_est_pat_v2", "_est_pat_noclip", "_est_pat_ridge"]
+    out = {"entity_id": entity, "date": date,
+           **{c.lstrip("_"): float(f"{row[c]:.4g}") for c in cols if c in row and pd.notna(row[c])}}
+    actual = row["fwd_1y_pat"]
+    if pd.notna(actual) and actual != 0:
+        out["est_over_actual"] = {c.lstrip("_"): round(float(row[c] / actual), 2)
+                                  for c in ("est_pat_1y", "_est_pat_v2", "est_pat_naive", "ttm_pat_recurring")
+                                  if c in row and pd.notna(row[c])}
+    return out
 
 
 def examples(panel: pd.DataFrame) -> dict:
@@ -1362,7 +1500,7 @@ def _shares_consistency(panel: pd.DataFrame, rows: pd.Series) -> dict:
 
 
 def compare_v1(panel: pd.DataFrame, v1_dir: Path) -> dict:
-    """v1 -> v2 table: coverage, roe, ttm_ocf, split rows and estimate accuracy (v1 read-only)."""
+    """v1 -> current table: coverage, roe, ttm_ocf, split rows and estimate accuracy (v1 read-only)."""
     v1_path, v1_summary = v1_dir / "forward_panel.parquet", v1_dir / "store_summary.json"
     if not v1_path.exists():
         return {"v1": "not found"}
@@ -1370,23 +1508,23 @@ def compare_v1(panel: pd.DataFrame, v1_dir: Path) -> dict:
     s1 = json.loads(v1_summary.read_text(encoding="utf-8")) if v1_summary.exists() else {}
     cols = ["ttm_rev", "ttm_pat", "ttm_ocf", "equity", "roe", "mcap", "earnings_yield", "ocf_yield",
             "est_rev_1y", "est_pat_1y", "est_ocf_1y", "fwd_pe_1y", "fwd_ey_1y"]
-    out = {"rows": {"v1": len(v1), "v2": len(panel)},
+    out = {"rows": {"v1": len(v1), VERSION: len(panel)},
            "coverage": {c: {"v1": round(float(v1[c].notna().mean()), 4),
-                            "v2": round(float(panel[c].notna().mean()), 4)} for c in cols}}
+                            VERSION: round(float(panel[c].notna().mean()), 4)} for c in cols}}
     for c in ("roe", "ttm_ocf", "earnings_yield", "fwd_pe_1y", "implied_pat_growth"):
         q1, q2 = v1[c].replace([np.inf, -np.inf], np.nan).dropna(), panel[c].replace([np.inf, -np.inf], np.nan).dropna()
         out[c] = {v: {"rows": int(len(q)), **{f"p{int(k * 100):02d}": float(f"{x:.4g}")
                                               for k, x in q.quantile([0.01, 0.5, 0.99]).items()}}
-                  for v, q in (("v1", q1), ("v2", q2))}
+                  for v, q in (("v1", q1), (VERSION, q2))}
     keys = ["entity_id", "date"]
     both = v1[[*keys, "mcap", "close"]].merge(
         panel[[*keys, "mcap", "close", "split_between_filing_and_date"]], on=keys, suffixes=("_v1", "_v2"))
     flagged = both[both["split_between_filing_and_date"].astype(bool)]
     out["split_rows"] = {
-        "flagged_rows_v2": int(panel["split_between_filing_and_date"].sum()),
+        "flagged_rows_current": int(panel["split_between_filing_and_date"].sum()),
         "flagged_rows_v1": s1.get("build", {}).get("split_bonus_between_period_and_date_rows"),
         "flagged_rows_whose_mcap_changed": int(((flagged["mcap_v2"] / flagged["mcap_v1"] - 1).abs() > 0.01).sum()),
-        "v2_consistency": _shares_consistency(panel, panel["split_between_filing_and_date"].astype(bool)),
+        "current_consistency": _shares_consistency(panel, panel["split_between_filing_and_date"].astype(bool)),
     }
     v1_flag = panel[keys].merge(v1[keys].assign(_v1=1), on=keys, how="left")["_v1"].notna()
     v1_like = panel.assign(mcap=panel[keys].merge(v1[[*keys, "mcap"]], on=keys, how="left")["mcap"].to_numpy())
@@ -1394,6 +1532,69 @@ def compare_v1(panel: pd.DataFrame, v1_dir: Path) -> dict:
         v1_like.assign(split_between_filing_and_date=panel["split_between_filing_and_date"]),
         panel["split_between_filing_and_date"].astype(bool) & v1_flag.to_numpy())
     out["accuracy_v1_build"] = s1.get("build", {}).get("accuracy")
+    return out
+
+
+def compare_builds(panel: pd.DataFrame, prior: dict[str, Path]) -> dict:
+    """Stored est_*_1y of earlier builds (read only) against this build's on the same rows.
+
+    Rows: this build's realised targets and revenue scale, where every build has an estimate.
+    Per target: median |error| / trailing revenue, capped mean, monthly rank IC of the predicted
+    change; for revenue also the median predicted vs realised growth per year; plus the
+    live-preview MdAPE (rows from LIVE_FROM) and the thin-margin check row.
+    """
+    keys = ["entity_id", "date"]
+    est_cols = ["est_rev_1y", "est_pat_1y", "est_ocf_1y"]
+    work = panel.copy()
+    labels = [VERSION]
+    for label, folder in prior.items():
+        path = Path(folder) / "forward_panel.parquet"
+        if not path.exists():
+            continue
+        old = pd.read_parquet(path, columns=[*keys, *est_cols])
+        old["entity_id"] = old["entity_id"].astype(str)
+        old = old.rename(columns={c: f"{c}__{label}" for c in est_cols})
+        work = work.merge(old, on=keys, how="left")
+        labels.insert(len(labels) - 1, label)
+    for c in est_cols:
+        work[f"{c}__{VERSION}"] = work[c]
+    scale = work["ttm_rev"].where(work["ttm_rev"] >= MIN_SCALE_REV)
+    out = {"builds": labels}
+    for name in ("rev", "pat", "ocf"):
+        cols = {label: f"est_{name}_1y__{label}" for label in labels}
+        d = work.assign(_scale=scale).dropna(subset=[f"fwd_1y_{name}", f"ttm_{name}", "_scale", *cols.values()])
+        stats = {"rows": int(len(d))}
+        actual = (d[f"fwd_1y_{name}"] - d[f"ttm_{name}"]) / d["_scale"]
+        for label, col in cols.items():
+            err = ((d[col] - d[f"fwd_1y_{name}"]) / d["_scale"]).abs()
+            ic = fw.monthly_ic(d.assign(p=(d[col] - d[f"ttm_{name}"]) / d["_scale"], a=actual), "p", "a")
+            stats[label] = {"median_abs_err_over_rev": round(float(err.median()), 4),
+                            "mean_abs_err_over_rev_capped_1": round(float(err.clip(upper=1).mean()), 4),
+                            "mean_monthly_rank_ic_of_change": round(float(ic.mean()), 4)}
+        live = d[d["date"] >= pd.Timestamp(LIVE_FROM)]
+        live = live[live[f"fwd_1y_{name}"].abs() > 0]
+        stats["live_mdape"] = {"rows": int(len(live)), **{
+            label: (round(float(((live[col] - live[f"fwd_1y_{name}"]) / live[f"fwd_1y_{name}"].abs()).abs().median()), 4)
+                    if len(live) else None) for label, col in cols.items()}}
+        if name == "rev":
+            years = {}
+            for year in (2021, 2022, 2023, 2024, 2025):
+                g = d[d["date"].dt.year == year]
+                if len(g):
+                    years[str(year)] = {"rows": int(len(g)),
+                                        "realised": round(float((g["fwd_1y_rev"] / g["ttm_rev"] - 1).median()), 4),
+                                        **{label: round(float((g[col] / g["ttm_rev"] - 1).median()), 4)
+                                           for label, col in cols.items()}}
+            stats["median_growth_by_year"] = years
+        out[name] = stats
+    entity, date = THIN_MARGIN_CHECK
+    row = work[work["entity_id"].eq(entity) & work["date"].eq(pd.Timestamp(date))]
+    if len(row) and pd.notna(row["fwd_1y_pat"].iloc[0]) and row["fwd_1y_pat"].iloc[0] != 0:
+        actual = row["fwd_1y_pat"].iloc[0]
+        out["thin_margin_check"] = {"entity_id": entity, "date": date, "fwd_1y_pat": float(f"{actual:.4g}"), **{
+            label: {"est_pat_1y": float(f"{row[f'est_pat_1y__{label}'].iloc[0]:.4g}"),
+                    "est_over_actual": round(float(row[f"est_pat_1y__{label}"].iloc[0] / actual), 2)}
+            for label in labels if pd.notna(row[f"est_pat_1y__{label}"].iloc[0])}}
     return out
 
 
@@ -1424,7 +1625,7 @@ def write_panel(panel: pd.DataFrame, path: Path) -> None:
 
 
 def build(snapshot: Path, out_dir: Path, start: str = PANEL_START, end: str = PANEL_END,
-          v1_dir: Path | None = None) -> dict:
+          v1_dir: Path | None = None, v2_dir: Path | None = None) -> dict:
     began = time.time()
     process = psutil.Process()
     written_before = process.io_counters().write_bytes
@@ -1438,9 +1639,12 @@ def build(snapshot: Path, out_dir: Path, start: str = PANEL_START, end: str = PA
         con.close()
     parquet = out_dir / "forward_panel.parquet"
     write_panel(panel, parquet)
-    summary = {"snapshot": snapshot.name, "version": "v2", "build": meta, **summarise(panel)}
+    summary = {"snapshot": snapshot.name, "version": VERSION, "build": meta, **summarise(panel)}
     if v1_dir is not None:
-        summary["v1_vs_v2"] = compare_v1(panel, v1_dir)
+        summary[f"v1_vs_{VERSION}"] = compare_v1(panel, v1_dir)
+    prior = {label: folder for label, folder in (("v1", v1_dir), ("v2", v2_dir)) if folder is not None}
+    if prior:
+        summary["estimator_builds"] = compare_builds(panel, prior)
     memory = process.memory_info()
     summary["run"] = {
         "seconds": round(time.time() - began, 1),
@@ -1458,11 +1662,13 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--snapshot", type=Path)
     parser.add_argument("--start", default=PANEL_START)
     parser.add_argument("--end", default=PANEL_END)
-    parser.add_argument("--v1-dir", type=Path, help="v1 output folder for the v1 -> v2 comparison (read only)")
+    parser.add_argument("--v1-dir", type=Path, help="v1 output folder for the comparison (read only)")
+    parser.add_argument("--v2-dir", type=Path, help="v2 output folder for the estimator comparison (read only)")
     args = parser.parse_args(argv)
-    if args.v1_dir is not None and args.v1_dir.resolve() == args.out.resolve():
-        parser.error("--out must not be the v1 folder")
-    summary = build(args.snapshot or default_snapshot(), args.out, args.start, args.end, args.v1_dir)
+    for label, folder in (("v1", args.v1_dir), ("v2", args.v2_dir)):
+        if folder is not None and folder.resolve() == args.out.resolve():
+            parser.error(f"--out must not be the {label} folder")
+    summary = build(args.snapshot or default_snapshot(), args.out, args.start, args.end, args.v1_dir, args.v2_dir)
     brief = {k: summary[k] for k in ("rows", "entities", "month_ends", "first_date", "last_date", "stats", "run")}
     print(json.dumps({**brief, "build": summary["build"]}, indent=1, default=str))
 
