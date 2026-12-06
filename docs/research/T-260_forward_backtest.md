@@ -131,3 +131,25 @@ Using `flag_split_between_filing_and_rebal` (`adj_factor` split/bonus `ex_date` 
 - `python -m reality_engine.scripts.ssd_write_lint reality_engine/research/forward_backtest.py`: `0 finding(s)`.
 - `python -m pytest reality_engine/tests/test_forward_backtest.py -v` (with `REALITY_DATA_ROOT` set to an empty temp directory): **11 passed in 18.30s** (covering technical formulas, zero look-ahead, Wilder RSI/ATR edge cases, split-adjusted volume, Stage 1 error/hit math, Stage 2 ex-post surprise BH exclusion, `forward_panel.parquet` aliases, Stage 3 ADV/penny/cost/tax/V1/V2/kill/breach/B5 switch-back, and DuckDB loaders).
 - Full CLI run (`python -m reality_engine.research.forward_backtest --stage3-only` after B5 switch-back fix, following full Stages 1–2 run on `D:/RealityEngine/t260/forward_panel.parquet`): completed cleanly, peak Python RAM ~1.4 GB (`<= 4 GB`), zero writes to live SQLite/DuckDB stores.
+
+---
+
+## 7. T-260 v2 Extensions & Pre-Registered Vol-Scaled Books (Code & Test Ready)
+
+`D:/RealityEngine/t260_v2/forward_panel.parquet` and `D:/RealityEngine/t260_v2/store_summary.json` are not yet present on disk (`t260-v2-store` pending), so `forward_backtest.py` and `test_forward_backtest.py` are implemented, linted, and unit-tested ready for execution once the v2 store finishes.
+
+### 7.1 What Changed in `forward_backtest.py`
+- **v2 Schema Compatibility (`prepare_forward_panel`):** Accepts `is_financial`, `is_exceptional_heavy`, `split_between_filing_and_date`, and `ttm_pat_recurring` (deriving `earnings_yield_recurring = ttm_pat_recurring / mcap` when positive `mcap` exists) with graceful fallback when absent on v1 parquets (inferring `is_financial` from `Financial Services` / banking / finance sectors if `is_financial` is absent). Preserves all v1 CLI flags (`--snapshot`, `--panel`, `--out`, `--technicals-only`, `--stage3-only`, `--placebo-draws`) and adds `--books {all,v1,v2}` (default `all`).
+- **Stage 2 Financial vs Non-Financial OCF Slice (`run_stage2`):** Evaluates `ocf_yield` and `fwd_ocf_yield_1y` separately on `financial_slice` (`non_financial` vs `financial`) and `financial_slice_phase` (`non_financial_prove`, `non_financial_live`, `financial_prove`, `financial_live`) alongside `overall/all`, preserving the full Stage-2 PIT `bh_m_total` multiple-testing burden.
+- **Stage 3 Pre-Registered v2 Books (`V2_BOOKS`, total `n_trials = 10` across `V1_BOOKS + V2_BOOKS`):**
+  1. `v2_tech_ey_volscaled`: equal percentile-rank blend of `tech_52w_high_prox` + `earnings_yield` + `ocf_yield` (`is_financial` masked from OCF ranks; excludes `split_between_filing_and_date` and `is_exceptional_heavy`), T-235 V1+V2 vetoes, causal `target_ann_vol = 0.08` cash scaling (`gross_weight = min(1.0, 0.08 / trailing_20d_portfolio_vol)` strictly over `[t-20..t-1]`).
+  2. `v2_tech_fwd_ey_volscaled`: equal rank blend of `tech_52w_high_prox` + `fwd_ey_1y` + `op_margin_pctile` with cleanliness filters, V1+V2 vetoes, and causal `0.08` vol-targeted cash scaling.
+  3. `v2_combo_tranche_stop`: equal rank blend of `tech_52w_high_prox` + `tech_dist_sma200` + `earnings_yield` + `fwd_ey_1y` with cleanliness filters, V1+V2 vetoes, causal `0.08` vol-targeted cash scaling, and causal EOD per-position trailing stop (`min(0.08, 2.5 * ATR_14 / price)` from entry peak, executing at next session open and keeping stopped cash in cash until the next monthly rebalance).
+  4. `v2_pure_tech_volscaled`: equal rank blend of `tech_52w_high_prox` + `tech_dist_sma200` with V1+V2 vetoes and causal `0.08` vol-targeted cash scaling.
+- **FRAMEWORK Compliance:** Every v2 book runs through `trading_limits.py` (`CAPITAL_INR`, `STRATEGY_ALLOCATION`, `10%` ADV cap, `Rs 10` penny gate, `0.30%` RT cost, post-tax STCG/LTCG via `sip_backtest.TAX_SCHEDULE`, `choose_benchmark`, permanent `> 8%` strategy kill and `5%/8%` portfolio breach, one-sided BH `q = 0.10`, and `deflated_sharpe` with `n_trials = 10`).
+
+### 7.2 v2 Verification & Next Run Command
+- `python reality_engine/scripts/ssd_write_lint.py reality_engine/research/forward_backtest.py`: `0 finding(s)`.
+- `python -m pytest reality_engine/tests/test_forward_backtest.py -v` (with `REALITY_DATA_ROOT` set to an empty temp dir): **17 passed in 20.62s** (11 v1 tests + 6 new v2 tests covering v1 fallback/v2 normalization, `non_financial` vs `financial` OCF slice, cleanliness/financial-OCF masking, `[t-20..t-1]` vol-scaling causality, `-8%` & `2.5 * ATR_14` trailing stops staying in cash until rebalance, and `n_trials = 10`).
+- Once `D:/RealityEngine/t260_v2/forward_panel.parquet` lands, run:
+  `python -m reality_engine.research.forward_backtest --panel D:/RealityEngine/t260_v2/forward_panel.parquet --out D:/RealityEngine/t260_v2/backtest`

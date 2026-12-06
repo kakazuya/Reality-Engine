@@ -479,3 +479,277 @@ def test_b5_switch_back_does_not_double_count_intermediate_returns():
     # Maximum single-day gross return must stay under 2% (never a multi-month jump)
     daily_rets = [gross[i] / gross[i - 1] - 1.0 for i in range(1, len(gross))]
     assert max(daily_rets) < 0.02
+
+
+# --------------------------------------------------------------------------- #
+# 4. T-260 v2: Financial/Non-Financial OCF slice, Vol-Scaling, Trailing Stops
+# --------------------------------------------------------------------------- #
+def test_v1_fallback_and_v2_column_normalization():
+    # v1-like panel without v2 flags (Financial Services inferred from sector)
+    v1 = _make_synthetic_forward_panel().iloc[:90].copy()
+    v1.loc[v1.index[:10], "sector"] = "Financial Services"
+    prep_v1 = fb.prepare_forward_panel(v1)
+    assert prep_v1["is_financial"].dtype == bool
+    assert int(prep_v1["is_financial"].sum()) == 10
+    assert bool((~prep_v1["is_exceptional_heavy"]).all())
+    assert bool((~prep_v1["split_between_filing_and_date"]).all())
+    assert "earnings_yield_recurring" not in prep_v1.columns
+
+    # v2 panel with explicit flags & ttm_pat_recurring -> derives earnings_yield_recurring
+    v2 = v1.copy()
+    v2["is_financial"] = False
+    v2.loc[v2.index[:5], "is_financial"] = True
+    v2["is_exceptional_heavy"] = False
+    v2.loc[v2.index[5:8], "is_exceptional_heavy"] = True
+    v2["split_between_filing_and_date"] = False
+    v2.loc[v2.index[8:10], "split_between_filing_and_date"] = True
+    v2["ttm_pat_recurring"] = v2["ttm_pat"] * 0.9
+    prep_v2 = fb.prepare_forward_panel(v2)
+    assert int(prep_v2["is_financial"].sum()) == 5
+    assert int(prep_v2["is_exceptional_heavy"].sum()) == 3
+    assert int(prep_v2["split_between_filing_and_date"].sum()) == 2
+    assert "earnings_yield_recurring" in prep_v2.columns
+    assert prep_v2["earnings_yield_recurring"].iloc[0] == pytest.approx(
+        v2["ttm_pat_recurring"].iloc[0] / v2["mcap"].iloc[0]
+    )
+
+
+def test_stage2_financial_vs_non_financial_ocf_slice():
+    rng = np.random.default_rng(123)
+    dates = list(pd.date_range("2021-01-31", "2026-06-30", freq="ME"))
+    rows = []
+    for dt in dates:
+        for i in range(40):
+            is_fin = i >= 25  # 15 financials, 25 non-financials per month
+            if not is_fin:
+                sig = (i - 12.0) / 12.0
+                ocf_y = 0.08 + 0.04 * sig + rng.normal(0.0, 0.005)
+                ex_6 = 0.05 * sig + rng.normal(0.0, 0.015)
+            else:
+                sig = ((i - 25) - 7.0) / 7.0
+                # Financial OCF is inverted relative to returns inside the same return range
+                ocf_y = 0.08 - 0.06 * sig + rng.normal(0.0, 0.005)
+                ex_6 = 0.05 * sig + rng.normal(0.0, 0.015)
+            rows.append({
+                "date": dt,
+                "entity_id": f"E{i:02d}",
+                "sector": "Financial Services" if is_fin else "Industrials",
+                "is_financial": is_fin,
+                "mcap": 10_000.0 * (i + 1),
+                "ttm_pat": 100.0 + i,
+                "ttm_pat_recurring": 95.0 + i,
+                "fwd_ey_1y": 0.05 + 0.01 * sig,
+                "earnings_yield": 0.05 + 0.01 * sig,
+                "ocf_yield": ocf_y,
+                "fwd_ocf_yield_1y": ocf_y * 1.05,
+                "excess_126": ex_6,
+                "excess_252": ex_6 * 1.3,
+            })
+    panel = pd.DataFrame(rows)
+    s2 = fb.run_stage2(panel, placebo_draws=3)
+
+    all_ocf = s2[(s2["split_kind"] == "overall") & (s2["split_value"] == "all") & (s2["factor"] == "ocf_yield") & (s2["target"] == "excess_126")].iloc[0]
+    nf_ocf = s2[(s2["split_kind"] == "financial_slice") & (s2["split_value"] == "non_financial") & (s2["factor"] == "ocf_yield") & (s2["target"] == "excess_126")].iloc[0]
+    fin_ocf = s2[(s2["split_kind"] == "financial_slice") & (s2["split_value"] == "financial") & (s2["factor"] == "ocf_yield") & (s2["target"] == "excess_126")].iloc[0]
+
+    assert nf_ocf["mean_ic"] > all_ocf["mean_ic"]
+    assert nf_ocf["mean_ic"] > 0.5
+    assert fin_ocf["mean_ic"] < 0.0
+    assert bool(nf_ocf["bh_survive"]) is True
+    # earnings_yield_recurring optional v2 factor should also be evaluated when present
+    assert "earnings_yield_recurring" in set(s2["factor"])
+
+
+def test_stage3_v2_cleanliness_and_financial_ocf_exclusion():
+    dates = [d.strftime("%Y-%m-%d") for d in pd.bdate_range("2021-01-01", "2021-03-31")]
+    idx_closes = _build_five_indices(dates, rising=True)
+
+    mkt_rows = []
+    for t, d in enumerate(dates):
+        for ent, gain in (("BAD_SPLIT", 0.0), ("BAD_EXC", 0.0), ("FIN_A", 0.0), ("CLEAN_NF", 0.002)):
+            px = 100.0 * (1.0 + gain * t)
+            mkt_rows.append({"entity_id": ent, "date": d, "raw_close": px, "tr_open": px, "tr_close": px, "value_inr": 50_000_000.0})
+    daily_mkt = pd.DataFrame(mkt_rows)
+
+    sig_date = dates[20]
+    signals = pd.DataFrame([
+        # Highest raw scores, but flagged dirty -> must be excluded
+        {"date": sig_date, "entity_id": "BAD_SPLIT", "is_financial": False, "split_between_filing_and_date": True, "is_exceptional_heavy": False, "tech_52w_high_prox": 0.99, "earnings_yield": 0.25, "ocf_yield": 0.30},
+        {"date": sig_date, "entity_id": "BAD_EXC", "is_financial": False, "split_between_filing_and_date": False, "is_exceptional_heavy": True, "tech_52w_high_prox": 0.98, "earnings_yield": 0.24, "ocf_yield": 0.28},
+        # Financial stock has huge bogus OCF=9.99, low tech & EY -> OCF masked, CLEAN_NF wins
+        {"date": sig_date, "entity_id": "FIN_A", "is_financial": True, "split_between_filing_and_date": False, "is_exceptional_heavy": False, "tech_52w_high_prox": 0.50, "earnings_yield": 0.02, "ocf_yield": 9.99},
+        {"date": sig_date, "entity_id": "CLEAN_NF", "is_financial": False, "split_between_filing_and_date": False, "is_exceptional_heavy": False, "tech_52w_high_prox": 0.90, "earnings_yield": 0.12, "ocf_yield": 0.14},
+    ])
+    spec = fb.BookSpec(
+        name="clean_fin_test",
+        score_cols=("tech_52w_high_prox", "earnings_yield", "ocf_yield"),
+        weights=(1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0),
+        exclude_financial_ocf=True,
+        exclude_split_gap=True,
+        exclude_exceptional_heavy=True,
+        top_n=1,
+    )
+    res = fb.run_portfolio_book(spec, signals, daily_mkt, idx_closes, phase="prove")
+    assert res["clean_excluded_count"] == 2
+    # Only CLEAN_NF could gain +0.2%/day; if FIN_A or BAD_* had entered, return would be <= 0
+    assert res["final_alloc_inr"] > res["initial_alloc_inr"]
+
+
+def test_stage3_vol_scaled_cash_weights_and_causality():
+    dates = [d.strftime("%Y-%m-%d") for d in pd.bdate_range("2021-01-01", "2021-04-30")]
+    idx_closes = _build_five_indices(dates, rising=True)
+
+    # Oscillating +/- 2% daily returns over [0..25] -> ~31.7% annualized vol -> 0.08 / ~0.317 ~ 0.252 gross weight
+    mkt_rows_base = []
+    mkt_rows_fut = []
+    px = 100.0
+    s_idx = 25
+    for t, d in enumerate(dates):
+        if t > 0 and t <= s_idx:
+            px *= 1.02 if (t % 2 == 0) else 0.98
+        elif t > s_idx:
+            px *= 0.995  # gentle post-entry drift for base
+        mkt_rows_base.append({"entity_id": "VOL1", "date": d, "raw_close": px, "tr_open": px, "tr_close": px, "value_inr": 100_000_000.0})
+
+        # Future-mutated copy: identical up to s_date (t <= 25), wild +/-15% swings on t >= 26
+        px_f = px
+        if t > s_idx:
+            px_f = mkt_rows_base[s_idx]["tr_close"] * (1.15 if t % 2 == 0 else 0.85)
+        mkt_rows_fut.append({"entity_id": "VOL1", "date": d, "raw_close": px_f, "tr_open": px_f, "tr_close": px_f, "value_inr": 100_000_000.0})
+
+    daily_base = pd.DataFrame(mkt_rows_base)
+    daily_fut = pd.DataFrame(mkt_rows_fut)
+    signals = pd.DataFrame([
+        {"date": dates[s_idx], "entity_id": "VOL1", "tech_52w_high_prox": 0.95, "tech_dist_sma200": 0.10, "structural_shift": False, "technical_confirm": True},
+    ])
+
+    # Compute expected causal trailing 20d vol strictly on [t-20 .. t-1] relative to exec_day = dates[26]
+    closes_sig = [mkt_rows_base[k]["tr_close"] for k in range(s_idx - 20, s_idx + 1)]
+    rets_20 = [closes_sig[i] / closes_sig[i - 1] - 1.0 for i in range(1, len(closes_sig))]
+    expected_ann_vol = float(np.std(rets_20, ddof=1) * math.sqrt(252.0))
+    expected_gw = min(1.0, 0.08 / expected_ann_vol)
+
+    spec_vs = fb.BookSpec(
+        name="vs_test",
+        score_cols=("tech_52w_high_prox", "tech_dist_sma200"),
+        weights=(0.5, 0.5),
+        target_ann_vol=0.08,
+        vol_lookback_days=20,
+        top_n=1,
+    )
+    res_base = fb.run_portfolio_book(spec_vs, signals, daily_base, idx_closes, phase="prove")
+    res_fut = fb.run_portfolio_book(spec_vs, signals, daily_fut, idx_closes, phase="prove")
+
+    assert res_base["avg_gross_weight"] == pytest.approx(expected_gw, rel=1e-6)
+    assert res_base["avg_gross_weight"] < 0.35
+    # Exact causality: mutating prices at t >= exec_day cannot change rebalance gross weight
+    assert res_fut["avg_gross_weight"] == pytest.approx(res_base["avg_gross_weight"], rel=1e-12)
+    # Vol-scaled book holds ~75% cash so -15% drop in equity stays under 8% strategy kill, unlike unscaled
+    spec_unscaled = fb.BookSpec(name="unscaled", score_cols=("tech_52w_high_prox",), weights=(1.0,), top_n=1)
+    res_unscaled = fb.run_portfolio_book(spec_unscaled, signals, daily_fut, idx_closes, phase="prove")
+    assert res_unscaled["strategy_killed_flag"] is True
+    assert res_fut["strategy_killed_flag"] is False
+
+
+def test_stage3_trailing_stop_stays_in_cash_until_rebalance():
+    dates = [d.strftime("%Y-%m-%d") for d in pd.bdate_range("2021-01-01", "2021-04-30")]
+    idx_closes = _build_five_indices(dates, rising=True)
+
+    # Timeline:
+    # t=20: signal; t=21: buy STOP_S at 100.0
+    # t=25: peak at 105.0 (unrealized +5% so portfolio DD from peak stays < 8% when we drop -8% from 105 -> ~96.0)
+    #Wait: if peak=105 and drop to 96.0 (-8.57% from peak), at t=26 EOD stop triggers;
+    # at t=27 open sells at 96.0; then t=28..t=40 rebounds to 140.0 -> NAV must stay FLAT in cash until t=41 rebalance!
+    mkt_rows = []
+    for t, d in enumerate(dates):
+        if t <= 21:
+            px = 100.0
+        elif t <= 25:
+            px = 105.0
+        elif t <= 27:
+            px = 96.0  # -8.57% from 105 peak (> 8% trailing stop), but NAV DD ~8.57% -> wait: avoid 8% book kill using 2 stocks!
+        else:
+            px = 140.0
+        mkt_rows.append({"entity_id": "STOP_S", "date": d, "raw_close": px, "tr_open": px, "tr_close": px, "adj_close": px, "adj_high": px + 0.5, "adj_low": px - 0.5, "value_inr": 100_000_000.0})
+        # Steady flat stock keeps portfolio drawdown well below 8% strategy kill (~4.3% max DD)
+        mkt_rows.append({"entity_id": "STEADY", "date": d, "raw_close": 100.0, "tr_open": 100.0, "tr_close": 100.0, "adj_close": 100.0, "adj_high": 100.5, "adj_low": 99.5, "value_inr": 100_000_000.0})
+    daily_mkt = pd.DataFrame(mkt_rows)
+
+    signals = pd.DataFrame([
+        {"date": dates[20], "entity_id": "STOP_S", "tech_52w_high_prox": 0.99, "structural_shift": False, "technical_confirm": True},
+        {"date": dates[20], "entity_id": "STEADY", "tech_52w_high_prox": 0.95, "structural_shift": False, "technical_confirm": True},
+        {"date": dates[40], "entity_id": "STOP_S", "tech_52w_high_prox": 0.99, "structural_shift": False, "technical_confirm": True},
+        {"date": dates[40], "entity_id": "STEADY", "tech_52w_high_prox": 0.95, "structural_shift": False, "technical_confirm": True},
+    ])
+    spec = fb.BookSpec(
+        name="stop_test",
+        score_cols=("tech_52w_high_prox",),
+        weights=(1.0,),
+        trailing_stop_pct=0.08,
+        trailing_stop_atr_mult=2.5,
+        top_n=2,
+    )
+    res = fb.run_portfolio_book(spec, signals, daily_mkt, idx_closes, phase="prove")
+    assert res["strategy_killed_flag"] is False
+    assert res["stopped_out_count"] == 1
+    # Sold at t=27 open; from t=27 through t=40 (before t=41 rebalance), even though STOP_S jumped 96->140,
+    # STOP_S cash stayed in cash so NAV remained completely flat across t=27..40
+    navs = res["nav_series"]
+    for t_check in range(28, 41):
+        assert navs[t_check] == pytest.approx(navs[27], rel=1e-9)
+    # Rebalanced at t=41 open into STOP_S + STEADY (NAV stays valid and positive)
+    assert res["trades"] >= 4
+
+    # Verify tighter 2.5 * ATR_14 branch: with tight H-L=1.0 (~1% ATR -> 2.5% stop), a -5% drop triggers stop (< 8%)
+    mkt_atr = []
+    for t, d in enumerate(dates):
+        if t <= 21:
+            px = 100.0
+        elif t <= 25:
+            px = 104.0
+        else:
+            px = 98.8  # -5.0% from 104 peak (< 8%, > 2.5 * ~1% ATR)
+        mkt_atr.append({"entity_id": "ATR_S", "date": d, "raw_close": px, "tr_open": px, "tr_close": px, "adj_close": px, "adj_high": px + 0.2, "adj_low": px - 0.2, "value_inr": 100_000_000.0})
+        mkt_atr.append({"entity_id": "STEADY", "date": d, "raw_close": 100.0, "tr_open": 100.0, "tr_close": 100.0, "adj_close": 100.0, "adj_high": 100.2, "adj_low": 99.8, "value_inr": 100_000_000.0})
+    sig_atr = pd.DataFrame([
+        {"date": dates[20], "entity_id": "ATR_S", "tech_52w_high_prox": 0.99, "structural_shift": False, "technical_confirm": True},
+        {"date": dates[20], "entity_id": "STEADY", "tech_52w_high_prox": 0.95, "structural_shift": False, "technical_confirm": True},
+    ])
+    res_atr = fb.run_portfolio_book(spec, sig_atr, pd.DataFrame(mkt_atr), idx_closes, phase="prove")
+    assert res_atr["stopped_out_count"] == 1
+
+
+def test_stage3_v2_books_honest_n_trials():
+    assert len(fb.V1_BOOKS) == 6
+    assert len(fb.V2_BOOKS) == 4
+    assert len(fb.DEFAULT_BOOKS) == 10
+
+    dates = [d.strftime("%Y-%m-%d") for d in pd.bdate_range("2021-01-01", "2021-04-30")]
+    idx_closes = _build_five_indices(dates, rising=True)
+    mkt_rows = []
+    for t, d in enumerate(dates):
+        for i in range(5):
+            px = 100.0 * (1.0 + 0.001 * i * t / 10.0)
+            mkt_rows.append({"entity_id": f"E{i}", "date": d, "raw_close": px, "tr_open": px, "tr_close": px, "value_inr": 50_000_000.0})
+    daily_mkt = pd.DataFrame(mkt_rows)
+    signals = pd.DataFrame([
+        {
+            "date": dates[25],
+            "entity_id": f"E{i}",
+            "is_financial": i == 0,
+            "is_exceptional_heavy": False,
+            "split_between_filing_and_date": False,
+            "tech_52w_high_prox": 0.85 + 0.02 * i,
+            "tech_dist_sma200": 0.02 * (i + 1),
+            "earnings_yield": 0.05 + 0.01 * i,
+            "ocf_yield": 0.06 + 0.01 * i,
+            "fwd_ey_1y": 0.06 + 0.01 * i,
+            "op_margin_pctile": 0.5 + 0.05 * i,
+        }
+        for i in range(5)
+    ])
+    comp = fb.run_stage3_comparison(fb.DEFAULT_BOOKS, signals, daily_mkt, idx_closes, phases=("prove",))
+    assert len(comp) == 10
+    assert set(comp["n_trials"]) == {10}
+    assert set(b.name for b in fb.V2_BOOKS).issubset(set(comp["book"]))
+

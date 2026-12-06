@@ -16,6 +16,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import bisect
 import json
 import math
 import os
@@ -103,6 +104,25 @@ STAGE2_EX_POST_DIAGNOSTICS: Tuple[str, ...] = (
     "surprise_pat_growth",
     "surprise_ocf_growth",
 )
+
+STAGE2_V2_OPTIONAL_FACTORS: Tuple[str, ...] = (
+    "earnings_yield_recurring",
+)
+
+OCF_SLICE_FACTORS: Tuple[str, ...] = (
+    "ocf_yield",
+    "fwd_ocf_yield_1y",
+)
+
+FINANCIAL_SECTOR_NAMES = frozenset({
+    "financial services",
+    "financials",
+    "banking",
+    "banks",
+    "finance",
+    "insurance",
+    "nbfc",
+})
 
 
 def default_snapshot() -> Path:
@@ -604,6 +624,7 @@ def evaluate_ic_grid(
     seed: int = PLACEBO_SEED,
     min_n: int = MIN_IC_NAMES,
     include_splits: bool = True,
+    bh_m_total: Optional[int] = None,
 ) -> pd.DataFrame:
     """Evaluate monthly Spearman IC, Newey-West t, BH 10%, and 20-draw same-date placebo.
 
@@ -723,7 +744,11 @@ def evaluate_ic_grid(
 
     # Benjamini-Hochberg 10% within each (split_kind, split_value), PIT factors only.
     # m_total counts all requested PIT (factor, target) pairs so unavailable factors count as p=1.
-    requested_pit_m = max(1, len([f for f in factors if f not in ex_post_set]) * len(targets))
+    requested_pit_m = (
+        int(bh_m_total)
+        if bh_m_total is not None
+        else max(1, len([f for f in factors if f not in ex_post_set]) * len(targets))
+    )
     out["bh_q"] = np.nan
     out["bh_survive"] = False
     for (sk, sv), idx in out.groupby(["split_kind", "split_value"]).groups.items():
@@ -819,6 +844,37 @@ def prepare_forward_panel(df: pd.DataFrame) -> pd.DataFrame:
                 v = pd.to_numeric(work[cand], errors="coerce")
                 work["size"] = np.log(v.where(v > 0.0))
                 break
+
+    # v2 panel columns (graceful fallback when absent on v1 parquet)
+    if "is_financial" in work.columns:
+        work["is_financial"] = work["is_financial"].fillna(False).astype(bool)
+    elif "sector" in work.columns:
+        work["is_financial"] = (
+            work["sector"].astype(str).str.strip().str.lower().isin(FINANCIAL_SECTOR_NAMES)
+        )
+    else:
+        work["is_financial"] = False
+
+    if "is_exceptional_heavy" in work.columns:
+        work["is_exceptional_heavy"] = work["is_exceptional_heavy"].fillna(False).astype(bool)
+    else:
+        work["is_exceptional_heavy"] = False
+
+    if "split_between_filing_and_date" in work.columns:
+        work["split_between_filing_and_date"] = work["split_between_filing_and_date"].fillna(False).astype(bool)
+    else:
+        work["split_between_filing_and_date"] = False
+
+    if "ttm_pat_recurring" in work.columns:
+        work["ttm_pat_recurring"] = pd.to_numeric(work["ttm_pat_recurring"], errors="coerce")
+        if "earnings_yield_recurring" not in work.columns:
+            for mcol in ("mcap", "market_cap"):
+                if mcol in work.columns:
+                    mc = pd.to_numeric(work[mcol], errors="coerce")
+                    work["earnings_yield_recurring"] = np.where(mc > 0.0, work["ttm_pat_recurring"] / mc, np.nan)
+                    break
+    elif "earnings_yield_recurring" in work.columns:
+        work["earnings_yield_recurring"] = pd.to_numeric(work["earnings_yield_recurring"], errors="coerce")
 
     work["phase"] = assign_phase(work["date"])
     if "size" in work.columns:
@@ -1004,17 +1060,80 @@ def _normalize_return_targets(panel: pd.DataFrame) -> pd.DataFrame:
     return work
 
 
+def _evaluate_financial_ocf_slices(
+    work: pd.DataFrame,
+    targets: Sequence[str],
+    lags_map: Mapping[str, int],
+    *,
+    bh_m_total: int,
+    placebo_draws: int,
+    seed: int,
+) -> pd.DataFrame:
+    """Evaluate OCF yields separately on ``non_financial`` and ``financial`` slices vs ``all``.
+
+    Uses ``bh_m_total`` from the full Stage-2 PIT pool so subgroup slices never
+    weaken multiple-testing control.
+    """
+    ocf_factors = [f for f in OCF_SLICE_FACTORS if f in work.columns and work[f].notna().sum() >= MIN_SPLIT_NAMES]
+    if not ocf_factors or "is_financial" not in work.columns:
+        return pd.DataFrame()
+
+    is_fin = work["is_financial"].fillna(False).astype(bool)
+    slice_specs: List[Tuple[str, str, pd.DataFrame, int]] = []
+    non_fin = work[~is_fin]
+    if not non_fin.empty:
+        slice_specs.append(("financial_slice", "non_financial", non_fin, MIN_IC_NAMES))
+        for ph in ("prove", "live"):
+            sub = non_fin[non_fin["phase"] == ph]
+            if not sub.empty:
+                slice_specs.append(("financial_slice_phase", f"non_financial_{ph}", sub, MIN_IC_NAMES))
+
+    fin = work[is_fin]
+    if len(fin) >= MIN_SPLIT_NAMES * 3:
+        slice_specs.append(("financial_slice", "financial", fin, MIN_SPLIT_NAMES))
+        for ph in ("prove", "live"):
+            sub = fin[fin["phase"] == ph]
+            if len(sub) >= MIN_SPLIT_NAMES * 3:
+                slice_specs.append(("financial_slice_phase", f"financial_{ph}", sub, MIN_SPLIT_NAMES))
+
+    parts: List[pd.DataFrame] = []
+    for idx_s, (sk, sv, df_slice, min_n_s) in enumerate(slice_specs):
+        ic_slice = evaluate_ic_grid(
+            df_slice,
+            ocf_factors,
+            targets,
+            lags_map=lags_map,
+            placebo_draws=placebo_draws,
+            seed=seed + 10 + idx_s,
+            min_n=min_n_s,
+            include_splits=False,
+            bh_m_total=bh_m_total,
+        )
+        if not ic_slice.empty:
+            ic_slice["split_kind"] = sk
+            ic_slice["split_value"] = sv
+            parts.append(ic_slice)
+    return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame()
+
+
 def run_stage2(panel: pd.DataFrame, *, placebo_draws: int = PLACEBO_DRAWS) -> pd.DataFrame:
     """Run Stage-2 Price-Action & Re-rating backtest on 6m / 12m excess returns.
 
     Ex-post forecast surprises (``surprise_*``) are scored as an explicit
     ``is_ex_post_diagnostic=True`` upper-bound benchmark and never enter BH.
+    Also reports ``financial_slice`` (``non_financial`` vs ``financial``) for
+    ``ocf_yield`` and ``fwd_ocf_yield_1y`` alongside ``overall/all``.
     """
     work = _normalize_return_targets(prepare_forward_panel(panel))
-    all_factors = [*STAGE2_PIT_FACTORS, *STAGE2_EX_POST_DIAGNOSTICS]
+    opt_v2 = [
+        f for f in STAGE2_V2_OPTIONAL_FACTORS
+        if f in work.columns and work[f].notna().sum() >= MIN_IC_NAMES
+    ]
+    pit_factors = [*STAGE2_PIT_FACTORS, *opt_v2]
+    all_factors = [*pit_factors, *STAGE2_EX_POST_DIAGNOSTICS]
     targets = ["excess_126", "excess_252"]
     lags_map = {"excess_126": NW_LAGS["6m"], "excess_252": NW_LAGS["12m"]}
-    return evaluate_ic_grid(
+    base = evaluate_ic_grid(
         work,
         all_factors,
         targets,
@@ -1023,6 +1142,19 @@ def run_stage2(panel: pd.DataFrame, *, placebo_draws: int = PLACEBO_DRAWS) -> pd
         placebo_draws=placebo_draws,
         seed=PLACEBO_SEED + 100,
     )
+    if base.empty:
+        return base
+    slices = _evaluate_financial_ocf_slices(
+        work,
+        targets,
+        lags_map,
+        bh_m_total=len(pit_factors) * len(targets),
+        placebo_draws=placebo_draws,
+        seed=PLACEBO_SEED + 200,
+    )
+    if slices.empty:
+        return base
+    return pd.concat([base, slices], ignore_index=True)
 
 
 # --------------------------------------------------------------------------- #
@@ -1040,9 +1172,16 @@ class BookSpec:
     apply_v2_veto: bool = False
     top_n: int = 20
     description: str = ""
+    exclude_financial_ocf: bool = False
+    exclude_split_gap: bool = False
+    exclude_exceptional_heavy: bool = False
+    target_ann_vol: Optional[float] = None
+    vol_lookback_days: int = 20
+    trailing_stop_pct: Optional[float] = None
+    trailing_stop_atr_mult: Optional[float] = None
 
 
-DEFAULT_BOOKS: Tuple[BookSpec, ...] = (
+V1_BOOKS: Tuple[BookSpec, ...] = (
     BookSpec(
         name="fwd_ey_only",
         score_cols=("fwd_ey_1y",),
@@ -1087,6 +1226,60 @@ DEFAULT_BOOKS: Tuple[BookSpec, ...] = (
         description="Classic Technicals baseline (52w High Prox + SMA200 Dist)",
     ),
 )
+
+V2_BOOKS: Tuple[BookSpec, ...] = (
+    BookSpec(
+        name="v2_tech_ey_volscaled",
+        score_cols=("tech_52w_high_prox", "earnings_yield", "ocf_yield"),
+        weights=(1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0),
+        apply_v1_veto=True,
+        apply_v2_veto=True,
+        exclude_financial_ocf=True,
+        exclude_split_gap=True,
+        exclude_exceptional_heavy=True,
+        target_ann_vol=0.08,
+        vol_lookback_days=20,
+        description="v2 52w High Prox + EY + Non-Fin OCF Yield + V1/V2 + 8% causal vol target",
+    ),
+    BookSpec(
+        name="v2_tech_fwd_ey_volscaled",
+        score_cols=("tech_52w_high_prox", "fwd_ey_1y", "op_margin_pctile"),
+        weights=(1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0),
+        apply_v1_veto=True,
+        apply_v2_veto=True,
+        exclude_split_gap=True,
+        exclude_exceptional_heavy=True,
+        target_ann_vol=0.08,
+        vol_lookback_days=20,
+        description="v2 52w High Prox + Clean Fwd EY + Margin Pctile + V1/V2 + 8% causal vol target",
+    ),
+    BookSpec(
+        name="v2_combo_tranche_stop",
+        score_cols=("tech_52w_high_prox", "tech_dist_sma200", "earnings_yield", "fwd_ey_1y"),
+        weights=(0.25, 0.25, 0.25, 0.25),
+        apply_v1_veto=True,
+        apply_v2_veto=True,
+        exclude_split_gap=True,
+        exclude_exceptional_heavy=True,
+        target_ann_vol=0.08,
+        vol_lookback_days=20,
+        trailing_stop_pct=0.08,
+        trailing_stop_atr_mult=2.5,
+        description="v2 Tech+EY+FwdEY + V1/V2 + 8% vol target + -8%/2.5xATR trailing stop",
+    ),
+    BookSpec(
+        name="v2_pure_tech_volscaled",
+        score_cols=("tech_52w_high_prox", "tech_dist_sma200"),
+        weights=(0.5, 0.5),
+        apply_v1_veto=True,
+        apply_v2_veto=True,
+        target_ann_vol=0.08,
+        vol_lookback_days=20,
+        description="v2 52w High Prox + SMA200 Dist + V1/V2 + 8% causal vol target",
+    ),
+)
+
+DEFAULT_BOOKS: Tuple[BookSpec, ...] = (*V1_BOOKS, *V2_BOOKS)
 
 
 def compute_composite_score(
@@ -1171,13 +1364,14 @@ def load_daily_market_from_duckdb(
                         p.close AS raw_close,
                         COALESCE(p.adj_open * NULLIF(p.cum_div_factor, 0), p.tr_close, p.adj_close, p.close) AS tr_open,
                         COALESCE(p.tr_close, p.adj_close, p.close) AS tr_close,
+                        p.adj_high, p.adj_low, p.adj_close,
                         p.value_inr,
                         row_number() OVER (PARTITION BY p.entity_id, p.date ORDER BY (p.exch = 'NSE') DESC) AS rn
                  FROM px_daily p
                  JOIN _t260_book_ent e ON p.entity_id = e.entity_id
                  WHERE p.date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)
                )
-               SELECT entity_id, date, raw_close, tr_open, tr_close, value_inr
+               SELECT entity_id, date, raw_close, tr_open, tr_close, adj_high, adj_low, adj_close, value_inr
                FROM px WHERE rn = 1
                ORDER BY entity_id, date""",
             [start, end],
@@ -1310,6 +1504,134 @@ def _period_return_stats(navs: Sequence[float]) -> Dict[str, float]:
     return _period_return_stats_from_returns(arr[1:] / arr[:-1] - 1.0)
 
 
+def _prepare_book_signals(
+    signals_df: pd.DataFrame,
+    spec: BookSpec,
+    active_days: Sequence[str],
+) -> Tuple[pd.DataFrame, List[str], int]:
+    """Apply book cleanliness filters, financial-OCF masking, and composite scoring."""
+    sig = signals_df.copy()
+    sig["date"] = pd.to_datetime(sig["date"]).dt.strftime("%Y-%m-%d")
+    all_sig_dates = sorted(sig["date"].unique().tolist())
+    if "fwd_ocf_yield_1y" not in sig.columns and "ocf_yield" in sig.columns:
+        sig["fwd_ocf_yield_1y"] = sig["ocf_yield"]
+
+    excluded_mask = pd.Series(False, index=sig.index)
+    if spec.exclude_split_gap and "split_between_filing_and_date" in sig.columns:
+        excluded_mask = excluded_mask | sig["split_between_filing_and_date"].fillna(False).astype(bool)
+    if spec.exclude_exceptional_heavy and "is_exceptional_heavy" in sig.columns:
+        excluded_mask = excluded_mask | sig["is_exceptional_heavy"].fillna(False).astype(bool)
+
+    clean_excluded_count = 0
+    if excluded_mask.any():
+        if len(active_days) >= 2:
+            in_phase = (sig["date"] >= active_days[0]) & (sig["date"] <= active_days[-2])
+            clean_excluded_count = int((excluded_mask & in_phase).sum())
+        else:
+            clean_excluded_count = int(excluded_mask.sum())
+        sig = sig.loc[~excluded_mask].copy()
+
+    if spec.exclude_financial_ocf and "is_financial" in sig.columns:
+        fin_mask = sig["is_financial"].fillna(False).astype(bool)
+        if fin_mask.any():
+            for ocf_col in OCF_SLICE_FACTORS:
+                if ocf_col in sig.columns:
+                    sig.loc[fin_mask, ocf_col] = np.nan
+
+    sig["composite_score"] = compute_composite_score(sig, spec.score_cols, spec.weights)
+
+    if "technical_confirm" not in sig.columns:
+        has_sma200 = "tech_dist_sma200" in sig.columns and sig["tech_dist_sma200"].notna().any()
+        has_52w = "tech_52w_high_prox" in sig.columns and sig["tech_52w_high_prox"].notna().any()
+        if not (has_sma200 or has_52w):
+            # Never silently open the penny exception or technical gate without actual technicals
+            sig["technical_confirm"] = False
+        else:
+            cond = pd.Series(True, index=sig.index)
+            if has_sma200:
+                cond = cond & (sig["tech_dist_sma200"] > 0.0)
+            if has_52w:
+                cond = cond & (sig["tech_52w_high_prox"] >= 0.75)
+            sig["technical_confirm"] = cond.fillna(False)
+    if "structural_shift" not in sig.columns:
+        # Proxy assumption when explicit structural_shift column is absent: >=25% implied 1y PAT growth
+        if "implied_pat_growth" in sig.columns and sig["implied_pat_growth"].notna().any():
+            sig["structural_shift"] = sig["implied_pat_growth"].fillna(0.0) >= 0.25
+        elif "est_pat_1y" in sig.columns and "ttm_pat" in sig.columns:
+            sig["structural_shift"] = (sig["est_pat_1y"] > sig["ttm_pat"] * 1.25).fillna(False)
+        else:
+            sig["structural_shift"] = False
+
+    return sig, all_sig_dates, clean_excluded_count
+
+
+def _causal_vol_scale_weight(
+    desired_alloc: Mapping[str, float],
+    open_nav: float,
+    s_date: str,
+    all_days: Sequence[str],
+    quote_lookup: Mapping[Tuple[str, str], Tuple[Optional[float], Optional[float], Optional[float]]],
+    target_ann_vol: Optional[float],
+    lookback_days: int = 20,
+) -> float:
+    """Compute causal ``min(1.0, target_ann_vol / trailing_20d_portfolio_vol)`` using ``<= s_date``.
+
+    Since ``s_date < exec_day`` (``[t-lookback .. t-1]`` relative to execution day ``t``),
+    every close used precedes the rebalance open. Remaining weight stays in 0% cash.
+    """
+    if target_ann_vol is None or float(target_ann_vol) <= 0.0 or not desired_alloc or open_nav <= 0.0:
+        return 1.0
+
+    s_pos = bisect.bisect_right(all_days, s_date) - 1
+    min_obs = max(5, min(10, int(lookback_days) // 2))
+    if s_pos < min_obs:
+        return 1.0
+
+    weights = {ent: val / open_nav for ent, val in desired_alloc.items() if val > 0.0}
+    if not weights:
+        return 1.0
+
+    start_k = max(1, s_pos - int(lookback_days) + 1)
+    port_rets: List[float] = []
+    for k in range(start_k, s_pos + 1):
+        d_cur = all_days[k]
+        d_prev = all_days[k - 1]
+        r_port = 0.0
+        valid_pairs = 0
+        for ent, w in weights.items():
+            c_cur = quote_lookup.get((ent, d_cur), (None, None, None))[2]
+            c_prev = quote_lookup.get((ent, d_prev), (None, None, None))[2]
+            if c_cur is not None and c_prev is not None and c_prev > 0.0:
+                r_port += w * (c_cur / c_prev - 1.0)
+                valid_pairs += 1
+        if valid_pairs > 0:
+            port_rets.append(r_port)
+
+    if len(port_rets) < min_obs:
+        return 1.0
+    vol_daily = float(np.std(port_rets, ddof=1))
+    ann_vol = vol_daily * math.sqrt(252.0)
+    if not math.isfinite(ann_vol) or ann_vol <= 1e-8:
+        return 1.0
+    return float(min(1.0, float(target_ann_vol) / ann_vol))
+
+
+def _compute_trailing_stop_dist(spec: BookSpec, atr_pct: Optional[float]) -> Optional[float]:
+    """Tighter of fixed ``trailing_stop_pct`` and ``trailing_stop_atr_mult * ATR_14``."""
+    candidates: List[float] = []
+    if spec.trailing_stop_pct is not None and float(spec.trailing_stop_pct) > 0.0:
+        candidates.append(float(spec.trailing_stop_pct))
+    if (
+        spec.trailing_stop_atr_mult is not None
+        and float(spec.trailing_stop_atr_mult) > 0.0
+        and atr_pct is not None
+        and math.isfinite(atr_pct)
+        and atr_pct > 0.0
+    ):
+        candidates.append(float(spec.trailing_stop_atr_mult) * float(atr_pct))
+    return min(candidates) if candidates else None
+
+
 def run_portfolio_book(
     spec: BookSpec,
     signals_df: pd.DataFrame,
@@ -1346,8 +1668,12 @@ def run_portfolio_book(
     mkt["date"] = pd.to_datetime(mkt["date"]).dt.strftime("%Y-%m-%d")
     mkt = mkt.sort_values(["entity_id", "date"]).reset_index(drop=True)
 
-    # Precompute strictly causal 20-session ADV per entity over full daily history (incl. warm-up)
+    # Precompute strictly causal 20-session ADV (and ATR_14 % if needed) per entity over full daily history
+    need_atr = spec.trailing_stop_atr_mult is not None
+    has_adj_c = "adj_close" in mkt.columns
+    has_adj_hl = "adj_high" in mkt.columns and "adj_low" in mkt.columns
     adv_lookup: Dict[Tuple[str, str], Optional[float]] = {}
+    atr_pct_lookup: Dict[Tuple[str, str], float] = {}
     quote_lookup: Dict[Tuple[str, str], Tuple[Optional[float], Optional[float], Optional[float]]] = {}
     for ent, g in mkt.groupby("entity_id", sort=False):
         dates_e = g["date"].tolist()
@@ -1358,6 +1684,15 @@ def run_portfolio_book(
         for d, adv_v, rc, op, cl in zip(dates_e, advs, raws, opens, closes):
             adv_lookup[(ent, d)] = adv_v
             quote_lookup[(ent, d)] = (tl._valid(rc), tl._valid(op), tl._valid(cl))
+        if need_atr:
+            c_s = pd.to_numeric(g["adj_close"], errors="coerce") if has_adj_c else pd.Series(np.nan, index=g.index)
+            c_s = c_s.combine_first(pd.to_numeric(g["tr_close"], errors="coerce"))
+            ah = pd.to_numeric(g["adj_high"], errors="coerce").to_numpy(dtype=np.float64) if has_adj_hl else None
+            al = pd.to_numeric(g["adj_low"], errors="coerce").to_numpy(dtype=np.float64) if has_adj_hl else None
+            atrs = wilder_atr_pct(c_s.to_numpy(dtype=np.float64), ah, al, period=14)
+            for d, a_v in zip(dates_e, atrs):
+                if np.isfinite(a_v) and a_v > 0.0:
+                    atr_pct_lookup[(ent, d)] = float(a_v)
 
     all_days = sorted({d for d in mkt["date"].unique()})
     if phase == "prove":
@@ -1370,7 +1705,6 @@ def run_portfolio_book(
     if len(days) < 2:
         return {"book": spec.name, "phase": phase, "status": "insufficient_days", "days": len(days)}
 
-    day_pos = {d: i for i, d in enumerate(days)}
     b5_gross, b5_names, b5_meta = _build_b5_daily_series(days, index_closes)
     b5_net = b5_meta["net_nav"]
 
@@ -1401,46 +1735,24 @@ def run_portfolio_book(
                     return "veto_v2"
         return None
 
-    # Prepare monthly rebalance schedule: signal on s_date executes at next session in `days`
-    sig = signals_df.copy()
-    sig["date"] = pd.to_datetime(sig["date"]).dt.strftime("%Y-%m-%d")
-    if "fwd_ocf_yield_1y" not in sig.columns and "ocf_yield" in sig.columns:
-        sig["fwd_ocf_yield_1y"] = sig["ocf_yield"]
-    sig["composite_score"] = compute_composite_score(sig, spec.score_cols, spec.weights)
-
-    if "technical_confirm" not in sig.columns:
-        has_sma200 = "tech_dist_sma200" in sig.columns and sig["tech_dist_sma200"].notna().any()
-        has_52w = "tech_52w_high_prox" in sig.columns and sig["tech_52w_high_prox"].notna().any()
-        if not (has_sma200 or has_52w):
-            # Never silently open the penny exception or technical gate without actual technicals
-            sig["technical_confirm"] = False
-        else:
-            cond = pd.Series(True, index=sig.index)
-            if has_sma200:
-                cond = cond & (sig["tech_dist_sma200"] > 0.0)
-            if has_52w:
-                cond = cond & (sig["tech_52w_high_prox"] >= 0.75)
-            sig["technical_confirm"] = cond.fillna(False)
-    if "structural_shift" not in sig.columns:
-        # Proxy assumption when explicit structural_shift column is absent: >=25% implied 1y PAT growth
-        if "implied_pat_growth" in sig.columns and sig["implied_pat_growth"].notna().any():
-            sig["structural_shift"] = sig["implied_pat_growth"].fillna(0.0) >= 0.25
-        elif "est_pat_1y" in sig.columns and "ttm_pat" in sig.columns:
-            sig["structural_shift"] = (sig["est_pat_1y"] > sig["ttm_pat"] * 1.25).fillna(False)
-        else:
-            sig["structural_shift"] = False
-
-    # Map each signal date <= days[-2] to its next session execution date inside `days`
-    import bisect
+    sig, all_sig_dates, clean_excluded_count = _prepare_book_signals(signals_df, spec, days)
 
     exec_by_day: Dict[str, Tuple[str, pd.DataFrame]] = {}
-    for s_date, g in sig.groupby("date", sort=True):
+    grouped_sig = {s_date: g for s_date, g in sig.groupby("date", sort=True)}
+    for s_date in all_sig_dates:
         if s_date > days[-2]:
             continue
         pos = bisect.bisect_right(days, s_date)
         if pos < len(days):
             exec_day = days[pos]
-            exec_by_day[exec_day] = (s_date, g.sort_values(["composite_score", "entity_id"], ascending=[False, True]))
+            g = grouped_sig.get(s_date)
+            if g is None:
+                exec_by_day[exec_day] = (s_date, sig.iloc[0:0].copy())
+            else:
+                exec_by_day[exec_day] = (
+                    s_date,
+                    g.sort_values(["composite_score", "entity_id"], ascending=[False, True]),
+                )
 
     initial_alloc = float(capital) * float(allocation_fraction)
     reserve_cash = float(capital) - initial_alloc
@@ -1450,6 +1762,8 @@ def run_portfolio_book(
     # FIFO holdings: entity_id -> list of {"buy_date": str, "qty": float, "buy_price": float}
     lots: Dict[str, List[Dict[str, Any]]] = {}
     stale_price: Dict[str, float] = {}
+    pos_peak: Dict[str, float] = {}
+    pending_stop_sells: set[str] = set()
     fy_ltcg_used: Dict[str, float] = {}
     total_costs = 0.0
     total_taxes = 0.0
@@ -1458,6 +1772,8 @@ def run_portfolio_book(
     penny_rejected = 0
     penny_exception_count = 0
     adv_capped_count = 0
+    stopped_out_count = 0
+    gross_weights_log: List[float] = []
 
     strat_nav_series: List[float] = []
     port_nav_series: List[float] = []
@@ -1514,8 +1830,10 @@ def run_portfolio_book(
             lots[ent] = new_tranches
         else:
             lots.pop(ent, None)
+            pos_peak.pop(ent, None)
 
     kill_missing_quote = 0
+    has_trailing_stop = spec.trailing_stop_pct is not None or spec.trailing_stop_atr_mult is not None
     for idx_t, day in enumerate(days):
         # 1. Execute EOD kill triggered on previous session (only on executable quotes)
         if pending_kill:
@@ -1529,6 +1847,23 @@ def run_portfolio_book(
                     kill_missing_quote += 1
             if not lots:
                 pending_kill = False
+
+        # 1b. Execute per-position trailing stops triggered on previous EOD; cash stays in cash until next rebalance
+        stopped_today: set[str] = set()
+        if killed_at is None and pending_stop_sells:
+            for ent in sorted(list(pending_stop_sells)):
+                if ent not in lots:
+                    pending_stop_sells.discard(ent)
+                    pos_peak.pop(ent, None)
+                    continue
+                _, tr_op, tr_cl = quote_lookup.get((ent, day), (None, None, None))
+                px = tr_op or tr_cl
+                if px is not None and px > 0.0:
+                    qty_all = sum(tr["qty"] for tr in lots[ent])
+                    _sell_fifo(ent, qty_all, px, day)
+                    stopped_out_count += 1
+                    pending_stop_sells.discard(ent)
+                    stopped_today.add(ent)
 
         # 2. Monthly rebalance execution at today's open (decided strictly at yesterday's s_date)
         if killed_at is None and day in exec_by_day:
@@ -1552,6 +1887,8 @@ def run_portfolio_book(
                 if spec.require_tech_confirm and not bool(row.technical_confirm):
                     continue
                 slots_examined += 1
+                if ent in stopped_today:
+                    continue
                 # H03 rule: a vetoed top-N candidate is dropped (slot stays in cash, not replaced)
                 if _is_vetoed(ent, s_date) is not None:
                     vetoed_count += 1
@@ -1581,6 +1918,19 @@ def run_portfolio_book(
                 if "adv_cap" in dec.reasons:
                     adv_capped_count += 1
                 desired_alloc[ent] = dec.value
+
+            gross_weight = _causal_vol_scale_weight(
+                desired_alloc,
+                open_nav,
+                s_date,
+                all_days,
+                quote_lookup,
+                spec.target_ann_vol,
+                spec.vol_lookback_days,
+            )
+            gross_weights_log.append(gross_weight)
+            if gross_weight < 1.0:
+                desired_alloc = {ent: val * gross_weight for ent, val in desired_alloc.items()}
 
             # Sell positions no longer held or above target/ADV cap
             for ent in list(lots.keys()):
@@ -1616,10 +1966,13 @@ def run_portfolio_book(
                 fee = principal * half_cost
                 if cash < principal + fee - 1e-6:
                     continue
+                was_held = ent in lots
                 cash -= principal + fee
                 total_costs += fee
                 qty = principal / px
                 lots.setdefault(ent, []).append({"buy_date": day, "qty": qty, "buy_price": px})
+                if not was_held:
+                    pos_peak[ent] = px
                 trades += 1
 
         # 3. EOD mark-to-market & FRAMEWORK risk checks
@@ -1657,6 +2010,16 @@ def run_portfolio_book(
                 killed_at = day
                 kill_reason = "portfolio_breach"
                 pending_kill = True
+            elif has_trailing_stop:
+                for ent in list(lots.keys()):
+                    _, _, tr_cl = quote_lookup.get((ent, day), (None, None, None))
+                    if tr_cl is None or tr_cl <= 0.0:
+                        continue
+                    pk = max(pos_peak.get(ent, tr_cl), tr_cl)
+                    pos_peak[ent] = pk
+                    stop_dist = _compute_trailing_stop_dist(spec, atr_pct_lookup.get((ent, day)))
+                    if stop_dist is not None and pk > 0.0 and (pk - tr_cl) / pk >= stop_dist:
+                        pending_stop_sells.add(ent)
 
     # Terminal liquidation of any open positions at final session close so CAGR is fully post-tax/cost
     if lots:
@@ -1721,6 +2084,9 @@ def run_portfolio_book(
         "penny_rejected": penny_rejected,
         "penny_exception_count": penny_exception_count,
         "adv_capped_count": adv_capped_count,
+        "stopped_out_count": stopped_out_count,
+        "clean_excluded_count": clean_excluded_count,
+        "avg_gross_weight": float(np.mean(gross_weights_log)) if gross_weights_log else 1.0,
         "sharpe_period": ex_stats["sharpe_period"],
         "sharpe_ann": ex_stats["sharpe_ann"],
         "raw_sharpe_ann": raw_stats["sharpe_ann"],
@@ -1868,6 +2234,7 @@ def run_cli(
     technicals_only: bool = False,
     stage3_only: bool = False,
     placebo_draws: int = PLACEBO_DRAWS,
+    book_set: str = "all",
 ) -> Dict[str, Any]:
     """Execute requested backtest stages and write CSV/JSON summaries under ``out_dir``."""
     t0 = time.time()
@@ -1928,32 +2295,44 @@ def run_cli(
                 })
 
             prep_panel = prepare_forward_panel(panel)
+            split_gap = flag_split_between_filing_and_rebal(con, prep_panel)
+            if "split_between_filing_and_date" in panel.columns:
+                prep_panel["split_between_filing_and_date"] = prep_panel["split_between_filing_and_date"] | split_gap
+            else:
+                prep_panel["split_between_filing_and_date"] = split_gap
+
+            books = (
+                V1_BOOKS
+                if book_set == "v1"
+                else (V2_BOOKS if book_set == "v2" else DEFAULT_BOOKS)
+            )
             entities = prep_panel["entity_id"].dropna().astype(str).unique().tolist()
             daily_mkt = load_daily_market_from_duckdb(con, entities, start="2020-11-01", end="2026-12-04")
             idx_closes = load_index_closes_from_duckdb(con, start="2019-01-01", end="2026-12-04")
             vetoes = build_t235_vetoes_from_duckdb(con, start="2019-01-01", end="2026-12-04")
             s3 = run_stage3_comparison(
-                DEFAULT_BOOKS, prep_panel, daily_mkt, idx_closes, veto_events=vetoes
+                books, prep_panel, daily_mkt, idx_closes, veto_events=vetoes
             )
             if s3.empty:
                 raise ValueError("Stage 3 produced empty book output")
             _write_csv(s3, out_dir / "stage3_books.csv")
 
             # Quality Check #1: Split-share sensitivity (rows with split/bonus between period_end and date)
-            split_gap = flag_split_between_filing_and_rebal(con, prep_panel)
             n_split_gap = int(split_gap.sum())
             clean_panel = prep_panel.loc[~split_gap].copy()
             if not stage3_only:
                 s2_clean = run_stage2(clean_panel, placebo_draws=0)
                 _write_csv(s2_clean, out_dir / "stage2_ic_nosplitgap.csv")
             s3_clean = run_stage3_comparison(
-                DEFAULT_BOOKS, clean_panel, daily_mkt, idx_closes, veto_events=vetoes
+                books, clean_panel, daily_mkt, idx_closes, veto_events=vetoes
             )
             _write_csv(s3_clean, out_dir / "stage3_books_nosplitgap.csv")
 
             summary.update({
                 "panel_rows": int(len(panel)),
                 "split_gap_rows": n_split_gap,
+                "is_financial_rows": int(prep_panel["is_financial"].sum()),
+                "is_exceptional_heavy_rows": int(prep_panel["is_exceptional_heavy"].sum()),
                 "stage3_book_rows": int(len(s3)),
             })
     finally:
@@ -1972,6 +2351,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--technicals-only", action="store_true")
     ap.add_argument("--stage3-only", action="store_true")
     ap.add_argument("--placebo-draws", type=int, default=PLACEBO_DRAWS)
+    ap.add_argument("--books", choices=("all", "v1", "v2"), default="all")
     args = ap.parse_args(argv)
 
     snap = args.snapshot or default_snapshot()
@@ -1982,6 +2362,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         technicals_only=args.technicals_only,
         stage3_only=args.stage3_only,
         placebo_draws=args.placebo_draws,
+        book_set=args.books,
     )
     print(json.dumps(summary, indent=2))
     return 0
