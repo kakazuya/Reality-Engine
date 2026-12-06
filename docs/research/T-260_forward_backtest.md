@@ -223,4 +223,20 @@ Using `flag_split_between_filing_and_rebal` (`adj_factor` split/bonus `ex_date` 
   - `python reality_engine/scripts/ssd_write_lint.py reality_engine/research/forward_backtest.py`: `0 finding(s)`.
   - `python -m pytest reality_engine/tests/test_forward_backtest.py -v` (with `REALITY_DATA_ROOT` set to an empty temp dir): **21 passed in 26.78s** (including `test_stage3_comparison_workers_parity` proving `workers=1` vs `workers=2` produces identical DataFrames, book order, `bh_q`, and `deflated_sharpe` across both `prove` and `live`).
 
+---
+
+## 10. Causal Market-Breadth Regime Gate (`T-258`)
+
+- **`BookSpec` fields (backward-compatible defaults; `V1_BOOKS`, `V2_BOOKS`, `V3_BOOKS` unchanged):**
+  - `breadth_gate: bool = False`
+  - `breadth_low_thresh: float = 0.45`
+  - `breadth_low_scale: float = 0.40`
+- **Causal breadth calculation & shared Stage 3 context:**
+  - `_compute_breadth_by_date(signals_df)` computes `breadth_above_200` on each signal date `s_date < exec_day` as the share of finite `tech_dist_sma200` rows in `signals_df[date == s_date]` with `tech_dist_sma200 > 0.0` (requiring `>= MIN_SPLIT_NAMES = 15` finite rows, else fallback `1.0`), with zero extra SQL and zero look-ahead.
+  - Precomputed once in `_build_stage3_market_context` when any book sets `breadth_gate=True` and stored on `_Stage3MarketContext.breadth_by_date` for multicore sharing across `ProcessPoolExecutor` workers.
+- **Portfolio scaling & reporting (`run_portfolio_book`):**
+  - Computes `breadth_weight = spec.breadth_low_scale` when `spec.breadth_gate and breadth_above_200 < spec.breadth_low_thresh` else `1.0`, combining causally as `gross_weight = vol_weight * min(regime_weight, breadth_weight)` and logging `breadth_bear_rebalances` in the Stage 3 result dict / `stage3_books.csv`.
+- **Verification:**
+  - `python reality_engine/scripts/ssd_write_lint.py reality_engine/research/forward_backtest.py`: `0 finding(s)`.
+  - `python -m pytest reality_engine/tests/test_forward_backtest.py -v` (empty `REALITY_DATA_ROOT`): **22 passed in 26.92s** (including `test_stage3_causal_breadth_gate_and_backward_compatibility`).
 
