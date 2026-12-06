@@ -1170,6 +1170,7 @@ class BookSpec:
     require_tech_confirm: bool = False
     apply_v1_veto: bool = False
     apply_v2_veto: bool = False
+    apply_reg30_veto: bool = False
     top_n: int = 20
     description: str = ""
     exclude_financial_ocf: bool = False
@@ -1179,6 +1180,9 @@ class BookSpec:
     vol_lookback_days: int = 20
     trailing_stop_pct: Optional[float] = None
     trailing_stop_atr_mult: Optional[float] = None
+    regime_gate: bool = False
+    regime_bear_scale: float = 0.50
+    regime_sma_window: int = 200
 
 
 V1_BOOKS: Tuple[BookSpec, ...] = (
@@ -1279,7 +1283,85 @@ V2_BOOKS: Tuple[BookSpec, ...] = (
     ),
 )
 
-DEFAULT_BOOKS: Tuple[BookSpec, ...] = (*V1_BOOKS, *V2_BOOKS)
+V3_BOOKS: Tuple[BookSpec, ...] = (
+    BookSpec(
+        name="v3_nonfin_fwd_ocf_regime",
+        score_cols=("tech_52w_high_prox", "fwd_ocf_yield_1y", "earnings_yield_recurring"),
+        weights=(1.0 / 3.0, 1.0 / 3.0, 1.0 / 3.0),
+        apply_v1_veto=True,
+        apply_v2_veto=True,
+        apply_reg30_veto=True,
+        exclude_financial_ocf=True,
+        exclude_split_gap=True,
+        exclude_exceptional_heavy=True,
+        target_ann_vol=0.065,
+        vol_lookback_days=20,
+        regime_gate=True,
+        regime_bear_scale=0.50,
+        description="v3 52w High Prox + Non-Fin Fwd OCF + Recurring EY + Reg30 + V1/V2 + 6.5% vol + NIFTY500 SMA200 gate",
+    ),
+    BookSpec(
+        name="v3_combo_ey_ocf_regime",
+        score_cols=(
+            "tech_52w_high_prox",
+            "tech_dist_sma200",
+            "earnings_yield_recurring",
+            "fwd_ocf_yield_1y",
+            "fwd_ey_1y",
+        ),
+        weights=(0.2, 0.2, 0.2, 0.2, 0.2),
+        apply_v1_veto=True,
+        apply_v2_veto=True,
+        apply_reg30_veto=True,
+        exclude_financial_ocf=True,
+        exclude_split_gap=True,
+        exclude_exceptional_heavy=True,
+        target_ann_vol=0.065,
+        vol_lookback_days=20,
+        regime_gate=True,
+        regime_bear_scale=0.50,
+        description="v3 Tech + Recurring EY + Non-Fin Fwd OCF + Fwd EY + Reg30 + V1/V2 + 6.5% vol + NIFTY500 SMA200 gate",
+    ),
+    BookSpec(
+        name="v3_combo_stop_regime",
+        score_cols=(
+            "tech_52w_high_prox",
+            "tech_dist_sma200",
+            "earnings_yield_recurring",
+            "fwd_ocf_yield_1y",
+            "fwd_ey_1y",
+        ),
+        weights=(0.2, 0.2, 0.2, 0.2, 0.2),
+        apply_v1_veto=True,
+        apply_v2_veto=True,
+        apply_reg30_veto=True,
+        exclude_financial_ocf=True,
+        exclude_split_gap=True,
+        exclude_exceptional_heavy=True,
+        target_ann_vol=0.065,
+        vol_lookback_days=20,
+        trailing_stop_pct=0.12,
+        trailing_stop_atr_mult=3.5,
+        regime_gate=True,
+        regime_bear_scale=0.50,
+        description="v3 Combo EY/OCF + Reg30 + V1/V2 + 6.5% vol + wide -12%/3.5xATR stop + NIFTY500 SMA200 gate",
+    ),
+    BookSpec(
+        name="v3_pure_tech_regime",
+        score_cols=("tech_52w_high_prox", "tech_dist_sma200"),
+        weights=(0.5, 0.5),
+        apply_v1_veto=True,
+        apply_v2_veto=True,
+        apply_reg30_veto=True,
+        target_ann_vol=0.065,
+        vol_lookback_days=20,
+        regime_gate=True,
+        regime_bear_scale=0.50,
+        description="v3 52w High Prox + SMA200 Dist + Reg30 + V1/V2 + 6.5% vol + NIFTY500 SMA200 gate",
+    ),
+)
+
+DEFAULT_BOOKS: Tuple[BookSpec, ...] = (*V1_BOOKS, *V2_BOOKS, *V3_BOOKS)
 
 
 def compute_composite_score(
@@ -1330,9 +1412,10 @@ def load_index_closes_from_duckdb(
     start: str = "2019-01-01",
     end: str = "2026-12-04",
 ) -> Dict[str, List[Tuple[str, float]]]:
-    """Load the 5 FRAMEWORK benchmark indices from DuckDB, normalized to ``BENCHMARK_CANDIDATES``."""
-    aliases = {name.upper(): name for name in tl.BENCHMARK_CANDIDATES}
-    out: Dict[str, List[Tuple[str, float]]] = {name: [] for name in tl.BENCHMARK_CANDIDATES}
+    """Load the 5 FRAMEWORK benchmark indices plus ``NIFTY 500`` from DuckDB."""
+    names = (*tl.BENCHMARK_CANDIDATES, BENCHMARK)
+    aliases = {name.upper(): name for name in names}
+    out: Dict[str, List[Tuple[str, float]]] = {name: [] for name in names}
     rows = con.execute(
         """SELECT UPPER(index_name) AS nm, CAST(date AS VARCHAR) AS dt, tri
            FROM index_tri
@@ -1616,6 +1699,47 @@ def _causal_vol_scale_weight(
     return float(min(1.0, float(target_ann_vol) / ann_vol))
 
 
+def _parse_benchmark_series(
+    index_closes: Mapping[str, Sequence[Tuple[Any, Any]]],
+    index_name: str = BENCHMARK,
+) -> Tuple[List[str], List[float]]:
+    """Return sorted unique ``(date_str, tri)`` vectors for ``index_name``."""
+    by_date: Dict[str, float] = {}
+    for dt, val in (index_closes or {}).get(index_name) or []:
+        fv = tl._valid(val)
+        if fv is None:
+            continue
+        by_date[str(dt)[:10]] = fv
+    if not by_date:
+        return [], []
+    dates_s = sorted(by_date)
+    return dates_s, [by_date[d] for d in dates_s]
+
+
+def _causal_regime_scale_weight(
+    bench_dates: Sequence[str],
+    bench_vals: Sequence[float],
+    s_date: str,
+    *,
+    bear_scale: float = 0.50,
+    sma_window: int = 200,
+) -> float:
+    """Causal ``NIFTY 500 TRI < SMA_200`` cash gate using closes strictly ``<= s_date``.
+
+    Uses ``bench_vals[pos - sma_window + 1 : pos + 1]`` where ``pos`` is the last
+    close ``<= s_date < exec_day`` (``[t-200..t-1]``). Returns ``bear_scale`` when
+    ``TRI[s_date] < SMA_200``, else ``1.0`` (also ``1.0`` during warm-up).
+    """
+    w = int(sma_window)
+    if not bench_dates or w <= 0:
+        return 1.0
+    pos = bisect.bisect_right(bench_dates, s_date) - 1
+    if pos + 1 < w:
+        return 1.0
+    sma = sum(bench_vals[pos - w + 1 : pos + 1]) / float(w)
+    return float(bear_scale) if bench_vals[pos] < sma else 1.0
+
+
 def _compute_trailing_stop_dist(spec: BookSpec, atr_pct: Optional[float]) -> Optional[float]:
     """Tighter of fixed ``trailing_stop_pct`` and ``trailing_stop_atr_mult * ATR_14``."""
     candidates: List[float] = []
@@ -1640,6 +1764,7 @@ def run_portfolio_book(
     *,
     phase: str = "prove",
     veto_events: Optional[pd.DataFrame] = None,
+    reg30_vetoes: Optional[pd.DataFrame] = None,
     capital: float = tl.CAPITAL_INR,
     allocation_fraction: float = tl.STRATEGY_ALLOCATION,
     strict_limits: bool = True,
@@ -1735,6 +1860,47 @@ def run_portfolio_book(
                     return "veto_v2"
         return None
 
+    reg30_by_entity: set[Tuple[str, str]] = set()
+    reg30_by_isin: set[Tuple[str, str]] = set()
+    if spec.apply_reg30_veto and reg30_vetoes is not None and not reg30_vetoes.empty:
+        r30 = reg30_vetoes.copy()
+        r30["date"] = pd.to_datetime(r30["date"]).dt.strftime("%Y-%m-%d")
+        if "veto_any_reg30" in r30.columns:
+            flagged = r30["veto_any_reg30"].fillna(False).astype(bool)
+        else:
+            flag_cols = [
+                c
+                for c in ("veto_default_distress", "veto_demerger_break", "veto_regulatory_tax")
+                if c in r30.columns
+            ]
+            flagged = (
+                r30[flag_cols].fillna(False).astype(bool).any(axis=1)
+                if flag_cols
+                else pd.Series(False, index=r30.index)
+            )
+        r30 = r30.loc[flagged]
+        has_ent = "entity_id" in r30.columns
+        has_isin = "isin" in r30.columns
+        for row in r30.itertuples(index=False):
+            dt_s = str(row.date)
+            if has_ent and pd.notna(row.entity_id) and str(row.entity_id).strip():
+                reg30_by_entity.add((str(row.entity_id).strip(), dt_s))
+            if has_isin and pd.notna(row.isin) and str(row.isin).strip():
+                reg30_by_isin.add((str(row.isin).strip(), dt_s))
+
+    def _is_reg30_vetoed(ent: str, isin_val: Optional[str], sig_date: str) -> bool:
+        if not spec.apply_reg30_veto:
+            return False
+        if (ent, sig_date) in reg30_by_entity:
+            return True
+        if isin_val and (isin_val, sig_date) in reg30_by_isin:
+            return True
+        return False
+
+    bench_dates, bench_vals = (
+        _parse_benchmark_series(index_closes, BENCHMARK) if spec.regime_gate else ([], [])
+    )
+
     sig, all_sig_dates, clean_excluded_count = _prepare_book_signals(signals_df, spec, days)
 
     exec_by_day: Dict[str, Tuple[str, pd.DataFrame]] = {}
@@ -1769,10 +1935,12 @@ def run_portfolio_book(
     total_taxes = 0.0
     trades = 0
     vetoed_count = 0
+    reg30_vetoed_count = 0
     penny_rejected = 0
     penny_exception_count = 0
     adv_capped_count = 0
     stopped_out_count = 0
+    regime_bear_rebalances = 0
     gross_weights_log: List[float] = []
 
     strat_nav_series: List[float] = []
@@ -1826,25 +1994,29 @@ def run_portfolio_book(
         total_taxes += tax_due
         cash += proceeds - fee - tax_due
         trades += 1
-        if new_tranches:
+        if sum(t["qty"] for t in new_tranches) > 1e-9:
             lots[ent] = new_tranches
         else:
             lots.pop(ent, None)
             pos_peak.pop(ent, None)
 
-    kill_missing_quote = 0
+    kill_missing_quote_entities: set[str] = set()
     has_trailing_stop = spec.trailing_stop_pct is not None or spec.trailing_stop_atr_mult is not None
     for idx_t, day in enumerate(days):
         # 1. Execute EOD kill triggered on previous session (only on executable quotes)
         if pending_kill:
             for ent in list(lots.keys()):
+                qty_all = sum(tr["qty"] for tr in lots[ent])
+                if qty_all <= 1e-9:
+                    lots.pop(ent, None)
+                    pos_peak.pop(ent, None)
+                    continue
                 _, tr_op, tr_cl = quote_lookup.get((ent, day), (None, None, None))
                 px = tr_op or tr_cl
                 if px is not None and px > 0.0:
-                    qty_all = sum(tr["qty"] for tr in lots[ent])
                     _sell_fifo(ent, qty_all, px, day)
                 else:
-                    kill_missing_quote += 1
+                    kill_missing_quote_entities.add(ent)
             if not lots:
                 pending_kill = False
 
@@ -1856,10 +2028,15 @@ def run_portfolio_book(
                     pending_stop_sells.discard(ent)
                     pos_peak.pop(ent, None)
                     continue
+                qty_all = sum(tr["qty"] for tr in lots[ent])
+                if qty_all <= 1e-9:
+                    lots.pop(ent, None)
+                    pos_peak.pop(ent, None)
+                    pending_stop_sells.discard(ent)
+                    continue
                 _, tr_op, tr_cl = quote_lookup.get((ent, day), (None, None, None))
                 px = tr_op or tr_cl
                 if px is not None and px > 0.0:
-                    qty_all = sum(tr["qty"] for tr in lots[ent])
                     _sell_fifo(ent, qty_all, px, day)
                     stopped_out_count += 1
                     pending_stop_sells.discard(ent)
@@ -1878,6 +2055,7 @@ def run_portfolio_book(
             target_per_name = open_nav / float(max(1, spec.top_n))
             desired_alloc: Dict[str, float] = {}
             slots_examined = 0
+            has_isin_col = "isin" in ranked.columns
             for row in ranked.itertuples(index=False):
                 if slots_examined >= spec.top_n:
                     break
@@ -1892,6 +2070,14 @@ def run_portfolio_book(
                 # H03 rule: a vetoed top-N candidate is dropped (slot stays in cash, not replaced)
                 if _is_vetoed(ent, s_date) is not None:
                     vetoed_count += 1
+                    continue
+                isin_val = (
+                    str(row.isin).strip()
+                    if (has_isin_col and pd.notna(row.isin) and str(row.isin).strip())
+                    else None
+                )
+                if _is_reg30_vetoed(ent, isin_val, s_date):
+                    reg30_vetoed_count += 1
                     continue
                 raw_px_sig, _, _ = quote_lookup.get((ent, s_date), (None, None, None))
                 _, tr_op_exec, tr_cl_exec = quote_lookup.get((ent, day), (None, None, None))
@@ -1919,7 +2105,7 @@ def run_portfolio_book(
                     adv_capped_count += 1
                 desired_alloc[ent] = dec.value
 
-            gross_weight = _causal_vol_scale_weight(
+            vol_weight = _causal_vol_scale_weight(
                 desired_alloc,
                 open_nav,
                 s_date,
@@ -1928,20 +2114,40 @@ def run_portfolio_book(
                 spec.target_ann_vol,
                 spec.vol_lookback_days,
             )
+            regime_weight = (
+                _causal_regime_scale_weight(
+                    bench_dates,
+                    bench_vals,
+                    s_date,
+                    bear_scale=spec.regime_bear_scale,
+                    sma_window=spec.regime_sma_window,
+                )
+                if spec.regime_gate
+                else 1.0
+            )
+            if regime_weight < 1.0:
+                regime_bear_rebalances += 1
+            gross_weight = vol_weight * regime_weight
             gross_weights_log.append(gross_weight)
             if gross_weight < 1.0:
                 desired_alloc = {ent: val * gross_weight for ent, val in desired_alloc.items()}
 
             # Sell positions no longer held or above target/ADV cap
             for ent in list(lots.keys()):
+                cur_qty = sum(t["qty"] for t in lots[ent])
+                if cur_qty <= 1e-9:
+                    lots.pop(ent, None)
+                    pos_peak.pop(ent, None)
+                    continue
                 _, tr_op, tr_cl = quote_lookup.get((ent, day), (None, None, None))
                 px = tr_op or tr_cl
                 if px is None or px <= 0.0:
                     continue
-                cur_qty = sum(t["qty"] for t in lots[ent])
                 cur_val = cur_qty * px
                 tgt_val = desired_alloc.get(ent, 0.0)
-                if cur_val > tgt_val + 1.0:
+                if tgt_val <= 0.0:
+                    _sell_fifo(ent, cur_qty, px, day)
+                elif cur_val > tgt_val + 1.0:
                     sell_qty = (cur_val - tgt_val) / px
                     _sell_fifo(ent, sell_qty, px, day)
 
@@ -2025,10 +2231,15 @@ def run_portfolio_book(
     if lots:
         last_day = days[-1]
         for ent in list(lots.keys()):
+            qty_all = sum(t["qty"] for t in lots[ent])
+            if qty_all <= 1e-9:
+                lots.pop(ent, None)
+                pos_peak.pop(ent, None)
+                continue
             _, _, tr_cl = quote_lookup.get((ent, last_day), (None, None, None))
             px = tr_cl or stale_price.get(ent)
             if px is not None and px > 0.0:
-                _sell_fifo(ent, sum(t["qty"] for t in lots[ent]), px, last_day)
+                _sell_fifo(ent, qty_all, px, last_day)
         strat_nav_series[-1] = cash
         port_nav_series[-1] = reserve_cash + cash
 
@@ -2076,16 +2287,18 @@ def run_portfolio_book(
         "portfolio_breach_flag": kill_reason == "portfolio_breach",
         "kill_date": killed_at,
         "kill_reason": kill_reason,
-        "kill_missing_quote": kill_missing_quote,
+        "kill_missing_quote": len(kill_missing_quote_entities),
         "costs_inr": total_costs,
         "taxes_inr": total_taxes,
         "trades": trades,
         "vetoed_count": vetoed_count,
+        "reg30_vetoed_count": reg30_vetoed_count,
         "penny_rejected": penny_rejected,
         "penny_exception_count": penny_exception_count,
         "adv_capped_count": adv_capped_count,
         "stopped_out_count": stopped_out_count,
         "clean_excluded_count": clean_excluded_count,
+        "regime_bear_rebalances": regime_bear_rebalances,
         "avg_gross_weight": float(np.mean(gross_weights_log)) if gross_weights_log else 1.0,
         "sharpe_period": ex_stats["sharpe_period"],
         "sharpe_ann": ex_stats["sharpe_ann"],
@@ -2107,6 +2320,7 @@ def run_stage3_comparison(
     index_closes: Mapping[str, Sequence[Tuple[Any, Any]]],
     *,
     veto_events: Optional[pd.DataFrame] = None,
+    reg30_vetoes: Optional[pd.DataFrame] = None,
     phases: Sequence[str] = ("prove", "live"),
 ) -> pd.DataFrame:
     """Compare candidate FRAMEWORK books across Prove and Live with BH & Deflated Sharpe."""
@@ -2116,7 +2330,7 @@ def run_stage3_comparison(
         for spec in books:
             res = run_portfolio_book(
                 spec, signals_df, daily_market, index_closes,
-                phase=phase, veto_events=veto_events,
+                phase=phase, veto_events=veto_events, reg30_vetoes=reg30_vetoes,
             )
             if res.get("status") != "ok":
                 continue
@@ -2231,6 +2445,7 @@ def run_cli(
     snapshot: Path,
     out_dir: Path,
     panel_path: Optional[Path] = None,
+    reg30_vetoes_path: Optional[Path] = None,
     technicals_only: bool = False,
     stage3_only: bool = False,
     placebo_draws: int = PLACEBO_DRAWS,
@@ -2301,17 +2516,22 @@ def run_cli(
             else:
                 prep_panel["split_between_filing_and_date"] = split_gap
 
-            books = (
-                V1_BOOKS
-                if book_set == "v1"
-                else (V2_BOOKS if book_set == "v2" else DEFAULT_BOOKS)
-            )
+            books_map = {
+                "v1": V1_BOOKS,
+                "v2": V2_BOOKS,
+                "v3": V3_BOOKS,
+                "all": DEFAULT_BOOKS,
+            }
+            books = books_map.get(book_set, DEFAULT_BOOKS)
+            reg30_df: Optional[pd.DataFrame] = None
+            if reg30_vetoes_path is not None and reg30_vetoes_path.exists():
+                reg30_df = pd.read_parquet(reg30_vetoes_path)
             entities = prep_panel["entity_id"].dropna().astype(str).unique().tolist()
             daily_mkt = load_daily_market_from_duckdb(con, entities, start="2020-11-01", end="2026-12-04")
             idx_closes = load_index_closes_from_duckdb(con, start="2019-01-01", end="2026-12-04")
             vetoes = build_t235_vetoes_from_duckdb(con, start="2019-01-01", end="2026-12-04")
             s3 = run_stage3_comparison(
-                books, prep_panel, daily_mkt, idx_closes, veto_events=vetoes
+                books, prep_panel, daily_mkt, idx_closes, veto_events=vetoes, reg30_vetoes=reg30_df,
             )
             if s3.empty:
                 raise ValueError("Stage 3 produced empty book output")
@@ -2324,7 +2544,7 @@ def run_cli(
                 s2_clean = run_stage2(clean_panel, placebo_draws=0)
                 _write_csv(s2_clean, out_dir / "stage2_ic_nosplitgap.csv")
             s3_clean = run_stage3_comparison(
-                books, clean_panel, daily_mkt, idx_closes, veto_events=vetoes
+                books, clean_panel, daily_mkt, idx_closes, veto_events=vetoes, reg30_vetoes=reg30_df,
             )
             _write_csv(s3_clean, out_dir / "stage3_books_nosplitgap.csv")
 
@@ -2333,6 +2553,8 @@ def run_cli(
                 "split_gap_rows": n_split_gap,
                 "is_financial_rows": int(prep_panel["is_financial"].sum()),
                 "is_exceptional_heavy_rows": int(prep_panel["is_exceptional_heavy"].sum()),
+                "reg30_vetoes_loaded": reg30_df is not None,
+                "reg30_vetoes_rows": int(len(reg30_df)) if reg30_df is not None else 0,
                 "stage3_book_rows": int(len(s3)),
             })
     finally:
@@ -2347,11 +2569,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="T-260 Two-Stage Forward Fundamentals & Technicals Backtester")
     ap.add_argument("--snapshot", type=Path, default=None)
     ap.add_argument("--panel", type=Path, default=DEFAULT_PANEL_PATH)
+    ap.add_argument("--reg30-vetoes", type=Path, default=None)
     ap.add_argument("--out", type=Path, default=DEFAULT_OUT_DIR)
     ap.add_argument("--technicals-only", action="store_true")
     ap.add_argument("--stage3-only", action="store_true")
     ap.add_argument("--placebo-draws", type=int, default=PLACEBO_DRAWS)
-    ap.add_argument("--books", choices=("all", "v1", "v2"), default="all")
+    ap.add_argument("--books", choices=("all", "v1", "v2", "v3"), default="all")
     args = ap.parse_args(argv)
 
     snap = args.snapshot or default_snapshot()
@@ -2359,6 +2582,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         snapshot=snap,
         out_dir=args.out,
         panel_path=None if args.technicals_only else args.panel,
+        reg30_vetoes_path=args.reg30_vetoes,
         technicals_only=args.technicals_only,
         stage3_only=args.stage3_only,
         placebo_draws=args.placebo_draws,
