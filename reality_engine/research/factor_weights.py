@@ -126,6 +126,27 @@ def ns_to_date(values: pd.Series) -> pd.Series:
     return ist_date(pd.to_datetime(values, unit="ns", utc=True))
 
 
+def ns_to_avail_date(values: pd.Series, sessions: pd.DatetimeIndex | None = None) -> pd.Series:
+    """Float UTC nanoseconds -> the first date a fact known then was usable (naive IST date).
+
+    A fact known after 15:30 IST (``CLOSE_IST_SECONDS``) cannot be traded on that day's
+    close, so it counts from the next day; at or before 15:30:00 it counts that day.
+    With ``sessions`` the answer is the first trading session on or after that moment
+    (``pit_sessions``: weekends and holidays roll forward; NaT past the last session).
+    Without it the answer is the IST calendar day, plus one day after the close. That is
+    exact for the as-of join in ``attach_asof``, whose rebalance dates are sessions: a
+    session R sees the fact iff R > day (after the close) or R >= day (otherwise), the
+    same test the session date gives.
+    """
+    ts = pd.to_datetime(values, unit="ns", utc=True)
+    if sessions is not None:
+        return pit_sessions(ts, pd.DatetimeIndex(sessions))
+    ist = ts.dt.tz_convert(IST)
+    secs = ist.dt.hour * 3600 + ist.dt.minute * 60 + ist.dt.second
+    day = ist.dt.tz_localize(None).dt.normalize()
+    return day + pd.to_timedelta((secs > CLOSE_IST_SECONDS).astype("int64"), unit="D")
+
+
 # --------------------------------------------------------------------------- #
 # Statistics helpers (numpy only: scipy is not installed in this checkout)
 # --------------------------------------------------------------------------- #
@@ -224,13 +245,15 @@ def fiscal_key(period_end: pd.Series, fy_start: pd.Series) -> pd.Series:
     return fy_start.astype("string").fillna(pd.Series(derived, index=period_end.index).astype("string"))
 
 
-def quarter_facts(fin: pd.DataFrame) -> pd.DataFrame:
+def quarter_facts(fin: pd.DataFrame, sessions: pd.DatetimeIndex | None = None) -> pd.DataFrame:
     """Quarter series -> TTM facts, each carrying the date its inputs were public.
 
     A quarter's value is the reported quarter figure, else the YTD delta
     (ytd_p - ytd_{p-1} inside one fiscal year), else the first-quarter YTD.
     A TTM needs four consecutive quarters (span 250-290 days) and the YoY
-    columns need eight (620-660 days). Availability = latest known_at of inputs.
+    columns need eight (620-660 days). Availability = the session the latest known_at of
+    the inputs was usable from (``ns_to_avail_date``: a filing after 15:30 IST counts from
+    the next day, or the next session when ``sessions`` is given).
     """
     need = ["entity_id", "period_end", "fy_start", "known_at_utc"]
     d = fin.dropna(subset=need).copy()
@@ -300,7 +323,7 @@ def quarter_facts(fin: pd.DataFrame) -> pd.DataFrame:
 
     fv = d["fv"].where(d["fv"] > 0)
     d["shares"] = d["pu"] / fv
-    d["avail_date"] = ns_to_date(avail)
+    d["avail_date"] = ns_to_avail_date(avail, sessions)
 
     keep = [
         "entity_id", "period_end", "avail_date", "ttm_rev", "ttm_rev_prev", "ttm_rev_yoy",
@@ -310,8 +333,11 @@ def quarter_facts(fin: pd.DataFrame) -> pd.DataFrame:
     return d[keep].dropna(subset=["avail_date"]).reset_index(drop=True)
 
 
-def promoter_history(shp: pd.DataFrame) -> pd.DataFrame:
-    """Quarterly promoter %, with 1q and 4q changes and their availability date."""
+def promoter_history(shp: pd.DataFrame, sessions: pd.DatetimeIndex | None = None) -> pd.DataFrame:
+    """Quarterly promoter %, with 1q and 4q changes and their availability date.
+
+    The date follows the 15:30 IST rule of ``ns_to_avail_date`` (``sessions`` optional).
+    """
     s = shp.dropna(subset=["entity_id", "quarter_end", "known_at_utc", "promoter_pct"]).copy()
     s["quarter_end"] = pd.to_datetime(s["quarter_end"])
     s["known_at_utc"] = pd.to_datetime(s["known_at_utc"], utc=True)
@@ -324,7 +350,7 @@ def promoter_history(shp: pd.DataFrame) -> pd.DataFrame:
     s["promoter_chg_4q"] = s["promoter_pct"] - s.groupby("entity_id", sort=False)["promoter_pct"].shift(4)
     known = utc_ns(s["known_at_utc"])
     avail = known.groupby(ent, sort=False).transform(lambda x: x.rolling(5, min_periods=1).max())
-    s["avail_date"] = ns_to_date(avail)
+    s["avail_date"] = ns_to_avail_date(avail, sessions)
     return s[["entity_id", "quarter_end", "avail_date", "promoter_pct", "promoter_chg_1q", "promoter_chg_4q"]]
 
 
@@ -531,19 +557,67 @@ def build_facts(con: duckdb.DuckDBPyConnection, cal: pd.DataFrame) -> tuple[pd.D
     raw["avail_date"] = pit_sessions(raw["known_at_utc"], pd.DatetimeIndex(cal["date"])).to_numpy()
     raw["fy_start"] = raw["fy_start"].astype(str)
     chosen = pick_basis(raw)
-    return quarter_facts(chosen), {
+    return quarter_facts(chosen, pd.DatetimeIndex(cal["date"])), {
         "filings": int(len(raw)),
         "unmapped_isin": unmapped,
         "chosen_basis_rows": int(len(chosen)),
     }
 
 
+def symbol_windows(*maps: pd.DataFrame) -> pd.DataFrame:
+    """One (symbol, isin) window spanning every mapping table that lists the pair.
+
+    Columns: symbol, isin, first_date, last_date, n_days (the largest run length any
+    table reports for the pair; it ranks competing ISINs of one symbol).
+    """
+    both = pd.concat([m for m in maps if len(m)], ignore_index=True)
+    if both.empty:
+        return pd.DataFrame(columns=["symbol", "isin", "first_date", "last_date", "n_days"])
+    both = both.dropna(subset=["symbol", "isin"]).assign(
+        first_date=lambda f: pd.to_datetime(f["first_date"]),
+        last_date=lambda f: pd.to_datetime(f["last_date"]),
+    )
+    return both.groupby(["symbol", "isin"], as_index=False).agg(
+        first_date=("first_date", "min"), last_date=("last_date", "max"), n_days=("n_days", "max")
+    )
+
+
+def nse_symbol_windows(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
+    """NSE symbol -> ISIN windows from ``symbol_isin_history`` plus ``nse_symbol_isin``.
+
+    ``symbol_isin_history`` is truncated in truth_2026-12-05 (NSE windows start 2026-11,
+    see docs/research/T-260_v2_upstream_fixes.md), so the older windows come from
+    ``nse_symbol_isin`` (``build_truth_snapshot.py``) when the snapshot holds it. Its
+    ``nse_listing`` rows (a guessed 2019-01-01 .. today window for a symbol never seen
+    trading) get n_days 0, so they fill gaps and never outrank an observed ISIN.
+    """
+    tables = {r[0] for r in con.execute("SELECT table_name FROM information_schema.tables").fetchall()}
+    dates = "TRY_CAST(first_date AS DATE) AS first_date, TRY_CAST(last_date AS DATE) AS last_date"
+    cols = {r[0] for r in con.execute(
+        "SELECT column_name FROM information_schema.columns WHERE table_name = 'symbol_isin_history'"
+    ).fetchall()}
+    nse_only = " WHERE exchange = 'NSE'" if "exchange" in cols else ""  # BSE codes never match an NSE symbol
+    parts = [con.execute(f"SELECT symbol, isin, {dates}, n_days FROM symbol_isin_history{nse_only}").df()]
+    if "nse_symbol_isin" in tables:
+        parts.append(
+            con.execute(
+                f"""SELECT symbol, isin, {dates},
+                           CASE WHEN src = 'observed'
+                                THEN datediff('day', TRY_CAST(first_date AS DATE), TRY_CAST(last_date AS DATE)) + 1
+                                ELSE 0 END AS n_days
+                    FROM nse_symbol_isin"""
+            ).df()
+        )
+    return symbol_windows(*parts)
+
+
 def build_ownership(con: duckdb.DuckDBPyConnection, cal: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Promoter series and 3-month insider net buy per (rebalance date, company)."""
     isin_map = _isin_entity(con)
+    sessions = pd.DatetimeIndex(cal["date"])
     shp = con.execute("SELECT isin, quarter_end, promoter_pct, known_at_utc FROM shp_index").df()
     shp = shp.merge(isin_map, on="isin", how="inner")
-    promoter = promoter_history(shp)
+    promoter = promoter_history(shp, sessions)
 
     ins = con.execute(
         """SELECT symbol, known_at_utc, transaction_type, securities_value
@@ -552,11 +626,7 @@ def build_ownership(con: duckdb.DuckDBPyConnection, cal: pd.DataFrame) -> tuple[
              AND transaction_type IN ('Buy', 'Sell')
              AND TRY_CAST(intimation_date AS DATE) >= DATE '2018-10-01'"""
     ).df()
-    hist = con.execute(
-        """SELECT symbol, isin, TRY_CAST(first_date AS DATE) AS first_date,
-                  TRY_CAST(last_date AS DATE) AS last_date, n_days
-           FROM symbol_isin_history"""
-    ).df()
+    hist = nse_symbol_windows(con)
     ins = ins.merge(hist, on="symbol", how="inner")
     trade_date = ist_date(ins["known_at_utc"])
     ins = ins[(trade_date >= ins["first_date"]) & (trade_date <= ins["last_date"])]
@@ -565,7 +635,7 @@ def build_ownership(con: duckdb.DuckDBPyConnection, cal: pd.DataFrame) -> tuple[
         ascending=[False, True, True, True, True, True],
     ).drop_duplicates(["symbol", "known_at_utc", "securities_value"])
     ins = ins.merge(isin_map, on="isin", how="inner")
-    ins["avail_date"] = pit_sessions(ins["known_at_utc"], pd.DatetimeIndex(cal["date"])).to_numpy()
+    ins["avail_date"] = pit_sessions(ins["known_at_utc"], sessions).to_numpy()
     ins["net_value"] = np.where(ins["transaction_type"].eq("Buy"), ins["securities_value"], -ins["securities_value"])
     events = ins.dropna(subset=["avail_date", "entity_id"])[["entity_id", "avail_date", "net_value"]].copy()
     events["avail_date"] = pd.to_datetime(events["avail_date"])
