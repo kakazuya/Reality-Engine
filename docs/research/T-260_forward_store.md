@@ -3,12 +3,79 @@
 Module `reality_engine/research/forward_fundamentals_store.py`, tests `reality_engine/tests/test_forward_fundamentals_store.py`.
 
 ```
-python -m reality_engine.research.forward_fundamentals_store --out D:/RealityEngine/t260_v2 --v1-dir D:/RealityEngine/t260
+python -m reality_engine.research.forward_fundamentals_store --out D:/RealityEngine/t260_v3 \
+    --v1-dir D:/RealityEngine/t260 --v2-dir D:/RealityEngine/t260_v2
 ```
 
-Input: `truth_2026-12-05.duckdb`, read-only. Output: `forward_panel.parquet` (63 columns: the 57 v1 columns unchanged, then 6 v2 columns; one row per company per month-end, sorted by date then company) and `store_summary.json`. Money is in rupees. The code now builds v2; v1 outputs stay in `D:/RealityEngine/t260/` and are never overwritten (`--out` may not equal `--v1-dir`).
+Input: `truth_2026-12-05.duckdb`, read-only. Output: `forward_panel.parquet` (63 columns: the 57 v1 columns unchanged, then 6 v2 columns; one row per company per month-end, sorted by date then company) and `store_summary.json`. Money is in rupees. The code now builds v3. v3 changes only how `est_rev_1y` and `est_pat_1y` are computed; the columns are the same. v1 outputs stay in `D:/RealityEngine/t260/` and v2 outputs in `D:/RealityEngine/t260_v2/`. Neither is overwritten: `--out` may not equal `--v1-dir` or `--v2-dir`, and both are only read, for the comparison.
 
-## v2 Build & Upgrade (6 Dec 2026)
+## v3 Build & Estimator Upgrade (6 Dec 2026)
+
+Build: 99,284 rows, 2,307 companies, 95 month-ends (same as v2). Run time 352 s, peak RAM 2.84 GB, 25,254,421 bytes written. Training rows with a target newer than the fit date: 0, across all nine fits. `ssd_write_lint`: 0 findings. Tests: 81 pass (store 53, backtest, miss audit), run with an empty `REALITY_DATA_ROOT`. Same 63 columns, so `forward_backtest.py` and `forward_miss_audit.py` work unchanged. The data cleaning is unchanged from v2 (same filings, shares and equity).
+
+### What changed (settings fixed by the T-260 v3 brief before the run; nothing was tuned on these results or on 2026)
+
+| Estimate | v2 | v3 |
+|---|---|---|
+| `est_rev_1y` | Huber regression on revenue growth. The features include three date-level columns (market median growth, sector median growth, sector median margin). | Each training row's growth has the median growth of the training rows for the same date subtracted. Only targets already public at the fit date are used, so the median never sees a later target. The design has no column that is the same for every company on a date: sector growth and margin enter relative to the market median on that date, and raw growth and margin are demeaned by date. Estimate = `ttm_rev x (1 + anchor + predicted excess)`, clipped to -50%..+100%. The anchor is the median trailing revenue growth (`ttm_rev_yoy`) of all companies on the row's date, which is public on that date. |
+| `est_pat_1y` | Target: change in PAT divided by `ttm_rev`. Clip: the company's own 60-month margin range. | Target: change in recurring PAT divided by `max(abs(ttm_pat_recurring), 2% x ttm_rev)`, which is the company's own PAT scale. The implied net margin must stay inside the v2 own-range clip and within ±10 points of the trailing recurring margin. The PAT is formed only after that clip. |
+| `est_ocf_1y` | v2 | Unchanged |
+
+The summary also carries, from the same run: the v2 estimators (`v2_huber`), the anchor alone with zero predicted excess (`anchor_only`), the v1 ridge, and v3 PAT before the margin clips. It also compares this build's estimates with the stored v1 and v2 parquets on the same rows (`estimator_builds`).
+
+### v1 -> v2 -> v3 (each build's stored estimates, scored against v3's realised targets on the same rows)
+
+| Measure | v1 | v2 | v3 | No change |
+|---|---|---|---|---|
+| Revenue median error / revenue (55,549 rows) | 0.150 | 0.158 | **0.126** | 0.143 |
+| Revenue capped mean error | 0.223 | 0.265 | **0.195** | 0.207 |
+| Revenue rank IC of the predicted change | 0.025 | **0.054** | 0.027 | - |
+| PAT median error / revenue (54,237 rows) | 0.043 | 0.036 | **0.033** | 0.030 (recurring 0.029)* |
+| PAT capped mean error | 0.089 | 0.085 | **0.082** | 0.079 (recurring 0.075)* |
+| PAT rank IC of the predicted change | 0.169 | **0.197** | 0.180 | - |
+| OCF median error / revenue (48,711 rows) | 0.074 | 0.059 | 0.059 | 0.060* |
+| OCF rank IC | 0.280 | 0.309 | 0.302 | - |
+
+\* From the in-run comparison (`build.accuracy`: 55,549 revenue / 45,554 PAT / 48,720 OCF rows). On those rows v3 PAT scores median 0.0317, capped mean 0.0789 and IC 0.196, against v2's 0.0356, 0.0834 and 0.205.
+
+Median predicted vs realised 1-year revenue growth, by row year:
+
+| Year | Rows | Realised | v1 | v2 | v3 | Anchor alone |
+|---|---|---|---|---|---|---|
+| 2021 | 8,209 | +23.8% | -6.1% | -24.8% | **+2.1%** | -1.6% |
+| 2022 | 7,615 | +15.4% | -1.2% | -33.2% | +24.6% | +25.1% |
+| 2023 | 10,350 | +8.0% | +20.6% | +19.1% | +15.1% | +13.5% |
+| 2024 | 14,609 | +8.4% | +12.9% | +12.8% | **+7.6%** | +8.1% |
+| 2025 | 13,942 | +10.6% | +10.9% | +9.8% | +8.8% | +9.4% |
+
+Live 2026 preview: median abs(est - actual) / abs(actual) on the few 2026 rows whose target is already realised. This is shown only; nothing was chosen on it.
+
+| Target | Rows | v1 | v2 | v3 | No change |
+|---|---|---|---|---|---|
+| Revenue | 824 | 0.095 | 0.098 | 0.099 | 0.148 |
+| PAT | 811 | 0.321 | 0.251 | 0.255 | 0.279 |
+| OCF | 4,205 | 0.504 | 0.466 | 0.466 | 0.492 |
+
+Thin-margin PAT, rows scored in all three builds and grouped by trailing recurring margin (`est / ttm_pat_recurring`, median):
+
+| Margin | Rows | v2 est | v3 est | Realised | Share of estimates above 3x TTM: v2 / v3 | Median error / revenue: v2 / v3 / no change |
+|---|---|---|---|---|---|---|
+| 0-1% | 1,192 | 3.07x | 2.27x | 2.12x | 50.7% / 30.3% | 0.023 / 0.018 / 0.017 |
+| 1-2% | 1,991 | 1.63x | 1.49x | 1.40x | 13.0% / 0.2% | 0.020 / 0.014 / 0.013 |
+| 2% and above | 45,969 | 1.07x | 1.10x | 1.11x | 0.2% / 0.0% | 0.034 / 0.031 / 0.028 |
+
+### Findings
+
+- **The revenue level bias is fixed. Revenue now beats no-change on error for the first time** (median 0.126 vs 0.143). The 2020 crash no longer drags down later years: 2021 is +2% (v2 -25%). The new bias comes from the anchor itself. The trailing market growth lags turning points, so 2021 is under the realised growth (anchor -1.6% vs +23.8%) and 2022 is over it (+25% vs +15%). From 2023 on the error is within 7 points.
+- **The cross-sectional excess adds almost nothing.** The anchor alone has a slightly lower error (median 0.121, capped mean 0.190) and an IC of 0.00. The full v3 has IC 0.027, the same as v1. v2's higher IC (0.054) came with the level bias. Ranking companies by revenue change remains weak in every build.
+- **PAT: v3 is the best model on error** (0.0317 vs v2's 0.0356). It is still behind recurring no-change (0.0286). IC is 0.196 vs v2's 0.205 on the same rows. Thin-margin overshoot is much rarer: among rows with a 1-2% margin, estimates above 3x TTM fall from 13% to 0.2%. The median thin-margin estimate now sits near the realised median.
+- **RAJESHEXPO (INE343B) on 2023-10-31 is NOT fixed.** Its trailing recurring margin is 0.39%, `ttm_pat_recurring` is Rs 1,470 crore and the realised PAT is Rs 38 crore, a 97% collapse. Estimate / realised: v1 1,022x, v2 130.6x, v3 132.9x. No change (`ttm_pat_recurring`) is itself 38.7x, so no estimate built only from public facts could have caught it. Why v3 is still high: the model predicts +0.51 on the own-PAT scale. The floor is 2% of revenue = Rs 7,500 crore, so that becomes about +Rs 3,800 crore of PAT. The v2 own-margin clip then binds at about 1.15% of `est_rev_1y`; the ±10-point clip does not bind. Margins below 1% did on average double the next year (realised median 2.12x), so the model learned a real pattern; this company went against it. No symbol is special-cased.
+
+Pre-registered candidates for a v4 test (not run, nothing tuned here): use `ttm_pat_recurring` as the PAT level, keeping the model only for ranking (it has the best PAT level error in every build); and an anchor that does not lag, for example the latest-quarter YoY median.
+
+## v2 Build & Upgrade (6 Dec 2026), estimator superseded by v3
+
+The v2 data cleaning below still applies to v3. The v2 estimator is kept in the build only as the `v2_huber` reference.
 
 Build: 99,284 rows, 2,307 companies, 95 month-ends (same grid as v1). 309 s, peak RAM 2.85 GB, 25,136,767 bytes written. Training rows with a target newer than the fit date: 0 (all seven fits). `ssd_write_lint`: 0 findings. Tests: 68 pass (store, backtest, miss audit) with an empty `REALITY_DATA_ROOT`.
 

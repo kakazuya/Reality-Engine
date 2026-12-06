@@ -405,10 +405,108 @@ def test_huber_estimates_ignore_a_poisoned_outlier_year():
 
 def test_expanding_estimates_variants_are_summary_only():
     out, log = ffs.expanding_estimates(_model_panel(), start="2021-01-01", min_train=100, variants=True)
-    for col in ("_est_rev_ridge", "_est_pat_ridge", "_est_ocf_ridge", "_est_pat_rawbase", "_est_pat_noclip"):
+    for col in ("_est_rev_ridge", "_est_pat_ridge", "_est_ocf_ridge", "_est_pat_rawbase", "_est_pat_noclip",
+                "_est_rev_v2", "_est_pat_v2", "_est_rev_anchor"):
         assert out[col].notna().any()
     assert not any(c.startswith("_") for c in ffs.COLUMNS)
-    assert {"rev", "pat", "ocf", "rev_ridge", "pat_rawbase"} <= set(log["target"])
+    assert len(ffs.COLUMNS) == 63
+    assert {"rev", "pat", "ocf", "rev_ridge", "pat_rawbase", "rev_v2", "pat_v2"} <= set(log["target"])
+
+
+def test_v3_revenue_design_has_no_date_level_column():
+    panel = _model_panel()
+    x = ffs.build_features_v3_rev(panel)
+    assert x.shape[1] == ffs.build_features_v2(panel).shape[1] - 1  # 3 level columns -> 2 relative ones
+    for j in range(x.shape[1]):
+        per_date = pd.Series(x[:, j]).groupby(panel["date"].to_numpy()).std()
+        assert (per_date > 0).any() or np.allclose(x[:, j], 0)  # nothing constant within every date
+
+
+def test_v3_revenue_crash_year_does_not_shift_the_level():
+    """A 2020-style crash in every training target moves v2's level, not v3's (date-demeaned)."""
+    panel = _model_panel(seed=3)
+    crash = panel["date"] < "2020-07-01"  # 6 of the training month-ends
+    bad = panel.copy()
+    bad.loc[crash, "fwd_1y_rev"] = bad.loc[crash, "ttm_rev"] * 0.6  # every company -40%
+    clean, _ = ffs.expanding_estimates(panel, start="2021-06-01", min_train=100, variants=True)
+    hit, _ = ffs.expanding_estimates(bad, start="2021-06-01", min_train=100, variants=True)
+    t = hit["date"] == hit.loc[hit["est_rev_1y"].notna(), "date"].min()
+
+    def med(frame, col):
+        return float((frame.loc[t, col] / frame.loc[t, "ttm_rev"] - 1).median())
+
+    assert abs(med(hit, "est_rev_1y") - med(clean, "est_rev_1y")) < 0.02
+    assert med(clean, "_est_rev_v2") - med(hit, "_est_rev_v2") > 0.03  # v2 follows the crash
+    anchor = ffs.revenue_anchor(panel)[t].iloc[0]
+    assert abs(med(clean, "est_rev_1y") - anchor) < 0.05  # level = the market's trailing growth
+
+
+def test_v3_revenue_demeaning_uses_only_public_targets():
+    """The date median a training target is demeaned by never includes a target not yet public."""
+    panel = _model_panel(seed=4)
+    panel.loc[panel.index % 2 == 0, "fwd_1y_known_date"] += pd.Timedelta(days=200)  # half the rows public later
+    out, log = ffs.expanding_estimates(panel, start="2021-06-01", min_train=100)
+    assert (log["max_known"] <= log["date"]).all()
+    t = ts("2021-09-30")
+    poisoned = panel.copy()
+    future = poisoned["fwd_1y_known_date"] > t
+    poisoned.loc[future, "fwd_1y_rev"] = poisoned.loc[future, "ttm_rev"] * 50.0
+    again, _ = ffs.expanding_estimates(poisoned, start="2021-06-01", min_train=100)
+    np.testing.assert_allclose(again.loc[again["date"] <= t, "est_rev_1y"], out.loc[out["date"] <= t, "est_rev_1y"])
+
+
+def test_pat_denominator_is_own_scale_with_revenue_floor():
+    panel = pd.DataFrame({"ttm_rev": [1e10, 1e10, 1e6, 1e10], "ttm_pat": [1e9, 4e7, 1e5, -5e8],
+                          "ttm_pat_recurring": [1e9, 4e7, 1e5, -5e8]})
+    d = ffs.pat_denominator(panel)
+    assert d.iloc[0] == 1e9  # |PAT| above 2% of revenue
+    assert d.iloc[1] == pytest.approx(2e8)  # 0.4% margin: 2% of revenue floor
+    assert np.isnan(d.iloc[2])  # revenue below Rs 1 crore: not modelled
+    assert d.iloc[3] == 5e8
+
+
+def test_v3_pat_thin_margin_estimate_stays_near_own_margin():
+    """A 0.4% margin company in a panel of 10% margins: v3 PAT stays within its own margin band,
+    v2's change-over-revenue target lets it jump by the panel's typical change."""
+    panel = _model_panel(seed=5)
+    thin = panel["entity_id"] == "E7"
+    month = panel["date"].dt.month
+    # margin history 0.4% / 3% in alternate months, so its own margin range does not bind
+    panel.loc[thin, "ttm_pat"] = panel.loc[thin, "ttm_rev"] * np.where(month[thin] % 2 == 0, 0.03, 0.004)
+    panel["ttm_pat_recurring"] = panel["ttm_pat"]
+    panel["fwd_1y_pat"] = panel["ttm_pat"] * (1 + np.random.default_rng(5).normal(0.1, 0.2, len(panel)))
+    panel.loc[~thin, "fwd_1y_pat"] += panel.loc[~thin, "ttm_rev"] * 0.03  # big changes over revenue elsewhere
+    out, _ = ffs.expanding_estimates(panel, start="2021-06-01", min_train=100, variants=True)
+    row = out[thin & (month % 2 == 1) & out["est_pat_1y"].notna()]
+    assert len(row) > 3
+    v3 = row["est_pat_1y"] / row["ttm_pat"]
+    v2 = row["_est_pat_v2"] / row["ttm_pat"]
+    assert v3.median() < v2.median()
+    margin3 = row["est_pat_1y"] / row["est_rev_1y"]
+    assert (margin3 <= 0.004 + ffs.MAX_MARGIN_CHANGE + 1e-12).all()
+
+
+def test_v3_pat_margin_change_is_clipped_to_ten_points():
+    panel = _model_panel(seed=6)
+    panel["ttm_pat_recurring"] = panel["ttm_pat"]
+    panel["fwd_1y_pat"] = panel["ttm_pat"] + panel["ttm_rev"] * 0.5  # every target +50 points of margin
+    out, _ = ffs.expanding_estimates(panel, start="2021-06-01", min_train=100)
+    d = out.dropna(subset=["est_pat_1y"])
+    implied = d["est_pat_1y"] / d["est_rev_1y"] - d["ttm_pat"] / d["ttm_rev"]
+    assert implied.max() <= ffs.MAX_MARGIN_CHANGE + 1e-9
+
+
+def test_thin_margin_check_and_live_preview():
+    panel = _model_panel()
+    out, _ = ffs.expanding_estimates(panel, start="2021-01-01", min_train=100, variants=True)
+    out["est_rev_naive"], out["est_pat_naive"], out["est_ocf_naive"] = out["ttm_rev"], out["ttm_pat"], out["ttm_ocf"]
+    entity, date = out["entity_id"].iloc[-1], str(out["date"].iloc[-1].date())
+    check = ffs.thin_margin_check(out, entity, date)
+    assert check["est_over_actual"]["est_pat_1y"] == pytest.approx(
+        out["est_pat_1y"].iloc[-1] / out["fwd_1y_pat"].iloc[-1], abs=0.01)
+    assert ffs.thin_margin_check(out, "nobody", date) == {"found": False}
+    live = ffs.live_preview(out, since="2022-01-01")
+    assert live["rev"]["rows"] > 0 and live["rev"]["est_rev_1y"] is not None
 
 
 def test_symbol_windows_join_a_truncated_history_to_the_older_one():
