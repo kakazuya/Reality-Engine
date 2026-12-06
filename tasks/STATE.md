@@ -14,10 +14,10 @@ History `docs/state_history/` (previous: `STATE_2026-12-05_1615.md`); method `do
 ## Next action
 1. T-242 swapped 6 Dec 00:02: `obs_results_fy27.db` <- r4 (ATALREAL p13 126/43), `obs_ar_fy27.db` <- r8 (105 right, 0 broken); backups `*_before_r4/r8_2026-12-06.db`. Reload 636/636 ok (`C:/RealityEngine/t242/load_2026-12-06/load.log`). Pilot stores (u8) still need `_before_` copies + load.
 2. Factor studies first (Shivam 5 Dec). T-259 info speed done; T-260 + T-258 continuous ledger running (`D:/RealityEngine/backtest_ledger/scoreboard.md`, daily 19:30 IST check) -> next: widen breadth threshold (`<0.55`) or tune causal drawdown brake in Prove `2021-2025` to clear `8.07% -> <=8%` DD & `B5` (`+12.02%`), optional T-260 v4 store anchor, and `build_security_master.py` live rebuild under SSD protocol. Then T-239, T-229, T-257.
-3. T-255 (tests write live DB) before main-checkout tests. Telegram fetching on PC. T-248 SSD: 67 legacy findings.
+3. T-255 done 7 Dec: `reality_engine/tests/conftest.py` autouse session guard redirects `REALITY_DATA_ROOT`/`REALITY_ENGINE_DATA_DIR` to a scratch dir at import and blocks `sqlite3.connect` writes into live roots (`reality_engine/data`, `D:\RealityEngine`); tests `reality_engine/tests/test_conftest_db_guard.py`, docs `docs/DEVELOPER_GUIDE.md` §2A "Test isolation". Main-checkout pytest runs are safe now. Telegram fetching on PC. T-248 SSD: 67 legacy findings.
 
 ## Standing pointers
 Telegram build T-214/T-218: `tasks/handoff/T-214_TG_BUILD_PLAN.md`, queue `D:/RealityEngine/tg_build/build_queue.csv`, repairs `tasks/store_repair/INDEX.md`. Machines: `machines/VAIBHAV_LAPTOP.md` (main), `machines/PERFECT_MACHINE.md` (helper). Run map `tasks/handoff/T-239_T-229_T-228_runmap_2026-12-05.md`.
 
 ## Recipes
-Tests: until T-255, only from a worktree with `REALITY_DATA_ROOT` set to an empty folder. Store copy: checkpoint -> copy -> `PRAGMA journal_mode=DELETE` (use sqlite backup for a live `-wal`). Merge: grader row first; tests per file; docs; log in worker_reviews.jsonl. PC workers: no `isolation: worktree` on the linked PC.
+Tests: from a worktree; `reality_engine/tests/conftest.py` (T-255) redirects `REALITY_DATA_ROOT` to a scratch dir and blocks writes to live stores. Store copy: checkpoint -> copy -> `PRAGMA journal_mode=DELETE` (use sqlite backup for a live `-wal`). Merge: grader row first; tests per file; docs; log in worker_reviews.jsonl. PC workers: no `isolation: worktree` on the linked PC.
