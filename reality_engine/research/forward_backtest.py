@@ -17,11 +17,13 @@ from __future__ import annotations
 
 import argparse
 import bisect
+import concurrent.futures
 import json
 import math
 import os
 import time
 import warnings
+from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
@@ -1653,7 +1655,7 @@ def _causal_vol_scale_weight(
     open_nav: float,
     s_date: str,
     all_days: Sequence[str],
-    quote_lookup: Mapping[Tuple[str, str], Tuple[Optional[float], Optional[float], Optional[float]]],
+    market_ctx: "_Stage3MarketContext",
     target_ann_vol: Optional[float],
     lookback_days: int = 20,
 ) -> float:
@@ -1670,21 +1672,26 @@ def _causal_vol_scale_weight(
     if s_pos < min_obs:
         return 1.0
 
-    weights = {ent: val / open_nav for ent, val in desired_alloc.items() if val > 0.0}
+    weights = [
+        (market_ctx.ent_to_idx.get(ent), val / open_nav)
+        for ent, val in desired_alloc.items()
+        if val > 0.0
+    ]
     if not weights:
         return 1.0
 
+    close_mat = market_ctx.close_mat
     start_k = max(1, s_pos - int(lookback_days) + 1)
     port_rets: List[float] = []
     for k in range(start_k, s_pos + 1):
-        d_cur = all_days[k]
-        d_prev = all_days[k - 1]
         r_port = 0.0
         valid_pairs = 0
-        for ent, w in weights.items():
-            c_cur = quote_lookup.get((ent, d_cur), (None, None, None))[2]
-            c_prev = quote_lookup.get((ent, d_prev), (None, None, None))[2]
-            if c_cur is not None and c_prev is not None and c_prev > 0.0:
+        for ei, w in weights:
+            if ei is None:
+                continue
+            c_cur = float(close_mat[ei, k])
+            c_prev = float(close_mat[ei, k - 1])
+            if c_cur == c_cur and c_prev == c_prev and c_prev > 0.0:
                 r_port += w * (c_cur / c_prev - 1.0)
                 valid_pairs += 1
         if valid_pairs > 0:
@@ -1756,85 +1763,183 @@ def _compute_trailing_stop_dist(spec: BookSpec, atr_pct: Optional[float]) -> Opt
     return min(candidates) if candidates else None
 
 
-def run_portfolio_book(
-    spec: BookSpec,
-    signals_df: pd.DataFrame,
+_STAGE3_CTX: Dict[str, Any] = {}
+_EMPTY_DF = pd.DataFrame()
+
+
+@dataclass
+class _Stage3MarketContext:
+    """Precomputed shared market, benchmark, and veto lookups for Stage 3 books."""
+
+    all_days: List[str]
+    all_idx: Dict[str, int]
+    ent_to_idx: Dict[str, int]
+    raw_mat: np.ndarray
+    open_mat: np.ndarray
+    close_mat: np.ndarray
+    adv_mat: np.ndarray
+    atr_mat: Optional[np.ndarray]
+    veto_dates: Dict[Tuple[str, str], List[int]]
+    reg30_by_entity: set[Tuple[str, str]]
+    reg30_by_isin: set[Tuple[str, str]]
+    bench_dates: List[str]
+    bench_vals: List[float]
+    phase_b5: Dict[str, Tuple[List[str], List[float], List[float]]]
+
+
+def _phase_trading_days(all_days: Sequence[str], phase: str) -> List[str]:
+    if phase == "prove":
+        return [d for d in all_days if tl.PROVE_START <= d <= tl.PROVE_END]
+    if phase == "live":
+        return [d for d in all_days if d >= tl.LIVE_START]
+    return [d for d in all_days if d >= tl.PROVE_START]
+
+
+def _normalize_date_strings(series: pd.Series) -> List[str]:
+    """Convert date Series to ``YYYY-MM-DD`` strings without reparsing ISO strings."""
+    if pd.api.types.is_datetime64_any_dtype(series):
+        return np.datetime_as_string(series.to_numpy(dtype="datetime64[D]"), unit="D").tolist()
+    if pd.api.types.is_string_dtype(series) or series.dtype == object:
+        s_str = series.astype(str)
+        if (
+            not s_str.empty
+            and (s_str.str.len() == 10).all()
+            and (s_str.str.slice(4, 5) == "-").all()
+            and (s_str.str.slice(7, 8) == "-").all()
+        ):
+            return s_str.tolist()
+    return pd.to_datetime(series).dt.strftime("%Y-%m-%d").tolist()
+
+
+def _clean_pos_np(series: pd.Series) -> np.ndarray:
+    """Convert numeric Series to float64 array with ``NaN`` for non-positive/non-finite entries."""
+    arr = pd.to_numeric(series, errors="coerce").to_numpy(dtype=np.float64)
+    return np.where(np.isfinite(arr) & (arr > 0.0), arr, np.nan)
+
+
+def _compute_adv_array(vals: np.ndarray) -> np.ndarray:
+    """Strictly causal 20-valid-session ADV matching ``_compute_adv_series``."""
+    hist: deque[float] = deque(maxlen=tl.ADV_WINDOW_SESSIONS)
+    out = np.full(len(vals), np.nan, dtype=np.float64)
+    min_sess = tl.ADV_MIN_SESSIONS
+    for i, v in enumerate(vals.tolist()):
+        if v > 0.0:
+            hist.append(v)
+        if len(hist) >= min_sess:
+            out[i] = sum(hist) / len(hist)
+    return out
+
+
+def _build_stage3_market_context(
     daily_market: pd.DataFrame,
     index_closes: Mapping[str, Sequence[Tuple[Any, Any]]],
     *,
-    phase: str = "prove",
     veto_events: Optional[pd.DataFrame] = None,
     reg30_vetoes: Optional[pd.DataFrame] = None,
-    capital: float = tl.CAPITAL_INR,
-    allocation_fraction: float = tl.STRATEGY_ALLOCATION,
-    strict_limits: bool = True,
-) -> Dict[str, Any]:
-    """Run one FRAMEWORK cash-only long-only portfolio over ``prove`` (2021-25) or ``live`` (2026+).
+    need_atr: bool = False,
+    need_reg30: bool = False,
+    need_regime_bench: bool = False,
+    phases: Sequence[str] = ("prove", "live"),
+) -> _Stage3MarketContext:
+    """Build compact dense NumPy market/ADV/ATR/B5/veto lookups once for Stage 3."""
+    all_days: List[str] = []
+    ent_to_idx: Dict[str, int] = {}
+    raw_mat = np.empty((0, 0), dtype=np.float64)
+    open_mat = np.empty((0, 0), dtype=np.float64)
+    close_mat = np.empty((0, 0), dtype=np.float64)
+    adv_mat = np.empty((0, 0), dtype=np.float64)
+    atr_mat: Optional[np.ndarray] = np.empty((0, 0), dtype=np.float64) if need_atr else None
 
-    Enforces EVERY limit in ``reality_engine.processing.trading_limits``:
-    - Cash-only long-only (no borrowing, no shorting via ``gate_order``)
-    - Rs 1 cr capital (up to Rs 10 cr capacity), <= 10% strategy allocation (Rs 10 lakh)
-    - <= 10% of 20-session ADV per position (re-checked on admission & rebalance)
-    - Raw price >= Rs 10 unless ``structural_shift and technical_confirm``
-      (when precomputed ``structural_shift`` is absent, uses proxy ``implied_pat_growth >= 0.25``)
-    - 0.30% round-trip cost (0.15% on buy, 0.15% on sell)
-    - Post-tax STCG/LTCG via ``trading_limits.post_tax_gain`` (``sip_backtest.TAX_SCHEDULE``)
-    - Strategy kill strictly > 8% drawdown on allocation -> liquidate next executable session
-    - Portfolio breach 5% normal / 8% while B5 falling -> liquidate next executable session
-    """
-    if strict_limits:
-        if not (0.0 < float(capital) <= tl.CAPACITY_CAPITAL_INR):
-            raise ValueError(f"capital {capital} outside FRAMEWORK range (0, {tl.CAPACITY_CAPITAL_INR}]")
-        if not (0.0 < float(allocation_fraction) <= tl.STRATEGY_ALLOCATION):
-            raise ValueError(
-                f"allocation_fraction {allocation_fraction} exceeds FRAMEWORK cap {tl.STRATEGY_ALLOCATION}"
-            )
-    mkt = daily_market.copy()
-    mkt["date"] = pd.to_datetime(mkt["date"]).dt.strftime("%Y-%m-%d")
-    mkt = mkt.sort_values(["entity_id", "date"]).reset_index(drop=True)
+    if daily_market is not None and not daily_market.empty:
+        date_list = _normalize_date_strings(daily_market["date"])
+        ent_list = daily_market["entity_id"].astype(str).tolist()
+        is_sorted = all(
+            (ent_list[i], date_list[i]) <= (ent_list[i + 1], date_list[i + 1])
+            for i in range(len(ent_list) - 1)
+        )
+        if is_sorted:
+            mkt = daily_market
+        else:
+            mkt = daily_market.copy()
+            mkt["date"] = date_list
+            mkt = mkt.sort_values(["entity_id", "date"]).reset_index(drop=True)
+            date_list = mkt["date"].tolist()
+            ent_list = mkt["entity_id"].astype(str).tolist()
 
-    # Precompute strictly causal 20-session ADV (and ATR_14 % if needed) per entity over full daily history
-    need_atr = spec.trailing_stop_atr_mult is not None
-    has_adj_c = "adj_close" in mkt.columns
-    has_adj_hl = "adj_high" in mkt.columns and "adj_low" in mkt.columns
-    adv_lookup: Dict[Tuple[str, str], Optional[float]] = {}
-    atr_pct_lookup: Dict[Tuple[str, str], float] = {}
-    quote_lookup: Dict[Tuple[str, str], Tuple[Optional[float], Optional[float], Optional[float]]] = {}
-    for ent, g in mkt.groupby("entity_id", sort=False):
-        dates_e = g["date"].tolist()
-        advs = _compute_adv_series(g["value_inr"].tolist())
-        raws = g["raw_close"].tolist()
-        opens = g["tr_open"].tolist()
-        closes = g["tr_close"].tolist()
-        for d, adv_v, rc, op, cl in zip(dates_e, advs, raws, opens, closes):
-            adv_lookup[(ent, d)] = adv_v
-            quote_lookup[(ent, d)] = (tl._valid(rc), tl._valid(op), tl._valid(cl))
+        ent_arr = np.asarray(ent_list, dtype=object)
+        date_arr = np.asarray(date_list, dtype=object)
+        unique_ents, ent_inv = np.unique(ent_arr, return_inverse=True)
+        unique_days, day_inv = np.unique(date_arr, return_inverse=True)
+        all_days = unique_days.tolist()
+        ent_to_idx = {str(e): i for i, e in enumerate(unique_ents.tolist())}
+        n_ent = len(unique_ents)
+        n_days = len(all_days)
+
+        raw_mat = np.full((n_ent, n_days), np.nan, dtype=np.float64)
+        open_mat = np.full((n_ent, n_days), np.nan, dtype=np.float64)
+        close_mat = np.full((n_ent, n_days), np.nan, dtype=np.float64)
+        adv_mat = np.full((n_ent, n_days), np.nan, dtype=np.float64)
         if need_atr:
-            c_s = pd.to_numeric(g["adj_close"], errors="coerce") if has_adj_c else pd.Series(np.nan, index=g.index)
-            c_s = c_s.combine_first(pd.to_numeric(g["tr_close"], errors="coerce"))
-            ah = pd.to_numeric(g["adj_high"], errors="coerce").to_numpy(dtype=np.float64) if has_adj_hl else None
-            al = pd.to_numeric(g["adj_low"], errors="coerce").to_numpy(dtype=np.float64) if has_adj_hl else None
-            atrs = wilder_atr_pct(c_s.to_numpy(dtype=np.float64), ah, al, period=14)
-            for d, a_v in zip(dates_e, atrs):
-                if np.isfinite(a_v) and a_v > 0.0:
-                    atr_pct_lookup[(ent, d)] = float(a_v)
+            atr_mat = np.full((n_ent, n_days), np.nan, dtype=np.float64)
 
-    all_days = sorted({d for d in mkt["date"].unique()})
-    if phase == "prove":
-        days = [d for d in all_days if tl.PROVE_START <= d <= tl.PROVE_END]
-    elif phase == "live":
-        days = [d for d in all_days if d >= tl.LIVE_START]
-    else:
-        days = [d for d in all_days if d >= tl.PROVE_START]
+        raw_mat[ent_inv, day_inv] = _clean_pos_np(mkt["raw_close"])
+        open_mat[ent_inv, day_inv] = _clean_pos_np(mkt["tr_open"])
+        close_mat[ent_inv, day_inv] = _clean_pos_np(mkt["tr_close"])
+        val_num = _clean_pos_np(mkt["value_inr"])
 
-    if len(days) < 2:
-        return {"book": spec.name, "phase": phase, "status": "insufficient_days", "days": len(days)}
+        n_rows = len(ent_inv)
+        has_adj_c = "adj_close" in mkt.columns
+        has_adj_hl = "adj_high" in mkt.columns and "adj_low" in mkt.columns
+        adj_c_num = (
+            pd.to_numeric(mkt["adj_close"], errors="coerce").to_numpy(dtype=np.float64)
+            if (need_atr and has_adj_c)
+            else (np.full(n_rows, np.nan, dtype=np.float64) if need_atr else None)
+        )
+        tr_c_num = (
+            pd.to_numeric(mkt["tr_close"], errors="coerce").to_numpy(dtype=np.float64)
+            if need_atr
+            else None
+        )
+        adj_h_num = (
+            pd.to_numeric(mkt["adj_high"], errors="coerce").to_numpy(dtype=np.float64)
+            if (need_atr and has_adj_hl)
+            else None
+        )
+        adj_l_num = (
+            pd.to_numeric(mkt["adj_low"], errors="coerce").to_numpy(dtype=np.float64)
+            if (need_atr and has_adj_hl)
+            else None
+        )
 
-    b5_gross, b5_names, b5_meta = _build_b5_daily_series(days, index_closes)
-    b5_net = b5_meta["net_nav"]
+        splits = np.flatnonzero(np.diff(ent_inv) != 0) + 1 if n_rows > 1 else np.empty(0, dtype=np.int64)
+        starts = np.concatenate((np.array([0], dtype=np.int64), splits))
+        ends = np.concatenate((splits, np.array([n_rows], dtype=np.int64)))
 
-    # Build veto index (entity_id, signal_date) -> True when V1 in [e-5, e] or V2 in [e-20, e]
+        for s_i, e_i in zip(starts.tolist(), ends.tolist()):
+            ei = int(ent_inv[s_i])
+            d_idx = day_inv[s_i:e_i]
+            adv_mat[ei, d_idx] = _compute_adv_array(val_num[s_i:e_i])
+            if need_atr and atr_mat is not None and adj_c_num is not None and tr_c_num is not None:
+                c_arr = adj_c_num[s_i:e_i].copy()
+                nan_c = ~np.isfinite(c_arr)
+                if nan_c.any():
+                    c_arr[nan_c] = tr_c_num[s_i:e_i][nan_c]
+                ah_e = adj_h_num[s_i:e_i] if adj_h_num is not None else None
+                al_e = adj_l_num[s_i:e_i] if adj_l_num is not None else None
+                atrs = wilder_atr_pct(c_arr, ah_e, al_e, period=14)
+                atr_mat[ei, d_idx] = np.where(np.isfinite(atrs) & (atrs > 0.0), atrs, np.nan)
+
     all_idx = {d: i for i, d in enumerate(all_days)}
+
+    phase_b5: Dict[str, Tuple[List[str], List[float], List[float]]] = {}
+    for ph in phases:
+        days = _phase_trading_days(all_days, ph)
+        if len(days) >= 2:
+            b5_gross, _, b5_meta = _build_b5_daily_series(days, index_closes)
+            phase_b5[ph] = (days, b5_gross, b5_meta["net_nav"])
+        else:
+            phase_b5[ph] = (days, [], [])
+
     veto_dates: Dict[Tuple[str, str], List[int]] = {}
     if veto_events is not None and not veto_events.empty:
         ve = veto_events.copy()
@@ -1846,23 +1951,9 @@ def run_portfolio_book(
         for k in veto_dates:
             veto_dates[k].sort()
 
-    def _is_vetoed(ent: str, sig_date: str) -> Optional[str]:
-        idx_e = all_idx.get(sig_date)
-        if idx_e is None:
-            return None
-        if spec.apply_v1_veto:
-            for j in veto_dates.get((ent, "bad_quarter"), ()):
-                if idx_e - 5 <= j <= idx_e:
-                    return "veto_v1"
-        if spec.apply_v2_veto:
-            for j in veto_dates.get((ent, "volume_spike_up"), ()):
-                if idx_e - 20 <= j <= idx_e:
-                    return "veto_v2"
-        return None
-
     reg30_by_entity: set[Tuple[str, str]] = set()
     reg30_by_isin: set[Tuple[str, str]] = set()
-    if spec.apply_reg30_veto and reg30_vetoes is not None and not reg30_vetoes.empty:
+    if need_reg30 and reg30_vetoes is not None and not reg30_vetoes.empty:
         r30 = reg30_vetoes.copy()
         r30["date"] = pd.to_datetime(r30["date"]).dt.strftime("%Y-%m-%d")
         if "veto_any_reg30" in r30.columns:
@@ -1888,6 +1979,188 @@ def run_portfolio_book(
             if has_isin and pd.notna(row.isin) and str(row.isin).strip():
                 reg30_by_isin.add((str(row.isin).strip(), dt_s))
 
+    bench_dates, bench_vals = (
+        _parse_benchmark_series(index_closes, BENCHMARK) if need_regime_bench else ([], [])
+    )
+
+    return _Stage3MarketContext(
+        all_days=all_days,
+        all_idx=all_idx,
+        ent_to_idx=ent_to_idx,
+        raw_mat=raw_mat,
+        open_mat=open_mat,
+        close_mat=close_mat,
+        adv_mat=adv_mat,
+        atr_mat=atr_mat,
+        veto_dates=veto_dates,
+        reg30_by_entity=reg30_by_entity,
+        reg30_by_isin=reg30_by_isin,
+        bench_dates=bench_dates,
+        bench_vals=bench_vals,
+        phase_b5=phase_b5,
+    )
+
+
+def _init_stage3_worker(
+    books: Sequence[BookSpec],
+    signals_df: pd.DataFrame,
+    market_ctx: _Stage3MarketContext,
+    capital: float,
+    allocation_fraction: float,
+    strict_limits: bool,
+) -> None:
+    """Initialize per-process Stage 3 worker context once on spawn."""
+    os.environ["OMP_NUM_THREADS"] = "1"
+    os.environ["MKL_NUM_THREADS"] = "1"
+    os.environ["OPENBLAS_NUM_THREADS"] = "1"
+    _STAGE3_CTX.clear()
+    _STAGE3_CTX.update({
+        "books": list(books),
+        "signals_df": signals_df,
+        "market_ctx": market_ctx,
+        "capital": capital,
+        "allocation_fraction": allocation_fraction,
+        "strict_limits": strict_limits,
+    })
+
+
+def _run_stage3_task(task: Tuple[str, int]) -> Tuple[str, int, Dict[str, Any]]:
+    """Execute one ``(phase, spec_idx)`` Stage 3 book inside a worker process."""
+    phase, spec_idx = task
+    ctx = _STAGE3_CTX
+    spec = ctx["books"][spec_idx]
+    res = run_portfolio_book(
+        spec,
+        ctx["signals_df"],
+        _EMPTY_DF,
+        {},
+        phase=phase,
+        capital=ctx["capital"],
+        allocation_fraction=ctx["allocation_fraction"],
+        strict_limits=ctx["strict_limits"],
+        _market_ctx=ctx["market_ctx"],
+    )
+    if res.get("status") == "ok":
+        res = {k: v for k, v in res.items() if k not in ("nav_series", "dates")}
+    return phase, spec_idx, res
+
+
+def run_portfolio_book(
+    spec: BookSpec,
+    signals_df: pd.DataFrame,
+    daily_market: pd.DataFrame,
+    index_closes: Mapping[str, Sequence[Tuple[Any, Any]]],
+    *,
+    phase: str = "prove",
+    veto_events: Optional[pd.DataFrame] = None,
+    reg30_vetoes: Optional[pd.DataFrame] = None,
+    capital: float = tl.CAPITAL_INR,
+    allocation_fraction: float = tl.STRATEGY_ALLOCATION,
+    strict_limits: bool = True,
+    _market_ctx: Optional[_Stage3MarketContext] = None,
+) -> Dict[str, Any]:
+    """Run one FRAMEWORK cash-only long-only portfolio over ``prove`` (2021-25) or ``live`` (2026+).
+
+    Enforces EVERY limit in ``reality_engine.processing.trading_limits``:
+    - Cash-only long-only (no borrowing, no shorting via ``gate_order``)
+    - Rs 1 cr capital (up to Rs 10 cr capacity), <= 10% strategy allocation (Rs 10 lakh)
+    - <= 10% of 20-session ADV per position (re-checked on admission & rebalance)
+    - Raw price >= Rs 10 unless ``structural_shift and technical_confirm``
+      (when precomputed ``structural_shift`` is absent, uses proxy ``implied_pat_growth >= 0.25``)
+    - 0.30% round-trip cost (0.15% on buy, 0.15% on sell)
+    - Post-tax STCG/LTCG via ``trading_limits.post_tax_gain`` (``sip_backtest.TAX_SCHEDULE``)
+    - Strategy kill strictly > 8% drawdown on allocation -> liquidate next executable session
+    - Portfolio breach 5% normal / 8% while B5 falling -> liquidate next executable session
+    """
+    if strict_limits:
+        if not (0.0 < float(capital) <= tl.CAPACITY_CAPITAL_INR):
+            raise ValueError(f"capital {capital} outside FRAMEWORK range (0, {tl.CAPACITY_CAPITAL_INR}]")
+        if not (0.0 < float(allocation_fraction) <= tl.STRATEGY_ALLOCATION):
+            raise ValueError(
+                f"allocation_fraction {allocation_fraction} exceeds FRAMEWORK cap {tl.STRATEGY_ALLOCATION}"
+            )
+
+    if _market_ctx is None:
+        _market_ctx = _build_stage3_market_context(
+            daily_market,
+            index_closes,
+            veto_events=veto_events,
+            reg30_vetoes=reg30_vetoes,
+            need_atr=spec.trailing_stop_atr_mult is not None,
+            need_reg30=spec.apply_reg30_veto,
+            need_regime_bench=spec.regime_gate,
+            phases=(phase,),
+        )
+
+    all_days = _market_ctx.all_days
+    all_idx = _market_ctx.all_idx
+    ent_to_idx = _market_ctx.ent_to_idx
+    raw_mat = _market_ctx.raw_mat
+    open_mat = _market_ctx.open_mat
+    close_mat = _market_ctx.close_mat
+    adv_mat = _market_ctx.adv_mat
+    atr_mat = _market_ctx.atr_mat
+    veto_dates = _market_ctx.veto_dates
+    reg30_by_entity = _market_ctx.reg30_by_entity
+    reg30_by_isin = _market_ctx.reg30_by_isin
+    bench_dates = _market_ctx.bench_dates
+    bench_vals = _market_ctx.bench_vals
+
+    def _get_quote(ent: str, day_str: str) -> Tuple[Optional[float], Optional[float], Optional[float]]:
+        ei = ent_to_idx.get(ent)
+        di = all_idx.get(day_str)
+        if ei is None or di is None:
+            return (None, None, None)
+        rc = float(raw_mat[ei, di])
+        op = float(open_mat[ei, di])
+        cl = float(close_mat[ei, di])
+        return (rc if rc == rc else None, op if op == op else None, cl if cl == cl else None)
+
+    def _get_adv(ent: str, day_str: str) -> Optional[float]:
+        ei = ent_to_idx.get(ent)
+        di = all_idx.get(day_str)
+        if ei is None or di is None:
+            return None
+        v = float(adv_mat[ei, di])
+        return v if v == v else None
+
+    def _get_atr(ent: str, day_str: str) -> Optional[float]:
+        if atr_mat is None:
+            return None
+        ei = ent_to_idx.get(ent)
+        di = all_idx.get(day_str)
+        if ei is None or di is None:
+            return None
+        v = float(atr_mat[ei, di])
+        return v if v == v else None
+
+    if phase in _market_ctx.phase_b5:
+        days, b5_gross, b5_net = _market_ctx.phase_b5[phase]
+    else:
+        days = _phase_trading_days(all_days, phase)
+        if len(days) < 2:
+            b5_gross, b5_net = [], []
+        else:
+            b5_gross, _, b5_meta = _build_b5_daily_series(days, index_closes)
+            b5_net = b5_meta["net_nav"]
+
+    if len(days) < 2:
+        return {"book": spec.name, "phase": phase, "status": "insufficient_days", "days": len(days)}
+
+    def _is_vetoed(ent: str, sig_date: str) -> Optional[str]:
+        idx_e = all_idx.get(sig_date)
+        if idx_e is None:
+            return None
+        if spec.apply_v1_veto:
+            for j in veto_dates.get((ent, "bad_quarter"), ()):
+                if idx_e - 5 <= j <= idx_e:
+                    return "veto_v1"
+        if spec.apply_v2_veto:
+            for j in veto_dates.get((ent, "volume_spike_up"), ()):
+                if idx_e - 20 <= j <= idx_e:
+                    return "veto_v2"
+        return None
+
     def _is_reg30_vetoed(ent: str, isin_val: Optional[str], sig_date: str) -> bool:
         if not spec.apply_reg30_veto:
             return False
@@ -1896,10 +2169,6 @@ def run_portfolio_book(
         if isin_val and (isin_val, sig_date) in reg30_by_isin:
             return True
         return False
-
-    bench_dates, bench_vals = (
-        _parse_benchmark_series(index_closes, BENCHMARK) if spec.regime_gate else ([], [])
-    )
 
     sig, all_sig_dates, clean_excluded_count = _prepare_book_signals(signals_df, spec, days)
 
@@ -2011,7 +2280,7 @@ def run_portfolio_book(
                     lots.pop(ent, None)
                     pos_peak.pop(ent, None)
                     continue
-                _, tr_op, tr_cl = quote_lookup.get((ent, day), (None, None, None))
+                _, tr_op, tr_cl = _get_quote(ent, day)
                 px = tr_op or tr_cl
                 if px is not None and px > 0.0:
                     _sell_fifo(ent, qty_all, px, day)
@@ -2034,7 +2303,7 @@ def run_portfolio_book(
                     pos_peak.pop(ent, None)
                     pending_stop_sells.discard(ent)
                     continue
-                _, tr_op, tr_cl = quote_lookup.get((ent, day), (None, None, None))
+                _, tr_op, tr_cl = _get_quote(ent, day)
                 px = tr_op or tr_cl
                 if px is not None and px > 0.0:
                     _sell_fifo(ent, qty_all, px, day)
@@ -2048,7 +2317,7 @@ def run_portfolio_book(
             # Mark NAV at today's open
             open_nav = cash
             for ent, trs in lots.items():
-                _, tr_op, tr_cl = quote_lookup.get((ent, day), (None, None, None))
+                _, tr_op, tr_cl = _get_quote(ent, day)
                 px = tr_op or tr_cl or stale_price.get(ent, trs[0]["buy_price"])
                 open_nav += sum(t["qty"] for t in trs) * px
 
@@ -2079,12 +2348,12 @@ def run_portfolio_book(
                 if _is_reg30_vetoed(ent, isin_val, s_date):
                     reg30_vetoed_count += 1
                     continue
-                raw_px_sig, _, _ = quote_lookup.get((ent, s_date), (None, None, None))
-                _, tr_op_exec, tr_cl_exec = quote_lookup.get((ent, day), (None, None, None))
+                raw_px_sig, _, _ = _get_quote(ent, s_date)
+                _, tr_op_exec, tr_cl_exec = _get_quote(ent, day)
                 exec_px = tr_op_exec or tr_cl_exec
                 if exec_px is None:
                     continue
-                adv_val = adv_lookup.get((ent, s_date))
+                adv_val = _get_adv(ent, s_date)
                 signal = tl.Signal(
                     company=ent, date_known=s_date, source="T-260",
                     name=spec.name, direction=1, strength=float(row.composite_score),
@@ -2110,7 +2379,7 @@ def run_portfolio_book(
                 open_nav,
                 s_date,
                 all_days,
-                quote_lookup,
+                _market_ctx,
                 spec.target_ann_vol,
                 spec.vol_lookback_days,
             )
@@ -2139,7 +2408,7 @@ def run_portfolio_book(
                     lots.pop(ent, None)
                     pos_peak.pop(ent, None)
                     continue
-                _, tr_op, tr_cl = quote_lookup.get((ent, day), (None, None, None))
+                _, tr_op, tr_cl = _get_quote(ent, day)
                 px = tr_op or tr_cl
                 if px is None or px <= 0.0:
                     continue
@@ -2154,7 +2423,7 @@ def run_portfolio_book(
             # Buy/top-up up to available cash (cash-only, never borrow)
             buy_needs: Dict[str, Tuple[float, float]] = {}
             for ent, tgt_val in desired_alloc.items():
-                _, tr_op, tr_cl = quote_lookup.get((ent, day), (None, None, None))
+                _, tr_op, tr_cl = _get_quote(ent, day)
                 px = tr_op or tr_cl
                 if px is None or px <= 0.0:
                     continue
@@ -2184,7 +2453,7 @@ def run_portfolio_book(
         # 3. EOD mark-to-market & FRAMEWORK risk checks
         holdings_val = 0.0
         for ent, trs in lots.items():
-            _, _, tr_cl = quote_lookup.get((ent, day), (None, None, None))
+            _, _, tr_cl = _get_quote(ent, day)
             if tr_cl is not None:
                 stale_price[ent] = tr_cl
             px = stale_price.get(ent, trs[0]["buy_price"])
@@ -2218,12 +2487,12 @@ def run_portfolio_book(
                 pending_kill = True
             elif has_trailing_stop:
                 for ent in list(lots.keys()):
-                    _, _, tr_cl = quote_lookup.get((ent, day), (None, None, None))
+                    _, _, tr_cl = _get_quote(ent, day)
                     if tr_cl is None or tr_cl <= 0.0:
                         continue
                     pk = max(pos_peak.get(ent, tr_cl), tr_cl)
                     pos_peak[ent] = pk
-                    stop_dist = _compute_trailing_stop_dist(spec, atr_pct_lookup.get((ent, day)))
+                    stop_dist = _compute_trailing_stop_dist(spec, _get_atr(ent, day))
                     if stop_dist is not None and pk > 0.0 and (pk - tr_cl) / pk >= stop_dist:
                         pending_stop_sells.add(ent)
 
@@ -2236,7 +2505,7 @@ def run_portfolio_book(
                 lots.pop(ent, None)
                 pos_peak.pop(ent, None)
                 continue
-            _, _, tr_cl = quote_lookup.get((ent, last_day), (None, None, None))
+            _, _, tr_cl = _get_quote(ent, last_day)
             px = tr_cl or stale_price.get(ent)
             if px is not None and px > 0.0:
                 _sell_fifo(ent, qty_all, px, last_day)
@@ -2322,20 +2591,79 @@ def run_stage3_comparison(
     veto_events: Optional[pd.DataFrame] = None,
     reg30_vetoes: Optional[pd.DataFrame] = None,
     phases: Sequence[str] = ("prove", "live"),
+    workers: int = 1,
+    _market_ctx: Optional[_Stage3MarketContext] = None,
 ) -> pd.DataFrame:
     """Compare candidate FRAMEWORK books across Prove and Live with BH & Deflated Sharpe."""
-    rows: List[Dict[str, Any]] = []
-    for phase in phases:
-        phase_rows: List[Dict[str, Any]] = []
-        for spec in books:
+    books_list = list(books)
+    phases_list = list(phases)
+    tasks: List[Tuple[str, int]] = [
+        (phase, idx) for phase in phases_list for idx in range(len(books_list))
+    ]
+    if not tasks:
+        return pd.DataFrame()
+
+    market_ctx = _market_ctx or _build_stage3_market_context(
+        daily_market,
+        index_closes,
+        veto_events=veto_events,
+        reg30_vetoes=reg30_vetoes,
+        need_atr=any(b.trailing_stop_atr_mult is not None for b in books_list),
+        need_reg30=any(b.apply_reg30_veto for b in books_list),
+        need_regime_bench=any(b.regime_gate for b in books_list),
+        phases=phases_list,
+    )
+
+    workers_n = max(1, int(workers))
+    by_phase: Dict[str, List[Tuple[int, Dict[str, Any]]]] = {p: [] for p in phases_list}
+
+    if workers_n <= 1 or len(tasks) <= 1:
+        for phase, spec_idx in tasks:
             res = run_portfolio_book(
-                spec, signals_df, daily_market, index_closes,
-                phase=phase, veto_events=veto_events, reg30_vetoes=reg30_vetoes,
+                books_list[spec_idx],
+                signals_df,
+                _EMPTY_DF,
+                {},
+                phase=phase,
+                _market_ctx=market_ctx,
             )
             if res.get("status") != "ok":
                 continue
             clean = {k: v for k, v in res.items() if k not in ("nav_series", "dates")}
-            phase_rows.append(clean)
+            by_phase[phase].append((spec_idx, clean))
+    else:
+        max_workers = min(workers_n, len(tasks))
+        blas_keys = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS")
+        prev_env = {k: os.environ.get(k) for k in blas_keys}
+        for k in blas_keys:
+            os.environ[k] = "1"
+        try:
+            with concurrent.futures.ProcessPoolExecutor(
+                max_workers=max_workers,
+                initializer=_init_stage3_worker,
+                initargs=(
+                    books_list,
+                    signals_df,
+                    market_ctx,
+                    tl.CAPITAL_INR,
+                    tl.STRATEGY_ALLOCATION,
+                    True,
+                ),
+            ) as executor:
+                for phase, spec_idx, clean in executor.map(_run_stage3_task, tasks):
+                    if clean.get("status") == "ok":
+                        by_phase[phase].append((spec_idx, clean))
+        finally:
+            for k, old_v in prev_env.items():
+                if old_v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = old_v
+
+    rows: List[Dict[str, Any]] = []
+    for phase in phases_list:
+        ordered = sorted(by_phase[phase], key=lambda item: item[0])
+        phase_rows = [clean for _, clean in ordered]
         if not phase_rows:
             continue
         n_trials = len(phase_rows)
@@ -2450,9 +2778,11 @@ def run_cli(
     stage3_only: bool = False,
     placebo_draws: int = PLACEBO_DRAWS,
     book_set: str = "all",
+    workers: int = 1,
 ) -> Dict[str, Any]:
     """Execute requested backtest stages and write CSV/JSON summaries under ``out_dir``."""
     t0 = time.time()
+    workers_n = max(1, int(workers))
     out_dir.mkdir(parents=True, exist_ok=True)
     summary_path = out_dir / "summary.json"
     summary: Dict[str, Any] = (
@@ -2460,7 +2790,7 @@ def run_cli(
         if stage3_only and summary_path.exists()
         else {}
     )
-    summary.update({"snapshot": str(snapshot), "out_dir": str(out_dir)})
+    summary.update({"snapshot": str(snapshot), "out_dir": str(out_dir), "workers": workers_n})
 
     con = connect_duckdb_ro(snapshot)
     try:
@@ -2530,8 +2860,25 @@ def run_cli(
             daily_mkt = load_daily_market_from_duckdb(con, entities, start="2020-11-01", end="2026-12-04")
             idx_closes = load_index_closes_from_duckdb(con, start="2019-01-01", end="2026-12-04")
             vetoes = build_t235_vetoes_from_duckdb(con, start="2019-01-01", end="2026-12-04")
+            s3_ctx = _build_stage3_market_context(
+                daily_mkt,
+                idx_closes,
+                veto_events=vetoes,
+                reg30_vetoes=reg30_df,
+                need_atr=any(b.trailing_stop_atr_mult is not None for b in books),
+                need_reg30=any(b.apply_reg30_veto for b in books),
+                need_regime_bench=any(b.regime_gate for b in books),
+                phases=("prove", "live"),
+            )
             s3 = run_stage3_comparison(
-                books, prep_panel, daily_mkt, idx_closes, veto_events=vetoes, reg30_vetoes=reg30_df,
+                books,
+                prep_panel,
+                daily_mkt,
+                idx_closes,
+                veto_events=vetoes,
+                reg30_vetoes=reg30_df,
+                workers=workers_n,
+                _market_ctx=s3_ctx,
             )
             if s3.empty:
                 raise ValueError("Stage 3 produced empty book output")
@@ -2544,7 +2891,14 @@ def run_cli(
                 s2_clean = run_stage2(clean_panel, placebo_draws=0)
                 _write_csv(s2_clean, out_dir / "stage2_ic_nosplitgap.csv")
             s3_clean = run_stage3_comparison(
-                books, clean_panel, daily_mkt, idx_closes, veto_events=vetoes, reg30_vetoes=reg30_df,
+                books,
+                clean_panel,
+                daily_mkt,
+                idx_closes,
+                veto_events=vetoes,
+                reg30_vetoes=reg30_df,
+                workers=workers_n,
+                _market_ctx=s3_ctx,
             )
             _write_csv(s3_clean, out_dir / "stage3_books_nosplitgap.csv")
 
@@ -2575,6 +2929,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--stage3-only", action="store_true")
     ap.add_argument("--placebo-draws", type=int, default=PLACEBO_DRAWS)
     ap.add_argument("--books", choices=("all", "v1", "v2", "v3"), default="all")
+    ap.add_argument("--workers", type=int, default=1)
     args = ap.parse_args(argv)
 
     snap = args.snapshot or default_snapshot()
@@ -2587,6 +2942,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         stage3_only=args.stage3_only,
         placebo_draws=args.placebo_draws,
         book_set=args.books,
+        workers=args.workers,
     )
     print(json.dumps(summary, indent=2))
     return 0

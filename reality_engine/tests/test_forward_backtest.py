@@ -964,3 +964,125 @@ def test_stage3_kill_missing_quote_no_double_count():
     assert res["kill_missing_quote"] == 1
 
 
+def test_stage3_comparison_workers_parity():
+    prove_dates = [d.strftime("%Y-%m-%d") for d in pd.bdate_range("2021-01-01", "2021-04-30")]
+    live_dates = [d.strftime("%Y-%m-%d") for d in pd.bdate_range("2026-01-01", "2026-04-30")]
+    all_dates = sorted(set(prove_dates + live_dates))
+
+    idx_closes = _build_five_indices(all_dates, rising=True)
+    hist_dates = [d.strftime("%Y-%m-%d") for d in pd.bdate_range("2019-01-01", all_dates[-1])]
+    idx_closes[fb.BENCHMARK] = [(d, 1000.0 + k * 0.4) for k, d in enumerate(hist_dates)]
+
+    mkt_rows = []
+    for t, d in enumerate(all_dates):
+        for ent, drift, amp in (
+            ("E1", 0.0020, 0.01),
+            ("E2", 0.0012, 0.02),
+            ("E3", -0.0005, 0.015),
+            ("E4", 0.0008, 0.005),
+        ):
+            wave = 1.0 + amp * (1.0 if t % 2 == 0 else -1.0)
+            px = max(20.0, 100.0 * (1.0 + drift * t) * wave)
+            mkt_rows.append({
+                "entity_id": ent,
+                "date": d,
+                "raw_close": px,
+                "tr_open": px,
+                "tr_close": px,
+                "adj_high": px * 1.01,
+                "adj_low": px * 0.99,
+                "adj_close": px,
+                "value_inr": 80_000_000.0,
+            })
+    daily_mkt = pd.DataFrame(mkt_rows)
+
+    sig_dates = (prove_dates[22], prove_dates[45], live_dates[22], live_dates[45])
+    sig_rows = []
+    for sd in sig_dates:
+        for ent, isin_c, f_ey, ocf, t52, sma in (
+            ("E1", "INE1", 0.14, 0.10, 0.96, 0.08),
+            ("E2", "INE2", 0.12, 0.13, 0.92, 0.04),
+            ("E3", "INE3", 0.09, 0.08, 0.85, -0.02),
+            ("E4", "INE4", 0.06, 0.15, 0.90, 0.03),
+        ):
+            sig_rows.append({
+                "date": sd,
+                "entity_id": ent,
+                "isin": isin_c,
+                "is_financial": False,
+                "is_exceptional_heavy": False,
+                "split_between_filing_and_date": False,
+                "fwd_ey_1y": f_ey,
+                "fwd_ocf_yield_1y": ocf,
+                "tech_52w_high_prox": t52,
+                "tech_dist_sma200": sma,
+                "structural_shift": False,
+                "technical_confirm": True,
+            })
+    signals = pd.DataFrame(sig_rows)
+
+    vetoes = pd.DataFrame([
+        {"entity_id": "E3", "date_known": prove_dates[21], "signal": "bad_quarter"},
+        {"entity_id": "E2", "date_known": live_dates[40], "signal": "volume_spike_up"},
+    ])
+    reg30 = pd.DataFrame([
+        {"entity_id": "E4", "isin": "INE4", "date": prove_dates[22], "veto_any_reg30": True},
+        {"entity_id": "E3", "isin": "INE3", "date": live_dates[22], "veto_any_reg30": True},
+    ])
+
+    books = (
+        fb.BookSpec(name="b_base", score_cols=("fwd_ey_1y",), weights=(1.0,), top_n=3),
+        fb.BookSpec(
+            name="b_veto",
+            score_cols=("fwd_ey_1y", "fwd_ocf_yield_1y"),
+            weights=(0.5, 0.5),
+            apply_v1_veto=True,
+            apply_v2_veto=True,
+            apply_reg30_veto=True,
+            top_n=3,
+        ),
+        fb.BookSpec(
+            name="b_stop_regime",
+            score_cols=("tech_52w_high_prox", "tech_dist_sma200"),
+            weights=(0.5, 0.5),
+            target_ann_vol=0.065,
+            trailing_stop_pct=0.12,
+            trailing_stop_atr_mult=3.5,
+            regime_gate=True,
+            top_n=3,
+        ),
+    )
+
+    df_single = fb.run_stage3_comparison(
+        books,
+        signals,
+        daily_mkt,
+        idx_closes,
+        veto_events=vetoes,
+        reg30_vetoes=reg30,
+        phases=("prove", "live"),
+        workers=1,
+    )
+    df_multi = fb.run_stage3_comparison(
+        books,
+        signals,
+        daily_mkt,
+        idx_closes,
+        veto_events=vetoes,
+        reg30_vetoes=reg30,
+        phases=("prove", "live"),
+        workers=2,
+    )
+
+    expected_order = [(ph, b.name) for ph in ("prove", "live") for b in books]
+    assert list(zip(df_single["phase"], df_single["book"])) == expected_order
+    assert list(zip(df_multi["phase"], df_multi["book"])) == expected_order
+    pd.testing.assert_frame_equal(df_single, df_multi, check_exact=True)
+    np.testing.assert_array_equal(df_single["bh_q"].to_numpy(), df_multi["bh_q"].to_numpy())
+    np.testing.assert_array_equal(
+        df_single["deflated_sharpe"].to_numpy(),
+        df_multi["deflated_sharpe"].to_numpy(),
+    )
+
+
+
