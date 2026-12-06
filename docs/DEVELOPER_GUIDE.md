@@ -2,6 +2,38 @@
 
 Moved from `AGENTS.md` on 1 Nov 2026 so agents do not load it at every start; checked against the code on 2 Nov (T-045). Look up code with grep/read, or `code-tools` `outline` for one file's symbols, first.
 
+## 0. Code-vs-doc facts checked at `c0a34a66` (T-263, 7 Dec 2026)
+
+Four statements in older docs did not match the code. The code says:
+
+1. **FTS5 table.** Document-chunk full text is the FTS5 virtual table `intelligence_fts` (`reality_engine/db/schema.sql`,
+   `-- 15. Full-text searchable document chunks`), written and queried by `reality_engine/db/repository.py`. It is a
+   separate table keyed by `chunk_id`; `document_chunks` itself is a plain table. Other stores have their own FTS5
+   tables (`doc_page_fts` in pilot3/v2 stores, `deck_chunks_fts`, `results_notes_fts`, `deck_page_text_fts`).
+2. **Live search.** `plugins/reality-data/server/search_docs.py` fuses, by reciprocal rank fusion, the FTS5 leg
+   (`intelligence_fts`), `local_dense` (the bge-small 384-d `vector_index` folder, `REALITY_VECTOR_INDEX` overrides it;
+   the query is embedded locally by `reality_engine/ingestion/onnx_embedder.py`) and `seed_dense` (the stored 4,096-d
+   Nemotron / Qwen vectors of the best FTS hits averaged into the query vector, no provider call). `paid_dense`, a live
+   4,096-d query embed, runs only with `REALITY_DATA_ALLOW_PAID_EMBED=1` and only when `seed_dense` found nothing. No
+   live 4,096-d query embedding happens by default. `reality_engine/search/hybrid_search.py` is legacy.
+3. **Who runs OCR.** `reality_engine/processing/ocr_engine.py` `FinancialOCREngine` is instantiated by
+   `reality_engine/ingestion/content_classifier.py` (scanned-PDF fallback, under 300 text characters). `reality_engine/v2/observations.py`
+   never calls it: it reads OCR text already stored in `ocr_page` / `page_ocr` (written by `pilot3.ocr`, the HP
+   TextRecognizer or the model OCR fills, section T-238 below).
+4. **Forward panel path.** `reality_engine/research/strategy_runner.py` (T-258) reads
+   `D:/RealityEngine/t260_v3/forward_panel.parquet` and `t260_v3/bse_reg30_vetoes.parquet` by default, while
+   `reality_engine/research/forward_backtest.py` `DEFAULT_PANEL_PATH` / `DEFAULT_OUT_DIR` still point at the older
+   `D:/RealityEngine/t260/` (both panels exist on `D:`). Run `forward_backtest` by hand with
+   `--panel D:/RealityEngine/t260_v3/forward_panel.parquet` to match the ledger. Method docs:
+   `docs/research/T-258_strategy_runner.md`, `docs/research/T-260_forward_backtest.md`.
+
+**Code maps (snapshots, main checkout only).** `.ua/knowledge-graph.json` (Understand, analysed at `c0a34a66`: 251
+files, 3,024 nodes, 5,686 edges, 9 layers: Data Ingestion; Document Processing & OCR; V2 Observations & Page Reading;
+Storage & Schemas; Analytical Substrate Engines; Research & Factor Backtesting; Query, Search & Answer Synthesis;
+Pipeline Orchestration & Interfaces; Project Config & Documentation; 14-step tour). Most-imported modules:
+`reality_engine/config.py`, `reality_engine/db/readonly.py`, `reality_engine/db/repository.py`, `reality_engine/db/database.py`. Archify map:
+`D:\RealityEngine\reports\2026-12-06_reality_engine_architecture.html`. Neither is in git; re-run after large moves.
+
 ## 1. System Architecture & Directory Map
 
 Sections 1 and 2A to 2H describe the older research engine, which is still in the repo. The pilot lives in `reality_engine/pilot/`, `reality_engine/query/` and `tasks/pilot60/`: sections 2I to 2K.
@@ -9,7 +41,7 @@ Sections 1 and 2A to 2H describe the older research engine, which is still in th
 ```
 repo root/
 ├── reality_engine/
-│   ├── db/                 # SQLite (WAL) live databases + FTS5, repository (no PostgreSQL is installed or used)
+│   ├── db/                 # SQLite (WAL) live databases + FTS5 table intelligence_fts, repository (no PostgreSQL is installed or used)
 │   │   ├── schema.sql      # SQLite DDL (live): business_model_profiles, moat_evaluations, geographic_exposure, regulatory_political_risks, raw_documents, document_chunks, macro_events, ripple_effects (self-ref DAG)
 │   │   ├── postgres_schema.sql # UNUSED: Postgres DDL kept for reference only; nothing runs on it (countries, industries, companies, business_model_profiles, moat_evaluations, raw_documents, document_chunks ivfflat, macro_events, ripple_effects PN/MN/S, financial_metrics, model_explainer_rankings, lens_activation_log, pruning_decay_config)
 │   │   └── repository.py   # Query API & atomic persistence (moat_score GENERATED, ENI, ripple CTE, model rankings, dense substrate promotion)
@@ -38,8 +70,8 @@ repo root/
 │   │   ├── causal_engine.py       # Recursive CTE ripple_chain: PN=∏Pi, MN=RawN×PN×β, S=|MN|×20/(1+ln(1+Lag))
 │   │   ├── macro_simulator.py     # Macro policy shock propagation & impact matrix
 │   │   ├── pruning_engine.py      # Raw→dense promotion, decay λ; OWNS prune_decayed_signals(); structural-milestone (is_structural_milestone=1, T½ INF) survival
-│   │   ├── ocr_engine.py          # RapidOCR on DirectML or CUDA, else CPU: image & document text extractor (DirectML detector input 2000 px, REALITY_OCR_MAX_SIDE; 1024 lost 10-13 pts recall, bake-off 18 Nov)
-│   │   ├── document_parser.py     # PDF & presentation parser with section chunking → document_chunks (SQLite) + FTS5
+│   │   ├── ocr_engine.py          # RapidOCR on DirectML or CUDA, else CPU: image & document text extractor (DirectML detector input 2000 px, REALITY_OCR_MAX_SIDE; 1024 lost 10-13 pts recall, bake-off 18 Nov); FinancialOCREngine, called by ingestion/content_classifier.py
+│   │   ├── document_parser.py     # PDF & presentation parser with section chunking → document_chunks (SQLite) + FTS5 intelligence_fts
 │   │   ├── event_graph.py         # Transient event-graph spawner: parse %/date/exceptions, 2nd-order fwd/back supply chain
 │   │   ├── ensemble_ranker.py     # Per-stock/sector/geo/time+conditions + investor-majority model_explainer_rankings
 │   │   ├── eod_corrector.py       # Continuous self-correction: EOD price+FII/DII+event batch, per-scrip learned noise floor
@@ -51,7 +83,7 @@ repo root/
 │   │   ├── panic_monitor.py       # Market drawdown & crisis bargain absorption scanner
 │   │   └── inbox_runner.py        # Local inbox PDF/image scanning & indexing → raw_documents
 │   ├── search/             # Hybrid lexical & vector retrieval
-│   │   └── hybrid_search.py       # legacy search (LanceDB/bge + FTS5); the live search is plugins/reality-data/server/search_docs.py
+│   │   └── hybrid_search.py       # legacy search (LanceDB/bge + FTS5); the live search is plugins/reality-data/server/search_docs.py (section 0)
 │   ├── agent/              # High-context AI agent orchestration & deterministic tools
 │   │   ├── schemas.py             # Generalized Pydantic lens contracts (MacroEventExtraction, AdjacentPossibleExtraction, VideoIntelligenceExtraction, any lens)
 │   │   ├── tools.py               # Deterministic quantitative & causal tools (moat, ENI, ripple CTE, ensemble rank, event-graph)
@@ -251,7 +283,7 @@ quote prints the number but not the word that says what it is.
 
 #### Page OCR overlay for thin deck pages (T-034)
 
-The HP job writes one row per page to `tasks/pilot60/proto3_text/ocr_pages.jsonl.gz`
+Historical (T-034, PC era; the file is not on laptop main). The HP job wrote one row per page to `ocr_pages.jsonl.gz` in `tasks/pilot60/proto3_text/`
 (`isin`, `symbol`, `doc_type`, `doc_date`, `file_name`, `sha256`, `page`, `text`,
 `mean_confidence`, `low_conf_numbers`, plus `why`, `existing_chars` and `existing_text`
 from `tasks/pilot60/proto3_text/thin_pages.py`). The file is optional at run time:
@@ -2085,7 +2117,7 @@ reads prose only and fixes nothing.
    last one when a qid has two) and `<SYM>_questions.json`, and sends the question, the prose and the answer's own
    `numbers` rows (value, unit, period, source, quote, `formula`/`inputs`; 40 rows, quotes cut at 200 characters) to
    `beam-free` (`reasoning_effort` low, 4000 output tokens, `x-opencode-session` from `go_session.session_id` on one
-   stable job name per pass and the pool lane, `record_usage` to `tasks/ledgers/spend.jsonl`). Resumable: a `qid` +
+   stable job name per pass and the pool lane, `record_usage` to `spend.jsonl` in `tasks/ledgers/`, created on the first logged call and absent on laptop main until then). Resumable: a `qid` +
    `pass_no` already in `--out` is skipped, so pass 2 is the same command with `--pass-no 2`. One row per answer:
    `qid, pass_no, status, flags, dropped_flags, in_tok, out_tok, finish, attempts, error`.
 2. Flags carry `kind` = `contradicts_own_numbers` | `unsourced_cause` | `question_misfit`, plus `claim` and `why`. A
@@ -2279,7 +2311,7 @@ recorded in one SQLite file, `D:/RealityEngine/ledger/ledger.db`, by `reality_en
 ## Telegram priority build queue (T-214, 15 Nov 2026)
 
 Shivam 14-15 Nov: stores are built on demand per company, Telegram companies first. Refresh the source topics (read-only
-on Telegram, a copy of `reality_engine/data/telegram_session.session`): `python reality_engine/scripts/tg_backfill.py
+on Telegram, a copy of the Telethon session `telegram_session` in `reality_engine/data/`; it lives on the PC, where Telegram fetching runs, never in git): `python reality_engine/scripts/tg_backfill.py
 --topics 7,683` (Big Orders, PEAD), `python reality_engine/scripts/tag_telegram_posts.py`, `python -m
 reality_engine.scripts.tg_company_mentions --topics 7,683 --no-download` (writes `tg_company_mentions` and the
 git-ignored `reality_engine/data/tg_company_isins.json`). PEAD posts are image cards; their header (PEAD score, forward
