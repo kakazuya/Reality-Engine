@@ -192,11 +192,20 @@ Using `flag_split_between_filing_and_rebal` (`adj_factor` split/bonus `ex_date` 
   4. `v3_pure_tech_regime`: equal rank blend of `tech_52w_high_prox` + `tech_dist_sma200` + `reg30` + `V1+V2` + `0.065` vol target + causal regime gate.
 - **Audit Fix (`kill_missing_quote = 448` in v2 `v2_combo_tranche_stop`):** Investigated the `448` count after `kill_date = 2025-02-03`: there are exact `224` NSE trading days in `2025-02-04..2025-12-31`, so `pending_kill` stayed `True` while 2 unquoted entities remained in `lots`, incrementing `kill_missing_quote += 1` once per entity on every single post-kill session (`2 * 224 = 448`). Fixed by: (1) tracking unique unquoted kill entities via `kill_missing_quote_entities` so `kill_missing_quote` counts distinct entities (`len(...)`), not repeated daily MTM loops; and (2) guarding `_sell_fifo`, rebalance full exits (`tgt_val <= 0.0` sells exact `cur_qty`), `pending_stop_sells`, `pending_kill`, and terminal liquidation against `<= 1e-9` float-dust lots.
 
-### 9.2 Verification & Next Run Command
+### 9.2 Verification & Execution Results (`D:/RealityEngine/t260_v3/backtest`, 6 Dec 2026)
 - `python -m reality_engine.scripts.ssd_write_lint reality_engine/research/forward_backtest.py`: `0 finding(s)`.
-- `python -m pytest reality_engine/tests/test_forward_backtest.py -v` (with `REALITY_DATA_ROOT` set to an empty temp dir): **20 passed in 25.88s** (17 v1/v2 tests updated for `n_trials = 14`, plus 3 new v3 tests covering `--reg30-vetoes` entity/ISIN matching and CLI integration/auto-disable, causal `NIFTY 500 SMA200` `<= s_date` zero-look-ahead regime gate with `target_ann_vol = 0.065`, and `kill_missing_quote` non-double-counting).
-- **Next command once `v3-a` and `v3-b` parquets land:**
-  ```powershell
-  python -m reality_engine.research.forward_backtest --panel D:/RealityEngine/t260_v3/forward_panel.parquet --reg30-vetoes D:/RealityEngine/t260_v3/bse_reg30_vetoes.parquet --out D:/RealityEngine/t260_v3/backtest
-  ```
+- `python -m pytest reality_engine/tests/test_forward_backtest.py -v` (with `REALITY_DATA_ROOT` set to an empty temp dir): **20 passed in 25.88s** (`178 passed` across all 8 factor/T-260 test files on `main`).
+- **Full CLI run** (`python -m reality_engine.research.forward_backtest --panel D:/RealityEngine/t260_v3/forward_panel.parquet --reg30-vetoes D:/RealityEngine/t260_v3/bse_reg30_vetoes.parquet --out D:/RealityEngine/t260_v3/backtest`): **completed cleanly in `1228.2s` (`20m 29s`)**, `reg30_vetoes_loaded = true` (`99,284` rows), `stage3_book_rows = 28`:
+  - **Stage 1 Forecast Accuracy (`stage1_accuracy.csv`):**
+    - **`overall Rev` (`2021-2026`, `n=55,549`):** **`11.32%` MdAPE beats `naive_ttm` (`12.99%`, `NW t = +1.94`, dir hit `71.7% vs 22.5%`, `paired_win = 57.7%`)**; `2026 Live` (`n=824`): `9.91% vs 14.79%` (`NW t = +13.54`, `82.6%` dir hit).
+    - **`overall PAT`:** `33.62%` MdAPE beats `trend` (`40.47%`, `NW t = +2.80`); `2026 Live PAT`: `25.50%` beats `naive` (`27.92%`) and `trend` (`33.63%`, `NW t = +2.68`).
+    - **`overall OCF`:** `48.33%` MdAPE beats `naive_ttm` (`50.50%`, dir hit `60.3% vs 44.9%`).
+  - **Stage 2 Price Action (`stage2_ic.csv`):** `non_financial` `fwd_ocf_yield_1y` leads valuation factors at **`+0.0713` (6m, `t = +4.99`) / `+0.0890` (12m, `t = +4.50`, `Q5-Q1 = +9.16%`)**; `fwd_pe_1y` sharpens to **`-0.0833` (12m, `t = -3.51`, `Q5-Q1 = -11.49%`)**; `earnings_yield_recurring` holds `+0.0581 / +0.0773`.
+  - **Stage 3 Book Survival & `2026 Live` Milestone (`stage3_books.csv`, `n_trials = 14`, B5 `+12.02%` Prove / `+18.97%` Live):**
+    - **`2026 Live` (first full zero-kill sweep):** **ALL FOUR `V3_BOOKS` survived all of `2026 Live` (`strategy_killed_flag = False`, `max_dd = 4.76%–5.65%`)** while **every single one of the 10 `V1` + `V2` books (`16–25`) tripped permanent `> 8%` drawdown kill (`-5.54%` to `-10.21%`)**:
+      - `v3_pure_tech_regime`: **`+3.17%` CAGR**, `max_dd = 5.12%`, `7` bear regime rebalances (`reg30_vetoed = 15`).
+      - `v3_combo_ey_ocf_regime`: **`+0.79%` CAGR**, `max_dd = 5.12%`, `7` bear regime rebalances (`reg30_vetoed = 8`).
+      - `v3_combo_stop_regime`: `-0.67%` CAGR, **`max_dd = 4.76%`**, `43` wide stops.
+      - `v3_nonfin_fwd_ocf_regime`: `-1.78%` CAGR, `max_dd = 5.65%`, `reg30_vetoed = 9`.
+    - **`2021–2025 Prove`:** `v2_combo_tranche_stop` on the clean `v3` store improved to `+4.72%` CAGR (`max_dd = 8.06%` — **`6 bps`** from zero-kill 5y survival; `kill_missing_quote = 2` confirmed fixed from `448`). The 4 `V3_BOOKS` kept max DD tight (`8.16%–9.17%`), surviving to `2022-02-21..2022-05-12`, though still trailing `B5` (`+12.02%` Prove, `bh_survive = False`) because `NIFTY 500 SMA200` (`regime_bear_rebalances = 0..1`) only flipped bear after the `2022-02` pullback began (`v2_combo_tranche_stop` + `reg30_veto` + `stage3_books_nosplitgap.csv` confirm identical conclusions).
 
