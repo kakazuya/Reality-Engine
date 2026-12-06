@@ -151,5 +151,27 @@ Using `flag_split_between_filing_and_rebal` (`adj_factor` split/bonus `ex_date` 
 ### 7.2 v2 Verification & Next Run Command
 - `python reality_engine/scripts/ssd_write_lint.py reality_engine/research/forward_backtest.py`: `0 finding(s)`.
 - `python -m pytest reality_engine/tests/test_forward_backtest.py -v` (with `REALITY_DATA_ROOT` set to an empty temp dir): **17 passed in 20.62s** (11 v1 tests + 6 new v2 tests covering v1 fallback/v2 normalization, `non_financial` vs `financial` OCF slice, cleanliness/financial-OCF masking, `[t-20..t-1]` vol-scaling causality, `-8%` & `2.5 * ATR_14` trailing stops staying in cash until rebalance, and `n_trials = 10`).
-- Once `D:/RealityEngine/t260_v2/forward_panel.parquet` lands, run:
-  `python -m reality_engine.research.forward_backtest --panel D:/RealityEngine/t260_v2/forward_panel.parquet --out D:/RealityEngine/t260_v2/backtest`
+- Full CLI run (`python -m reality_engine.research.forward_backtest --panel D:/RealityEngine/t260_v2/forward_panel.parquet --out D:/RealityEngine/t260_v2/backtest`): **completed cleanly in `976.99 s`** (`stage3_book_rows = 20`, `panel_rows = 99,284`, `is_financial_rows = 13,174`, `is_exceptional_heavy_rows = 6,543`).
+
+---
+
+## 8. v2 Execution Results (`D:/RealityEngine/t260_v2/backtest`, 6 Dec 2026)
+
+### 8.1 Stage 1 Forecast Accuracy (v1 -> v2)
+- **`2026 Live PAT`:** Model MdAPE dropped from `32.10%` (v1) to **`25.07%`** (v2), beating both `naive_ttm` (`27.92%`, `paired_win = 57.8%`, `IC = 0.837 vs 0.780`, dir hit `66.8% vs 30.8%`) and `trend` (`24.45% vs 33.63%`, `paired_win = 63.0%`, `NW t = +2.99`, `IC = 0.823 vs 0.681`).
+- **`2021-2025 Prove PAT`:** Model MdAPE improved from `41.29%` (v1) to **`38.74%`** (`trend` `40.47%` overall).
+- **`overall OCF` (`2021-2026`):** Model MdAPE dropped to **`48.54%` vs `naive_ttm` `50.50%`** (`IC = 0.676 vs 0.658`, dir hit `60.4% vs 44.9%`; Prove `48.75% vs 50.65%`; Live `46.59% vs 49.18%`, `NW t = +6.43`).
+- **`2026 Live Revenue`:** `9.78%` MdAPE vs `14.79%` `naive_ttm` (`76.5%` paired win, `NW t = +8.22`), though 2021-2022 Prove Huber revenue remains slightly worse than v1 Ridge (`14.59%` vs `14.01%`) per `T-260_forward_store.md`.
+
+### 8.2 Stage 2 Price Action: Non-Financial OCF Breakthrough & Recurring PAT (`stage2_ic.csv`)
+- **Banks/NBFC separation (`is_financial`):** On `financial` rows (~117/mo), `ocf_yield` carries zero predictive signal (`6m IC = -0.0039`, `12m IC = +0.0049`, `BH no`). Removing financials raises `non_financial` (`~843`/mo) **`ocf_yield`** to **`+0.0614` (6m, `t = +6.51`) / `+0.0803` (12m, `t = +8.82`, 100% hit, `Q5-Q1 = +9.00%`, `BH yes`)**, and elevates **`fwd_ocf_yield_1y` to `+0.0710` (6m, `t = +4.95`) / `+0.0890` (12m, `t = +4.46`, `Q5-Q1 = +9.03%`, `BH yes`)** — beating trailing `ocf_yield`.
+- **Clean `fwd_ey_1y` / `fwd_pe_1y` & recurring EY (`overall all`):**
+  - `earnings_yield_recurring` achieves **`+0.0581` (6m, `t = +4.50`) / `+0.0773` (12m, `t = +5.72`, `Q5-Q1 = +8.43%`)**, outperforming raw `earnings_yield` (`+0.0565` / `+0.0730`).
+  - `fwd_pe_1y` sharpens from `-0.0479 / -0.0647` (v1) to **`-0.0628 (t = -3.57) / -0.0809 (t = -3.40`, `Q5-Q1 = -10.83%`)**; `fwd_ey_1y` improves to `+0.0521` (6m) / `+0.0602` (12m) and now clears the `placebo_p = 0.048` gate on both horizons (failed `0.143` in v1).
+
+### 8.3 Stage 3 FRAMEWORK Books (`stage3_books.csv`, `n_trials = 10`, B5 `+12.02%` Prove / `+18.97%` Live)
+- **Clean data impact on `V1_BOOKS`:** Fixing split shares & scale glitches lifted `fwd_ey_only` / `fwd_ey_margin` Prove CAGR from `+2.40%` (v1) to **`+8.41%`** (raw Sharpe `1.08`, kill delayed `2021-03-25 -> 2021-08-20`), though max DD `9.53%` still triggered the `> 8%` permanent kill.
+- **Pre-registered `V2_BOOKS` (vol scaling + trailing stops):**
+  - `v2_combo_tranche_stop` (`Tech + EY + Clean Fwd EY + V1/V2 + 8% causal vol target + -8%/2.5xATR stop`, `avg_gross_weight = 0.656`, `stopped_out = 362`) **survived all of 2021–2024** (`+3.80%` Prove CAGR, `max_strategy_dd = 8.13%`), breaching `> 8%` only on **`2025-02-03`** (`13 bps` shy of full Prove survival). In `2026 Live`, it again posted the lowest loss of all 10 books (`-5.54%`, `max_dd = 8.26%`, kill **`2026-06-08`** vs Jan-Mar for every unfiltered book). Note: `kill_missing_quote = 448` occurred on stopped/daily MTM checks over the 5-year span.
+  - `v2_tech_ey_volscaled` (`max_dd = 8.74%` Prove kill `2022-05-12`, Live `-8.64%` kill `2026-03-16`), `v2_tech_fwd_ey_volscaled` (`9.00%` Prove `2022-02-21`, Live `-6.97%` `2026-03-23`), and `v2_pure_tech_volscaled` (`9.05%` Prove `2021-08-23`, Live `-10.21%` `2026-03-13`) also failed to stay under `8%` drawdown or beat B5 (`bh_survive = False`, `deflated_sharpe <= 0.123`).
+- **Interpretation for `T-258`:** A `target_ann_vol = 0.08` + trailing-stop architecture brings 5-year max drawdown to ~`8.1%`, but `362` stop-outs create turnover drag (`₹54,027` costs, `₹178,935` taxes) and long-only small/mid exposure still dips >8% in 2025/2026 corrections without regime/index cash gating or `target_ann_vol ~ 0.06–0.07` + non-financial `fwd_ocf_yield_1y`.

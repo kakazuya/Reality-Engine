@@ -81,3 +81,13 @@
 3. **Dominant fundamental driver = `one_off_exceptional` (`17 / 28` resolved = `60.7%`):** Base-year PAT inflated by exceptional gains/demergers/disposals (`RAYMOND`, `KESORAMIND`, `GTL` ₹73.66 Cr property sale, `HGS` healthcare divestment, `JUBLPHARMA`, `VIPULLTD`) or distressed restructuring/defaults (`SADBHAV`, `GAYAPROJ`, `EMBDL`, `AGSTRA`) causes both extreme PAT forecast misses (`8`) and cheap-forward-PE traps (`8`). **Actionable veto:** strip `ExceptionalItemsBeforeTax` from trailing PAT before fitting `est_pat_1y`, and add a distress/default announcement veto from `bse_ann`.
 4. **Secondary fundamental drivers = `margin_shock` (`6/28`, `21.4%`) & `unpredictable_macro` (`3/28`, `10.7%`):** Windfall taxes (`MRPL` SAED/RIC on fuel exports), OEM/metal pricing squeeze (`ALLCARGO`, `BHEL`, `COMPINFO`), and macro demand slowdown (`SHANKARA`) explain the bulk of clean non-exceptional misses.
 5. **Zero paid-token guarantee:** `forward_miss_audit.py` enforces `:free` suffix and Kilo gateway hard-checks (`validate_free_kilo_model`); this production run tagged **23/25** unresolved PIT cases using free `nvidia/nemotron-3-ultra-550b-a55b:free` (cached in `D:/RealityEngine/t260/kilo_miss_cache.json`, 2 read timeouts left `unresolved`, 0 paid tokens).
+
+---
+
+## 4. v2 Panel Re-Audit (`D:/RealityEngine/t260_v2/miss_audit_report.md`, 6 Dec 2026)
+
+Re-running `forward_miss_audit` on `D:/RealityEngine/t260_v2/forward_panel.parquet` (`pit_violations_blocked = 14,911`, outputs at `D:/RealityEngine/t260_v2/miss_audit_cases.csv` and `D:/RealityEngine/t260_v2/miss_audit_report.md`) confirmed that v2 eliminated the worst v1 data artifacts:
+- **Pathological `fwd_ey_1y > 1.5` outliers cut `88%`:** `178` rows (v1) -> **`21`** rows (v2).
+- **Split/bonus trap contamination dropped to zero:** `3/16` (`18.8%`) top traps (`DHARAN`, `STEELXIND`, `NDL`) and `9/178` extreme outliers in v1 -> **`0/38`** cases and **`0/21`** extreme outliers in v2.
+- **100x XBRL scale leaks gone:** `GEEKAYWIRE` (`14,008x` PAT miss) and `IRCTC` (`24.8x` rev miss) vanished completely from top misses; `RAJESHEXPO` overshoot shrunk `~8x` (`38,862.7 Cr -> 4,968.2 Cr` est PAT, still `#1` at `129.6x` -> confirms need for `v3` own-margin scaling).
+- **Free Kilo summary:** `deterministic = 5`, `nvidia/nemotron-3-ultra-550b-a55b:free = 16` (`11` cache hits, `13` live calls, `status = skipped_http_-1` after `4` consecutive `60s` gateway read timeouts, `0` paid tokens), `no_pit_evidence = 7`, `unresolved = 10` (`one_off_exceptional = 12`, `margin_shock = 4`, `volume_demand_miss = 3`, `unpredictable_macro = 2`).
