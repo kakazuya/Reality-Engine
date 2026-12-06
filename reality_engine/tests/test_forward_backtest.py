@@ -722,7 +722,13 @@ def test_stage3_trailing_stop_stays_in_cash_until_rebalance():
 def test_stage3_v2_books_honest_n_trials():
     assert len(fb.V1_BOOKS) == 6
     assert len(fb.V2_BOOKS) == 4
-    assert len(fb.DEFAULT_BOOKS) == 10
+    assert len(fb.V3_BOOKS) == 4
+    assert len(fb.DEFAULT_BOOKS) == 14
+    for b in fb.V3_BOOKS:
+        assert b.target_ann_vol == pytest.approx(0.065)
+        assert b.apply_reg30_veto is True
+        assert b.regime_gate is True
+        assert b.regime_bear_scale == pytest.approx(0.50)
 
     dates = [d.strftime("%Y-%m-%d") for d in pd.bdate_range("2021-01-01", "2021-04-30")]
     idx_closes = _build_five_indices(dates, rising=True)
@@ -742,14 +748,219 @@ def test_stage3_v2_books_honest_n_trials():
             "tech_52w_high_prox": 0.85 + 0.02 * i,
             "tech_dist_sma200": 0.02 * (i + 1),
             "earnings_yield": 0.05 + 0.01 * i,
+            "earnings_yield_recurring": 0.048 + 0.01 * i,
             "ocf_yield": 0.06 + 0.01 * i,
+            "fwd_ocf_yield_1y": 0.065 + 0.01 * i,
             "fwd_ey_1y": 0.06 + 0.01 * i,
             "op_margin_pctile": 0.5 + 0.05 * i,
         }
         for i in range(5)
     ])
     comp = fb.run_stage3_comparison(fb.DEFAULT_BOOKS, signals, daily_mkt, idx_closes, phases=("prove",))
-    assert len(comp) == 10
-    assert set(comp["n_trials"]) == {10}
+    assert len(comp) == 14
+    assert set(comp["n_trials"]) == {14}
     assert set(b.name for b in fb.V2_BOOKS).issubset(set(comp["book"]))
+    assert set(b.name for b in fb.V3_BOOKS).issubset(set(comp["book"]))
+
+
+# --------------------------------------------------------------------------- #
+# 5. T-260 v3: Reg-30 Vetoes, Causal NIFTY500 SMA200 Regime Gate, 6.5% Vol, Audit
+# --------------------------------------------------------------------------- #
+def test_stage3_reg30_vetoes_and_cli_integration(tmp_path, monkeypatch):
+    import duckdb
+
+    dates = [d.strftime("%Y-%m-%d") for d in pd.bdate_range("2021-01-01", "2021-04-30")]
+    idx_closes = _build_five_indices(dates, rising=True)
+
+    mkt_rows = []
+    for t, d in enumerate(dates):
+        for ent, gain in (("R_ENT", 0.0), ("R_ISIN", 0.0), ("R_FALSE", 0.002), ("CLEAN", 0.003)):
+            px = 100.0 * (1.0 + gain * t)
+            mkt_rows.append({
+                "entity_id": ent, "date": d, "raw_close": px,
+                "tr_open": px, "tr_close": px, "value_inr": 50_000_000.0,
+            })
+    daily_mkt = pd.DataFrame(mkt_rows)
+
+    sig_date = dates[20]
+    signals = pd.DataFrame([
+        {"date": sig_date, "entity_id": "R_ENT", "isin": "INE0001", "tech_52w_high_prox": 0.99, "structural_shift": False, "technical_confirm": True},
+        {"date": sig_date, "entity_id": "R_ISIN", "isin": "INE0002", "tech_52w_high_prox": 0.98, "structural_shift": False, "technical_confirm": True},
+        {"date": sig_date, "entity_id": "R_FALSE", "isin": "INE0003", "tech_52w_high_prox": 0.95, "structural_shift": False, "technical_confirm": True},
+        {"date": sig_date, "entity_id": "CLEAN", "isin": "INE0004", "tech_52w_high_prox": 0.90, "structural_shift": False, "technical_confirm": True},
+    ])
+    reg30 = pd.DataFrame([
+        {"entity_id": "R_ENT", "isin": "INE0001", "date": sig_date, "veto_default_distress": True, "veto_demerger_break": False, "veto_regulatory_tax": False, "veto_any_reg30": True},
+        {"entity_id": "OTHER_ID", "isin": "INE0002", "date": sig_date, "veto_default_distress": False, "veto_demerger_break": True, "veto_regulatory_tax": False, "veto_any_reg30": True},
+        {"entity_id": "R_FALSE", "isin": "INE0003", "date": sig_date, "veto_default_distress": False, "veto_demerger_break": False, "veto_regulatory_tax": False, "veto_any_reg30": False},
+    ])
+
+    spec_on = fb.BookSpec(name="reg30_on", score_cols=("tech_52w_high_prox",), weights=(1.0,), apply_reg30_veto=True, top_n=4)
+    spec_off = fb.BookSpec(name="reg30_off", score_cols=("tech_52w_high_prox",), weights=(1.0,), apply_reg30_veto=False, top_n=4)
+    res_on = fb.run_portfolio_book(spec_on, signals, daily_mkt, idx_closes, phase="prove", reg30_vetoes=reg30)
+    res_off = fb.run_portfolio_book(spec_off, signals, daily_mkt, idx_closes, phase="prove", reg30_vetoes=reg30)
+    assert res_on["reg30_vetoed_count"] == 2  # R_ENT by entity_id + R_ISIN by isin
+    assert res_off["reg30_vetoed_count"] == 0
+    assert res_on["final_alloc_inr"] > res_off["final_alloc_inr"]  # dropped flat R_ENT & R_ISIN
+
+    # End-to-end CLI smoke test with --reg30-vetoes and --books v3 (plus missing path auto-disable)
+    db_path = tmp_path / "mini.duckdb"
+    con = duckdb.connect(str(db_path))
+    try:
+        full_dates = pd.bdate_range("2019-01-01", dates[-1])
+        px_rows = []
+        idx_rows = []
+        for t, dt in enumerate(full_dates):
+            d_str = dt.strftime("%Y-%m-%d")
+            if d_str >= "2020-11-01":
+                for ent, isin_c, gain in (("R_ENT", "INE0001", 0.0), ("R_ISIN", "INE0002", 0.0), ("R_FALSE", "INE0003", 0.002), ("CLEAN", "INE0004", 0.003)):
+                    px = 100.0 * (1.0 + gain * (t % 50) / 10.0)
+                    px_rows.append(("NSE", ent, dt.date(), isin_c, ent, px, px + 0.5, px - 0.5, px, 1000, 1000.0, 50_000_000.0, 1.0, px, px))
+            for idx_name in (*tl.BENCHMARK_CANDIDATES, fb.BENCHMARK):
+                idx_rows.append((idx_name, d_str, 1000.0 + t * 0.5))
+        con.execute("CREATE TABLE px_daily (exch VARCHAR, entity_id VARCHAR, date DATE, isin VARCHAR, symbol VARCHAR, close DOUBLE, adj_high DOUBLE, adj_low DOUBLE, adj_close DOUBLE, volume BIGINT, adj_volume DOUBLE, value_inr DOUBLE, cum_div_factor DOUBLE, adj_open DOUBLE, tr_close DOUBLE)")
+        con.executemany("INSERT INTO px_daily VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", px_rows)
+        con.execute("CREATE TABLE index_tri (index_name VARCHAR, date VARCHAR, tri DOUBLE)")
+        con.executemany("INSERT INTO index_tri VALUES (?,?,?)", idx_rows)
+        con.execute("CREATE TABLE adj_factor (entity_id VARCHAR, ex_date TIMESTAMP, kind VARCHAR, price_factor DOUBLE)")
+        con.execute("CREATE TABLE results_key (trading_isin VARCHAR, period_end DATE, known_at_utc VARCHAR)")
+
+        idx_loaded = fb.load_index_closes_from_duckdb(con, start="2019-01-01", end=dates[-1])
+        assert len(idx_loaded[fb.BENCHMARK]) == len(full_dates)
+    finally:
+        con.close()
+
+    panel_df = pd.DataFrame([
+        {
+            "date": sig_date, "entity_id": ent, "isin": isin_c, "is_financial": False,
+            "is_exceptional_heavy": False, "split_between_filing_and_date": False,
+            "tech_52w_high_prox": sc, "tech_dist_sma200": 0.05, "tech_dist_sma50": 0.02,
+            "tech_rsi_14": 55.0, "tech_atr_pct_14": 0.015, "tech_breakout_20d": 0.01, "tech_vol_ratio_20_200": 1.1,
+            "earnings_yield_recurring": 0.08, "fwd_ocf_yield_1y": 0.09, "fwd_ey_1y": 0.08,
+        }
+        for ent, isin_c, sc in (("R_ENT", "INE0001", 0.99), ("R_ISIN", "INE0002", 0.98), ("R_FALSE", "INE0003", 0.95), ("CLEAN", "INE0004", 0.90))
+    ])
+    panel_p = tmp_path / "forward_panel.parquet"
+    reg30_p = tmp_path / "bse_reg30_vetoes.parquet"
+    out_on = tmp_path / "out_on"
+    out_absent = tmp_path / "out_absent"
+    panel_df.to_parquet(panel_p, index=False)
+    reg30.to_parquet(reg30_p, index=False)
+    monkeypatch.setattr(
+        fb,
+        "build_t235_vetoes_from_duckdb",
+        lambda *a, **kw: pd.DataFrame(columns=["entity_id", "date_known", "signal"]),
+    )
+
+    rc = fb.main([
+        "--snapshot", str(db_path), "--panel", str(panel_p),
+        "--reg30-vetoes", str(reg30_p), "--out", str(out_on),
+        "--stage3-only", "--books", "v3", "--placebo-draws", "0",
+    ])
+    assert rc == 0
+    s3_csv = pd.read_csv(out_on / "stage3_books.csv")
+    assert set(s3_csv["book"]) == {b.name for b in fb.V3_BOOKS}
+    assert set(s3_csv["n_trials"]) == {4}
+    assert (s3_csv["reg30_vetoed_count"] == 2).all()
+
+    # Absent --reg30-vetoes path auto-disables cleanly without raising
+    rc2 = fb.main([
+        "--snapshot", str(db_path), "--panel", str(panel_p),
+        "--reg30-vetoes", str(tmp_path / "does_not_exist.parquet"), "--out", str(out_absent),
+        "--stage3-only", "--books", "v3", "--placebo-draws", "0",
+    ])
+    assert rc2 == 0
+    s3_absent = pd.read_csv(out_absent / "stage3_books.csv")
+    assert (s3_absent["reg30_vetoed_count"] == 0).all()
+
+
+def test_stage3_causal_nifty500_sma200_regime_gate_and_vol065():
+    dates = [d.strftime("%Y-%m-%d") for d in pd.bdate_range("2021-01-01", "2021-04-30")]
+    hist_dates = [d.strftime("%Y-%m-%d") for d in pd.bdate_range("2019-01-01", dates[-1])]
+    s_idx = 25
+    s_date = dates[s_idx]
+
+    # Build bull-then-future-crash vs bear-then-future-rally NIFTY 500 TRI series
+    idx_bull = _build_five_indices(dates, rising=True)
+    idx_bear = _build_five_indices(dates, rising=True)
+    bull_n500 = []
+    bear_n500 = []
+    for k, d in enumerate(hist_dates):
+        if d <= s_date:
+            bull_n500.append((d, 1000.0 + k * 1.0))  # strictly rising -> TRI[s_date] > SMA_200
+            # Flat at 1000 until last 20 sessions before s_date, then drop to 850 -> TRI[s_date] < SMA_200
+            bear_n500.append((d, 1000.0 if d < dates[5] else 850.0))
+        else:
+            # Future mutation strictly >= exec_day: crash bull, rally bear
+            bull_n500.append((d, 500.0))
+            bear_n500.append((d, 2000.0))
+    idx_bull[fb.BENCHMARK] = bull_n500
+    idx_bear[fb.BENCHMARK] = bear_n500
+
+    # Oscillating +/- 2% daily returns over [0..25] -> ~31.7% ann vol -> 0.065 / vol ~ 0.205
+    mkt_rows = []
+    px = 100.0
+    for t, d in enumerate(dates):
+        if 0 < t <= s_idx:
+            px *= 1.02 if (t % 2 == 0) else 0.98
+        mkt_rows.append({"entity_id": "G1", "date": d, "raw_close": px, "tr_open": px, "tr_close": px, "value_inr": 100_000_000.0})
+    daily_mkt = pd.DataFrame(mkt_rows)
+    signals = pd.DataFrame([
+        {"date": s_date, "entity_id": "G1", "tech_52w_high_prox": 0.95, "structural_shift": False, "technical_confirm": True},
+    ])
+
+    # 1. Regime gate alone (no vol scaling): bull=1.0 even with future crash, bear=0.50 even with future rally
+    spec_reg = fb.BookSpec(
+        name="reg_only", score_cols=("tech_52w_high_prox",), weights=(1.0,),
+        regime_gate=True, regime_bear_scale=0.50, top_n=1,
+    )
+    res_bull = fb.run_portfolio_book(spec_reg, signals, daily_mkt, idx_bull, phase="prove")
+    res_bear = fb.run_portfolio_book(spec_reg, signals, daily_mkt, idx_bear, phase="prove")
+    assert res_bull["regime_bear_rebalances"] == 0
+    assert res_bull["avg_gross_weight"] == pytest.approx(1.0)
+    assert res_bear["regime_bear_rebalances"] == 1
+    assert res_bear["avg_gross_weight"] == pytest.approx(0.50)
+
+    # 2. Combined 6.5% vol target + regime gate: bear scales vol_weight by 0.50
+    closes_sig = [mkt_rows[k]["tr_close"] for k in range(s_idx - 20, s_idx + 1)]
+    rets_20 = [closes_sig[i] / closes_sig[i - 1] - 1.0 for i in range(1, len(closes_sig))]
+    expected_vol_w = min(1.0, 0.065 / (float(np.std(rets_20, ddof=1)) * math.sqrt(252.0)))
+
+    spec_v3 = fb.BookSpec(
+        name="v3_vol_reg", score_cols=("tech_52w_high_prox",), weights=(1.0,),
+        target_ann_vol=0.065, vol_lookback_days=20,
+        regime_gate=True, regime_bear_scale=0.50, top_n=1,
+    )
+    res_v3_bull = fb.run_portfolio_book(spec_v3, signals, daily_mkt, idx_bull, phase="prove")
+    res_v3_bear = fb.run_portfolio_book(spec_v3, signals, daily_mkt, idx_bear, phase="prove")
+    assert res_v3_bull["avg_gross_weight"] == pytest.approx(expected_vol_w, rel=1e-6)
+    assert res_v3_bear["avg_gross_weight"] == pytest.approx(expected_vol_w * 0.50, rel=1e-6)
+
+
+def test_stage3_kill_missing_quote_no_double_count():
+    dates = [d.strftime("%Y-%m-%d") for d in pd.bdate_range("2021-01-01", "2021-04-30")]
+    idx_closes = _build_five_indices(dates, rising=True)
+
+    # CRASH drops -25% on t=30 -> strategy DD > 8% kill -> liquidates on t=31.
+    # SUSP stops having quotes after t=20 (all missing from t=21..end, ~65 trading days).
+    # kill_missing_quote must count 1 unique unquoted entity, NOT 65 daily re-counts.
+    mkt_rows = []
+    for t, d in enumerate(dates):
+        px_c = 100.0 if t < 30 else 75.0
+        mkt_rows.append({"entity_id": "CRASH", "date": d, "raw_close": px_c, "tr_open": px_c, "tr_close": px_c, "value_inr": 100_000_000.0})
+        if t <= 20:
+            mkt_rows.append({"entity_id": "SUSP", "date": d, "raw_close": 100.0, "tr_open": 100.0, "tr_close": 100.0, "value_inr": 100_000_000.0})
+    daily_mkt = pd.DataFrame(mkt_rows)
+
+    signals = pd.DataFrame([
+        {"date": dates[10], "entity_id": "CRASH", "fwd_ey_1y": 0.12, "structural_shift": False, "technical_confirm": True},
+        {"date": dates[10], "entity_id": "SUSP", "fwd_ey_1y": 0.11, "structural_shift": False, "technical_confirm": True},
+    ])
+    spec = fb.BookSpec(name="kill_mq_test", score_cols=("fwd_ey_1y",), weights=(1.0,), top_n=2)
+    res = fb.run_portfolio_book(spec, signals, daily_mkt, idx_closes, phase="prove")
+
+    assert res["strategy_killed_flag"] is True
+    assert res["kill_date"] == dates[30]
+    assert res["kill_missing_quote"] == 1
+
 
