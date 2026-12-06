@@ -209,3 +209,18 @@ Using `flag_split_between_filing_and_rebal` (`adj_factor` split/bonus `ex_date` 
       - `v3_nonfin_fwd_ocf_regime`: `-1.78%` CAGR, `max_dd = 5.65%`, `reg30_vetoed = 9`.
     - **`2021–2025 Prove`:** `v2_combo_tranche_stop` on the clean `v3` store improved to `+4.72%` CAGR (`max_dd = 8.06%` — **`6 bps`** from zero-kill 5y survival; `kill_missing_quote = 2` confirmed fixed from `448`). The 4 `V3_BOOKS` kept max DD tight (`8.16%–9.17%`), surviving to `2022-02-21..2022-05-12`, though still trailing `B5` (`+12.02%` Prove, `bh_survive = False`) because `NIFTY 500 SMA200` (`regime_bear_rebalances = 0..1`) only flipped bear after the `2022-02` pullback began (`v2_combo_tranche_stop` + `reg30_veto` + `stage3_books_nosplitgap.csv` confirm identical conclusions).
 
+## 9.3 Multicore Verification
+
+- **Implementation (`reality_engine/research/forward_backtest.py`):**
+  - Added `--workers` (int, default `1`) threaded through `main()` -> `run_cli(..., workers=...)` -> `run_stage3_comparison(..., workers=...)` using `concurrent.futures.ProcessPoolExecutor` with Windows-safe `spawn` initializer `_init_stage3_worker` (`_STAGE3_CTX` module-level worker context) and `_run_stage3_task` dispatching compact `(phase, spec_idx)` tuples.
+  - Precomputes shared Stage 3 market, causal 20d ADV, Wilder ATR_14, B5 benchmark, T-235 V1/V2 veto, BSE Reg-30 veto, and NIFTY 500 regime series ONCE in `_build_stage3_market_context` (dense `(n_entities, n_days)` NumPy matrices; zero-spawn in-process fast path when `workers <= 1` or `len(tasks) <= 1`), shared across both `stage3_books.csv` and `stage3_books_nosplitgap.csv` in `run_cli`.
+  - Sets `OMP_NUM_THREADS=1`, `MKL_NUM_THREADS=1`, `OPENBLAS_NUM_THREADS=1` both around worker spawn and inside `_init_stage3_worker` to avoid BLAS oversubscription, and deterministically sorts per-phase outputs by original `books` index before BH FDR & Deflated Sharpe post-processing.
+- **Measured Speedup & Bit-Exact Parity (`t260_v3`, `2,962,411` daily market rows, `28` books per comparison):**
+  - **28-book Stage 3 comparison (`run_stage3_comparison` on `DEFAULT_BOOKS`, shared `_Stage3MarketContext`):** `workers=1` = **`18.27s`** vs `workers=6` = **`5.12s`** (**`3.57x` speedup**, `exact_df_parity = True`).
+  - **End-to-end `--stage3-only --workers 6` CLI run** (`python -m reality_engine.research.forward_backtest --panel D:/RealityEngine/t260_v3/forward_panel.parquet --reg30-vetoes D:/RealityEngine/t260_v3/bse_reg30_vetoes.parquet --stage3-only --workers 6 --out D:/RealityEngine/t260_v3/backtest_mc_bench`, running DuckDB loads + split-gap flag + all `56` books across `stage3_books.csv` and `stage3_books_nosplitgap.csv`): completed in **`202.52s`** (`3m 23s` vs `1228.2s` / `20m 29s` prior full run).
+  - **CSV parity vs `D:/RealityEngine/t260_v3/backtest/` (`stage3_books.csv` and `stage3_books_nosplitgap.csv`):** exact `(phase, book)` order, exact `kill_date` match, and **`max_abs_diff = 0.0`** across `strategy_cagr`, `max_strategy_dd`, `costs_inr`, `taxes_inr`, `bh_q`, and `deflated_sharpe` (temporary `backtest_mc_bench` output directory removed after verification).
+- **Lint & Unit Tests:**
+  - `python reality_engine/scripts/ssd_write_lint.py reality_engine/research/forward_backtest.py`: `0 finding(s)`.
+  - `python -m pytest reality_engine/tests/test_forward_backtest.py -v` (with `REALITY_DATA_ROOT` set to an empty temp dir): **21 passed in 26.78s** (including `test_stage3_comparison_workers_parity` proving `workers=1` vs `workers=2` produces identical DataFrames, book order, `bh_q`, and `deflated_sharpe` across both `prove` and `live`).
+
+
