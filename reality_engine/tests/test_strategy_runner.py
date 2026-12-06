@@ -139,7 +139,7 @@ def test_t258_registry_and_all_set():
                      "t258_breadth_pure_tech", "t258_low_vol_quality"]
     for b in sr.T258_BOOKS:
         assert b.regime_gate and b.apply_reg30_veto and b.apply_v1_veto and b.apply_v2_veto
-        assert abs(sum(b.weights) - 1.0) < 1e-9 and len(b.weights) == len(b.score_cols)
+        assert abs(sum(abs(w) for w in b.weights) - 1.0) < 1e-9 and len(b.weights) == len(b.score_cols)
         assert getattr(b, "breadth_gate", True) is True  # True when the field exists
     by = {b.name: b for b in sr.T258_BOOKS}
     assert by["t258_breadth_combo_stop"].trailing_stop_pct == 0.12
@@ -149,10 +149,48 @@ def test_t258_registry_and_all_set():
     assert by["t258_breadth_combo_stop"].exclude_financial_ocf
     assert sr.HAS_BREADTH == ("breadth_gate" in fb.BookSpec.__dataclass_fields__)
     all_names = [b.name for b in sr.books_for("all")]
-    assert all_names == [b.name for b in (*fb.V1_BOOKS, *fb.V2_BOOKS, *fb.V3_BOOKS, *sr.T258_BOOKS)]
+    assert all_names == [b.name for b in (*fb.V1_BOOKS, *fb.V2_BOOKS, *fb.V3_BOOKS, *sr.T258_BOOKS, *sr.T262_BOOKS)]
     assert len(set(all_names)) == len(all_names)
     with pytest.raises(ValueError):
         sr.books_for("nope")
+
+
+def test_t262_registry_and_spec_hash_backward_compatibility(env):
+    names = [b.name for b in sr.T262_BOOKS]
+    assert names == [
+        "t262_rs_ocf_flow_core",
+        "t262_rs_ocf_flow_trail_stop",
+        "t262_ey_blend_ocf_flow",
+        "t262_pead_ocf_flow",
+    ]
+    assert [b.name for b in sr.books_for("t262")] == names
+    for b in sr.T262_BOOKS:
+        assert b.regime_gate and b.breadth_gate
+        assert b.apply_reg30_veto and b.apply_v1_veto and b.apply_v2_veto
+        assert b.inv_vol_power > 0.0
+        assert b.dd_brake_start is not None and b.dd_brake_full is not None
+        assert b.dd_brake_start < b.dd_brake_full < tl.STRATEGY_KILL_DD
+        assert abs(sum(abs(w) for w in b.weights) - 1.0) < 1e-9 and len(b.weights) == len(b.score_cols)
+
+    # Prior V1/V2/V3/T258 hashes must remain invariant when T-262 fields stay at defaults
+    import dataclasses, hashlib
+    for b in (*fb.V1_BOOKS, *fb.V2_BOOKS, *fb.V3_BOOKS, *sr.T258_BOOKS):
+        d = dataclasses.asdict(b)
+        for k in sr._T262_SPEC_DEFAULTS:
+            d.pop(k, None)
+        legacy_h = hashlib.sha256(json.dumps(d, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:12]
+        assert sr.spec_hash(b) == legacy_h
+
+    # Tweaking any T-262 field changes spec_hash
+    b0 = sr.T262_BOOKS[0]
+    assert sr.spec_hash(dataclasses.replace(b0, dd_brake_min_scale=0.15)) != sr.spec_hash(b0)
+    assert sr.spec_hash(dataclasses.replace(b0, inv_vol_power=0.5)) != sr.spec_hash(b0)
+
+    res = _run(env, book_set="t262", workers=2)
+    assert res["status"] == "ran" and res["n_books_run"] == 4
+    trials = sr.read_trials(env["ledger"])
+    assert set(trials["book"]) == set(names)
+    assert set(trials["phase"]) == {"prove", "live"}
 
 
 def test_latest_snapshot_discovery(tmp_path):

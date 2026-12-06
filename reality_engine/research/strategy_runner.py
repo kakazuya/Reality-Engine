@@ -134,12 +134,94 @@ T258_BOOKS: Tuple[BookSpec, ...] = (
     ),
 )
 
+T262_BOOKS: Tuple[BookSpec, ...] = (
+    BookSpec(
+        name="t262_rs_ocf_flow_core",
+        score_cols=("tech_52w_high_prox", "earnings_yield_recurring", "fwd_ocf_yield_1y", "delivery_3m", "insider_net_to_mcap", "vol_12m"),
+        weights=(0.20, 0.20, 0.20, 0.15, 0.10, -0.15),
+        top_n=22,
+        target_ann_vol=0.15,
+        inv_vol_power=1.0,
+        dd_brake_start=0.036,
+        dd_brake_full=0.062,
+        dd_brake_min_scale=0.12,
+        dd_brake_power=1.8,
+        regime_bear_scale=0.80,
+        breadth_gate=True,
+        breadth_low_thresh=0.40,
+        breadth_low_scale=0.80,
+        description="t262 RS + Recurring EY + Non-Fin Fwd OCF + Delivery + Insider + LowVol + InvVol + Causal DD Brake",
+        **{k: v for k, v in _COMMON_KW.items() if k != "regime_bear_scale"},
+        **_CLEAN_KW,
+    ),
+    BookSpec(
+        name="t262_rs_ocf_flow_trail_stop",
+        score_cols=("tech_52w_high_prox", "earnings_yield_recurring", "fwd_ocf_yield_1y", "delivery_3m", "insider_net_to_mcap", "vol_12m"),
+        weights=(0.20, 0.20, 0.20, 0.15, 0.10, -0.15),
+        top_n=22,
+        target_ann_vol=0.15,
+        inv_vol_power=1.0,
+        trailing_stop_pct=0.18,
+        trailing_stop_atr_mult=4.5,
+        dd_brake_start=0.036,
+        dd_brake_full=0.062,
+        dd_brake_min_scale=0.12,
+        dd_brake_power=1.8,
+        regime_bear_scale=0.80,
+        breadth_gate=True,
+        breadth_low_thresh=0.40,
+        breadth_low_scale=0.80,
+        description="t262 RS + Recurring EY + Non-Fin Fwd OCF + Delivery + Insider + LowVol + InvVol + Wide -18%/4.5xATR Stop + Causal DD Brake",
+        **{k: v for k, v in _COMMON_KW.items() if k != "regime_bear_scale"},
+        **_CLEAN_KW,
+    ),
+    BookSpec(
+        name="t262_ey_blend_ocf_flow",
+        score_cols=("tech_52w_high_prox", "earnings_yield_recurring", "fwd_ey_1y", "fwd_ocf_yield_1y", "delivery_3m", "insider_net_to_mcap", "vol_12m"),
+        weights=(0.20, 0.12, 0.08, 0.20, 0.15, 0.10, -0.15),
+        top_n=22,
+        target_ann_vol=0.15,
+        inv_vol_power=1.0,
+        dd_brake_start=0.036,
+        dd_brake_full=0.062,
+        dd_brake_min_scale=0.12,
+        dd_brake_power=1.8,
+        regime_bear_scale=0.80,
+        breadth_gate=True,
+        breadth_low_thresh=0.40,
+        breadth_low_scale=0.80,
+        description="t262 RS + Recurring/Fwd EY Blend + Non-Fin Fwd OCF + Delivery + Insider + LowVol + InvVol + Causal DD Brake",
+        **{k: v for k, v in _COMMON_KW.items() if k != "regime_bear_scale"},
+        **_CLEAN_KW,
+    ),
+    BookSpec(
+        name="t262_pead_ocf_flow",
+        score_cols=("tech_52w_high_prox", "earnings_yield_recurring", "fwd_ocf_yield_1y", "q_pat_yoy", "delivery_3m", "insider_net_to_mcap", "vol_12m"),
+        weights=(0.20, 0.15, 0.20, 0.10, 0.10, 0.10, -0.15),
+        top_n=18,
+        target_ann_vol=0.14,
+        inv_vol_power=1.0,
+        dd_brake_start=0.034,
+        dd_brake_full=0.060,
+        dd_brake_min_scale=0.10,
+        dd_brake_power=1.5,
+        regime_bear_scale=0.75,
+        breadth_gate=True,
+        breadth_low_thresh=0.40,
+        breadth_low_scale=0.75,
+        description="t262 RS + Recurring EY + Non-Fin Fwd OCF + PEAD Q-PAT YoY + Delivery + Insider + LowVol + InvVol + Causal DD Brake",
+        **{k: v for k, v in _COMMON_KW.items() if k != "regime_bear_scale"},
+        **_CLEAN_KW,
+    ),
+)
+
 BOOK_SETS: Dict[str, Tuple[BookSpec, ...]] = {
     "v1": fb.V1_BOOKS,
     "v2": fb.V2_BOOKS,
     "v3": fb.V3_BOOKS,
     "t258": T258_BOOKS,
-    "all": (*fb.V1_BOOKS, *fb.V2_BOOKS, *fb.V3_BOOKS, *T258_BOOKS),
+    "t262": T262_BOOKS,
+    "all": (*fb.V1_BOOKS, *fb.V2_BOOKS, *fb.V3_BOOKS, *T258_BOOKS, *T262_BOOKS),
 }
 
 
@@ -181,9 +263,26 @@ def _mtime(path: Optional[Path]) -> Optional[float]:
         return None
 
 
+_T262_SPEC_DEFAULTS: Mapping[str, Any] = {
+    "inv_vol_power": 0.0,
+    "dd_brake_start": None,
+    "dd_brake_full": None,
+    "dd_brake_min_scale": 0.10,
+    "dd_brake_power": 1.5,
+}
+
+
 def spec_hash(spec: BookSpec) -> str:
-    """Stable 12-hex hash of every ``BookSpec`` field (a tweak is a new trial)."""
-    blob = json.dumps(dataclasses.asdict(spec), sort_keys=True, default=str)
+    """Stable 12-hex hash of every ``BookSpec`` field (a tweak is a new trial).
+
+    T-262 extension fields equal to their no-op defaults are omitted so prior
+    ``V1``/``V2``/``V3``/``T258`` ledger hashes stay identical across upgrades.
+    """
+    payload = dataclasses.asdict(spec)
+    for k, default_v in _T262_SPEC_DEFAULTS.items():
+        if payload.get(k) == default_v:
+            payload.pop(k, None)
+    blob = json.dumps(payload, sort_keys=True, default=str)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:12]
 
 

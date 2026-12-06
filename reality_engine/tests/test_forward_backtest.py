@@ -1297,5 +1297,110 @@ def test_stage3_causal_breadth_gate_and_backward_compatibility():
     pd.testing.assert_frame_equal(comp_w1, comp_w2, check_exact=True)
 
 
+def test_stage3_causal_dd_brake_trims_and_prevents_kill():
+    assert fb._causal_dd_brake_scale(0.02, start=0.035, full=0.060) == pytest.approx(1.0)
+    assert fb._causal_dd_brake_scale(0.08, start=0.035, full=0.060, min_scale=0.12) == pytest.approx(0.12)
+    mid = fb._causal_dd_brake_scale(0.0475, start=0.035, full=0.060, min_scale=0.10, power=2.0)
+    assert mid == pytest.approx(1.0 - 0.25 * 0.90, rel=1e-12)
+
+    dates = [d.strftime("%Y-%m-%d") for d in pd.bdate_range("2021-01-01", "2021-04-30")]
+    idx_closes = _build_five_indices(dates, rising=True)
+
+    # Rally to peak at t=25, then drop -1.5%/day for 7 sessions (t=26..32, -10.0% cumulative), then recover
+    px_list = []
+    px = 100.0
+    for t in range(len(dates)):
+        if 10 < t <= 25:
+            px *= 1.008
+        elif 26 <= t <= 32:
+            px *= 0.985
+        elif t >= 33:
+            px *= 1.006
+        px_list.append(px)
+
+    mkt_rows = [
+        {"entity_id": "D0", "date": d, "raw_close": p, "tr_open": p, "tr_close": p, "value_inr": 100_000_000.0}
+        for d, p in zip(dates, px_list)
+    ]
+    daily_mkt = pd.DataFrame(mkt_rows)
+    signals = pd.DataFrame([
+        {"date": dates[9], "entity_id": "D0", "tech_52w_high_prox": 0.95, "structural_shift": False, "technical_confirm": True},
+    ])
+
+    spec_nobrake = fb.BookSpec(name="no_brake", score_cols=("tech_52w_high_prox",), weights=(1.0,), top_n=1)
+    res_killed = fb.run_portfolio_book(spec_nobrake, signals, daily_mkt, idx_closes, phase="prove")
+    assert res_killed["strategy_killed_flag"] is True
+    assert res_killed["dd_brake_trims"] == 0
+
+    spec_braked = fb.BookSpec(
+        name="with_brake",
+        score_cols=("tech_52w_high_prox",),
+        weights=(1.0,),
+        top_n=1,
+        dd_brake_start=0.030,
+        dd_brake_full=0.055,
+        dd_brake_min_scale=0.10,
+        dd_brake_power=1.5,
+    )
+    res_safe = fb.run_portfolio_book(spec_braked, signals, daily_mkt, idx_closes, phase="prove")
+    assert res_safe["strategy_killed_flag"] is False
+    assert res_safe["max_strategy_dd"] <= tl.STRATEGY_KILL_DD
+    assert res_safe["dd_brake_trims"] >= 1
+    assert res_safe["final_alloc_inr"] > res_killed["final_alloc_inr"]
+
+
+def test_stage3_inv_vol_sizing_causality_and_cash_on_veto():
+    # Helper unit checks: equal weight when power=0, capped + cash-preserving when power>0
+    assert fb._compute_inv_vol_weights([0.01, 0.03], power=0.0, top_n=4) == pytest.approx([0.25, 0.25])
+    ws = fb._compute_inv_vol_weights([0.005, 0.040, 0.040], power=1.0, top_n=4)
+    assert sum(ws) == pytest.approx(3.0 / 4.0, rel=1e-12)  # 4th slot dropped -> 25% stays in cash
+    assert ws[0] > ws[1] == pytest.approx(ws[2], rel=1e-12)
+    # Capped weight before re-norm compressed 0.80 -> 2/3, so renormalized share is strictly < 0.80 * (3/4)
+    assert ws[0] == pytest.approx(((2.0 / 3.0) / ((2.0 / 3.0) + 0.20)) * (3.0 / 4.0), rel=1e-12)
+
+    dates = [d.strftime("%Y-%m-%d") for d in pd.bdate_range("2021-01-01", "2021-04-30")]
+    idx_closes = _build_five_indices(dates, rising=True)
+    s_idx = 25
+    s_date = dates[s_idx]
+
+    # V_LOW: calm 0.3% oscillation <= s_date, then +10% after exec_day (must not leak)
+    # V_HIGH: volatile 3.0% oscillation <= s_date, then +10% after exec_day
+    mkt_rows = []
+    for t, d in enumerate(dates):
+        p_low = 100.0 * (1.0 + (0.003 if t % 2 == 0 else -0.003)) if t <= s_idx else 110.0
+        p_high = 100.0 * (1.0 + (0.030 if t % 2 == 0 else -0.030)) if t <= s_idx else 110.0
+        mkt_rows.append({"entity_id": "V_LOW", "date": d, "raw_close": p_low, "tr_open": p_low, "tr_close": p_low, "value_inr": 100_000_000.0})
+        mkt_rows.append({"entity_id": "V_HIGH", "date": d, "raw_close": p_high, "tr_open": p_high, "tr_close": p_high, "value_inr": 100_000_000.0})
+    daily_mkt = pd.DataFrame(mkt_rows)
+    signals = pd.DataFrame([
+        {"date": s_date, "entity_id": "V_LOW", "tech_52w_high_prox": 0.90, "structural_shift": False, "technical_confirm": True},
+        {"date": s_date, "entity_id": "V_HIGH", "tech_52w_high_prox": 0.95, "structural_shift": False, "technical_confirm": True},
+    ])
+
+    # Mutate future prices on >= exec_day+5: must not alter V_LOW vs V_HIGH causal vol weights
+    mkt_fut = daily_mkt.copy()
+    mkt_fut.loc[(mkt_fut["entity_id"] == "V_LOW") & (mkt_fut["date"] >= dates[s_idx + 5]), ["raw_close", "tr_open", "tr_close"]] = 150.0
+
+    spec_iv = fb.BookSpec(
+        name="inv_vol_test",
+        score_cols=("tech_52w_high_prox",),
+        weights=(1.0,),
+        top_n=2,
+        inv_vol_power=1.0,
+    )
+    res_a = fb.run_portfolio_book(spec_iv, signals, daily_mkt, idx_closes, phase="prove")
+    res_b = fb.run_portfolio_book(spec_iv, signals, mkt_fut, idx_closes, phase="prove")
+    # V_LOW went from ~100 to 150 on exec_day+5, so res_b > res_a ONLY because of V_LOW's bigger initial weight;
+    # check costs_inr at rebalance (same on exec_day) to prove initial sizing was invariant to future prices
+    # Compare on truncated horizon up to s_idx+2:
+    trunc_mkt_a = daily_mkt[daily_mkt["date"] <= dates[s_idx + 2]].copy()
+    trunc_mkt_b = mkt_fut[mkt_fut["date"] <= dates[s_idx + 2]].copy()
+    ra_t = fb.run_portfolio_book(spec_iv, signals, trunc_mkt_a, idx_closes, phase="prove")
+    rb_t = fb.run_portfolio_book(spec_iv, signals, trunc_mkt_b, idx_closes, phase="prove")
+    assert ra_t["final_alloc_inr"] == pytest.approx(rb_t["final_alloc_inr"], rel=1e-12)
+    assert res_b["final_alloc_inr"] > res_a["final_alloc_inr"]
+
+
+
 
 

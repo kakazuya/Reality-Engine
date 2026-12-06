@@ -1,7 +1,8 @@
 # T-258: continuous FRAMEWORK strategy runner and cumulative trial ledger
 
-Code: `reality_engine/research/strategy_runner.py`. Tests: `reality_engine/tests/test_strategy_runner.py`
-(12 synthetic tests, no store read; run with `REALITY_DATA_ROOT` set to an empty temp dir, T-255).
+Code: `reality_engine/research/strategy_runner.py`, `reality_engine/research/forward_backtest.py`.
+Tests: `reality_engine/tests/test_strategy_runner.py`, `reality_engine/tests/test_forward_backtest.py`
+(synthetic tests, no store read; run with `REALITY_DATA_ROOT` set to an empty temp dir, T-255).
 
 ## What it does
 One command re-runs every registered FRAMEWORK book over **Prove (2021-01-01 to 2025-12-31)** and **Live (2026)**
@@ -24,7 +25,7 @@ python -m reality_engine.research.strategy_runner --books t258 --workers 6
 | `--panel` | `D:/RealityEngine/t260_v3/forward_panel.parquet` | T-260 v3 forward panel (read only) |
 | `--reg30-vetoes` | `D:/RealityEngine/t260_v3/bse_reg30_vetoes.parquet` | BSE Reg-30 vetoes (read only; skipped if missing) |
 | `--ledger-dir` | `D:/RealityEngine/backtest_ledger` | Where the ledger lives |
-| `--books` | `all` | `v1`, `v2`, `v3`, `t258`, `all` (= V1 + V2 + V3 + T258, 18 books) |
+| `--books` | `all` | `v1`, `v2`, `v3`, `t258`, `t262`, `all` (= V1 + V2 + V3 + T258 + T262, 22 books) |
 | `--workers` | 6 on the CLI; 1 in `run()` | Passed to `run_stage3_comparison` (ProcessPoolExecutor). Results match a 1-worker run exactly (tested). |
 | `--if-stale` | off | If the fingerprint is already in `runs.jsonl`, prints `{"status": "up_to_date", ...}` and exits 0 |
 | `--check-only` | off | Prints `stale` or `up_to_date` with the fingerprint parts; writes nothing |
@@ -104,6 +105,25 @@ only when `"breadth_gate" in BookSpec.__dataclass_fields__` (`strategy_runner.HA
 Status 2026-12-06: built and tested on synthetic data only. The full run on `truth_2026-12-05.duckdb` waits
 for the breadth merge (the orchestrator runs it after both branches merge).
 
+## T-262 Prove optimization (`2021-2025`) and causal risk layer
+All 18 prior (`V1`–`V3`, `T258`) books failed Prove (`-4.08%` to `-11.60%` vs B5, `8.06%–12.20%` max DD, 18/18 killed):
+1. `tech_dist_sma200` top-20 picks extended spikes (`-5.75%` standalone CAGR, `42.58%` DD); replacing it with bounded `tech_52w_high_prox`, `-vol_12m`, `delivery_3m`, `insider_net_to_mcap`, `q_pat_yoy`, and `non_financial fwd_ocf_yield_1y` + `earnings_yield_recurring` raised unscaled Prove raw Sharpe from `0.55` to `1.65–1.70`.
+2. Month-end-only `6.5%` vol target + `<0.45 -> 0.40x` breadth choked bull recoveries (`0.52` gross) yet still hit `>8%` mid-month drawdowns (`2021-08`, `2022-02-24`, `2025-02/03`).
+3. New opt-in `BookSpec` controls in `forward_backtest.py` (no-op defaults; `strategy_runner.spec_hash` omits default T-262 keys so all 18 prior ledger hashes stay identical):
+   - **Causal inverse-volatility sizing** (`inv_vol_power`, `_causal_entity_vol_20d`, `_compute_inv_vol_weights`): weights surviving top-N names by `1 / vol_20d ** power` strictly using closes `<= s_date`, capped at `2.0 / len` and preserving H03 cash-on-veto scaling.
+   - **Causal daily drawdown brake** (`dd_brake_start`, `dd_brake_full`, `dd_brake_min_scale`, `dd_brake_power`, `_causal_dd_brake_scale`): checked at EOD `t` on `strat_dd`, executes pro-rata exposure trims at `t+1` open (`dd_brake_trims`, never buys mid-month), and caps monthly rebalance gross via `min(regime_weight, breadth_weight, target_brake_scale)`.
+
+Four `T262_BOOKS` registered in `strategy_runner.py` (designed strictly on Prove `2021-2025`; `2026` Live is strictly out-of-sample). Latest run `20261206T191612Z-54c9a3` on `truth_2026-12-05.duckdb` (`m_total_cumulative = 22`):
+
+| Book | Prove | Prove excess vs B5 | Prove max DD | Prove raw SR | Prove BH q | Prove DSR | Live | Live excess vs B5 | Live max DD |
+|---|---|---|---|---|---|---|---|---|---|
+| `t262_rs_ocf_flow_core` | PASS | +2.10% | 7.73% | 1.94 | 0.938 | 0.134 | LAG_B5 | -23.42% | 6.84% |
+| `t262_rs_ocf_flow_trail_stop` | PASS | +1.55% | 7.71% | 1.89 | 0.938 | 0.119 | LAG_B5 | -18.72% | 5.33% |
+| `t262_ey_blend_ocf_flow` | PASS | +1.09% | 7.71% | 1.79 | 0.938 | 0.108 | LAG_B5 | -23.39% | 6.84% |
+| `t262_pead_ocf_flow` | PASS | +0.92% | 7.80% | 1.73 | 0.938 | 0.106 | LAG_B5 | -22.72% | 6.49% |
+
+All 4 `T262` books pass Prove (`<= 8.0%` DD, beat B5 after 0.30% RT cost & tax, 0 kills) and survive 2026 Live with 0 kills (`5.33%–6.84%` Live DD; `t262_rs_ocf_flow_trail_stop` `+0.25%` Live CAGR). Note: because B5 has `18.41%` Prove vol vs `~7%` portfolio vol, daily `(R_p - R_b)` tracking error yields `nw_t <= +0.06` and `global_bh_q = 0.938` (`global_bh_survive = False`).
+
 ## How `trading_limits.py` is enforced (`Signal` -> `gate_order`)
 Every admission in `run_portfolio_book` builds `tl.Signal(company, date_known=s_date, source="T-260",
 name=book, direction=1, strength=composite_score)`. It then calls `tl.gate_order(signal, as_of=s_date,
@@ -126,7 +146,7 @@ technical_confirm)`. The runner inherits all of it unchanged:
 | Fluke control | per run: `tl.bh_survivors` + `tl.deflated_sharpe`; cumulative: same functions with `m_total_cumulative` (above) |
 
 ## Tests (`reality_engine/tests/test_strategy_runner.py`)
-- Registry: 4 T-258 books, `all` = V1 + V2 + V3 + T258, and the breadth kwargs set only when the field exists.
+- Registry: 4 T-258 books, 4 T-262 books, `all` = V1 + V2 + V3 + T258 + T262 (22 books), backward-compatible `spec_hash` preservation for prior 18 books, and the breadth kwargs set only when the field exists.
 - Discovery of the newest snapshot across several directories.
 - Fingerprint changes on a new mtime, a new book set or a spec tweak.
 - `--check-only` writes nothing.
