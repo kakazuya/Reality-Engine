@@ -3,11 +3,67 @@
 Module `reality_engine/research/forward_fundamentals_store.py`, tests `reality_engine/tests/test_forward_fundamentals_store.py`.
 
 ```
-python -m reality_engine.research.forward_fundamentals_store --out D:/RealityEngine/t260_v3 \
-    --v1-dir D:/RealityEngine/t260 --v2-dir D:/RealityEngine/t260_v2
+python -m reality_engine.research.forward_fundamentals_store --out D:/RealityEngine/t260_v4 \
+    --v1-dir D:/RealityEngine/t260 --v2-dir D:/RealityEngine/t260_v2 --v3-dir D:/RealityEngine/t260_v3 --workers 6
 ```
 
-Input: `truth_2026-12-05.duckdb`, read-only. Output: `forward_panel.parquet` (63 columns: the 57 v1 columns unchanged, then 6 v2 columns; one row per company per month-end, sorted by date then company) and `store_summary.json`. Money is in rupees. The code now builds v3. v3 changes only how `est_rev_1y` and `est_pat_1y` are computed; the columns are the same. v1 outputs stay in `D:/RealityEngine/t260/` and v2 outputs in `D:/RealityEngine/t260_v2/`. Neither is overwritten: `--out` may not equal `--v1-dir` or `--v2-dir`, and both are only read, for the comparison.
+Input: `truth_2026-12-05.duckdb`, read-only. Output: `forward_panel.parquet` (76 columns: the 57 v1 columns unchanged, then 6 v2 columns, then 13 v4 columns; one row per company per month-end, sorted by date then company) and `store_summary.json`. Money is in rupees. The code now builds v4 (T-261, section below). v1, v2 and v3 outputs stay in `D:/RealityEngine/t260/`, `t260_v2/` and `t260_v3/`. None is overwritten: `--out` may not equal `--v1-dir`, `--v2-dir` or `--v3-dir`; they are only read, for the comparison.
+
+## v4 build (T-261, 7 Dec 2026)
+
+Build: 99,284 rows, 2,307 companies, 95 month-ends (same grid as v3). `--workers 6`: 357 s (wall 358 s; v3 with 6 workers was 197.6 s, the extra time is the net-debt load and the v4 rank columns, not separately timed), parent peak RAM 2.86 GB, 32.1 MB parquet, 505 MB total process writes (DuckDB spill and pool start-up included, as in v3). Training rows with a target newer than the fit date: 0. `ssd_write_lint`: 0 findings. Tests with an empty `REALITY_DATA_ROOT`: store 69 pass (23 new), `forward_backtest` + `forward_miss_audit` 33 pass.
+
+### `fwd_pe_1y`'s negative IC is not a defect
+
+`fwd_pe_1y` is log(mcap / est PAT). A **negative** IC means a lower forward P/E earns a higher excess return: value works. v3's -0.0833 (Prove, 12 m) is the expected sign; its mirror `fwd_ey_1y` is +0.063. The real gap was that the forward yield (+0.063) ranked returns *worse* than trailing `earnings_yield` (+0.073) and recurring trailing yield (+0.077). v4 targets that gap and the PAT level error.
+
+### What changed (settings fixed in the code before the v4 build; Prove 2021-2025 only was inspected)
+
+| Item | v4 rule |
+|---|---|
+| `est_pat_1y` | Recurring TTM PAT + `PAT_MODEL_WEIGHT` (0.5) x the v3 model's predicted change, then the v3 margin clips. Equal-weight combination of the model and recurring no-change (the v3 doc's pre-registered candidate: recurring PAT as the level). Revenue and OCF estimators unchanged. |
+| Forward valuation guard (`fwd_valuation_guard`) | Blank every forward valuation column (`fwd_pe_1y`, `fwd_ey_1y`, `fwd_ocf_yield_1y`, `implied_pat_growth`, `fwd_vs_ttm_ey_spread`, `fwd_p_sales_1y`, `fwd_ev_ebitda_1y`, `fwd_ebitda_ev_1y`) when abs(`fwd_ey_1y`) > 1.5, or when mcap / previous month-end mcap over tr_close / previous tr_close is outside 1/3x-3x (share count out of line with the price: a split or bonus not yet in the filed count, a missed unit slip; previous month-end only, gap <= 40 days, PIT). Trailing ratios are left as they are. Guarded: 134 rows (102 yield > 1.5, 34 mcap steps). Split-flagged rows guarded: 0, because v2's share adjustment already removed the DHARAN / STEELXIND / NDL traps; the guard is the second line. |
+| Net debt / EV | `net_debt` = `BorrowingsCurrent` + `BorrowingsNoncurrent` (else `ShortTermBorrowings` + `LongTermBorrowings`) - `CashAndCashEquivalents`, from the same half-year `results_facts` filings as equity (INR unit, quarantined files dropped), only where the filing has equity and at least one of those items (a missing item is then 0). Non-financials only; 300-day staleness; blanked when abs > 50x mcap (40 rows). `ev` = mcap + net debt, > 0. 18,888 points; coverage 52.3% (`ev` 50.3%). |
+| New columns | `earnings_yield_recurring` (recurring TTM PAT / mcap), `pat_accel` (latest quarter PAT YoY minus the previous quarter's, `factor_weights.quarter_facts`, clipped -5..5), `net_debt`, `ev`, `est_ebitda_1y` (`ttm_op` x `est_rev_1y` / `ttm_rev`: trailing EBITDA margin on forecast revenue), `fwd_p_sales_1y` (log mcap / est revenue), `fwd_ev_ebitda_1y` (log EV / est EBITDA, both > 0), `fwd_ebitda_ev_1y` (sign kept), `pat_margin_est` (est PAT / est revenue), `fwd_ey_1y_secz` (date 1/99% winsorised, z within date x sector with >= 5 names, else the date z), `fwd_value_rank` (equal-weight mean of date percentile ranks of `earnings_yield_recurring`, `fwd_ey_1y`, `fwd_ebitda_ev_1y`, `fwd_ocf_yield_1y` for non-financials, `-fwd_p_sales_1y`; >= 2 parts), `value_mom_rank` (mean of the date ranks of `fwd_value_rank` and `mom_12_1`; both needed), `fwd_valuation_guard`. |
+| Summary | `estimator_builds` and `build.accuracy` now score Prove rows only (dated before 2026-01-01) and add `median_ape` (= `forward_backtest` stage-1 MdAPE) and the no-change baseline. New `prove_return_ic`: monthly Spearman IC (>= 20 names, Newey-West t, lags 5 / 11) of each valuation factor and each earlier build's stored `fwd_*` against `ret_ex_6m` / `ret_ex_12m`, all and non-financial, plus same-row comparisons. |
+
+### Forecast error, Prove rows (`estimator_builds`; same rows for every build)
+
+| Target | Rows | MdAPE v3 -> v4 | No change | Median err / rev v3 -> v4 | IC of predicted change v3 -> v4 |
+|---|---|---|---|---|---|
+| Revenue | 54,725 | 0.1135 -> 0.1135 | 0.1294 | 0.126 -> 0.126 | 0.023 -> 0.023 |
+| PAT | 53,426 | **0.3386 -> 0.3147** | 0.2919 (recurring) | **0.0328 -> 0.0309** | **0.178 -> 0.185** |
+| OCF | 44,506 | 0.4853 -> 0.4853 | 0.5066 | 0.0595 -> 0.0595 | 0.304 -> 0.304 |
+
+PAT is still behind recurring no-change on level (MdAPE 0.315 vs 0.292); the gap is cut by half (v3 +0.047, v4 +0.023), and the change IC is higher. RAJESHEXPO 2023-10-31 (thin-margin collapse): est / realised v3 132.9x -> v4 88.0x (no change 38.7x).
+
+### Forward return IC, Prove 2021-2025 (`prove_return_ic`, all rows)
+
+| Factor | 6 m IC (NW t) | 12 m IC (NW t) |
+|---|---|---|
+| v3 `fwd_pe_1y` | -0.0658 (-3.79) | -0.0833 (-3.51) |
+| v4 `fwd_pe_1y` | -0.0638 (-3.72) | -0.0783 (-3.36) |
+| v3 `fwd_ey_1y` | +0.0555 (3.45) | +0.0632 (2.78) |
+| v4 `fwd_ey_1y` | +0.0540 (3.40) | +0.0621 (2.89) |
+| v4 `fwd_ocf_yield_1y` (non-financial) | +0.0775 (6.03) | +0.0884 (4.58) |
+| `earnings_yield` / `earnings_yield_recurring` | +0.0614 / +0.0624 | +0.0730 / +0.0773 |
+| `fwd_ebitda_ev_1y` / `fwd_ev_ebitda_1y` | +0.0528 (6.50) / -0.0485 | +0.0653 (8.73) / -0.0605 |
+| `fwd_p_sales_1y` | -0.0462 | -0.0677 |
+| `pat_accel` / `pat_margin_est` | +0.0113 / +0.0088 | +0.0207 (2.52) / -0.0034 |
+| `fwd_ey_1y_secz` | +0.0388 | +0.0412 |
+| **`fwd_value_rank`** | **+0.0658 (4.02)** | **+0.0820 (3.85)** |
+| **`value_mom_rank`** | **+0.1035 (4.90)** | **+0.1057 (4.55)** |
+| `mom_12_1` alone | +0.0679 | +0.0444 |
+
+On the rows both builds hold, v3 -> v4 `fwd_ey_1y` is 0.0616 -> 0.0621 (12 m) and `fwd_pe_1y` -0.0829 -> -0.0815: the PAT blend and the guard leave the forward yield's ranking where it was. The v4 `fwd_pe_1y` all-row move to -0.078 comes from the rows the two builds do not share (`fwd_pe_1y` exists only where est PAT > 0, and the blend changes which rows that is), not from a change in sign or ranking.
+
+### Findings
+
+- The PAT blend is the best PAT level model so far (MdAPE 0.315, error / revenue 0.031) and its change IC rises; it does not beat recurring no-change on level.
+- No single forward yield beats `earnings_yield_recurring` (0.077 at 12 m). Sector-neutralising hurts every yield (`fwd_ey_1y_secz` 0.041 vs 0.062): value in this universe is partly a sector bet.
+- The equal-weight `fwd_value_rank` (0.082) beats every single yield, and confirming it with 12-1 momentum (`value_mom_rank`) gives 0.106 at both horizons, the highest IC in the store. EBITDA/EV has the steadiest IC (NW t 8.7).
+- **Caveat:** the v4 feature list was chosen after looking at v3 feature ICs on the same Prove 2021-2025 months (the brief allowed Prove inspection). The weights are fixed equal weights and nothing was grid-searched, but these ICs are in-sample. 2026 Live was not inspected; it is the test for `fwd_value_rank` and `value_mom_rank`.
+- Not done here: `forward_backtest.STAGE2_PIT_FACTORS` does not list the v4 columns yet (outside this ticket's files); a non-lagging revenue anchor (pre-registered in v3) was not built.
 
 ## Multicore build: `--workers N` (6 Dec 2026)
 
