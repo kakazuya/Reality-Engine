@@ -1185,6 +1185,9 @@ class BookSpec:
     regime_gate: bool = False
     regime_bear_scale: float = 0.50
     regime_sma_window: int = 200
+    breadth_gate: bool = False
+    breadth_low_thresh: float = 0.45
+    breadth_low_scale: float = 0.40
 
 
 V1_BOOKS: Tuple[BookSpec, ...] = (
@@ -1747,6 +1750,35 @@ def _causal_regime_scale_weight(
     return float(bear_scale) if bench_vals[pos] < sma else 1.0
 
 
+def _compute_breadth_by_date(signals_df: Optional[pd.DataFrame]) -> Dict[str, float]:
+    """Compute causal market-breadth share ``tech_dist_sma200 > 0`` per signal date.
+
+    At each signal date ``s_date < exec_day``, returns the share of finite
+    ``tech_dist_sma200`` rows in ``signals_df[date == s_date]`` strictly above ``0.0``
+    when at least ``MIN_SPLIT_NAMES`` finite rows exist, otherwise ``1.0``.
+    """
+    if signals_df is None or signals_df.empty:
+        return {}
+    if "date" not in signals_df.columns or "tech_dist_sma200" not in signals_df.columns:
+        return {}
+
+    dates_list = _normalize_date_strings(signals_df["date"])
+    vals = pd.to_numeric(signals_df["tech_dist_sma200"], errors="coerce").to_numpy(dtype=np.float64)
+    finite_mask = np.isfinite(vals)
+    if not finite_mask.any():
+        return {}
+
+    tmp = pd.DataFrame({
+        "date": np.asarray(dates_list, dtype=object)[finite_mask],
+        "above": (vals[finite_mask] > 0.0).astype(np.float64),
+    })
+    grouped = tmp.groupby("date", sort=False)["above"].agg(["count", "mean"])
+    out: Dict[str, float] = {}
+    for dt_s, row in grouped.iterrows():
+        out[str(dt_s)] = float(row["mean"]) if int(row["count"]) >= MIN_SPLIT_NAMES else 1.0
+    return out
+
+
 def _compute_trailing_stop_dist(spec: BookSpec, atr_pct: Optional[float]) -> Optional[float]:
     """Tighter of fixed ``trailing_stop_pct`` and ``trailing_stop_atr_mult * ATR_14``."""
     candidates: List[float] = []
@@ -1785,6 +1817,7 @@ class _Stage3MarketContext:
     bench_dates: List[str]
     bench_vals: List[float]
     phase_b5: Dict[str, Tuple[List[str], List[float], List[float]]]
+    breadth_by_date: Optional[Dict[str, float]] = None
 
 
 def _phase_trading_days(all_days: Sequence[str], phase: str) -> List[str]:
@@ -1834,11 +1867,13 @@ def _build_stage3_market_context(
     daily_market: pd.DataFrame,
     index_closes: Mapping[str, Sequence[Tuple[Any, Any]]],
     *,
+    signals_df: Optional[pd.DataFrame] = None,
     veto_events: Optional[pd.DataFrame] = None,
     reg30_vetoes: Optional[pd.DataFrame] = None,
     need_atr: bool = False,
     need_reg30: bool = False,
     need_regime_bench: bool = False,
+    need_breadth: bool = False,
     phases: Sequence[str] = ("prove", "live"),
 ) -> _Stage3MarketContext:
     """Build compact dense NumPy market/ADV/ATR/B5/veto lookups once for Stage 3."""
@@ -1982,6 +2017,9 @@ def _build_stage3_market_context(
     bench_dates, bench_vals = (
         _parse_benchmark_series(index_closes, BENCHMARK) if need_regime_bench else ([], [])
     )
+    breadth_by_date = (
+        _compute_breadth_by_date(signals_df) if (need_breadth and signals_df is not None) else None
+    )
 
     return _Stage3MarketContext(
         all_days=all_days,
@@ -1998,6 +2036,7 @@ def _build_stage3_market_context(
         bench_dates=bench_dates,
         bench_vals=bench_vals,
         phase_b5=phase_b5,
+        breadth_by_date=breadth_by_date,
     )
 
 
@@ -2084,11 +2123,13 @@ def run_portfolio_book(
         _market_ctx = _build_stage3_market_context(
             daily_market,
             index_closes,
+            signals_df=signals_df,
             veto_events=veto_events,
             reg30_vetoes=reg30_vetoes,
             need_atr=spec.trailing_stop_atr_mult is not None,
             need_reg30=spec.apply_reg30_veto,
             need_regime_bench=spec.regime_gate,
+            need_breadth=spec.breadth_gate,
             phases=(phase,),
         )
 
@@ -2105,6 +2146,14 @@ def run_portfolio_book(
     reg30_by_isin = _market_ctx.reg30_by_isin
     bench_dates = _market_ctx.bench_dates
     bench_vals = _market_ctx.bench_vals
+    if spec.breadth_gate:
+        breadth_by_date = (
+            _market_ctx.breadth_by_date
+            if _market_ctx.breadth_by_date is not None
+            else _compute_breadth_by_date(signals_df)
+        )
+    else:
+        breadth_by_date = {}
 
     def _get_quote(ent: str, day_str: str) -> Tuple[Optional[float], Optional[float], Optional[float]]:
         ei = ent_to_idx.get(ent)
@@ -2210,6 +2259,7 @@ def run_portfolio_book(
     adv_capped_count = 0
     stopped_out_count = 0
     regime_bear_rebalances = 0
+    breadth_bear_rebalances = 0
     gross_weights_log: List[float] = []
 
     strat_nav_series: List[float] = []
@@ -2396,7 +2446,14 @@ def run_portfolio_book(
             )
             if regime_weight < 1.0:
                 regime_bear_rebalances += 1
-            gross_weight = vol_weight * regime_weight
+            breadth_weight = 1.0
+            if spec.breadth_gate:
+                breadth_above_200 = breadth_by_date.get(s_date, 1.0)
+                if breadth_above_200 < float(spec.breadth_low_thresh):
+                    breadth_weight = float(spec.breadth_low_scale)
+            if breadth_weight < 1.0:
+                breadth_bear_rebalances += 1
+            gross_weight = vol_weight * min(regime_weight, breadth_weight)
             gross_weights_log.append(gross_weight)
             if gross_weight < 1.0:
                 desired_alloc = {ent: val * gross_weight for ent, val in desired_alloc.items()}
@@ -2568,6 +2625,7 @@ def run_portfolio_book(
         "stopped_out_count": stopped_out_count,
         "clean_excluded_count": clean_excluded_count,
         "regime_bear_rebalances": regime_bear_rebalances,
+        "breadth_bear_rebalances": breadth_bear_rebalances,
         "avg_gross_weight": float(np.mean(gross_weights_log)) if gross_weights_log else 1.0,
         "sharpe_period": ex_stats["sharpe_period"],
         "sharpe_ann": ex_stats["sharpe_ann"],
@@ -2606,11 +2664,13 @@ def run_stage3_comparison(
     market_ctx = _market_ctx or _build_stage3_market_context(
         daily_market,
         index_closes,
+        signals_df=signals_df,
         veto_events=veto_events,
         reg30_vetoes=reg30_vetoes,
         need_atr=any(b.trailing_stop_atr_mult is not None for b in books_list),
         need_reg30=any(b.apply_reg30_veto for b in books_list),
         need_regime_bench=any(b.regime_gate for b in books_list),
+        need_breadth=any(b.breadth_gate for b in books_list),
         phases=phases_list,
     )
 
@@ -2863,11 +2923,13 @@ def run_cli(
             s3_ctx = _build_stage3_market_context(
                 daily_mkt,
                 idx_closes,
+                signals_df=prep_panel,
                 veto_events=vetoes,
                 reg30_vetoes=reg30_df,
                 need_atr=any(b.trailing_stop_atr_mult is not None for b in books),
                 need_reg30=any(b.apply_reg30_veto for b in books),
                 need_regime_bench=any(b.regime_gate for b in books),
+                need_breadth=any(b.breadth_gate for b in books),
                 phases=("prove", "live"),
             )
             s3 = run_stage3_comparison(

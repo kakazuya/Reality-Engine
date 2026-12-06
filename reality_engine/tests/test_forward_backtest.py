@@ -1085,4 +1085,217 @@ def test_stage3_comparison_workers_parity():
     )
 
 
+def test_stage3_causal_breadth_gate_and_backward_compatibility():
+    # Default V1/V2/V3 books must stay 100% backward-compatible with breadth_gate=False
+    assert len(fb.DEFAULT_BOOKS) == 14
+    for b in fb.DEFAULT_BOOKS:
+        assert b.breadth_gate is False
+        assert b.breadth_low_thresh == pytest.approx(0.45)
+        assert b.breadth_low_scale == pytest.approx(0.40)
+
+    dates = [d.strftime("%Y-%m-%d") for d in pd.bdate_range("2021-01-01", "2021-04-30")]
+    hist_dates = [d.strftime("%Y-%m-%d") for d in pd.bdate_range("2019-01-01", dates[-1])]
+    s_idx = 25
+    s_date = dates[s_idx]
+
+    idx_bull = _build_five_indices(dates, rising=True)
+    idx_bear = _build_five_indices(dates, rising=True)
+    idx_bull[fb.BENCHMARK] = [(d, 1000.0 + k * 1.0) for k, d in enumerate(hist_dates)]
+    idx_bear[fb.BENCHMARK] = [
+        (d, 1000.0 if d < dates[5] else 850.0) for d in hist_dates
+    ]
+
+    # Build 20 liquid entities oscillating +/-2% up to s_date for uniform deterministic vol_weight
+    entities = [f"B{i:02d}" for i in range(20)]
+    mkt_rows = []
+    px_osc = 100.0
+    for t, d in enumerate(dates):
+        if 0 < t <= s_idx:
+            px_osc *= 1.02 if (t % 2 == 0) else 0.98
+        for ent in entities:
+            mkt_rows.append({
+                "entity_id": ent, "date": d, "raw_close": px_osc,
+                "tr_open": px_osc, "tr_close": px_osc, "value_inr": 100_000_000.0,
+            })
+    daily_mkt = pd.DataFrame(mkt_rows)
+
+    def _make_panel(n_finite: int, n_above: int) -> pd.DataFrame:
+        rows = []
+        for i, ent in enumerate(entities):
+            if i < n_above:
+                sma_dist = 0.05
+            elif i < n_finite:
+                sma_dist = -0.05
+            else:
+                sma_dist = float("nan")
+            rows.append({
+                "date": s_date,
+                "entity_id": ent,
+                "tech_52w_high_prox": 0.98 - 0.01 * i,
+                "tech_dist_sma200": sma_dist,
+                "earnings_yield": 0.06,
+                "earnings_yield_recurring": 0.06,
+                "fwd_ey_1y": 0.06,
+                "ocf_yield": 0.06,
+                "fwd_ocf_yield_1y": 0.06,
+                "op_margin_pctile": 0.5,
+                "structural_shift": False,
+                "technical_confirm": True,
+            })
+        return pd.DataFrame(rows)
+
+    # Low breadth: 6/18 finite > 0.0 (= 0.3333 < 0.45), with 2 NaNs excluded from denominator
+    sig_low = _make_panel(n_finite=18, n_above=6)
+    # High breadth: 12/18 finite > 0.0 (= 0.6667 >= 0.45)
+    sig_high = _make_panel(n_finite=18, n_above=12)
+    # Below MIN_SPLIT_NAMES (10 < 15): all negative, must fall back to breadth=1.0
+    sig_small = _make_panel(n_finite=10, n_above=0)
+
+    # 1. Breadth gate alone: low breadth scales desired_alloc by 0.40; high & small stay 1.0
+    spec_breadth = fb.BookSpec(
+        name="breadth_only",
+        score_cols=("tech_52w_high_prox",),
+        weights=(1.0,),
+        breadth_gate=True,
+        breadth_low_thresh=0.45,
+        breadth_low_scale=0.40,
+        top_n=1,
+    )
+    res_low = fb.run_portfolio_book(spec_breadth, sig_low, daily_mkt, idx_bull, phase="prove")
+    res_high = fb.run_portfolio_book(spec_breadth, sig_high, daily_mkt, idx_bull, phase="prove")
+    res_small = fb.run_portfolio_book(spec_breadth, sig_small, daily_mkt, idx_bull, phase="prove")
+
+    assert res_low["breadth_bear_rebalances"] == 1
+    assert res_low["avg_gross_weight"] == pytest.approx(0.40)
+    # B00 price is flat after s_date in daily_mkt, so final NAV reflects 0.40 invested with 0.30% RT cost
+    expected_final_low = 1_000_000.0 * (1.0 - 0.40 * tl.ROUND_TRIP_COST)
+    assert res_low["final_alloc_inr"] == pytest.approx(expected_final_low, rel=1e-6)
+
+    assert res_high["breadth_bear_rebalances"] == 0
+    assert res_high["avg_gross_weight"] == pytest.approx(1.0)
+    assert res_small["breadth_bear_rebalances"] == 0
+    assert res_small["avg_gross_weight"] == pytest.approx(1.0)
+
+    # 2. Combined regime_gate + breadth_gate uses min(regime_weight, breadth_weight), not product
+    spec_both = fb.BookSpec(
+        name="both_gates",
+        score_cols=("tech_52w_high_prox",),
+        weights=(1.0,),
+        regime_gate=True,
+        regime_bear_scale=0.50,
+        breadth_gate=True,
+        breadth_low_thresh=0.45,
+        breadth_low_scale=0.40,
+        top_n=1,
+    )
+    res_both = fb.run_portfolio_book(spec_both, sig_low, daily_mkt, idx_bear, phase="prove")
+    assert res_both["regime_bear_rebalances"] == 1
+    assert res_both["breadth_bear_rebalances"] == 1
+    assert res_both["avg_gross_weight"] == pytest.approx(0.40)
+
+    spec_both_reg_tighter = fb.BookSpec(
+        name="both_gates_reg_tighter",
+        score_cols=("tech_52w_high_prox",),
+        weights=(1.0,),
+        regime_gate=True,
+        regime_bear_scale=0.50,
+        breadth_gate=True,
+        breadth_low_thresh=0.45,
+        breadth_low_scale=0.60,
+        top_n=1,
+    )
+    res_reg_tighter = fb.run_portfolio_book(
+        spec_both_reg_tighter, sig_low, daily_mkt, idx_bear, phase="prove"
+    )
+    assert res_reg_tighter["avg_gross_weight"] == pytest.approx(0.50)
+
+    # 3. Combined with causal vol_weight: gross_weight = vol_weight * min(regime_weight, breadth_weight)
+    closes_sig = [
+        r["tr_close"] for r in mkt_rows if r["entity_id"] == "B00" and r["date"] <= s_date
+    ][-(20 + 1) :]
+    rets_20 = [closes_sig[k] / closes_sig[k - 1] - 1.0 for k in range(1, len(closes_sig))]
+    expected_vol_w = min(1.0, 0.065 / (float(np.std(rets_20, ddof=1)) * math.sqrt(252.0)))
+
+    spec_vol_both = fb.BookSpec(
+        name="vol_both",
+        score_cols=("tech_52w_high_prox",),
+        weights=(1.0,),
+        target_ann_vol=0.065,
+        vol_lookback_days=20,
+        regime_gate=True,
+        regime_bear_scale=0.50,
+        breadth_gate=True,
+        breadth_low_thresh=0.45,
+        breadth_low_scale=0.40,
+        top_n=1,
+    )
+    res_vol_both = fb.run_portfolio_book(spec_vol_both, sig_low, daily_mkt, idx_bear, phase="prove")
+    assert res_vol_both["avg_gross_weight"] == pytest.approx(expected_vol_w * 0.40, rel=1e-6)
+
+    # 4. Strict causality: future prices >= exec_day & future signal dates have zero effect on s_date
+    # Verify tech_dist_sma200 on s_date is invariant to -40% crash on >= exec_day
+    tech_dates = pd.bdate_range("2020-04-01", periods=230)
+    base_px = np.linspace(100.0, 140.0, 230)
+    crash_px = base_px.copy()
+    crash_px[210:] *= 0.60  # crash strictly after signal index 209
+    tech_orig = fb.compute_technicals_for_series(
+        pd.DataFrame({"entity_id": "B00", "date": tech_dates, "adj_close": base_px})
+    )
+    tech_crash = fb.compute_technicals_for_series(
+        pd.DataFrame({"entity_id": "B00", "date": tech_dates, "adj_close": crash_px})
+    )
+    assert math.isfinite(tech_orig.loc[209, "tech_dist_sma200"])
+    assert tech_crash.loc[209, "tech_dist_sma200"] == pytest.approx(
+        tech_orig.loc[209, "tech_dist_sma200"],
+        rel=1e-12,
+    )
+
+    sig_with_future = pd.concat(
+        [sig_low, sig_high.assign(date=dates[s_idx + 20])],
+        ignore_index=True,
+    )
+    end_exec_dates = dates[: s_idx + 2]
+    daily_mkt_trunc = daily_mkt[daily_mkt["date"].isin(end_exec_dates)].copy()
+    res_orig_trunc = fb.run_portfolio_book(spec_vol_both, sig_low, daily_mkt_trunc, idx_bear, phase="prove")
+    res_fut_sig_trunc = fb.run_portfolio_book(
+        spec_vol_both, sig_with_future, daily_mkt_trunc, idx_bear, phase="prove"
+    )
+    assert res_fut_sig_trunc["breadth_bear_rebalances"] == res_orig_trunc["breadth_bear_rebalances"] == 1
+    assert res_fut_sig_trunc["avg_gross_weight"] == pytest.approx(res_orig_trunc["avg_gross_weight"], rel=1e-12)
+    assert res_fut_sig_trunc["costs_inr"] == pytest.approx(res_orig_trunc["costs_inr"], rel=1e-12)
+    assert res_fut_sig_trunc["final_alloc_inr"] == pytest.approx(res_orig_trunc["final_alloc_inr"], rel=1e-12)
+
+    # Also verify _compute_breadth_by_date at s_date is invariant to future signal rows
+    b_low = fb._compute_breadth_by_date(sig_low)
+    b_with_fut = fb._compute_breadth_by_date(sig_with_future)
+    assert b_low[s_date] == pytest.approx(6.0 / 18.0, rel=1e-12)
+    assert b_with_fut[s_date] == pytest.approx(b_low[s_date], rel=1e-12)
+    assert b_with_fut[dates[s_idx + 20]] == pytest.approx(12.0 / 18.0, rel=1e-12)
+
+    # 5. Default V1/V2/V3 books ignore low breadth (breadth_gate=False) & match workers=2 parity
+    from dataclasses import replace
+
+    comp_default = fb.run_stage3_comparison(
+        fb.DEFAULT_BOOKS, sig_low, daily_mkt, idx_bull, phases=("prove",), workers=1
+    )
+    assert (comp_default["breadth_bear_rebalances"] == 0).all()
+    v3_spec = next(b for b in fb.V3_BOOKS if b.name == "v3_pure_tech_regime")
+    v3_tech = comp_default[comp_default["book"] == "v3_pure_tech_regime"].iloc[0]
+    assert v3_tech["avg_gross_weight"] == pytest.approx(expected_vol_w, rel=1e-6)
+
+    v3_with_breadth = replace(v3_spec, breadth_gate=True)
+    res_v3_breadth = fb.run_portfolio_book(v3_with_breadth, sig_low, daily_mkt, idx_bull, phase="prove")
+    assert res_v3_breadth["breadth_bear_rebalances"] == 1
+    assert res_v3_breadth["avg_gross_weight"] == pytest.approx(expected_vol_w * 0.40, rel=1e-6)
+
+    comp_w1 = fb.run_stage3_comparison(
+        (spec_breadth, spec_both), sig_low, daily_mkt, idx_bear, phases=("prove",), workers=1
+    )
+    comp_w2 = fb.run_stage3_comparison(
+        (spec_breadth, spec_both), sig_low, daily_mkt, idx_bear, phases=("prove",), workers=2
+    )
+    pd.testing.assert_frame_equal(comp_w1, comp_w2, check_exact=True)
+
+
+
 
