@@ -235,6 +235,182 @@ def test_naive_and_trend_estimates():
     ]
 
 
+# (d) v2: unit slips, share counts, recurring PAT, AR equity, estimator ------- #
+def test_decade_glitch_flags_a_100x_filing_and_accepts_a_confirmed_new_level():
+    entity = pd.Series(["A"] * 8 + ["B"] * 3)
+    values = pd.Series([1e9, 1.1e9, 1.2e9, 1.0e11, 1.1e9,  # one 100x slip, then normal again
+                        1.1e11, 1.15e11, 1.12e11,  # a real 100x level shift: confirmed by the second value
+                        2e9, 2e9, 2.4e9])
+    flags = ffs.decade_glitch_flags(entity, values)
+    assert flags.tolist() == [False, False, False, True, False, True, False, False, False, False, False]
+
+
+def test_decade_glitch_ignores_small_companies_and_non_decade_steps():
+    entity = pd.Series(["A"] * 4)
+    assert not ffs.decade_glitch_flags(entity, pd.Series([1e5, 1e5, 1e7, 1e7])).any()  # below Rs 1 crore
+    assert not ffs.decade_glitch_flags(entity, pd.Series([1e9, 1e9, 2.5e10, 2.5e10])).any()  # 25x: not a decade
+
+
+def _events(rows):
+    return pd.DataFrame(rows, columns=["entity_id", "ex_date", "kind", "price_factor"]).assign(
+        ex_date=lambda f: pd.to_datetime(f["ex_date"]))
+
+
+def test_share_counts_split_timing_and_face_value_glitch():
+    events = _events([("A", "2024-09-19", "split", 0.1)])
+    filings = pd.DataFrame({
+        "entity_id": ["A"] * 5,
+        "period_end": pd.to_datetime(["2024-03-31", "2024-06-30", "2024-09-30", "2024-12-31", "2025-03-31"]),
+        "known": pd.to_datetime(["2024-05-20", "2024-08-10", "2024-11-10", "2025-02-10", "2025-05-20"]),
+        # Q2 (after the split) still on the old face value; Q3 right; Q4 a face-value slip (1/5)
+        "shares": [1e8, 1e8, 1e8, 1e9, 2e8],
+    })
+    out, counts = ffs.clean_share_counts(filings, events)
+    assert out["shares_clean"].tolist() == [1e8, 1e8, 1e8, 1e9, 1e9]
+    assert out["shares_basis"].iloc[2] == ts("2024-06-30")  # pre-split count: as of the last good count
+    assert counts["pre_event_count"] == 1 and counts["glitch_replaced"] == 1
+
+    panel = pd.DataFrame({
+        "entity_id": ["A", "A", "A"],
+        "date": pd.to_datetime(["2024-09-30", "2024-11-29", "2025-03-28"]),
+        "period_end": pd.to_datetime(["2024-06-30", "2024-09-30", "2024-12-31"]),
+        "shares": [1e8, 1e8, 1e9],
+        "shares_basis": pd.to_datetime(["2024-06-30", "2024-06-30", "2024-12-31"]),
+    })
+    adj = ffs.adjust_shares_to_date(panel, events)
+    assert adj["shares"].tolist() == pytest.approx([1e9, 1e9, 1e9])
+    assert adj["split_between_filing_and_date"].tolist() == [True, False, False]
+    assert adj["share_adj_factor"].tolist() == pytest.approx([10.0, 10.0, 1.0])
+
+
+def test_share_count_filed_after_the_ex_date_is_not_adjusted_twice():
+    events = _events([("A", "2024-04-15", "bonus", 0.5)])
+    filings = pd.DataFrame({
+        "entity_id": ["A", "A"],
+        "period_end": pd.to_datetime(["2023-12-31", "2024-03-31"]),
+        "known": pd.to_datetime(["2024-02-10", "2024-05-20"]),
+        "shares": [1e8, 2e8],  # the March count already shows the April bonus
+    })
+    out, counts = ffs.clean_share_counts(filings, events)
+    assert counts["post_event_count"] == 1
+    panel = pd.DataFrame({"entity_id": ["A"], "date": pd.to_datetime(["2024-05-31"]),
+                          "period_end": pd.to_datetime(["2024-03-31"]), "shares": [2e8],
+                          "shares_basis": [out["shares_basis"].iloc[1]]})
+    adj = ffs.adjust_shares_to_date(panel, events)
+    assert adj["shares"].iloc[0] == 2e8 and bool(adj["split_between_filing_and_date"].iloc[0])
+
+
+def test_recurring_pat_strips_exceptional_and_discontinued_items():
+    raw = pd.DataFrame({
+        "taxonomy": ["INDAS", "BANKING", "INDAS"],
+        "pat": [100.0, 50.0, 10.0], "ytd_pat": [200.0, 80.0, np.nan],
+        "excbt_q": [40.0, np.nan, np.nan], "disc_q": [-5.0, np.nan, np.nan],
+        "extra_q": [np.nan, 10.0, np.nan], "excbt_ytd": [40.0, np.nan, np.nan],
+    })
+    out = ffs.recurring_pat(raw)
+    assert out["pat_rec"].tolist() == pytest.approx([100 - 40 * 0.75 + 5, 50 - 10, 10])
+    assert out["ytd_pat_rec"].iloc[0] == pytest.approx(200 - 30)
+
+
+def test_exceptional_heavy_flag():
+    panel = pd.DataFrame({"ttm_pat": [130.0, 101.0, 5.0], "ttm_pat_recurring": [100.0, 100.0, np.nan],
+                          "ttm_rev": [1000.0, 1000.0, 50.0]})
+    assert ffs.exceptional_flags(panel).tolist() == [True, False, False]
+
+
+def test_cash_flow_span_prefers_reporting_quarter_over_context_dates():
+    rows = pd.DataFrame({
+        "period_end": pd.to_datetime(["2024-03-31", "2024-03-31", "2023-09-30"]),
+        "fy_start": pd.to_datetime(["2024-01-01", "2023-04-01", "2023-04-01"]),  # first: a Q4-stamped start
+        "reporting_quarter": ["Yearly", None, "Second quarter"],
+    })
+    assert ffs.cash_flow_span(rows).tolist() == ["FY", "FY", "H1"]
+
+
+@pytest.mark.parametrize("unit,mult", [("Rs lakh", 1e5), ("Rs. in Lacs", 1e5), ("Rs Crores", 1e7),
+                                       ("Rs million", 1e6), ("Rs. mln.", 1e6), ("Rs '000", 1e3),
+                                       ("Rs.", 1.0), ("INR", 1.0), ("", np.nan), ("USD mln.", np.nan),
+                                       ("%", np.nan)])
+def test_ar_unit_multiplier(unit, mult):
+    got = ffs.ar_unit_multiplier(unit)
+    assert (np.isnan(got) and np.isnan(mult)) or got == mult
+
+
+@pytest.mark.parametrize("period,year", [("FY20", 2020), ("FY 2019-20", 2020), ("2020-21", 2021),
+                                         ("as on March 31, 2020", 2020), ("as on 31.03.2019", 2019),
+                                         ("2019", np.nan), ("as on date", np.nan)])
+def test_ar_period_year(period, year):
+    got = ffs.ar_period_year(period)
+    assert (np.isnan(got) and np.isnan(year)) or got == year
+
+
+def test_ar_equity_gates_basis_period_agreement_and_magnitude():
+    ar = pd.DataFrame({
+        "entity_id": ["A", "A", "A", "B", "C", "C"],
+        "fiscal_year": ["2021-03-31", "2021-03-31", "2021-03-31", "2021-03-31", "2021-03-31", "2021-03-31"],
+        "item": ["Total equity", "Net worth", "Total equity", "Total equity", "Total equity", "Net worth"],
+        "value": [500.0, 501.0, 400.0, 900.0, 100.0, 150.0],
+        "unit": ["Rs crore", "Rs crore", "Rs crore", "Rs crore", "Rs crore", "Rs crore"],
+        "period": ["FY21", "FY21", "FY20", "FY21", "FY21", "FY21"],  # A's FY20 comparative is not this year
+        "basis": ["consolidated", "consolidated", "consolidated", "standalone", "standalone", "standalone"],
+        "value_check": ["page"] * 6,
+        "avail_date": pd.to_datetime(["2021-08-01"] * 6),
+    })
+    basis = pd.Series({"A": "Consolidated", "B": "Standalone", "C": "Standalone"})
+    reference = pd.DataFrame({"entity_id": ["B"], "equity": [9e7], "avail_date": pd.to_datetime(["2021-01-01"])})
+    paid_up = pd.DataFrame({"entity_id": ["A"], "pu": [1e9], "avail_date": pd.to_datetime(["2021-02-01"])})
+    out, meta = ffs.ar_equity_points(ar, basis, reference, paid_up)
+    # A: two FY21 values agree (500, 501 crore) and pass the paid-up gate; B: 100x its last
+    # XBRL equity (a unit slip); C: two values disagree by 50%
+    assert out["entity_id"].tolist() == ["A"]
+    assert out["equity"].iloc[0] == pytest.approx(500.5e7)
+    assert out["period_end"].iloc[0] == ts("2021-03-31")
+    assert meta["company_years_failed_magnitude_gate"] == 1
+
+
+def test_guard_vs_mcap_blanks_unit_slips_but_keeps_bank_cash_flow():
+    panel = pd.DataFrame({
+        "mcap": [1e9, 1e9, 1e9],
+        "ttm_rev": [1e14, 1e9, 1e9], "ttm_pat": [1e12, 1e8, 1e8], "ttm_pat_recurring": [1e12, 1e8, 1e8],
+        "ttm_ocf": [1e8, 1e11, 1e11], "ocf_to_pat": [1.0, 1000.0, 1000.0],
+        "equity": [1e9, 1e9, 1e12], "is_financial": [False, False, True],
+    })
+    out, counts = ffs.guard_vs_mcap(panel)
+    assert counts == {"revenue": 1, "ocf": 1, "equity": 1}
+    assert np.isnan(out["ttm_rev"].iloc[0]) and np.isnan(out["ttm_ocf"].iloc[1])
+    assert out["ttm_ocf"].iloc[2] == 1e11 and np.isnan(out["equity"].iloc[2])
+
+
+def test_margin_clip_bounds_a_thin_margin_blowup():
+    n = 12
+    panel = pd.DataFrame({"entity_id": ["R"] * n, "date": pd.date_range("2022-01-31", periods=n, freq="ME")})
+    margin = pd.Series(np.linspace(0.003, 0.006, n))
+    low, high = ffs.own_margin_bounds(panel, margin, 0.005)
+    assert high.iloc[-1] == pytest.approx(0.006 + 0.005)  # range 0.003 -> 0.006, pad floor 0.005
+    assert low.iloc[0] == pytest.approx(0.003 - max(0.0015, 0.02))  # no history yet: +- max(|m|/2, 4 x floor)
+
+
+def test_huber_estimates_ignore_a_poisoned_outlier_year():
+    panel = _model_panel(seed=1)
+    out, _ = ffs.expanding_estimates(panel, start="2021-06-01", min_train=100)
+    bad = panel.copy()
+    early = bad["date"] < "2020-03-01"  # 2 of the 16 training month-ends
+    bad.loc[early, "fwd_1y_rev"] = bad.loc[early, "ttm_rev"] * 0.2  # a crash year in the training targets
+    again, _ = ffs.expanding_estimates(bad, start="2021-06-01", min_train=100)
+    t = again["date"] == again["date"].max()
+    growth_clean = (out.loc[t, "est_rev_1y"] / out.loc[t, "ttm_rev"] - 1).median()
+    growth_bad = (again.loc[t, "est_rev_1y"] / again.loc[t, "ttm_rev"] - 1).median()
+    assert abs(growth_bad - growth_clean) < 0.05
+
+
+def test_expanding_estimates_variants_are_summary_only():
+    out, log = ffs.expanding_estimates(_model_panel(), start="2021-01-01", min_train=100, variants=True)
+    for col in ("_est_rev_ridge", "_est_pat_ridge", "_est_ocf_ridge", "_est_pat_rawbase", "_est_pat_noclip"):
+        assert out[col].notna().any()
+    assert not any(c.startswith("_") for c in ffs.COLUMNS)
+    assert {"rev", "pat", "ocf", "rev_ridge", "pat_rawbase"} <= set(log["target"])
+
+
 def test_symbol_windows_join_a_truncated_history_to_the_older_one():
     old = pd.DataFrame({"symbol": ["H"], "isin": ["I1"], "first_date": ["2018-08-06"], "last_date": ["2026-10-23"]})
     new = pd.DataFrame({"symbol": ["H"], "isin": ["I1"], "first_date": ["2026-11-11"], "last_date": ["2026-12-04"]})

@@ -3,10 +3,65 @@
 Module `reality_engine/research/forward_fundamentals_store.py`, tests `reality_engine/tests/test_forward_fundamentals_store.py`.
 
 ```
-python -m reality_engine.research.forward_fundamentals_store --out D:/RealityEngine/t260
+python -m reality_engine.research.forward_fundamentals_store --out D:/RealityEngine/t260_v2 --v1-dir D:/RealityEngine/t260
 ```
 
-Input: `truth_2026-12-05.duckdb`, read-only. Output: `forward_panel.parquet` (57 columns, one row per company per month-end, sorted by date then company) and `store_summary.json`. Money is in rupees.
+Input: `truth_2026-12-05.duckdb`, read-only. Output: `forward_panel.parquet` (63 columns: the 57 v1 columns unchanged, then 6 v2 columns; one row per company per month-end, sorted by date then company) and `store_summary.json`. Money is in rupees. The code now builds v2; v1 outputs stay in `D:/RealityEngine/t260/` and are never overwritten (`--out` may not equal `--v1-dir`).
+
+## v2 Build & Upgrade (6 Dec 2026)
+
+Build: 99,284 rows, 2,307 companies, 95 month-ends (same grid as v1). 309 s, peak RAM 2.85 GB, 25,136,767 bytes written. Training rows with a target newer than the fit date: 0 (all seven fits). `ssd_write_lint`: 0 findings. Tests: 68 pass (store, backtest, miss audit) with an empty `REALITY_DATA_ROOT`.
+
+New columns: `ttm_pat_recurring`, `is_exceptional_heavy`, `is_financial`, `split_between_filing_and_date`, `share_adj_factor`, `equity_from_ar`. `forward_backtest.py` and `forward_miss_audit.py` read the parquet by column name, so they work unchanged.
+
+### Fixes (all point in time: every check uses only earlier filings and the corporate action calendar)
+
+| Fix | Rule | Count |
+|---|---|---|
+| Split / bonus shares | Filed count (paid-up / face value) checked against the last accepted count after the `adj_factor` split / bonus / consolidation events between them. A count filed after the ex-date that already includes it is dated at the filing; one still on the old face value is dated at the last good count. The row's count is then scaled by the events between that date and the row date (`share_adj_factor`). | 1,040 rows rescaled. Rows with an event in (period end, date]: 1,010 (v1: 996). Implied share count within 25% of the next clean month: **97.6% v2 vs 16.5% v1** (936 rows) |
+| Share-count glitch | A step outside 0.67x-3x (or not matching an event) is a glitch: the last accepted count is served until two consecutive filings agree on a new level. | 1,154 filings replaced; 396 new levels accepted |
+| Unit slips (100x, 1e5) | Whole filing quarantined when its quarter revenue sits >= 1.5 decades and within 0.3 of a whole decade off the median of the last 4 accepted quarters (company >= Rs 1 crore a quarter); PAT likewise when it also exceeds 2x revenue. Its OCF and equity facts go too. Equity points get the same decade check; OCF above 10x year-to-date revenue is dropped (non-financials). Last line: row guards against same-day mcap (revenue > 300x, abs PAT > 10x, abs OCF > 30x non-financial, equity > 50x). | 276 filings (165 revenue, 111 PAT); 19 equity points; 76 OCF rows; row guards 88 / 9 / 18 |
+| Recurring PAT | `pat - discontinued (after tax) - exceptional before tax x 0.75 - extraordinary` (after tax for BANKING, x 0.75 otherwise), per quarter and year to date, then the same TTM build. `PBT = PBEIT + exceptional` holds in 99.9% of 15,575 filings, so a positive item is a gain. `is_exceptional_heavy`: abs(reported - recurring) > 25% of max(abs recurring, 1% of revenue). | 17,447 filings carry an item; 6.6% of rows flagged |
+| Equity | Coalesce `Equity` -> `EquityAttributableToOwnersOfParent` -> `ShareholdersFunds` (already in v1; 2,741 filing rows come from the second or third). Annual-report fill only where XBRL has no point for that FY end: item in a fixed list, unit parsed (lakh / crore / million / thousand / rupee, else dropped), stated period = the AR's own March year, basis = the company's XBRL basis, all values for the company-year within 2%, and 1/3x-3x of the last equity public before the AR (else 0.2x-5000x of filed paid-up capital). | 3,536 company-years pass, 1,904 fill a gap (1,632 overlap XBRL: 90.6% within 2%); 3,186 fail the magnitude gate |
+| FY / H1 cash flow | Span from `results_filings.reporting_quarter` (Yearly / Fourth quarter = FY, Half yearly / Second quarter = H1), not the context dates. Checked: v1's `period_end - fy_start` rule picks the same FY rows (14,144 vs 14,141), so Q4-stamped FourD rows were already right in v1. | - |
+| `is_financial` | Sector "Financial Services", or XBRL taxonomy BANKING / NBFC. `op_margin` blanked on these. Stage 2/3 should exclude them from `ocf_yield` / `ocf_to_pat`. | 13.3% of rows |
+
+### v1 -> v2
+
+| Measure | v1 | v2 |
+|---|---|---|
+| `ttm_rev` / `ttm_ocf` coverage | 81.3% / 73.6% | 80.5% / 73.2% (unit slips removed) |
+| `equity` / `roe` coverage | 58.2% / 53.5% | 63.0% / 56.9% (AR fill) |
+| `roe` p01 / median / p99 | -0.31 / 0.123 / 0.73 | -0.30 / 0.124 / 0.71 |
+| `earnings_yield` p01 / p99 | -0.41 / 0.34 | -0.33 / 0.27 |
+| `implied_pat_growth` p99 | 9.25 | 3.97 |
+| GEEKAYWIRE max `ttm_rev / mcap` | 62,000 (1e5 slip) | 0.88 |
+| IRCTC share counts after the Oct 2021 split | 1e7 (3 months), 1.6e8 (3 months), 8e8 | 8e8 only (1.6e8 before the split) |
+| RAJESHEXPO `est_pat_1y` (Nov 2022) | 3.5e11 (32x TTM) | 3.8e10 (3.5x TTM, at the margin cap) |
+
+### Estimator v2 (settings fixed before the run; not tuned on these results)
+
+- `HuberRegressor` (epsilon 1.35, alpha 1e-3, standardised features), refitted monthly from 2021-01 on public targets only, targets clipped at the training 2/98% quantiles as in v1.
+- Features: v1 ranks computed on recurring PAT, plus raw trailing revenue growth (clipped -50%..+100%), raw recurring margin and the exceptional share.
+- PAT: base = `ttm_pat_recurring`; predicted margin clipped to the company's own range over its last 60 month-ends, padded by half the range (at least 0.5 points; OCF at least 2 points). Revenue growth clipped to -50%..+100%.
+- Reference fits in the same run (summary only, not in the parquet): v1 ridge, Huber from reported PAT, Huber without the margin clip.
+
+Same rows per target, error / trailing revenue:
+
+| Target | Rows | Median error: v2 / v1 ridge / no change | Capped mean: v2 / v1 ridge / no change | Monthly rank IC: v2 / v1 ridge |
+|---|---|---|---|---|
+| Revenue | 55,549 | 0.158 / 0.154 / **0.143** | 0.265 / 0.225 / **0.207** | **0.054** / 0.027 |
+| PAT | 45,554 | 0.036 / 0.040 / **0.030** (recurring no-change **0.029**) | 0.083 / 0.085 / **0.079** (recurring 0.075) | **0.205** / 0.187 |
+| OCF | 48,720 | **0.059** / 0.071 / 0.060 | **0.134** / 0.143 / 0.137 | **0.309** / 0.273 |
+
+- **OCF**: v2 now matches no-change on error and has the best IC (0.31).
+- **PAT**: better than v1 on error and IC, still worse than no-change on error. Recurring base vs reported base (both Huber): median error 0.036 vs 0.042, IC 0.21 vs 0.18, so the recurring base is the cleaner fit. Recurring no-change (`ttm_pat_recurring`) is the best PAT level estimate of all.
+- **Revenue: v2 is worse.** Median predicted growth for 2021 rows is -25% (realised +24%; v1 ridge -6%), for 2022 -33% (realised +15%). Cause: standardising gives the date-level features (market and sector median growth) full weight, and Huber follows the 2020 targets. Huber removes single outliers, not a regime shift. From 2023 on the bias is small (2025: +9.8% predicted vs +10.6%).
+- Thin margins: the clip bounds RAJESHEXPO to its own margin range plus 0.5 points, still 3.5x its TTM PAT. The change-over-revenue target remains the root cause.
+
+Pre-registered candidates for a v3 test (not run): drop the date-level features or demean targets by date for revenue; scale the PAT change by the company's own margin; use `ttm_pat_recurring` as the PAT anchor.
+
+## v1 build (6 Dec 2026), kept for reference
 
 ## Headline: the model estimates do not beat "no change" on error size
 
@@ -94,11 +149,11 @@ Blanked: stale quarterly TTM 703 rows, OCF 2,686, equity 491; implausible market
 1. **`factor_weights.quarter_facts` and `promoter_history` use the IST calendar date, not the session.** A filing after 15:30 counts at that day's close. This module shifts timestamps before calling them. Other callers keep the lookahead.
 2. **`truth_2026-12-05.symbol_isin_history` is truncated**: it starts 2024-07-01 and most NSE windows start 2026-11 (HDFCAMC: 2026-11-11; the 2026-11-04 snapshot has 2019-01-01). `factor_weights.build_ownership` returns no insider rows on it. This module also reads `nse_symbol_isin`. Other users: `factor_deep.py`, `factor_store91.py`, `factor_weights.py`, `pilot/build_t1.py` call it; `flow_signals.py` reads the table directly. Their results on this snapshot were not checked.
 
-## Known limits
+## Known limits (v2)
 
-- Share count is the filed one. 996 rows have a split, bonus or consolidation between the period end and the row date: their `mcap` and every yield on it can be wrong by the split factor.
+- Share count is the filed one, cleaned and split/bonus-adjusted (v2 section). Splits missing from `adj_factor` (kind `inferred`, rights) are not applied.
 - Not point in time: the choice of basis (uses the company's whole filing history), sector labels (current, 76% of rows), ISIN and entity mapping.
 - The last filing per period is used, so a revised quarter appears only from its revision date.
 - `insider_net_to_mcap` is filled on 19.7% of rows (blank = no insider trade in 91 days, or none mapped); the source's latest intimation date is 2026-05-02.
-- Equity before late 2022 is almost absent from XBRL, so `roe` starts there.
-- `ocf_to_pat` and `ocf_yield` include banks and NBFCs, where OCF has a different meaning.
+- Equity before late 2022 is almost absent from XBRL; v2 fills 1,904 company-years from annual reports, served only until 300 days after the FY end (13,031 stale equity rows blanked).
+- `ocf_to_pat` and `ocf_yield` still include banks and NBFCs; filter on `is_financial`.

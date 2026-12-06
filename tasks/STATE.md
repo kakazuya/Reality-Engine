@@ -1,11 +1,11 @@
-# STATE: the one live state. Max 4,000 characters, overwrite in place. Last updated 2026-12-06 12:45 IST (Antigravity, agavaibh, T-260 v2-a)
+# STATE: the one live state. Max 4,000 characters, overwrite in place. Last updated 2026-12-06 12:48 IST (Antigravity, agavaibh, T-260 v2-b)
 History `docs/state_history/` (previous: `STATE_2026-12-05_1615.md`); method `docs/PILOT3_BLUEPRINT.md`; v2 `docs/V2_SCHEMA_CONTRACT.md`; run ledger `D:/RealityEngine/ledger/ledger.db`.
 
 ## Now
 - T-253: `agavaibh` = main (>=10 Jan 2027), PC helper, agents via T3. Work ONLY in `C:/Users/warri/Downloads/Info_Diffusion_Model` (OneDrive/`C:/Users/agarw/Reality-Engine` stale). `D:` = subst `C:/RealityEngine_D`. MCPs: reality-data, code-tools.
 - 5 Dec e2e check passed (`machines/VAIBHAV_LAPTOP.md`); PC T-242 outputs copied to `C:/RealityEngine/t242/` (`ar_full.db`, `results_r3.db`), quick_check ok.
 - Factor work 5 Dec: T-211 `factor_rewards_monthly.py` (`FACTOR_REWARDS_MONTHLY.md`); T-235 flow r3 vetoes only (V1 bad Q, V2 vol spike), H03 = T-257; T-027 `trading_limits.py`, runner = T-258.
-- T-260 v1 merged (`forward_*.py`); v2-a fixed upstream `factor_weights.py` (`ns_to_avail_date` 15:30 IST cutoff + `nse_symbol_windows` fallback, `T-260_v2_upstream_fixes.md`). Root cause: `equity_intelligence.db` `symbol_isin_history` drops pre-2026-11-11 NSE rows (`build_security_master.py`).
+- T-260 v2-a fixed upstream `factor_weights.py` (`ns_to_avail_date` 15:30 IST cutoff + `nse_symbol_windows`, `T-260_v2_upstream_fixes.md`). v2-b built `D:/RealityEngine/t260_v2/forward_panel.parquet` (`forward_fundamentals_store.py`, `T-260_forward_store.md`): split-adjusted shares (97.6% vs 16.5%), 276 scale glitches blanked, recurring PAT (17,447 filings), AR equity (+1,904 cos, ROE 56.9%), Huber OCF/PAT IC 0.309/0.205 (Rev 0.158 vs 0.154 needs v3 fix).
 - Results gates: laptop r3h governs (merged code not yet regressed on 487-page selector). Tx statements r3-r9c on main; no reparse yet. T-233 fast fix loop: 1,675 golden lines (`docs/FIX_LOOP.md`).
 - 5 Dec grades: results ckpt6 PASS 47/10/3/0; AR ckpt6 FAIL -> r7 merged (356 tests); fund_raise PASS (`VERIFIED_KINDS` = order_win + fund_raise).
 - Readers (T-234 r3): Kilo revoked (401), Go lapsed (403); OpenRouter `:free` 50/day only (`OPS_PAUSED.txt`). Note: Kilo `nvidia/nemotron-3-ultra-550b-a55b:free` worked via Kilo gateway when available. read_gate: transcript BLOCKED; deck/AR/results pass.
