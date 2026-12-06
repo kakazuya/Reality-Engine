@@ -1,13 +1,20 @@
-"""T-260: point-in-time (PIT) 1-year forward fundamentals store.
+"""T-260: point-in-time (PIT) 1-year forward fundamentals store (v2, 6 Dec 2026).
 
 Month-end panel (T-118 universe) with trailing facts as public that day, the
 realised TTM one year ahead (ground truth, stamped with the session it became
 public) and deterministic 1-year estimates trained only on targets already public.
 
+v2 over v1: split/bonus-invariant share counts, quarantine of unit-scale glitches
+(100x / 1e5 filings, share counts off by the face value), recurring PAT (exceptional
+and discontinued items stripped), annual-report equity where XBRL has none,
+`is_financial`, and a robust (Huber) estimator anchored to each company's own
+margin range. v1 column names are unchanged; new columns are appended.
+
 Reads the dated DuckDB snapshot read-only and writes two files under --out:
 forward_panel.parquet and store_summary.json. Method: docs/research/T-260_forward_store.md.
 
-    python -m reality_engine.research.forward_fundamentals_store --out D:/RealityEngine/t260
+    python -m reality_engine.research.forward_fundamentals_store --out D:/RealityEngine/t260_v2 \
+        --v1-dir D:/RealityEngine/t260
 """
 
 from __future__ import annotations
@@ -15,7 +22,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import time
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -31,6 +40,8 @@ EST_START = "2021-01-01"
 
 OCF_CONCEPT = "CashFlowsFromUsedInOperatingActivities"
 EQUITY_CONCEPTS = ("Equity", "EquityAttributableToOwnersOfParent", "ShareholdersFunds")  # priority
+FY_QUARTERS = ("Yearly", "Fourth quarter")  # results_filings.reporting_quarter of a full-year cash flow
+H1_QUARTERS = ("Half yearly", "Second quarter")
 H1_DAYS = (170, 195)  # period_end - fy_start
 FY_DAYS = (350, 380)
 MATCH_TOLERANCE_DAYS = 7  # prior FY / prior H1 period_end match
@@ -39,10 +50,44 @@ MAX_QUARTER_AGE_DAYS = 270  # an older TTM is stale: not served
 MAX_HALF_YEAR_AGE_DAYS = 300  # OCF and equity are filed half-yearly
 
 MIN_TRAIN_ROWS = 500
-RIDGE_ALPHA = 10.0
+RIDGE_ALPHA = 10.0  # v1 reference estimator only
 TARGET_CLIP = (0.02, 0.98)  # quantiles of the training targets only
 MIN_SCALE_REV = 1e7  # Rs 1 crore: below this a growth / margin ratio is noise
 MAX_PLAUSIBLE_MCAP = 3e13  # Rs 30 lakh crore; above it the filed capital / face value is wrong
+
+# v2 settings, fixed before any v2 result was seen (pre-registered, 6 Dec 2026)
+FINANCIAL_SECTORS = ("Financial Services",)
+FINANCIAL_TAXONOMIES = ("BANKING", "NBFC")
+SPLIT_KINDS = ("split", "bonus", "consolidation")
+EXCEPTIONAL_TAX_RATE = 0.25  # pre-tax exceptional items are stripped net of a flat 25% tax
+EXCEPTIONAL_HEAVY_SHARE = 0.25  # |reported - recurring| above 25% of recurring (or 1% of revenue)
+GLITCH_MIN_DECADES = 1.5  # a step of >= ~32x against the company's own recent history ...
+GLITCH_DECADE_TOL = 0.3  # ... that sits within 0.3 decades of a whole power of ten (50-200x, 500-2000x, ...)
+GLITCH_MIN_REF = 1e7  # only checked once the company's recent level is >= Rs 1 crore
+GLITCH_WINDOW = 4  # reference = median of the last 4 accepted values
+GLITCH_CONFIRM = 2  # a new level is accepted when 2 consecutive flagged values agree
+SHARE_STEP = (1 / 1.5, 3.0)  # filed share count vs the last accepted one, after splits / bonuses
+SHARE_AGREE = (0.8, 1.25)
+MAX_OCF_TO_YTD_REV = 10.0  # non-financial: |year-to-date OCF| above 10x year-to-date revenue is a unit error
+MAX_REV_TO_MCAP = 300.0  # row guards against the market cap of the same day
+MAX_ABS_PAT_TO_MCAP = 10.0
+MAX_ABS_OCF_TO_MCAP = 30.0
+MAX_EQUITY_TO_MCAP = 50.0
+HUBER_EPSILON = 1.35
+HUBER_ALPHA = 1e-3
+HUBER_MAX_ITER = 300
+REV_GROWTH_CLIP = (-0.5, 1.0)  # predicted 1-year revenue growth
+MARGIN_HISTORY_MONTHS = 60
+MARGIN_HISTORY_MIN = 6
+MARGIN_PAD_FLOOR = {"pat": 0.005, "ocf": 0.02}
+AR_EQUITY_ITEMS = (
+    "total equity", "net worth", "networth", "total net worth", "shareholders funds",
+    "shareholders' funds", "total shareholders' funds", "total equity attributable to owners",
+    "equity attributable to owners of the parent", "equity attributable to equity holders of the parent",
+)
+AR_AGREE = 0.02  # AR values for one company-year must agree within 2%
+AR_REF_RATIO = (1 / 3, 3.0)  # against the last equity public before the AR
+AR_PAIDUP_RATIO = (0.2, 5000.0)  # with no earlier equity: positive equity vs filed paid-up capital
 
 COLUMNS = [
     "entity_id", "isin", "date", "sector", "close", "tr_close", "shares", "mcap", "adv_20d",
@@ -55,9 +100,15 @@ COLUMNS = [
     "est_rev_naive", "est_pat_naive", "est_ocf_naive", "est_pat_trend",
     "est_rev_1y", "est_pat_1y", "est_ocf_1y",
     "fwd_pe_1y", "fwd_ey_1y", "fwd_ocf_yield_1y", "implied_pat_growth", "fwd_vs_ttm_ey_spread",
+    # v2 additions
+    "ttm_pat_recurring", "is_exceptional_heavy", "is_financial", "split_between_filing_and_date",
+    "share_adj_factor", "equity_from_ar",
 ]
 DATE_COLUMNS = ["date", "known_6m", "known_12m", "known_24m", "fwd_1y_known_date"]
 STRING_COLUMNS = ["entity_id", "isin", "sector"]
+BOOL_COLUMNS = ["is_exceptional_heavy", "is_financial", "split_between_filing_and_date", "equity_from_ar"]
+QUARTER_VALUE_COLS = ["rev", "pat", "pat_rec", "interest", "expense", "fin_cost", "dep",
+                      "ytd_rev", "ytd_pat", "ytd_pat_rec"]
 
 
 # --------------------------------------------------------------------------- #
@@ -92,6 +143,200 @@ def monotone_periods(facts: pd.DataFrame) -> pd.DataFrame:
 
 
 # --------------------------------------------------------------------------- #
+# Unit-scale glitches and share counts
+# --------------------------------------------------------------------------- #
+def decade_glitch_flags(
+    entity: pd.Series,
+    values: pd.Series,
+    min_ref: float = GLITCH_MIN_REF,
+    window: int = GLITCH_WINDOW,
+    confirm: int = GLITCH_CONFIRM,
+) -> np.ndarray:
+    """Flag values off by a whole power of ten against the company's own recent level.
+
+    Rows must be in time order within each entity. Each value is compared with the
+    median |value| of the last `window` accepted values of the same entity (only
+    earlier rows, so the decision is point in time). A step of >= GLITCH_MIN_DECADES
+    decades that sits within GLITCH_DECADE_TOL of a whole number of decades is a
+    unit slip (rupees vs lakh, crore vs lakh). When `confirm` consecutive flagged
+    values agree with each other (within half a decade) the new level is accepted:
+    the history, not the filing, was off.
+    """
+    ent = entity.to_numpy()
+    val = np.abs(pd.to_numeric(values, errors="coerce").to_numpy(dtype=float))
+    flags = np.zeros(len(val), dtype=bool)
+    accepted: list[float] = []
+    pending: list[float] = []
+    previous = object()
+    for i in range(len(val)):
+        if ent[i] != previous:
+            accepted, pending, previous = [], [], ent[i]
+        v = val[i]
+        if not np.isfinite(v) or v == 0:
+            continue
+        ref = float(np.median(accepted[-window:])) if accepted else np.nan
+        if not np.isfinite(ref) or ref < min_ref:
+            accepted.append(v)
+            pending = []
+            continue
+        step = np.log10(v / ref)
+        if abs(step) >= GLITCH_MIN_DECADES and abs(step - round(step)) <= GLITCH_DECADE_TOL:
+            pending.append(v)
+            if len(pending) >= confirm and np.ptp(np.log10(pending[-confirm:])) < 0.5:
+                accepted, pending = pending[-confirm:], []
+                continue
+            flags[i] = True
+            continue
+        accepted.append(v)
+        pending = []
+    return flags
+
+
+def _quarter_equivalent(rows: pd.DataFrame, value: str, ytd: str) -> pd.Series:
+    """Quarter value, else the year-to-date value divided by the quarters it spans."""
+    quarters = ((pd.to_datetime(rows["period_end"]) - pd.to_datetime(rows["fy_start"], errors="coerce")).dt.days
+                / 91.3).round().clip(lower=1)
+    return rows[value].fillna(rows[ytd] / quarters)
+
+
+def quarantine_scale_glitches(last: pd.DataFrame) -> tuple[pd.DataFrame, set, dict]:
+    """Blank whole filings whose revenue (or PAT) is a power-of-ten unit slip.
+
+    `last`: one filing per (entity_id, period_end). Revenue is checked against the
+    company's recent quarters; PAT only when it also exceeds twice the revenue (a
+    100x PAT on a 10% margin is 10x revenue). Returns the cleaned filings, the set
+    of quarantined files (their cash flow and equity facts are dropped too) and counts.
+    """
+    d = last.sort_values(["entity_id", "period_end"]).reset_index(drop=True)
+    qrev = _quarter_equivalent(d, "rev", "ytd_rev")
+    qpat = _quarter_equivalent(d, "pat", "ytd_pat")
+    rev_flag = decade_glitch_flags(d["entity_id"], qrev)
+    ref_rev = qrev.abs().groupby(d["entity_id"]).transform(lambda s: s.shift(1).rolling(4, min_periods=1).median())
+    pat_big = qpat.abs() > 2.0 * np.fmax(qrev.abs().fillna(0), ref_rev.fillna(0))
+    pat_flag = decade_glitch_flags(d["entity_id"], qpat, min_ref=1e6) & pat_big.to_numpy()
+    bad = rev_flag | pat_flag
+    d.loc[bad, [c for c in QUARTER_VALUE_COLS if c in d] + ["pu", "fv"]] = np.nan
+    meta = {"filings_checked": int(len(d)), "revenue_unit_slips": int(rev_flag.sum()),
+            "pat_unit_slips": int((pat_flag & ~rev_flag).sum()), "filings_quarantined": int(bad.sum())}
+    return d, set(d.loc[bad, "file"]), meta
+
+
+def _event_table(events: pd.DataFrame) -> dict:
+    """entity_id -> (ex_dates ns, cumulative log share multiplier after each event)."""
+    out = {}
+    e = events.dropna(subset=["entity_id", "ex_date", "price_factor"])
+    e = e[(e["price_factor"] > 0) & e["kind"].isin(SPLIT_KINDS)].sort_values(["entity_id", "ex_date"])
+    for entity, g in e.groupby("entity_id", sort=False):
+        dates = pd.to_datetime(g["ex_date"]).dt.normalize().to_numpy(dtype="datetime64[ns]")
+        out[entity] = (dates, np.cumsum(-np.log(g["price_factor"].to_numpy(dtype=float))))
+    return out
+
+
+def share_factor(table: dict, entity, after, upto) -> float:
+    """Share multiplier of the split / bonus / consolidation events with after < ex_date <= upto."""
+    if entity not in table or pd.isna(after) or pd.isna(upto):
+        return 1.0
+    dates, cum = table[entity]
+    lo = np.searchsorted(dates, np.datetime64(pd.Timestamp(after), "ns"), side="right")
+    hi = np.searchsorted(dates, np.datetime64(pd.Timestamp(upto), "ns"), side="right")
+    if hi <= lo:
+        return 1.0
+    return float(np.exp(cum[hi - 1] - (cum[lo - 1] if lo > 0 else 0.0)))
+
+
+def clean_share_counts(filings: pd.DataFrame, events: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
+    """Filed share count per (entity, period_end) with the date its count is as of.
+
+    `filings`: entity_id, period_end, known (session date), shares (paid-up / face value).
+    Compared with the last accepted count after the splits / bonuses between them:
+    - a step within SHARE_STEP is accepted, as of period_end;
+    - a count that already includes an event after period_end (filed post ex-date) is
+      accepted as of the filing date;
+    - a count that still predates an event before period_end is accepted as of the last
+      accepted count's date (the stale face value case);
+    - anything else is a glitch: the last accepted count is served instead, until
+      GLITCH_CONFIRM consecutive flagged counts agree (a real new level).
+    Point in time: each decision uses only earlier filings and the corporate action
+    calendar up to that filing.
+    """
+    table = _event_table(events)
+    d = filings.sort_values(["entity_id", "period_end"]).reset_index(drop=True)
+    ent = d["entity_id"].to_numpy()
+    pe = pd.to_datetime(d["period_end"]).to_numpy(dtype="datetime64[ns]")
+    known = pd.to_datetime(d["known"]).to_numpy(dtype="datetime64[ns]")
+    raw = pd.to_numeric(d["shares"], errors="coerce").to_numpy(dtype=float)
+    out = np.full(len(d), np.nan)
+    basis = np.full(len(d), np.datetime64("NaT", "ns"), dtype="datetime64[ns]")
+    counts = {"accepted": 0, "post_event_count": 0, "pre_event_count": 0, "glitch_replaced": 0, "new_level": 0}
+    prev_s, prev_b, pending, previous = np.nan, None, [], object()
+    for i in range(len(d)):
+        if ent[i] != previous:
+            prev_s, prev_b, pending, previous = np.nan, None, [], ent[i]
+        s = raw[i]
+        if not np.isfinite(s) or s <= 0:
+            continue
+        if prev_b is None:
+            prev_s, prev_b = s, pe[i]
+            out[i], basis[i] = s, pe[i]
+            counts["accepted"] += 1
+            continue
+        f_need = share_factor(table, ent[i], prev_b, pe[i])
+        f_late = share_factor(table, ent[i], pe[i], known[i])
+        r = s / (prev_s * f_need)
+        if SHARE_AGREE[0] <= r <= SHARE_AGREE[1]:
+            kind, b = "accepted", pe[i]
+        elif f_late != 1.0 and SHARE_AGREE[0] <= r / f_late <= SHARE_AGREE[1]:
+            kind, b = "post_event_count", known[i]
+        elif f_need != 1.0 and SHARE_AGREE[0] <= s / prev_s <= SHARE_AGREE[1]:
+            kind, b = "pre_event_count", prev_b
+        elif SHARE_STEP[0] <= r <= SHARE_STEP[1]:
+            kind, b = "accepted", pe[i]
+        else:
+            pending.append((s, pe[i]))
+            recent = pending[-GLITCH_CONFIRM:]
+            agree = len(recent) == GLITCH_CONFIRM and all(
+                SHARE_AGREE[0] <= recent[k + 1][0] / (recent[k][0] * share_factor(table, ent[i], recent[k][1],
+                                                                                  recent[k + 1][1])) <= SHARE_AGREE[1]
+                for k in range(GLITCH_CONFIRM - 1)
+            )
+            if agree:
+                kind, b = "new_level", pe[i]
+            else:
+                out[i], basis[i] = prev_s, prev_b
+                counts["glitch_replaced"] += 1
+                continue
+        prev_s, prev_b, pending = s, b, []
+        out[i], basis[i] = s, b
+        counts[kind] += 1
+    d["shares_clean"] = out
+    d["shares_basis"] = basis
+    return d[["entity_id", "period_end", "shares_clean", "shares_basis"]], counts
+
+
+def adjust_shares_to_date(panel: pd.DataFrame, events: pd.DataFrame) -> pd.DataFrame:
+    """Scale the as-of share count by splits / bonuses between its basis date and the row date.
+
+    Adds share_adj_factor and split_between_filing_and_date (v1 audit flag: an event in
+    (period_end, date], whether or not the count needed it).
+    """
+    out = panel.copy()
+    e = events[events["kind"].isin(SPLIT_KINDS) & (events["price_factor"] > 0)].copy()
+    e["ex_date"] = pd.to_datetime(e["ex_date"]).dt.normalize().astype("datetime64[ns]")
+    e["log_mult"] = -np.log(e["price_factor"].astype(float))
+    rows = out[["entity_id", "date", "period_end", "shares_basis"]].reset_index().rename(columns={"index": "_i"})
+    pairs = rows.merge(e[["entity_id", "ex_date", "log_mult"]], on="entity_id", how="inner")
+    date = pd.to_datetime(pairs["date"])
+    in_basis = (pairs["ex_date"] > pd.to_datetime(pairs["shares_basis"])) & (pairs["ex_date"] <= date)
+    in_period = (pairs["ex_date"] > pd.to_datetime(pairs["period_end"])) & (pairs["ex_date"] <= date)
+    factor = np.exp(pairs.loc[in_basis].groupby("_i")["log_mult"].sum())
+    flagged = pairs.loc[in_period, "_i"].unique()
+    out["share_adj_factor"] = factor.reindex(out.index).fillna(1.0).where(out["shares"].notna())
+    out["split_between_filing_and_date"] = out.index.isin(flagged) & out["period_end"].notna()
+    out["shares"] = out["shares"] * out["share_adj_factor"]
+    return out
+
+
+# --------------------------------------------------------------------------- #
 # Half-yearly facts: TTM operating cash flow and equity
 # --------------------------------------------------------------------------- #
 def _match_period(rows: pd.DataFrame, other: pd.DataFrame, want: pd.Series, prefix: str) -> pd.DataFrame:
@@ -113,21 +358,38 @@ def _match_period(rows: pd.DataFrame, other: pd.DataFrame, want: pd.Series, pref
     return out.sort_values("_row").drop(columns=["_want", "_row"]).reset_index(drop=True)
 
 
+def cash_flow_span(rows: pd.DataFrame) -> pd.Series:
+    """'FY', 'H1' or NaN per year-to-date cash flow row.
+
+    From results_filings.reporting_quarter when present (Yearly / Fourth quarter = FY,
+    Half yearly / Second quarter = H1: the context dates of Q4-stamped FourD rows are
+    not the span), else from period_end - fy_start.
+    """
+    days = (pd.to_datetime(rows["period_end"]) - pd.to_datetime(rows["fy_start"])).dt.days
+    by_days = pd.Series(np.where(days.between(*FY_DAYS), "FY", np.where(days.between(*H1_DAYS), "H1", None)),
+                        index=rows.index, dtype="object")
+    if "reporting_quarter" not in rows:
+        return by_days
+    rq = rows["reporting_quarter"]
+    by_rq = pd.Series(np.where(rq.isin(FY_QUARTERS), "FY", np.where(rq.isin(H1_QUARTERS), "H1", None)),
+                      index=rows.index, dtype="object")
+    return by_rq.where(rq.notna(), by_days)
+
+
 def ttm_ocf_series(rows: pd.DataFrame) -> pd.DataFrame:
     """TTM OCF per half-year end from cumulative (year-to-date) cash flow rows.
 
     `rows`: entity_id, period_end, fy_start, ocf, known (the PIT session date), one
-    basis and one row per (entity_id, period_end). The duration is measured from
-    fy_start, because many filings tag the context with the quarter's start while
-    the value is year-to-date. FY rows are the TTM; H1 rows give
-    H1_t + FY_{t-1} - H1_{t-1}. The result is public when its last input is.
+    basis and one row per (entity_id, period_end); optional reporting_quarter. FY rows
+    are the TTM; H1 rows give H1_t + FY_{t-1} - H1_{t-1}. The result is public when
+    its last input is.
     """
     d = rows.dropna(subset=["entity_id", "period_end", "fy_start", "ocf", "known"]).copy()
     for col in ("period_end", "fy_start", "known"):
         d[col] = pd.to_datetime(d[col]).astype("datetime64[ns]")
-    days = (d["period_end"] - d["fy_start"]).dt.days
-    fy = d[days.between(*FY_DAYS)].reset_index(drop=True)
-    h1 = d[days.between(*H1_DAYS)].reset_index(drop=True)
+    span = cash_flow_span(d)
+    fy = d[span.eq("FY")].reset_index(drop=True)
+    h1 = d[span.eq("H1")].reset_index(drop=True)
 
     parts = [fy.assign(ttm_ocf=fy["ocf"], avail_date=fy["known"])]
     if len(h1) and len(fy):
@@ -150,6 +412,115 @@ def coalesce_equity(wide: pd.DataFrame) -> pd.Series:
         if concept in wide:
             out = out.fillna(pd.to_numeric(wide[concept], errors="coerce").replace(0.0, np.nan))
     return out
+
+
+# --------------------------------------------------------------------------- #
+# Annual-report equity (fills company-years XBRL does not hold)
+# --------------------------------------------------------------------------- #
+def ar_unit_multiplier(unit) -> float:
+    """Rupees per stated unit; NaN when the unit is missing, foreign or ambiguous."""
+    s = str(unit or "").strip().lower()
+    if not s or re.search(r"usd|dollar|\$|%|eur|gbp", s):
+        return np.nan
+    if re.search(r"lakh|lac", s):
+        return 1e5
+    if re.search(r"crore|\bcrs?\b", s):
+        return 1e7
+    if re.search(r"million|\bmn\b|\bmln\b|\bmio\b|\bmm\b", s):
+        return 1e6
+    if re.search(r"billion|\bbn\b", s):
+        return 1e9
+    if re.search(r"thousand|'000|\b000s?\b", s):
+        return 1e3
+    if re.fullmatch(r"[\s`(),.₹]*(rs|inr|rupees?|indian rupees)?[\s`(),.₹]*", s) and re.search(r"[a-z`₹]", s):
+        return 1.0
+    return np.nan
+
+
+def ar_period_year(period) -> float:
+    """Calendar year in which the stated period ends (March fiscal years); NaN if unclear."""
+    s = str(period or "").strip().lower()
+    m = re.search(r"(20\d{2})\s*[-–/]\s*(\d{2,4})", s)
+    if m:
+        start, end = int(m.group(1)), m.group(2)
+        end_year = int(end) if len(end) == 4 else (start // 100) * 100 + int(end)
+        return float(end_year) if end_year == start + 1 else np.nan
+    m = re.search(r"fy\s*'?\s*(\d{4}|\d{2})\b", s)
+    if m:
+        year = int(m.group(1))
+        return float(year if year > 1000 else 2000 + year)
+    if re.search(r"march|\b31[./-]0?3[./-]", s):
+        years = re.findall(r"(20\d{2})", s)
+        if len(set(years)) == 1:
+            return float(years[0])
+    return np.nan
+
+
+def ar_equity_points(
+    ar: pd.DataFrame, basis: pd.Series, reference: pd.DataFrame, paid_up: pd.DataFrame
+) -> tuple[pd.DataFrame, dict]:
+    """Annual-report equity per (entity, March FY end), gated for unit, period, basis and magnitude.
+
+    `ar`: entity_id, fiscal_year, item, value, unit, period, basis, value_check, avail_date.
+    `basis`: entity_id -> 'Consolidated' / 'Standalone' (the company's XBRL basis).
+    `reference`: XBRL equity points (entity_id, equity, avail_date); `paid_up`: entity_id,
+    pu, avail_date. The magnitude gate compares with the last equity (XBRL or an AR point
+    already accepted) public before the AR, else with the filed paid-up capital.
+    """
+    meta = {"ar_rows": int(len(ar))}
+    d = ar.copy()
+    d["fy_end"] = pd.to_datetime(d["fiscal_year"], errors="coerce")
+    d = d[d["item"].str.strip().str.lower().isin(AR_EQUITY_ITEMS) & d["fy_end"].dt.month.eq(3)]
+    d = d[d["value_check"].isin(["page", "piece", "ocr"])]
+    d["mult"] = d["unit"].map(ar_unit_multiplier)
+    d["year"] = d["period"].map(ar_period_year)
+    meta["rows_equity_item_march_fy"] = int(len(d))
+    d = d[d["mult"].notna() & d["year"].eq(d["fy_end"].dt.year)]
+    meta["rows_unit_and_current_period_parsed"] = int(len(d))
+    want = d["entity_id"].map(basis).fillna("Standalone").str.lower()
+    stated = d["basis"].fillna("-").str.strip().str.lower().replace({"-": "standalone", "": "standalone"})
+    d = d[stated.eq(want)]
+    meta["rows_basis_matched"] = int(len(d))
+    d["value_inr"] = d["value"] * d["mult"]
+    d = d.dropna(subset=["value_inr", "avail_date"])
+    g = d.groupby(["entity_id", "fy_end"])
+    spread = (g["value_inr"].transform("max") - g["value_inr"].transform("min")).abs()
+    d = d[spread <= AR_AGREE * d.groupby(["entity_id", "fy_end"])["value_inr"].transform(lambda s: s.abs().median())]
+    pts = d.groupby(["entity_id", "fy_end"], as_index=False).agg(
+        equity=("value_inr", "median"), avail_date=("avail_date", "min"))
+    meta["company_years_consistent"] = int(len(pts))
+
+    empty_ref = pd.DataFrame({"avail_date": pd.Series(dtype="datetime64[ns]"), "equity": pd.Series(dtype=float)})
+    empty_pu = pd.DataFrame({"avail_date": pd.Series(dtype="datetime64[ns]"), "pu": pd.Series(dtype=float)})
+    ref = reference.assign(avail_date=pd.to_datetime(reference["avail_date"])).sort_values("avail_date")
+    ref_by = {k: g for k, g in ref.groupby("entity_id", sort=False)}
+    pu = paid_up.dropna(subset=["pu", "avail_date"]).sort_values("avail_date")
+    pu_by = {k: g for k, g in pu.groupby("entity_id", sort=False)}
+    accepted, rejected = [], 0
+    for entity, g in pts.sort_values(["entity_id", "avail_date"]).groupby("entity_id", sort=False):
+        own = ref_by.get(entity, empty_ref)
+        own_pu = pu_by.get(entity, empty_pu)
+        prior_ar: list[tuple] = []
+        for row in g.itertuples(index=False):
+            earlier = own[own["avail_date"] < row.avail_date]
+            last = (earlier["avail_date"].iloc[-1], earlier["equity"].iloc[-1]) if len(earlier) else None
+            if prior_ar and (last is None or prior_ar[-1][0] > last[0]):
+                last = prior_ar[-1]
+            if last is not None and last[1] > 0 and row.equity > 0:
+                ok = AR_REF_RATIO[0] <= row.equity / last[1] <= AR_REF_RATIO[1]
+            else:
+                cap = own_pu[(own_pu["avail_date"] < row.avail_date) & (own_pu["pu"] > 0)]["pu"]
+                ok = bool(len(cap)) and row.equity > 0 and (
+                    AR_PAIDUP_RATIO[0] <= row.equity / cap.iloc[-1] <= AR_PAIDUP_RATIO[1])
+            if ok:
+                accepted.append(row)
+                prior_ar.append((row.avail_date, row.equity))
+            else:
+                rejected += 1
+    out = pd.DataFrame(accepted, columns=["entity_id", "fy_end", "equity", "avail_date"])
+    meta["company_years_failed_magnitude_gate"] = rejected
+    meta["company_years_accepted"] = int(len(out))
+    return out.rename(columns={"fy_end": "period_end"}), meta
 
 
 # --------------------------------------------------------------------------- #
@@ -204,31 +575,46 @@ def _ratio(num: pd.Series, den: pd.Series) -> pd.Series:
     return num / den.where(den > 0)
 
 
-def build_features(panel: pd.DataFrame) -> np.ndarray:
-    """Design matrix from facts public on each row's date.
+def _col(panel: pd.DataFrame, name: str, fallback: str | None = None) -> pd.Series:
+    if name in panel:
+        out = panel[name]
+        return out.fillna(panel[fallback]) if fallback and fallback in panel else out
+    if fallback and fallback in panel:
+        return panel[fallback]
+    return pd.Series(np.nan, index=panel.index)
+
+
+def pat_base(panel: pd.DataFrame) -> pd.Series:
+    """Recurring TTM PAT where known, else reported."""
+    return _col(panel, "ttm_pat_recurring", "ttm_pat")
+
+
+def build_features(panel: pd.DataFrame, pat_col: str = "ttm_pat", prev_col: str = "ttm_pat_prev") -> np.ndarray:
+    """v1 design matrix from facts public on each row's date.
 
     Company facts are ranked within the date (centred, missing = 0). Sector and
     market medians of trailing growth and margin carry the reversion level.
     """
     scale = panel["ttm_rev"].where(panel["ttm_rev"] >= MIN_SCALE_REV)
-    margin = _ratio(panel["ttm_pat"], scale).clip(-1.0, 1.0)
-    rev_yoy = panel["ttm_rev_yoy"].clip(-1.0, 3.0)
-    sector = panel["sector"].fillna("<none>")
+    pat, prev = _col(panel, pat_col, "ttm_pat"), _col(panel, prev_col, "ttm_pat_prev")
+    margin = _ratio(pat, scale).clip(-1.0, 1.0)
+    rev_yoy = _col(panel, "ttm_rev_yoy").clip(-1.0, 3.0)
+    sector = _col(panel, "sector").fillna("<none>")
     sector_growth = rev_yoy.groupby([panel["date"], sector]).transform("median")
     sector_margin = margin.groupby([panel["date"], sector]).transform("median")
     company = {
         "rev_yoy": rev_yoy,
-        "pat_chg": _ratio(panel["ttm_pat"] - panel["ttm_pat_prev"], scale),
-        "q_pat_yoy": panel["q_pat_yoy"],
+        "pat_chg": _ratio(pat - prev, scale),
+        "q_pat_yoy": _col(panel, "q_pat_yoy"),
         "margin": margin,
         "margin_vs_sector": margin - sector_margin,
-        "op_margin_pctile": panel["op_margin_pctile"],
-        "pat_pctile": panel["pat_pctile"],
-        "size": panel["size"],
-        "roe": panel["roe"],
-        "ocf_to_pat": panel["ocf_to_pat"],
-        "ocf_margin": _ratio(panel["ttm_ocf"], scale),
-        "accrual": _ratio(panel["ttm_ocf"] - panel["ttm_pat"], scale),
+        "op_margin_pctile": _col(panel, "op_margin_pctile"),
+        "pat_pctile": _col(panel, "pat_pctile"),
+        "size": _col(panel, "size"),
+        "roe": _col(panel, "roe"),
+        "ocf_to_pat": _col(panel, "ocf_to_pat"),
+        "ocf_margin": _ratio(_col(panel, "ttm_ocf"), scale),
+        "accrual": _ratio(_col(panel, "ttm_ocf") - pat, scale),
     }
     cols = []
     for values in company.values():
@@ -241,57 +627,137 @@ def build_features(panel: pd.DataFrame) -> np.ndarray:
     return np.column_stack(cols).astype(float)
 
 
+def build_features_v2(panel: pd.DataFrame) -> np.ndarray:
+    """v1 ranks on recurring PAT, plus raw trailing growth, raw margin and the exceptional share."""
+    scale = panel["ttm_rev"].where(panel["ttm_rev"] >= MIN_SCALE_REV)
+    base = pat_base(panel)
+    raw = {
+        "rev_yoy_raw": _col(panel, "ttm_rev_yoy").clip(*REV_GROWTH_CLIP),
+        "margin_raw": _ratio(base, scale).clip(-0.5, 0.5),
+        "exceptional_share": _ratio(_col(panel, "ttm_pat") - base, scale).clip(-0.5, 0.5),
+    }
+    extra = [v.replace([np.inf, -np.inf], np.nan).fillna(0.0).to_numpy() for v in raw.values()]
+    ranks = build_features(panel, "ttm_pat_recurring", "ttm_pat_recurring_prev")
+    return np.column_stack([ranks, *extra]).astype(float)
+
+
 def ridge_fit(x: np.ndarray, y: np.ndarray, alpha: float = RIDGE_ALPHA) -> tuple[float, np.ndarray]:
-    """Ridge with an unpenalised intercept (closed form)."""
+    """Ridge with an unpenalised intercept (closed form). v1 estimator, kept as the reference."""
     mx, my = x.mean(axis=0), float(y.mean())
     xc = x - mx
     beta = np.linalg.solve(xc.T @ xc + alpha * np.eye(x.shape[1]), xc.T @ (y - my))
     return my - float(mx @ beta), beta
 
 
-def model_targets(panel: pd.DataFrame) -> dict[str, tuple[pd.Series, pd.Series]]:
+def huber_fit_predict(x: np.ndarray, y: np.ndarray, x_new: np.ndarray) -> np.ndarray:
+    """sklearn HuberRegressor on standardised features; deterministic (L-BFGS from zero)."""
+    from sklearn.linear_model import HuberRegressor
+
+    mu, sd = x.mean(axis=0), x.std(axis=0)
+    keep = sd > 1e-12
+    if not keep.any():
+        return np.full(len(x_new), float(np.median(y)))
+    z, z_new = (x[:, keep] - mu[keep]) / sd[keep], (x_new[:, keep] - mu[keep]) / sd[keep]
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # lbfgs iteration-limit notices
+        model = HuberRegressor(epsilon=HUBER_EPSILON, alpha=HUBER_ALPHA, max_iter=HUBER_MAX_ITER).fit(z, y)
+    return model.predict(z_new)
+
+
+def model_targets(panel: pd.DataFrame, pat_col: str = "ttm_pat") -> dict[str, tuple[pd.Series, pd.Series]]:
     """name -> (scaled realised change, rows that have the base needed to predict)."""
     scale = panel["ttm_rev"].where(panel["ttm_rev"] >= MIN_SCALE_REV)
+    base = pat_base(panel) if pat_col == "recurring" else panel["ttm_pat"]
     return {
         "rev": ((panel["fwd_1y_rev"] - panel["ttm_rev"]) / scale, scale.notna()),
-        "pat": ((panel["fwd_1y_pat"] - panel["ttm_pat"]) / scale, scale.notna() & panel["ttm_pat"].notna()),
+        "pat": ((panel["fwd_1y_pat"] - base) / scale, scale.notna() & base.notna()),
         "ocf": ((panel["fwd_1y_ocf"] - panel["ttm_ocf"]) / scale, scale.notna() & panel["ttm_ocf"].notna()),
     }
 
 
+def own_margin_bounds(panel: pd.DataFrame, margin: pd.Series, floor: float) -> tuple[pd.Series, pd.Series]:
+    """Per row, the company's own trailing margin range (60 month-ends, point in time), padded.
+
+    lo/hi = min/max of the margins on this and earlier rows, widened by half the range
+    (at least `floor`). With fewer than MARGIN_HISTORY_MIN rows: current margin +- max(|m|/2, 4 x floor).
+    """
+    order = panel.sort_values(["entity_id", "date"]).index
+    m = margin.loc[order]
+    grp = m.groupby(panel.loc[order, "entity_id"], sort=False)
+    roll = dict(window=MARGIN_HISTORY_MONTHS, min_periods=MARGIN_HISTORY_MIN)
+    lo = grp.transform(lambda s: s.rolling(**roll).min()).reindex(panel.index)
+    hi = grp.transform(lambda s: s.rolling(**roll).max()).reindex(panel.index)
+    pad = np.fmax(0.5 * (hi - lo), floor)
+    wide = np.fmax(margin.abs() / 2.0, 4.0 * floor)
+    low = (np.fmin(lo, margin) - pad).where(lo.notna()).fillna(margin - wide)
+    high = (np.fmax(hi, margin) + pad).where(hi.notna()).fillna(margin + wide)
+    return low, high
+
+
 def expanding_estimates(
-    panel: pd.DataFrame, start: str = EST_START, min_train: int = MIN_TRAIN_ROWS
+    panel: pd.DataFrame, start: str = EST_START, min_train: int = MIN_TRAIN_ROWS, variants: bool = False
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """est_*_1y per month-end, each fitted only on rows with fwd_1y_known_date <= that date.
 
+    v2: Huber loss on the v2 design; PAT from the recurring base; revenue growth clipped
+    to REV_GROWTH_CLIP; PAT and OCF margins clipped to the company's own trailing range.
+    With variants=True also fills _est_*_ridge (the v1 estimator), _est_pat_rawbase
+    (Huber from reported PAT) and _est_pat_noclip, for the summary only.
     Returns the panel with the estimate columns and a log of training sizes and the
     newest target date each fit saw.
     """
     out = panel.reset_index(drop=True).copy()
-    x = build_features(out)
-    targets = model_targets(out)
+    x = build_features_v2(out)
+    targets = model_targets(out, "recurring")
+    fits = {name: ("huber", x, tgt) for name, tgt in targets.items()}
+    if variants:
+        x1 = build_features(out)
+        raw_targets = model_targets(out, "ttm_pat")
+        for name, tgt in raw_targets.items():
+            fits[f"{name}_ridge"] = ("ridge", x1, tgt)
+        fits["pat_rawbase"] = ("huber", x1, raw_targets["pat"])
     dates = out["date"].to_numpy(dtype="datetime64[ns]")
     known = out["fwd_1y_known_date"].to_numpy(dtype="datetime64[ns]")
-    estimates = {name: np.full(len(out), np.nan) for name in targets}
+    estimates = {name: np.full(len(out), np.nan) for name in fits}
     log = []
     for t in np.unique(dates[dates >= np.datetime64(start, "ns")]):
         usable = known <= t  # NaT compares False
         now = dates == t
-        for name, (y_all, base_ok) in targets.items():
+        for name, (kind, design, (y_all, base_ok)) in fits.items():
             y = y_all.to_numpy(dtype=float)
             train = usable & np.isfinite(y)
             n = int(train.sum())
             if n < min_train:
                 continue
             low, high = np.quantile(y[train], TARGET_CLIP)
-            intercept, beta = ridge_fit(x[train], np.clip(y[train], low, high))
+            yc = np.clip(y[train], low, high)
             predict = now & base_ok.to_numpy()
-            estimates[name][predict] = intercept + x[predict] @ beta
+            if not predict.any():
+                continue
+            if kind == "ridge":
+                intercept, beta = ridge_fit(design[train], yc)
+                estimates[name][predict] = intercept + design[predict] @ beta
+            else:
+                estimates[name][predict] = huber_fit_predict(design[train], yc, design[predict])
             log.append({"date": t, "target": name, "n_train": n, "max_known": known[train].max()})
+
     rev = out["ttm_rev"].to_numpy(dtype=float)
-    out["est_rev_1y"] = np.maximum(rev * (1.0 + estimates["rev"]), 0.0)
-    out["est_pat_1y"] = out["ttm_pat"].to_numpy(dtype=float) + estimates["pat"] * rev
-    out["est_ocf_1y"] = out["ttm_ocf"].to_numpy(dtype=float) + estimates["ocf"] * rev
+    out["est_rev_1y"] = np.maximum(rev * (1.0 + np.clip(estimates["rev"], *REV_GROWTH_CLIP)), 0.0)
+    rev_basis = out["est_rev_1y"].fillna(out["ttm_rev"])
+    scale = out["ttm_rev"].where(out["ttm_rev"] >= MIN_SCALE_REV)
+    base = pat_base(out)
+    pat_raw = base.to_numpy(dtype=float) + estimates["pat"] * rev
+    lo, hi = own_margin_bounds(out, _ratio(base, scale), MARGIN_PAD_FLOOR["pat"])
+    out["est_pat_1y"] = (pd.Series(pat_raw) / rev_basis).clip(lo, hi) * rev_basis
+    ocf_raw = out["ttm_ocf"].to_numpy(dtype=float) + estimates["ocf"] * rev
+    lo, hi = own_margin_bounds(out, _ratio(out["ttm_ocf"], scale), MARGIN_PAD_FLOOR["ocf"])
+    out["est_ocf_1y"] = (pd.Series(ocf_raw) / rev_basis).clip(lo, hi) * rev_basis
+    if variants:
+        out["_est_rev_ridge"] = np.maximum(rev * (1.0 + estimates["rev_ridge"]), 0.0)
+        out["_est_pat_ridge"] = out["ttm_pat"].to_numpy(dtype=float) + estimates["pat_ridge"] * rev
+        out["_est_ocf_ridge"] = out["ttm_ocf"].to_numpy(dtype=float) + estimates["ocf_ridge"] * rev
+        out["_est_pat_rawbase"] = out["ttm_pat"].to_numpy(dtype=float) + estimates["pat_rawbase"] * rev
+        out["_est_pat_noclip"] = pat_raw
     return out, pd.DataFrame(log, columns=["date", "target", "n_train", "max_known"])
 
 
@@ -317,6 +783,34 @@ def guard_mcap(panel: pd.DataFrame) -> tuple[pd.DataFrame, int]:
     out["mcap"] = mcap.mask(bad)
     out["shares"] = out["shares"].mask(bad)
     return out, int(bad.sum())
+
+
+QUARTER_ROW_COLS = ["ttm_rev", "ttm_rev_prev", "ttm_rev_yoy", "ttm_pat", "ttm_pat_prev", "ttm_pat_yoy",
+                    "q_pat_yoy", "ttm_op", "ttm_op_prev", "ttm_pat_recurring", "ttm_pat_recurring_prev"]
+
+
+def guard_vs_mcap(panel: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
+    """Blank trailing facts implausible against the same day's market cap (unit slips the
+    filing-level checks missed: no history to compare with)."""
+    out = panel.copy()
+    mcap = out["mcap"].where(out["mcap"] > 0)
+    fin = (out["is_financial"].fillna(False).astype(bool) if "is_financial" in out
+           else pd.Series(False, index=out.index))
+    rules = {
+        "revenue": (out["ttm_rev"] > MAX_REV_TO_MCAP * mcap) | (out["ttm_pat"].abs() > MAX_ABS_PAT_TO_MCAP * mcap),
+        "ocf": (out["ttm_ocf"].abs() > MAX_ABS_OCF_TO_MCAP * mcap) & ~fin,
+        "equity": out["equity"] > MAX_EQUITY_TO_MCAP * mcap,
+    }
+    blank = {"revenue": [c for c in QUARTER_ROW_COLS if c in out], "ocf": ["ttm_ocf", "ocf_to_pat"],
+             "equity": ["equity"]}
+    counts = {}
+    for name, bad in rules.items():
+        bad = bad.fillna(False)
+        counts[name] = int(bad.sum())
+        out.loc[bad, blank[name]] = np.nan
+    if "equity_from_ar" in out:
+        out["equity_from_ar"] = out["equity_from_ar"] & out["equity"].notna()
+    return out, counts
 
 
 def derive_ratios(panel: pd.DataFrame) -> pd.DataFrame:
@@ -345,6 +839,13 @@ def derive_forward_valuation(panel: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
+def exceptional_flags(panel: pd.DataFrame) -> pd.Series:
+    """Reported TTM PAT differs from recurring by > 25% of recurring (or of 1% of revenue)."""
+    rec, pat = panel["ttm_pat_recurring"], panel["ttm_pat"]
+    size = np.fmax(rec.abs(), 0.01 * panel["ttm_rev"].abs().fillna(0))
+    return ((pat - rec).abs() > EXCEPTIONAL_HEAVY_SHARE * size).where(rec.notna() & pat.notna(), False)
+
+
 # --------------------------------------------------------------------------- #
 # Loading from the snapshot
 # --------------------------------------------------------------------------- #
@@ -361,37 +862,88 @@ def default_snapshot() -> Path:
     raise FileNotFoundError(f"{SNAPSHOT_NAME} not found in {[str(c) for c in candidates]}")
 
 
+NONRECURRING_CONCEPTS = ("ProfitLossFromDiscontinuedOperationsAfterTax", "ExceptionalItemsBeforeTax",
+                         "ExceptionalItems", "ExtraordinaryItems")
+
+
+def recurring_pat(raw: pd.DataFrame) -> pd.DataFrame:
+    """pat_rec / ytd_pat_rec: reported PAT less discontinued operations (after tax),
+    exceptional items (pre-tax, net of EXCEPTIONAL_TAX_RATE) and extraordinary items
+    (after tax for BANKING, pre-tax otherwise). A missing item counts as zero.
+
+    Columns per context suffix (_q = OneD quarter, _ytd = FourD year to date):
+    disc, excbt, exc, extra.
+    """
+    out = raw.copy()
+    keep = 1.0 - EXCEPTIONAL_TAX_RATE
+    extra_keep = np.where(out.get("taxonomy", pd.Series("", index=out.index)).eq("BANKING"), 1.0, keep)
+    for sfx, pat in (("q", "pat"), ("ytd", "ytd_pat")):
+        def get(name):
+            col = f"{name}_{sfx}"
+            return out[col] if col in out else pd.Series(np.nan, index=out.index)
+        exceptional = get("excbt").fillna(get("exc")).fillna(0.0)
+        nonrec = get("disc").fillna(0.0) + exceptional * keep + get("extra").fillna(0.0) * extra_keep
+        out[f"{pat}_rec" if sfx == "q" else "ytd_pat_rec"] = out[pat] - nonrec
+    return out
+
+
 def load_filings(con, sessions: pd.DatetimeIndex) -> tuple[pd.DataFrame, dict]:
     """One row per (company, period) on the company's single reporting basis."""
     raw = con.execute(
-        """SELECT file, trading_isin, consolidated, period_end, fy_start, known_at_utc, known_at_precision,
+        """SELECT file, trading_isin, taxonomy, consolidated, period_end, fy_start, known_at_utc, known_at_precision,
                   RevenueFromOperations AS rev, ProfitLossForPeriod AS pat, InterestEarned AS interest,
                   Expenses AS expense, FinanceCosts AS fin_cost,
                   DepreciationDepletionAndAmortisationExpense AS dep,
+                  ExceptionalItemsBeforeTax AS excbt_q,
                   ytd_RevenueFromOperations AS ytd_rev, ytd_ProfitLossForPeriod AS ytd_pat,
                   PaidUpValueOfEquityShareCapital AS pu, FaceValueOfEquityShareCapital AS fv
            FROM results_key WHERE period_end >= '2016-01-01'"""
     ).df()
     meta = {"filings": len(raw), "known_at_precision": raw["known_at_precision"].value_counts().to_dict()}
+    marks = ",".join("?" * len(NONRECURRING_CONCEPTS))
+    facts = con.execute(
+        f"""SELECT file, concept, context, max(value) AS value FROM results_facts
+            WHERE concept IN ({marks}) AND context IN ('OneD', 'FourD') AND value IS NOT NULL
+            GROUP BY ALL""",
+        list(NONRECURRING_CONCEPTS),
+    ).df()
+    short = {"ProfitLossFromDiscontinuedOperationsAfterTax": "disc", "ExceptionalItemsBeforeTax": "excbt",
+             "ExceptionalItems": "exc", "ExtraordinaryItems": "extra"}
+    facts["col"] = facts["concept"].map(short) + np.where(facts["context"].eq("OneD"), "_q", "_ytd")
+    wide = facts.pivot_table(index="file", columns="col", values="value", aggfunc="max").reset_index()
+    wide = wide.drop(columns=[c for c in ("excbt_q",) if c in wide])  # results_key already carries it
+    raw = raw.merge(wide, on="file", how="left")
     raw = raw.merge(fw._isin_entity(con), left_on="trading_isin", right_on="isin", how="left")
     meta["unmapped_isin"] = int(raw["entity_id"].isna().sum())
     raw = raw.dropna(subset=["entity_id", "period_end", "known_at_utc"])
     raw["rev"] = raw["rev"].fillna(raw["interest"])  # a bank reports interest earned, not revenue
     raw["period_end"] = pd.to_datetime(raw["period_end"], errors="coerce")
+    raw = recurring_pat(raw)
+    meta["filings_with_nonrecurring_items"] = int((raw["pat"] - raw["pat_rec"]).abs().gt(0).sum())
     chosen = fw.pick_basis(raw.dropna(subset=["period_end"]))
     meta["chosen_basis_rows"] = len(chosen)
     chosen["session_utc"] = session_known(chosen["known_at_utc"], sessions)
     return chosen, meta
 
 
-def quarter_series(chosen: pd.DataFrame) -> pd.DataFrame:
-    last = latest_filing(chosen, ["entity_id", "period_end"])
+def quarter_series(last: pd.DataFrame, shares: pd.DataFrame) -> pd.DataFrame:
+    """Reported and recurring TTM series from one filing per period, with clean share counts."""
     last = last.assign(known_at_utc=last["session_utc"], fy_start=last["fy_start"].astype("string"))
-    return fw.quarter_facts(last)
+    reported = fw.quarter_facts(last)
+    recurring = fw.quarter_facts(last.assign(pat=last["pat_rec"], ytd_pat=last["ytd_pat_rec"]))
+    recurring = recurring[["entity_id", "period_end", "ttm_pat", "ttm_pat_prev"]].rename(
+        columns={"ttm_pat": "ttm_pat_recurring", "ttm_pat_prev": "ttm_pat_recurring_prev"})
+    out = reported.merge(recurring, on=["entity_id", "period_end"], how="left")
+    out = out.merge(shares.assign(period_end=pd.to_datetime(shares["period_end"])),
+                    on=["entity_id", "period_end"], how="left")
+    out["shares"] = out["shares_clean"]
+    return out.drop(columns=["shares_clean"])
 
 
-def half_year_series(con, chosen: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """(TTM OCF series, equity series) from results_facts on the chosen basis."""
+def half_year_series(
+    con, chosen: pd.DataFrame, bad_files: set, financial: set
+) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
+    """(TTM OCF series, XBRL equity series, counts) from results_facts on the chosen basis."""
     concepts = [OCF_CONCEPT, *EQUITY_CONCEPTS]
     marks = ",".join("?" * len(concepts))
     facts = con.execute(
@@ -400,20 +952,68 @@ def half_year_series(con, chosen: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFr
             GROUP BY file, concept""",
         concepts,
     ).df()
+    quarter = con.execute("SELECT file, any_value(reporting_quarter) AS reporting_quarter "
+                          "FROM results_filings GROUP BY file").df()
     wide = facts.pivot(index="file", columns="concept", values="value").reset_index()
-    rows = chosen[["file", "entity_id", "period_end", "fy_start", "known_at_utc", "session_utc"]].merge(
-        wide, on="file", how="inner"
-    )
+    rows = chosen[["file", "entity_id", "period_end", "fy_start", "known_at_utc", "session_utc",
+                   "rev", "ytd_rev"]].merge(wide, on="file", how="inner")
+    rows = rows.merge(quarter, on="file", how="left")
+    meta = {"files_dropped_as_unit_slips": int(rows["file"].isin(bad_files).sum())}
+    rows = rows[~rows["file"].isin(bad_files)]
     rows["known"] = rows["session_utc"].dt.tz_localize(None).dt.normalize()
     rows["fy_start"] = pd.to_datetime(rows["fy_start"], errors="coerce")
     rows["ocf"] = rows[OCF_CONCEPT].replace(0.0, np.nan) if OCF_CONCEPT in rows else np.nan
+    ytd_rev = rows["ytd_rev"].fillna(rows["rev"]).abs()
+    slip = (rows["ocf"].abs() > MAX_OCF_TO_YTD_REV * ytd_rev) & (ytd_rev >= MIN_SCALE_REV) & \
+        ~rows["entity_id"].isin(financial)
+    meta["ocf_rows_over_10x_ytd_revenue"] = int(slip.sum())
+    rows.loc[slip, "ocf"] = np.nan
+    span = cash_flow_span(rows.dropna(subset=["ocf"]))
+    meta["ocf_fy_rows"] = int(span.eq("FY").sum())
+    meta["ocf_h1_rows"] = int(span.eq("H1").sum())
+    days = (pd.to_datetime(rows["period_end"]) - rows["fy_start"]).dt.days
+    meta["ocf_fy_rows_by_v1_duration_rule"] = int((rows["ocf"].notna() & days.between(*FY_DAYS)).sum())
     rows["equity"] = coalesce_equity(rows)
+    if "Equity" in rows:
+        alt = rows["Equity"].replace(0.0, np.nan).isna() & rows["equity"].notna()
+        meta["equity_rows_from_parent_or_shareholders_funds"] = int(alt.sum())
 
     keys = ["entity_id", "period_end"]
     ocf = ttm_ocf_series(latest_filing(rows.dropna(subset=["ocf", "known"]), keys))
-    eq = latest_filing(rows.dropna(subset=["equity", "known"]), keys)
+    eq = latest_filing(rows.dropna(subset=["equity", "known"]), keys).sort_values(keys).reset_index(drop=True)
+    flags = decade_glitch_flags(eq["entity_id"], eq["equity"])
+    meta["equity_unit_slips"] = int(flags.sum())
+    eq = eq[~flags]
     eq = eq[["entity_id", "period_end", "equity"]].assign(avail_date=eq["known"])
-    return ocf, eq.reset_index(drop=True)
+    return ocf, eq.reset_index(drop=True), meta
+
+
+def load_ar_equity(con, sessions: pd.DatetimeIndex, chosen: pd.DataFrame, xbrl_equity: pd.DataFrame
+                   ) -> tuple[pd.DataFrame, dict]:
+    """Gated annual-report equity points for company-years with no XBRL equity."""
+    items = ",".join("?" * len(AR_EQUITY_ITEMS))
+    ar = con.execute(
+        f"""SELECT isin, fiscal_year, item, value, unit, period, basis, value_check, known_at_utc
+            FROM ar_facts WHERE lower(trim(item)) IN ({items}) AND value IS NOT NULL
+              AND known_at_utc IS NOT NULL""",
+        list(AR_EQUITY_ITEMS),
+    ).df()
+    ar = ar.merge(fw._isin_entity(con), on="isin", how="inner")
+    ar["avail_date"] = fw.pit_sessions(ar["known_at_utc"], sessions)
+    basis = chosen.groupby("entity_id")["basis"].first()
+    paid_up = chosen.assign(avail_date=chosen["session_utc"].dt.tz_localize(None).dt.normalize())[
+        ["entity_id", "pu", "avail_date"]]
+    points, meta = ar_equity_points(ar, basis, xbrl_equity, paid_up)
+    have = xbrl_equity[["entity_id", "period_end"]].assign(_x=1)
+    points = points.merge(have, on=["entity_id", "period_end"], how="left")
+    meta["company_years_also_in_xbrl"] = int(points["_x"].notna().sum())
+    check = points[points["_x"].notna()].merge(xbrl_equity, on=["entity_id", "period_end"], suffixes=("", "_x"))
+    if len(check):
+        meta["share_within_2pct_of_xbrl_where_both"] = round(
+            float(((check["equity"] / check["equity_x"] - 1).abs() <= 0.02).mean()), 4)
+    points = points[points["_x"].isna()].drop(columns=["_x"])
+    meta["company_years_filled"] = int(len(points))
+    return points, meta
 
 
 def load_promoter(con, sessions: pd.DatetimeIndex) -> pd.DataFrame:
@@ -514,6 +1114,13 @@ def load_price_panel(con, start: str, end: str, batch: int = 400) -> pd.DataFram
     return pd.concat(chunks, ignore_index=True)
 
 
+def financial_entities(chosen: pd.DataFrame, sectors: pd.DataFrame) -> set:
+    """Banks, NBFCs and other financials: sector label, else the XBRL taxonomy they file in."""
+    by_sector = set(sectors.loc[sectors["sector"].isin(FINANCIAL_SECTORS), "entity_id"])
+    by_taxonomy = set(chosen.loc[chosen["taxonomy"].isin(FINANCIAL_TAXONOMIES), "entity_id"])
+    return by_sector | by_taxonomy
+
+
 # --------------------------------------------------------------------------- #
 # Assembly
 # --------------------------------------------------------------------------- #
@@ -523,6 +1130,7 @@ def attach_facts(
     """As-of join of quarterly TTM, TTM OCF and equity, with staleness limits."""
     q_cols = ["period_end", "ttm_rev", "ttm_rev_prev", "ttm_rev_yoy", "ttm_pat", "ttm_pat_prev",
               "ttm_pat_yoy", "q_pat_yoy", "ttm_op", "ttm_op_prev", "shares"]
+    q_cols += [c for c in ("ttm_pat_recurring", "ttm_pat_recurring_prev", "shares_basis") if c in quarters]
     panel = fw.attach_asof(price, monotone_periods(quarters), q_cols)
 
     # OCF / PAT compares the two on the same TTM window, once both are public.
@@ -532,9 +1140,10 @@ def attach_facts(
     ocf = ocf.astype({"period_end": "datetime64[ns]"}).merge(
         same.astype({"period_end": "datetime64[ns]"}), on=["entity_id", "period_end"], how="left"
     )
+    eq_cols = ["equity", *(["equity_from_ar"] if "equity_from_ar" in equity else [])]
     for frame, cols, period in (
         (ocf, ["ttm_ocf", "pat_at_ocf", "pat_avail"], "ocf_period_end"),
-        (equity, ["equity"], "equity_period_end"),
+        (equity, eq_cols, "equity_period_end"),
     ):
         facts = monotone_periods(frame)
         facts[period] = facts["period_end"]
@@ -544,12 +1153,14 @@ def attach_facts(
     for period, cols, limit in (
         ("period_end", q_cols[1:], MAX_QUARTER_AGE_DAYS),
         ("ocf_period_end", ["ttm_ocf", "pat_at_ocf"], MAX_HALF_YEAR_AGE_DAYS),
-        ("equity_period_end", ["equity"], MAX_HALF_YEAR_AGE_DAYS),
+        ("equity_period_end", eq_cols, MAX_HALF_YEAR_AGE_DAYS),
     ):
         old = (panel["date"] - pd.to_datetime(panel[period])).dt.days > limit
         stale[period] = int(old.sum())
         panel.loc[old, cols] = np.nan
         panel.loc[old, period] = pd.NaT
+    if "equity_from_ar" in panel:
+        panel["equity_from_ar"] = panel["equity_from_ar"].fillna(False).astype(bool)
     known = pd.to_datetime(panel.pop("pat_avail")) <= panel["date"]
     pat = panel.pop("pat_at_ocf")
     panel["ocf_to_pat"] = (panel["ttm_ocf"] / pat.where(pat > 0)).where(known)
@@ -560,17 +1171,29 @@ def assemble(con, start: str, end: str) -> tuple[pd.DataFrame, dict]:
     cal = fw._init_price_tables(con, start, end)
     sessions = pd.DatetimeIndex(cal["date"])
     chosen, meta = load_filings(con, sessions)
-    quarters = quarter_series(chosen)
-    ocf, equity = half_year_series(con, chosen)
+    sectors = fw.build_sectors(con)
+    financial = financial_entities(chosen, sectors)
+    events = con.execute("SELECT entity_id, ex_date, kind, price_factor FROM adj_factor").df()
+
+    last = latest_filing(chosen, ["entity_id", "period_end"])
+    last, bad_files, meta["unit_slip_quarantine"] = quarantine_scale_glitches(last)
+    filed = last.assign(known=last["session_utc"].dt.tz_localize(None).dt.normalize(),
+                        shares=last["pu"] / last["fv"].where(last["fv"] > 0))
+    shares, meta["share_counts"] = clean_share_counts(filed[["entity_id", "period_end", "known", "shares"]], events)
+    quarters = quarter_series(last, shares)
+    ocf, xbrl_equity, meta["half_year"] = half_year_series(con, chosen, bad_files, financial)
+    ar_points, meta["ar_equity"] = load_ar_equity(con, sessions, chosen, xbrl_equity)
+    equity = pd.concat([xbrl_equity.assign(equity_from_ar=False), ar_points.assign(equity_from_ar=True)],
+                       ignore_index=True)
     promoter = load_promoter(con, sessions)
     insider = load_insider(con, sessions)
-    sectors = fw.build_sectors(con)
     price = load_price_panel(con, start, end)
 
     panel, meta["stale_rows_blanked"] = attach_facts(price, quarters, ocf, equity)
     panel = fw.attach_asof(panel, promoter, ["promoter_chg_1q", "promoter_chg_4q"])
     panel = panel.merge(insider, on=["date", "entity_id"], how="left")
     panel = panel.merge(sectors, on="entity_id", how="left")
+    panel["is_financial"] = panel["entity_id"].isin(financial)
 
     position = pd.Series(np.arange(len(sessions)), index=sessions)
     at = position.reindex(panel["date"]).to_numpy(dtype=int)
@@ -580,28 +1203,32 @@ def assemble(con, start: str, end: str) -> tuple[pd.DataFrame, dict]:
         known = pd.Series(days[np.minimum(at + h, len(days) - 1)], index=panel.index)
         panel[f"known_{label}"] = known.where((at + h < len(days)) & panel[f"excess_{h}"].notna())
 
+    panel = adjust_shares_to_date(panel, events)
+    meta["split_bonus_between_period_and_date_rows"] = int(panel["split_between_filing_and_date"].sum())
+    meta["rows_share_count_adjusted"] = int((panel["share_adj_factor"].fillna(1.0) != 1.0).sum())
     panel, meta["implausible_mcap_rows_blanked"] = guard_mcap(panel)
+    panel, meta["implausible_vs_mcap_blanked"] = guard_vs_mcap(panel)
     panel["insider_net_to_mcap"] = panel["insider_net_3m"] / panel["mcap"]
     panel["op_margin"] = panel["ttm_op"] / panel["ttm_rev"].where(panel["ttm_rev"] > 0)
     panel["op_margin_chg"] = panel["op_margin"] - panel["ttm_op_prev"] / panel["ttm_rev_prev"].where(
         panel["ttm_rev_prev"] > 0
     )
-    is_fin = panel["sector"].fillna("").str.contains("Financial", case=False)
-    panel.loc[is_fin, ["op_margin", "op_margin_chg"]] = np.nan  # a bank's expenses are not COGS
+    panel.loc[panel["is_financial"], ["op_margin", "op_margin_chg"]] = np.nan  # a bank's expenses are not COGS
+    panel["is_exceptional_heavy"] = exceptional_flags(panel)
     panel = derive_ratios(panel)
     panel = fw._entity_pctiles(panel)
 
     panel = attach_forward(panel, quarters, ocf)
     panel = naive_estimates(panel)
-    panel, train_log = expanding_estimates(panel)
+    panel, train_log = expanding_estimates(panel, variants=True)
     panel = derive_forward_valuation(panel)
 
     meta["ocf_ttm_points"] = len(ocf)
-    meta["equity_points"] = len(equity)
+    meta["equity_points"] = {"xbrl": len(xbrl_equity), "annual_report": len(ar_points)}
     meta["training"] = training_summary(train_log)
     meta["accuracy"] = accuracy(panel)
-    meta["split_bonus_between_period_and_date_rows"] = shares_split_rows(con, panel)
-    meta["ar_equity_check"] = ar_equity_check(con, panel, equity)
+    meta["rev_growth_by_year"] = growth_by_year(panel)
+    meta["examples"] = examples(panel)
     return panel.sort_values(["date", "entity_id"]).reset_index(drop=True), meta
 
 
@@ -619,14 +1246,23 @@ def training_summary(log: pd.DataFrame) -> dict:
     return out
 
 
+ACCURACY_SETS = {
+    "rev": {"model": "est_rev_1y", "v1_ridge": "_est_rev_ridge", "naive": "est_rev_naive"},
+    "pat": {"model": "est_pat_1y", "v1_ridge": "_est_pat_ridge", "huber_reported_base": "_est_pat_rawbase",
+            "huber_no_margin_clip": "_est_pat_noclip", "naive": "est_pat_naive",
+            "naive_recurring": "_naive_recurring", "trend": "est_pat_trend"},
+    "ocf": {"model": "est_ocf_1y", "v1_ridge": "_est_ocf_ridge", "naive": "est_ocf_naive"},
+}
+
+
 def accuracy(panel: pd.DataFrame) -> dict:
     """Out-of-sample error of each estimate against the realised TTM, same rows for all."""
     scale = panel["ttm_rev"].where(panel["ttm_rev"] >= MIN_SCALE_REV)
+    work = panel.assign(_scale=scale, _naive_recurring=pat_base(panel))
     out = {}
-    for name, others in (("rev", ["naive"]), ("pat", ["naive", "trend"]), ("ocf", ["naive"])):
-        cols = {"model": f"est_{name}_1y"}
-        cols.update({o: f"est_{name}_{o}" for o in others})
-        d = panel.assign(_scale=scale).dropna(subset=[f"fwd_1y_{name}", "_scale", *cols.values()])
+    for name, sets in ACCURACY_SETS.items():
+        cols = {label: col for label, col in sets.items() if col in work}
+        d = work.dropna(subset=[f"fwd_1y_{name}", "_scale", *cols.values()])
         if d.empty:
             continue
         stats = {"rows": len(d)}
@@ -634,8 +1270,9 @@ def accuracy(panel: pd.DataFrame) -> dict:
         for label, col in cols.items():
             err = ((d[col] - d[f"fwd_1y_{name}"]) / d["_scale"]).abs()
             stats[label] = {"median_abs_err_over_rev": round(float(err.median()), 4),
-                            "mean_abs_err_over_rev_capped_1": round(float(err.clip(upper=1).mean()), 4)}
-            if label != "naive":
+                            "mean_abs_err_over_rev_capped_1": round(float(err.clip(upper=1).mean()), 4),
+                            "p99_abs_err_over_rev": round(float(err.quantile(0.99)), 4)}
+            if not label.startswith("naive"):
                 predicted = (d[col] - d[f"ttm_{name}"]) / d["_scale"]
                 ic = fw.monthly_ic(d.assign(p=predicted, a=actual), "p", "a")
                 stats[label]["mean_monthly_rank_ic_of_change"] = round(float(ic.mean()), 4)
@@ -643,55 +1280,46 @@ def accuracy(panel: pd.DataFrame) -> dict:
     return out
 
 
-def shares_split_rows(con, panel: pd.DataFrame) -> int:
-    """Rows whose share count predates a split / bonus that the price already reflects."""
-    events = con.execute(
-        "SELECT entity_id, ex_date FROM adj_factor WHERE kind IN ('split', 'bonus', 'consolidation')"
-    ).df()
-    events["ex_date"] = pd.to_datetime(events["ex_date"])
-    d = panel[["entity_id", "date", "period_end", "mcap"]].dropna().reset_index()
-    pairs = d.merge(events, on="entity_id")
-    hit = pairs[(pairs["ex_date"] > pairs["period_end"]) & (pairs["ex_date"] <= pairs["date"])]
-    return int(hit["index"].nunique())
+def growth_by_year(panel: pd.DataFrame) -> dict:
+    """Median predicted vs realised 1-year revenue growth per year (the 2020 -> 2021 check)."""
+    d = panel.dropna(subset=["fwd_1y_rev", "est_rev_1y", "ttm_rev"])
+    d = d[d["ttm_rev"] >= MIN_SCALE_REV]
+    out = {}
+    for year, g in d.groupby(d["date"].dt.year):
+        row = {"rows": int(len(g)), "realised": round(float((g["fwd_1y_rev"] / g["ttm_rev"] - 1).median()), 4),
+               "model": round(float((g["est_rev_1y"] / g["ttm_rev"] - 1).median()), 4)}
+        if "_est_rev_ridge" in g:
+            row["v1_ridge"] = round(float((g["_est_rev_ridge"] / g["ttm_rev"] - 1).median()), 4)
+        out[str(year)] = row
+    return out
 
 
-def ar_equity_check(con, panel: pd.DataFrame, equity: pd.DataFrame) -> dict:
-    """Annual-report 'total equity / net worth' facts against XBRL equity (report only)."""
-    ar = con.execute(
-        """SELECT isin, TRY_CAST(fiscal_year AS DATE) AS fy_end, known_at_utc,
-                  value * CASE WHEN lower(unit) LIKE '%crore%' THEN 1e7
-                               WHEN lower(unit) LIKE '%lakh%' OR lower(unit) LIKE '%lac%' THEN 1e5
-                               WHEN lower(unit) LIKE '%million%' THEN 1e6 END AS value_inr
-           FROM ar_facts
-           WHERE lower(trim(item)) IN ('total equity', 'net worth', 'networth', 'total net worth',
-                                       'shareholders funds', 'total shareholders'' funds')"""
-    ).df().dropna(subset=["isin", "fy_end", "value_inr", "known_at_utc"])
-    ar = ar.merge(fw._isin_entity(con), on="isin", how="inner")
-    ar["fy_end"] = pd.to_datetime(ar["fy_end"])
-    pairs = ar.merge(
-        equity.rename(columns={"period_end": "fy_end"})[["entity_id", "fy_end", "equity"]],
-        on=["entity_id", "fy_end"],
-    )
-    close = ((pairs["value_inr"] / pairs["equity"] - 1.0).abs() <= 0.01)
-    per_year = close.groupby([pairs["entity_id"], pairs["fy_end"]]).any()
+EXAMPLE_ENTITIES = {"RAJESHEXPO": "INE343B", "GEEKAYWIRE": "INE669X", "IRCTC": "INE335Y",
+                    "DHARAN": "INE278R", "NDL": "INE875G", "STEELXIND": "INE503B"}
 
-    first_known = ar.assign(known=pd.to_datetime(ar["known_at_utc"], utc=True).dt.tz_localize(None))
-    first_known = first_known.groupby("entity_id")["known"].min()
-    missing = panel[panel["equity"].isna()]
-    fillable = (missing["entity_id"].map(first_known) < missing["date"]).sum()
-    return {
-        "company_years_with_ar_and_xbrl": int(len(per_year)),
-        "share_with_an_ar_value_within_1pct": round(float(per_year.mean()), 4) if len(per_year) else None,
-        "panel_rows_without_xbrl_equity": int(len(missing)),
-        "of_which_company_had_an_earlier_ar_equity_fact": int(fillable),
-        "used_to_fill": False,
-    }
+
+def examples(panel: pd.DataFrame) -> dict:
+    cols = ["shares", "mcap", "ttm_rev", "ttm_pat", "ttm_pat_recurring", "equity", "est_pat_1y", "fwd_pe_1y"]
+    out = {}
+    for symbol, entity in EXAMPLE_ENTITIES.items():
+        g = panel[panel["entity_id"].eq(entity)]
+        if g.empty:
+            continue
+        out[symbol] = {
+            "rows": int(len(g)),
+            "max_ttm_rev_to_mcap": float(f"{(g['ttm_rev'] / g['mcap']).max():.4g}"),
+            "max_est_pat_over_ttm_pat": float(f"{(g['est_pat_1y'] / g['ttm_pat'].where(g['ttm_pat'] > 0)).max():.4g}"),
+            "share_count_values": int(g["shares"].round(-3).nunique()),
+            "last": {c: (float(f"{g[c].iloc[-1]:.4g}") if pd.notna(g[c].iloc[-1]) else None) for c in cols},
+        }
+    return out
 
 
 def column_stats(panel: pd.DataFrame) -> dict:
     out = {}
-    for col in ("ttm_ocf", "equity", "roe", "ocf_to_pat", "ocf_yield", "fwd_pe_1y", "implied_pat_growth"):
-        values = panel[col].dropna()
+    for col in ("ttm_ocf", "equity", "roe", "ocf_to_pat", "ocf_yield", "fwd_pe_1y", "implied_pat_growth",
+                "earnings_yield"):
+        values = panel[col].replace([np.inf, -np.inf], np.nan).dropna()
         if values.empty:
             out[col] = {"rows": 0}
             continue
@@ -711,13 +1339,62 @@ def summarise(panel: pd.DataFrame) -> dict:
         "month_ends": int(panel["date"].nunique()),
         "first_date": str(panel["date"].min().date()),
         "last_date": str(panel["date"].max().date()),
-        "coverage": {c: round(float(panel[c].notna().mean()), 4) for c in COLUMNS},
+        "coverage": {c: round(float(panel[c].notna().mean()), 4) for c in COLUMNS if c not in BOOL_COLUMNS},
+        "flag_share": {c: round(float(panel[c].fillna(False).astype(bool).mean()), 4) for c in BOOL_COLUMNS},
         "coverage_by_year": {
             str(y): {"rows": int(len(g)), **{c: round(float(g[c].notna().mean()), 3) for c in key_cols}}
             for y, g in panel.groupby(year)
         },
         "stats": column_stats(panel),
     }
+
+
+def _shares_consistency(panel: pd.DataFrame, rows: pd.Series) -> dict:
+    """For flagged rows: implied shares (mcap / close) vs the company's next unflagged month-end."""
+    d = panel.sort_values(["entity_id", "date"])
+    implied = (d["mcap"] / d["close"]).where(~d["split_between_filing_and_date"].astype(bool))
+    nxt = implied.groupby(d["entity_id"], sort=False).transform(lambda s: s.bfill(limit=6))
+    sel = rows.reindex(d.index).fillna(False).astype(bool)
+    ratio = (d["mcap"] / d["close"] / nxt)[sel].dropna()
+    return {"rows_with_reference": int(len(ratio)),
+            "within_25pct_of_next_clean_count": round(float(((ratio > 0.8) & (ratio < 1.25)).mean()), 4)
+            if len(ratio) else None}
+
+
+def compare_v1(panel: pd.DataFrame, v1_dir: Path) -> dict:
+    """v1 -> v2 table: coverage, roe, ttm_ocf, split rows and estimate accuracy (v1 read-only)."""
+    v1_path, v1_summary = v1_dir / "forward_panel.parquet", v1_dir / "store_summary.json"
+    if not v1_path.exists():
+        return {"v1": "not found"}
+    v1 = pd.read_parquet(v1_path)
+    s1 = json.loads(v1_summary.read_text(encoding="utf-8")) if v1_summary.exists() else {}
+    cols = ["ttm_rev", "ttm_pat", "ttm_ocf", "equity", "roe", "mcap", "earnings_yield", "ocf_yield",
+            "est_rev_1y", "est_pat_1y", "est_ocf_1y", "fwd_pe_1y", "fwd_ey_1y"]
+    out = {"rows": {"v1": len(v1), "v2": len(panel)},
+           "coverage": {c: {"v1": round(float(v1[c].notna().mean()), 4),
+                            "v2": round(float(panel[c].notna().mean()), 4)} for c in cols}}
+    for c in ("roe", "ttm_ocf", "earnings_yield", "fwd_pe_1y", "implied_pat_growth"):
+        q1, q2 = v1[c].replace([np.inf, -np.inf], np.nan).dropna(), panel[c].replace([np.inf, -np.inf], np.nan).dropna()
+        out[c] = {v: {"rows": int(len(q)), **{f"p{int(k * 100):02d}": float(f"{x:.4g}")
+                                              for k, x in q.quantile([0.01, 0.5, 0.99]).items()}}
+                  for v, q in (("v1", q1), ("v2", q2))}
+    keys = ["entity_id", "date"]
+    both = v1[[*keys, "mcap", "close"]].merge(
+        panel[[*keys, "mcap", "close", "split_between_filing_and_date"]], on=keys, suffixes=("_v1", "_v2"))
+    flagged = both[both["split_between_filing_and_date"].astype(bool)]
+    out["split_rows"] = {
+        "flagged_rows_v2": int(panel["split_between_filing_and_date"].sum()),
+        "flagged_rows_v1": s1.get("build", {}).get("split_bonus_between_period_and_date_rows"),
+        "flagged_rows_whose_mcap_changed": int(((flagged["mcap_v2"] / flagged["mcap_v1"] - 1).abs() > 0.01).sum()),
+        "v2_consistency": _shares_consistency(panel, panel["split_between_filing_and_date"].astype(bool)),
+    }
+    v1_flag = panel[keys].merge(v1[keys].assign(_v1=1), on=keys, how="left")["_v1"].notna()
+    v1_like = panel.assign(mcap=panel[keys].merge(v1[[*keys, "mcap"]], on=keys, how="left")["mcap"].to_numpy())
+    out["split_rows"]["v1_consistency_same_rows"] = _shares_consistency(
+        v1_like.assign(split_between_filing_and_date=panel["split_between_filing_and_date"]),
+        panel["split_between_filing_and_date"].astype(bool) & v1_flag.to_numpy())
+    out["accuracy_v1_build"] = s1.get("build", {}).get("accuracy")
+    return out
 
 
 def write_panel(panel: pd.DataFrame, path: Path) -> None:
@@ -734,6 +1411,9 @@ def write_panel(panel: pd.DataFrame, path: Path) -> None:
         elif col in DATE_COLUMNS:
             out[col] = pd.to_datetime(out[col]).astype("datetime64[ns]")
             fields.append(pa.field(col, pa.timestamp("ns")))
+        elif col in BOOL_COLUMNS:
+            out[col] = out[col].fillna(False).astype(bool)
+            fields.append(pa.field(col, pa.bool_()))
         else:
             out[col] = pd.to_numeric(out[col], errors="coerce").replace([np.inf, -np.inf], np.nan).astype("float64")
             fields.append(pa.field(col, pa.float64()))
@@ -743,7 +1423,8 @@ def write_panel(panel: pd.DataFrame, path: Path) -> None:
     os.replace(tmp, path)
 
 
-def build(snapshot: Path, out_dir: Path, start: str = PANEL_START, end: str = PANEL_END) -> dict:
+def build(snapshot: Path, out_dir: Path, start: str = PANEL_START, end: str = PANEL_END,
+          v1_dir: Path | None = None) -> dict:
     began = time.time()
     process = psutil.Process()
     written_before = process.io_counters().write_bytes
@@ -757,7 +1438,9 @@ def build(snapshot: Path, out_dir: Path, start: str = PANEL_START, end: str = PA
         con.close()
     parquet = out_dir / "forward_panel.parquet"
     write_panel(panel, parquet)
-    summary = {"snapshot": snapshot.name, "build": meta, **summarise(panel)}
+    summary = {"snapshot": snapshot.name, "version": "v2", "build": meta, **summarise(panel)}
+    if v1_dir is not None:
+        summary["v1_vs_v2"] = compare_v1(panel, v1_dir)
     memory = process.memory_info()
     summary["run"] = {
         "seconds": round(time.time() - began, 1),
@@ -775,8 +1458,11 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--snapshot", type=Path)
     parser.add_argument("--start", default=PANEL_START)
     parser.add_argument("--end", default=PANEL_END)
+    parser.add_argument("--v1-dir", type=Path, help="v1 output folder for the v1 -> v2 comparison (read only)")
     args = parser.parse_args(argv)
-    summary = build(args.snapshot or default_snapshot(), args.out, args.start, args.end)
+    if args.v1_dir is not None and args.v1_dir.resolve() == args.out.resolve():
+        parser.error("--out must not be the v1 folder")
+    summary = build(args.snapshot or default_snapshot(), args.out, args.start, args.end, args.v1_dir)
     brief = {k: summary[k] for k in ("rows", "entities", "month_ends", "first_date", "last_date", "stats", "run")}
     print(json.dumps({**brief, "build": summary["build"]}, indent=1, default=str))
 
