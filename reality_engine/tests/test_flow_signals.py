@@ -5,6 +5,8 @@ Every test runs on synthetic frames or an in-memory DuckDB; no snapshot is read.
 
 from __future__ import annotations
 
+import os
+
 import duckdb
 import numpy as np
 import pandas as pd
@@ -351,3 +353,238 @@ def test_pair_study_counts_either_order_and_cools_down_repeats():
     pairs = ev.pair_study(events)
     assert list(pairs["company"]) == ["A"]  # B's firings are 60 sessions apart
     assert pairs.iloc[0]["i"] == 15 and pairs.iloc[0]["entry_signal"] == "a"
+
+
+# --------------------------------------------------------------------------- #
+# H03 flow-veto lookup (T-257): per (date, isin), strictly causal
+# --------------------------------------------------------------------------- #
+def _session_cal(periods: int = 60, start: str = "2024-01-01") -> pd.DataFrame:
+    dates = pd.bdate_range(start, periods=periods)
+    return pd.DataFrame({"date": dates, "i": np.arange(periods)})
+
+
+def test_expand_veto_windows_never_flags_a_session_before_the_event():
+    cal = _session_cal(40)
+    events = pd.DataFrame({
+        "entity_id": ["A", "B"],
+        "signal": ["bad_quarter", "volume_spike_up"],
+        "date_known": [cal["date"][10], cal["date"][20]],
+    })
+    out = fs.expand_veto_windows(events, cal)
+    a = out[out["entity_id"].eq("A")].sort_values("date")
+    b = out[out["entity_id"].eq("B")].sort_values("date")
+    assert list(a["date"]) == list(cal["date"][10:16])  # [e, e+5]
+    assert len(b) == 20  # [e, e+20] clipped at the calendar's last session
+    assert b["date"].max() == cal["date"].iloc[-1]
+    assert (out["date"] >= out["signal"].map(
+        {"bad_quarter": cal["date"][10], "volume_spike_up": cal["date"][20]})).all()
+
+
+def test_promoter_net_flow_trails_thirty_days_and_keeps_the_sign():
+    cal = _session_cal(80)
+    events = pd.DataFrame({
+        "entity_id": ["A", "A", "B"],
+        "date_known": [cal["date"][5], cal["date"][20], cal["date"][5]],
+        "value": [1e7, -2e7, 5e6],
+    })
+    out = fs.promoter_flow_asof(events, cal, days=30).set_index(["entity_id", "date"])
+    a = out.loc["A"]
+    # +1cr on the disclosure session, -1cr once the sale joins the window, 0 after 30 days.
+    assert a.loc[cal["date"][5], "promoter_net_flow"] == pytest.approx(1.0)
+    assert a.loc[cal["date"][20], "promoter_net_flow"] == pytest.approx(-1.0)
+    assert a.loc[cal["date"][36], "promoter_net_flow"] == pytest.approx(-2.0)
+    assert out.loc[("B", cal["date"][5]), "promoter_net_flow"] == pytest.approx(0.5)
+
+
+def _flow_fixture_db(periods: int = 90):
+    """Synthetic snapshot slice: prices, delivery prints, insider trades, ISIN history."""
+    con = duckdb.connect()
+    dates = pd.bdate_range("2024-01-01", periods=periods)
+    con.execute("CREATE TABLE px_daily(entity_id VARCHAR, date DATE, exch VARCHAR, isin VARCHAR,"
+                " close DOUBLE, adj_close DOUBLE, volume BIGINT, value_inr DOUBLE)")
+    con.executemany(
+        "INSERT INTO px_daily VALUES ('E1', ?, 'NSE', 'INE111A01011', 100, 100, 1000000, 10000000)",
+        [(d.date(),) for d in dates],
+    )
+    con.execute("CREATE TABLE px_nse(entity_id VARCHAR, date DATE, delivery_pct DOUBLE)")
+    dp = [25.0] * 70 + [60.0] + [25.0] * (periods - 71)
+    con.executemany("INSERT INTO px_nse VALUES ('E1', ?, ?)", [(d.date(), v) for d, v in zip(dates, dp)])
+    con.execute("CREATE TABLE nse_insider(symbol VARCHAR, known_at_utc TIMESTAMP, transaction_type VARCHAR,"
+                " securities_value DOUBLE, person_category VARCHAR)")
+    con.execute("CREATE TABLE symbol_isin_history(symbol VARCHAR, isin VARCHAR, first_date DATE,"
+                " last_date DATE, n_days INTEGER, exchange VARCHAR)")
+    con.execute("INSERT INTO symbol_isin_history VALUES ('E1SYM', 'INE111A01011', '2024-01-01',"
+                " '2024-12-31', 365, 'NSE')")
+    return con, dates
+
+
+def test_build_flow_veto_table_flags_extend_forward_only_and_attach_isin():
+    con, dates = _flow_fixture_db()
+    cal = fs.trading_calendar(con, "2024-01-01", str(dates[-1].date()))
+    events = pd.DataFrame({
+        "entity_id": ["E1", "E1"],
+        "signal": ["bad_quarter", "volume_spike_up"],
+        "date_known": [dates[20], dates[40]],
+    })
+    con.execute(
+        "INSERT INTO nse_insider VALUES ('E1SYM', '2024-02-01 05:00:00', 'Buy', 20000000,"
+        " 'Promoter & Promoter Group')"
+    )
+    table = fs.build_flow_veto_table(con, "2024-01-01", str(dates[-1].date()), cal,
+                                     events=events, include_delivery=True)
+    con.close()
+
+    def flag(day, column):
+        hit = table.loc[table["date"].eq(day), column]
+        return bool(hit.iloc[0]) if len(hit) else False
+
+    def value(day, column):
+        hit = table.loc[table["date"].eq(day), column]
+        return float(hit.iloc[0]) if len(hit) else float("nan")
+
+    assert flag(dates[19], "v1_bad_qtr_veto") is False  # no look-ahead from the filing
+    assert flag(dates[20], "v1_bad_qtr_veto") is True
+    assert flag(dates[25], "v1_bad_qtr_veto") is True
+    assert flag(dates[26], "v1_bad_qtr_veto") is False
+    assert flag(dates[40], "v2_vol_spike_veto") is True
+    assert flag(dates[60], "v2_vol_spike_veto") is True
+    assert flag(dates[61], "v2_vol_spike_veto") is False
+    assert flag(dates[20], "v12_any_veto") is True
+    assert flag(dates[41], "v12_any_veto") is True
+    # Delivery conviction uses the session-70 print only from session 71 onward.
+    assert value(dates[70], "delivery_conviction") == pytest.approx(25.0)  # print of session 69
+    assert value(dates[71], "delivery_conviction") == pytest.approx(60.0 * (60.0 / 25.0))
+    assert table.loc[table["date"].eq(dates[30]), "isin"].eq("INE111A01011").all()
+    # The 1 Feb promoter buy is +2cr inside its 30-day window.
+    assert value(pd.Timestamp("2024-02-15"), "promoter_net_flow") == pytest.approx(2.0)
+
+
+def test_delivery_conviction_lags_the_print_by_one_session():
+    con, dates = _flow_fixture_db(80)
+    conv = fs.delivery_conviction_frame(con, "2024-01-01", str(dates[-1].date()))
+    con.close()
+    row = conv[conv["observed_date"].eq(dates[70])].iloc[0]
+    assert row["date_known"] == dates[71]
+    assert row["delivery_pct"] == 60.0
+    assert row["delivery_conviction"] == pytest.approx(60.0 * 60.0 / 25.0)
+    assert (conv["date_known"] > conv["observed_date"]).all()
+    # The row usable on the print's own session comes from the session before it.
+    same_day = conv[conv["date_known"].eq(dates[70])].iloc[0]
+    assert same_day["observed_date"] == dates[69]
+    assert same_day["delivery_pct"] == 25.0
+
+
+def test_flow_lookup_attach_fills_absent_rows_and_keeps_row_order():
+    table = pd.DataFrame({
+        "entity_id": ["E1", "E1"],
+        "isin": ["INE111A01011", "INE111A01011"],
+        "date": pd.to_datetime(["2024-01-10", "2024-01-15"]),
+        "v1_bad_qtr_veto": [True, False],
+        "v2_vol_spike_veto": [False, True],
+        "v12_any_veto": [True, True],
+        "promoter_net_flow": [1.5, 0.0],
+        "delivery_conviction": [48.0, np.nan],
+    })
+    lookup = fs.FlowVetoLookup(table)
+    panel = pd.DataFrame({
+        "isin": ["INE111A01011", "INE222B01022", "INE111A01011"],
+        "date": pd.to_datetime(["2024-01-15", "2024-01-15", "2024-01-20"]),
+        "score": [0.9, 0.8, 0.7],
+    })
+    before = panel.copy()
+    out = lookup.attach(panel, key="isin")
+    assert list(out["score"]) == [0.9, 0.8, 0.7]  # order preserved
+    pd.testing.assert_frame_equal(panel, before)  # input untouched
+    assert out.loc[0, "v2_vol_spike_veto"] == True
+    assert out.loc[1, "v12_any_veto"] == False  # unknown entity: no veto
+    assert out.loc[1, "promoter_net_flow"] == 0.0
+    assert np.isnan(out.loc[1, "delivery_conviction"])
+    assert lookup.reason(entity_id="E1", date="2024-01-10") == "veto_v1"
+    assert lookup.reason(isin="INE111A01011", date="2024-01-15") == "veto_v2"
+    assert lookup.reason(entity_id="E1", date="2024-01-09") is None
+
+
+def test_validate_flow_veto_table_reports_zero_leaks_and_coverage():
+    cal = _session_cal(60)
+    events = pd.DataFrame({"entity_id": ["A"], "signal": ["bad_quarter"],
+                           "date_known": [cal["date"][10]]})
+    flags = fs.expand_veto_windows(events, cal)
+    table = flags.groupby(["entity_id", "date"]).size().reset_index(name="n").assign(
+        isin="INE1", v1_bad_qtr_veto=True, v2_vol_spike_veto=False, v12_any_veto=True,
+        promoter_net_flow=0.0, delivery_conviction=np.nan)
+    report = fs.validate_flow_veto_table(table, events, cal)
+    assert report["leak_violations"] == 0
+    assert report["v1_bad_qtr_veto_count"] == 6
+    assert report["v1_bad_qtr_veto_first"] == str(cal["date"][10].date())
+    broken = table.copy()
+    broken.loc[broken.index[-1], "date"] = cal["date"][40]  # no event within 5 sessions
+    assert fs.validate_flow_veto_table(broken, events, cal)["leak_violations"] >= 1
+
+
+def test_validate_flow_veto_table_empty_frame_reports_zero_counts():
+    cal = _session_cal(10)
+    empty = pd.DataFrame(columns=list(fs.FLOW_VETO_COLUMNS))
+    events = pd.DataFrame(columns=["entity_id", "signal", "date_known"])
+    report = fs.validate_flow_veto_table(empty, events, cal)
+    assert report["rows"] == 0 and report["entities"] == 0
+    assert report["v1_bad_qtr_veto_count"] == 0
+    assert report["promoter_net_flow_count"] == 0
+    assert report["leak_violations"] == 0
+
+
+def test_load_flow_veto_lookup_caches_the_build(monkeypatch, tmp_path):
+    fs._LOOKUP_CACHE.clear()
+    calls = {"n": 0}
+
+    def fake_build(con, start, end, **kwargs):
+        calls["n"] += 1
+        return fs.FlowVetoLookup(pd.DataFrame({
+            "entity_id": ["A"], "isin": ["INE1"], "date": pd.to_datetime(["2024-01-02"]),
+            "v1_bad_qtr_veto": [False], "v2_vol_spike_veto": [False],
+            "v12_any_veto": [False], "promoter_net_flow": [0.0],
+            "delivery_conviction": [np.nan],
+        }))
+
+    db = tmp_path / "snap.duckdb"
+    db.write_bytes(b"")  # only the cache key needs an existing path
+    monkeypatch.setattr(fs, "connect", lambda *_a, **_k: duckdb.connect())
+    monkeypatch.setattr(fs, "build_flow_veto_lookup", fake_build)
+    first = fs.load_flow_veto_lookup(db, "2024-01-01", "2024-12-31")
+    second = fs.load_flow_veto_lookup(db, "2024-01-01", "2024-12-31")
+    assert first is second and calls["n"] == 1
+    fs.load_flow_veto_lookup(db, "2024-01-01", "2024-12-31", refresh=True)
+    assert calls["n"] == 2
+    fs._LOOKUP_CACHE.clear()
+
+
+def _truth_snapshot():
+    from reality_engine.research.factor_weights import default_snapshot
+
+    preferred = "C:/Users/warri/Downloads/Info_Diffusion_Model/reality_engine/data/snapshots/truth_2026-12-05.duckdb"
+    for candidate in (os.environ.get("REALITY_FLOW_SNAPSHOT"), preferred):
+        if candidate and os.path.exists(candidate):
+            return candidate
+    try:
+        return str(default_snapshot())
+    except FileNotFoundError:
+        return None
+
+
+@pytest.mark.skipif(_truth_snapshot() is None, reason="truth snapshot not on this machine")
+def test_truth_snapshot_flow_vetoes_are_causal_and_covered():
+    snapshot = _truth_snapshot()
+    lookup = fs.load_flow_veto_lookup(snapshot, "2019-01-01", None, include_delivery=True)
+    report = lookup.manifest
+    assert len(lookup) > 1000
+    assert report["leak_violations"] == 0
+    assert report["v2_vol_spike_veto_count"] > 0
+    assert report["delivery_conviction_count"] > 0
+    assert report["v1_bad_qtr_veto_count"] >= 0  # sparse by design (positive surprises)
+    # Every row carries the entity's ISIN for its own date; a BSE-only entity or a
+    # blank entity_id must never leave a null key behind.
+    assert lookup.table["isin"].notna().all()
+    assert lookup.table["entity_id"].notna().all()
+    # Promoter flow must be real rupees, not the empty column a stale ISIN window yields.
+    assert lookup.table["promoter_net_flow"].abs().sum() > 1000.0
+    assert report["promoter_net_flow_count"] > 10_000
+    fs._LOOKUP_CACHE.clear()

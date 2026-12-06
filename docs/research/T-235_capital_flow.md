@@ -992,3 +992,88 @@ added.
 The harness decision in 11.4 stands: V1 and V2 as vetoes, no flow long trigger. The
 `delivery trend down + promoter down` pair is a candidate third veto, and becomes one only after
 its month-null test on the knowable entry.
+
+## 12. The PIT veto lookup (T-257, 7 Dec 2026)
+
+Section 11.4 fixed the vetoes but left them as prose. The harness needs one frozen row per
+``(date, isin)`` it can join to any entry. `reality_engine/research/flow_signals.py` now builds
+that table, and every column is causal by construction.
+
+### 12.1 API
+
+```python
+from reality_engine.research import flow_signals as fs
+
+lookup = fs.load_flow_veto_lookup(
+    snapshot, "2019-01-01", None,           # end=None reads the snapshot's last session
+    include_delivery=True,                  # adds delivery_conviction
+    cache_dir=".tmp/t257",                  # optional parquet; an output file, never a DB write
+)
+lookup.table        # entity_id, isin, date, v1_bad_qtr_veto, v2_vol_spike_veto,
+                    # v12_any_veto, promoter_net_flow, delivery_conviction
+lookup.manifest     # coverage counts, first/last flag dates, leak_violations
+lookup.reason(entity_id="INE001A", date="2024-05-06")   # "veto_v1" | "veto_v2" | None
+lookup.attach(panel, key="isin")                        # vectorized merge, fills 0/False/NaN
+```
+
+The snapshot is opened read-only. `FlowVetoLookup.reason` matches the shape
+`forward_backtest._is_vetoed` already uses; `attach` fills an absent row with no veto, zero
+flow and NaN conviction, so a panel never gains a row or loses its order. CLI:
+`python -m reality_engine.research.flow_signals --veto-table <parquet> [--veto-delivery]`.
+
+### 12.2 Causality rules
+
+| column | source signal | usable window | proof |
+|---|---|---|---|
+| `v1_bad_qtr_veto` | `bad_quarter` | entry session `e` for `[e, e+5]` | window expands forward only; `validate_flow_veto_table` re-checks every flag against a signal in `[e-5, e]` |
+| `v2_vol_spike_veto` | `volume_spike_up` | `[e, e+20]` | same, width 20 |
+| `v12_any_veto` | either | OR of the two | — |
+| `promoter_net_flow` | promoter/director/KMP insider trades (`nse_insider`) | trailing 30 calendar days, Rs crore | a trade enters only on its `date_known` (15:30 IST rule) and leaves 30 days later; 0.0 means no disclosed trade |
+| `delivery_conviction` | `px_nse.delivery_pct` | the print of session `i` is used at `i+1` | `delivery_ratio * delivery_pct`, ratio against the entity's own prior-60-session median, current session excluded |
+
+The signal itself is usable only at its `date_known` session, so a filing published after the
+close cannot flag that day. No event dated after the entry can set a flag: the expansion runs
+forward from the event, never backward from the entry.
+
+### 12.3 Verification on `truth_2026-12-05.duckdb`
+
+2019-01-01 .. 2026-12-05, `include_delivery=True`, build 66-85 s on the laptop.
+
+| measure | value |
+|---|---|
+| rows (entity-days) | 3,740,932 |
+| entities / ISINs | 3,589 / 3,837 |
+| `v1_bad_qtr_veto` flags | 47,971 (first 2020-08-11, last 2026-11-20) |
+| `v2_vol_spike_veto` flags | 585,928 (first 2019-08-09, last 2026-12-04) |
+| `v12_any_veto` flags | 626,649 |
+| `promoter_net_flow` non-zero days | 526,504 |
+| `delivery_conviction` days | 3,627,617 |
+| rows with a null ISIN | 0 |
+| `leak_violations` | 0 |
+
+Completeness, not only soundness: expanding the 8,000 `bad_quarter` and 28,099
+`volume_spike_up` events gives exactly 47,971 and 585,928 entity-days, and all of them appear
+flagged in the table (0 missing). For all 1,695 entities with a V1 flag, the first flagged
+session is the first `bad_quarter` session. The full-file pytest run is 28 passed in 86 s,
+under an empty `REALITY_DATA_ROOT`.
+
+Two defects found and fixed while validating against the real snapshot:
+
+1. **Empty promoter flow.** `symbol_isin_history` in a live snapshot is a rolling recent slice
+   (all windows ended 2026-11/12), so an insider-date filter on it dropped every trade and
+   `promoter_net_flow` was 0.0 everywhere. Symbol→entity is now resolved from `px_daily`
+   trading windows (unioned with the history table), as-of the trade's own IST date. 76,043
+   promoter/director/KMP trades across 2,141 entities now resolve.
+2. **Null ISINs.** Filtering windows to `exch='NSE'` left 8,847 BSE-only entity-days with no
+   ISIN, and `px_nse` carried one blank `entity_id` key (1,959 rows). Windows now span both
+   exchanges (NSE wins an exact start-date tie for insider resolution) and blank keys are
+   dropped. Null-ISIN rows: 8,847 → 0.
+
+### 12.4 Reproduce
+
+```bash
+set REALITY_DATA_ROOT=<empty temp dir>
+python -m pytest reality_engine/tests/test_flow_signals.py -q
+python -m reality_engine.research.flow_signals --veto-table .tmp/t257/flow_vetoes.parquet --veto-delivery
+```
+

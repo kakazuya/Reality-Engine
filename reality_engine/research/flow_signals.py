@@ -44,6 +44,14 @@ Run (read-only snapshot; writes only under --out):
 
 A 2010-2018 price/results backfill only needs ``--start 2010-01-01``; the
 availability rule and the output schema do not change.
+
+H03 veto lookup. ``build_flow_veto_table`` / ``load_flow_veto_lookup`` turn the same
+signals into one strictly causal row per ``(date, entity/isin)``:
+``v1_bad_qtr_veto`` (``bad_quarter`` at or up to 5 sessions before the entry),
+``v2_vol_spike_veto`` (``volume_spike_up`` at or up to 20 sessions before it), the
+trailing-30-day ``promoter_net_flow`` in Rs crore, and the previous session's
+``delivery_conviction``. No signal dated after the row can set a flag. Write it with
+``--veto-table <path>`` (add ``--veto-delivery`` for the conviction column).
 """
 
 from __future__ import annotations
@@ -810,6 +818,610 @@ def results_events(con: duckdb.DuckDBPyConnection, cal: pd.DataFrame, start: str
 
 
 # --------------------------------------------------------------------------- #
+# H03 flow-veto lookup: one row per (date, entity/isin), strictly causal
+# --------------------------------------------------------------------------- #
+#: V1 = bad quarter, veto for the entry session and the 5 sessions after it.
+V1_WINDOW_SESSIONS = 5
+#: V2 = volume spike up, veto for the entry session and the 20 sessions after it.
+V2_WINDOW_SESSIONS = 20
+#: Windows keyed by the ``flow_signal`` name they read (H03 pre-registration, fixed).
+VETO_SIGNAL_WINDOWS: dict[str, int] = {
+    "bad_quarter": V1_WINDOW_SESSIONS,
+    "volume_spike_up": V2_WINDOW_SESSIONS,
+}
+#: Trailing calendar days for the PIT promoter/director/KMP net flow.
+PROMOTER_FLOW_DAYS = CLUSTER_WINDOW_DAYS
+#: Output columns of a frozen flow-veto table (order fixed).
+FLOW_VETO_COLUMNS: tuple[str, ...] = (
+    "entity_id",
+    "isin",
+    "date",
+    "v1_bad_qtr_veto",
+    "v2_vol_spike_veto",
+    "v12_any_veto",
+    "promoter_net_flow",
+    "delivery_conviction",
+)
+_LOOKUP_CACHE: dict[tuple, "FlowVetoLookup"] = {}
+
+
+def session_index(dates: object, cal: pd.DataFrame) -> np.ndarray:
+    """0-based session row numbers for ``dates`` in ``cal``; ``-1`` when absent.
+
+    The calendar is the snapshot-wide NSE calendar, so an index difference is a
+    session difference and never a calendar-day guess.
+    """
+    values = pd.DatetimeIndex(pd.to_datetime(dates)).normalize()
+    return pd.Index(pd.DatetimeIndex(cal["date"]).normalize()).get_indexer(values)
+
+
+def expand_veto_windows(events: pd.DataFrame, cal: pd.DataFrame,
+                        windows: dict[str, int] | None = None) -> pd.DataFrame:
+    """Sessions on which each event vetoes an entry: ``[event, event + window]``.
+
+    ``events`` needs ``entity_id``, ``signal`` and ``date_known``. Returns the long
+    frame ``entity_id, date, signal`` for every session at or after the event and at
+    most ``window`` sessions after it. An entry before the event is never flagged,
+    and no event after the entry date can appear here: the expansion runs forward
+    only, from the event's own usable session.
+
+    Example: with ``window=5`` an event on session 10 flags sessions 10..15 and
+    nothing else.
+    """
+    windows = VETO_SIGNAL_WINDOWS if windows is None else windows
+    empty = pd.DataFrame(columns=["entity_id", "date", "signal"])
+    if events is None or events.empty:
+        return empty
+    need = {"entity_id", "signal", "date_known"}
+    missing = need.difference(events.columns)
+    if missing:
+        raise KeyError(f"events missing {sorted(missing)}; got {list(events.columns)}")
+    cal_dates = pd.DatetimeIndex(cal["date"]).normalize()
+    n_sessions = len(cal_dates)
+    pieces: list[pd.DataFrame] = []
+    for signal, width in windows.items():
+        part = events.loc[events["signal"].eq(signal), ["entity_id", "date_known"]]
+        if part.empty:
+            continue
+        idx = session_index(part["date_known"], cal)
+        keep = idx >= 0
+        if not keep.any():
+            continue
+        idx = idx[keep]
+        entity = part["entity_id"].to_numpy()[keep]
+        offsets = np.arange(int(width) + 1, dtype=np.int64)
+        flat = (idx[:, None] + offsets[None, :]).ravel()
+        inside = flat < n_sessions
+        pieces.append(pd.DataFrame({
+            "entity_id": np.repeat(entity, len(offsets))[inside],
+            "date": cal_dates.to_numpy()[flat[inside]],
+            "signal": signal,
+        }))
+    if not pieces:
+        return empty
+    return pd.concat(pieces, ignore_index=True).drop_duplicates(
+        ["entity_id", "date", "signal"]).reset_index(drop=True)
+
+
+def promoter_flow_asof(events: pd.DataFrame, cal: pd.DataFrame,
+                       days: int = PROMOTER_FLOW_DAYS) -> pd.DataFrame:
+    """PIT trailing ``days`` calendar-day net promoter flow, per (entity, session).
+
+    ``events`` needs ``entity_id``, ``date_known`` (the disclosure's usable session)
+    and ``value`` (signed rupees). A session's value sums the events whose usable
+    session is at or before it and whose date is within the trailing ``days``.
+    Returned in Rs crore. Only non-zero sessions are emitted; zero means no
+    disclosed promoter/director/KMP trade in the window.
+    """
+    empty = pd.DataFrame(columns=["entity_id", "date", "promoter_net_flow"])
+    if events is None or events.empty:
+        return empty
+    work = events.loc[:, ["entity_id", "date_known", "value"]].dropna()
+    if work.empty:
+        return empty
+    cal_dates = pd.DatetimeIndex(cal["date"]).normalize()
+    n_sessions = len(cal_dates)
+    work = work.assign(i=session_index(work["date_known"], cal))
+    work = work[work["i"] >= 0]
+    if work.empty:
+        return empty
+    frames: list[pd.DataFrame] = []
+    for entity, part in work.groupby("entity_id", sort=True):
+        i = part["i"].to_numpy(dtype=np.int64)
+        value = part.groupby("i")["value"].sum().sort_index()
+        i_unique = value.index.to_numpy(dtype=np.int64)
+        delta = np.zeros(n_sessions + 1, dtype=float)
+        ends = np.searchsorted(cal_dates.to_numpy(),
+                               cal_dates.to_numpy()[i_unique] + np.timedelta64(int(days), "D"),
+                               side="right") - 1
+        np.add.at(delta, i_unique, value.to_numpy(dtype=float))
+        np.add.at(delta, np.minimum(ends + 1, n_sessions), -value.to_numpy(dtype=float))
+        series = np.cumsum(delta[:-1])
+        nz = np.flatnonzero(np.abs(series) > 1e-12)
+        if nz.size == 0:
+            continue
+        frames.append(pd.DataFrame({
+            "entity_id": entity,
+            "date": cal_dates.to_numpy()[nz],
+            "promoter_net_flow": series[nz] / 1e7,
+        }))
+    if not frames:
+        return empty
+    return pd.concat(frames, ignore_index=True)
+
+
+def delivery_conviction_frame(con: duckdb.DuckDBPyConnection, start: str, end: str) -> pd.DataFrame:
+    """PIT delivery conviction per usable session: ``ratio * delivery_pct``.
+
+    The delivery print of session ``i`` is known only after that close, so it is
+    usable on session ``i + 1``. ``delivery_ratio`` compares the print with the
+    entity's own prior-60-session median (current session excluded). Every row
+    carries ``observed_date`` (the print's session) and ``date_known`` (the next
+    session), so a caller can prove the one-session lag. Rows without a print or
+    without a prior median are dropped.
+    """
+    con.execute(
+        """CREATE OR REPLACE TEMP TABLE t257_dconv_cal AS
+           SELECT date, CAST(row_number() OVER (ORDER BY date) - 1 AS BIGINT) AS i
+           FROM (SELECT DISTINCT date FROM px_daily
+                 WHERE exch = 'NSE' AND date BETWEEN CAST(? AS DATE) AND CAST(? AS DATE))""",
+        [start, end],
+    )
+    con.execute(
+        f"""CREATE OR REPLACE TEMP TABLE t257_dconv AS
+            WITH n AS (
+              SELECT entity_id, date, max(delivery_pct) AS dp
+              FROM px_nse WHERE delivery_pct IS NOT NULL GROUP BY 1, 2
+            ), j AS (
+              SELECT n.entity_id, n.date, c.i, n.dp
+              FROM n JOIN t257_dconv_cal c ON c.date = n.date
+            )
+            SELECT entity_id, i, date AS observed_date, dp,
+              quantile_cont(dp, 0.5) OVER w AS dp_med60
+            FROM j
+            WINDOW w AS (PARTITION BY entity_id ORDER BY i
+                         ROWS BETWEEN {DELIVERY_MEDIAN_SESSIONS} PRECEDING AND 1 PRECEDING)"""
+    )
+    rows = con.execute(
+        """SELECT o.entity_id, o.observed_date, c.date AS date_known,
+                  o.dp AS delivery_pct,
+                  o.dp / nullif(o.dp_med60, 0) AS delivery_ratio,
+                  (o.dp / nullif(o.dp_med60, 0)) * o.dp AS delivery_conviction
+           FROM t257_dconv o JOIN t257_dconv_cal c ON c.i = o.i + 1
+           WHERE o.dp IS NOT NULL AND o.dp_med60 IS NOT NULL"""
+    ).df()
+    con.execute("DROP TABLE IF EXISTS t257_dconv")
+    con.execute("DROP TABLE IF EXISTS t257_dconv_cal")
+    if rows.empty:
+        return pd.DataFrame(columns=["entity_id", "observed_date", "date_known",
+                                     "delivery_pct", "delivery_ratio", "delivery_conviction"])
+    rows = rows.dropna(subset=["entity_id"]).copy()
+    rows["observed_date"] = pd.to_datetime(rows["observed_date"])
+    rows["date_known"] = pd.to_datetime(rows["date_known"])
+    return rows
+
+
+def symbol_windows(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
+    """Per-(symbol, isin, entity) windows: ``symbol, isin, entity_id, first_date, last_date``.
+
+    ``px_daily`` is the authority: an ISIN is valid on the sessions it actually
+    traded. ``symbol_isin_history`` is unioned in for snapshots that carry only that
+    table, but a live snapshot keeps a rolling recent slice of it, so it can never
+    be the sole source. Columns the table lacks are simply absent, never guessed.
+    """
+    columns = ["symbol", "isin", "entity_id", "exch", "first_date", "last_date"]
+    parts: list[pd.DataFrame] = []
+    try:
+        parts.append(con.execute(
+            """SELECT symbol, isin, entity_id, any_value(exch) AS exch,
+                      min(date) AS first_date, max(date) AS last_date
+               FROM px_daily
+               WHERE symbol IS NOT NULL AND isin IS NOT NULL AND entity_id IS NOT NULL
+               GROUP BY 1, 2, 3"""
+        ).df())
+    except duckdb.Error:
+        pass
+    try:
+        hist = con.execute(
+            """SELECT symbol, isin, exchange AS exch,
+                      TRY_CAST(first_date AS DATE) AS first_date,
+                      TRY_CAST(last_date AS DATE) AS last_date
+               FROM symbol_isin_history WHERE isin IS NOT NULL"""
+        ).df()
+        if not hist.empty:
+            hist = hist.merge(isin_entity_map(con), on="isin", how="inner")
+        parts.append(hist)
+    except duckdb.Error:
+        pass
+    if not parts:
+        return pd.DataFrame(columns=columns)
+    out = pd.concat([p.reindex(columns=columns) for p in parts], ignore_index=True)
+    out = out.dropna(subset=["symbol", "isin", "entity_id", "first_date"]).copy()
+    if out.empty:
+        return pd.DataFrame(columns=columns)
+    out["entity_id"] = out["entity_id"].astype(str)
+    out["first_date"] = pd.to_datetime(out["first_date"]).dt.normalize()
+    out["last_date"] = pd.to_datetime(out["last_date"]).dt.normalize()
+    return (out.sort_values(["symbol", "first_date", "last_date"])
+            .drop_duplicates(["symbol", "isin", "entity_id", "first_date"], keep="last")
+            .reset_index(drop=True))
+
+
+def promoter_flow_events(con: duckdb.DuckDBPyConnection, cal: pd.DataFrame) -> pd.DataFrame:
+    """Signed promoter/director/KMP insider trades at their NSE usable session.
+
+    Each trade resolves to the entity trading under that symbol on the trade's own
+    IST date, so a symbol reused by another ISIN later cannot collect an older
+    trade. A trade with no trading window on its date is dropped, never guessed.
+    """
+    empty = pd.DataFrame(columns=["entity_id", "date_known", "value"])
+    ins = con.execute(
+        """SELECT symbol, known_at_utc, transaction_type, securities_value, person_category
+           FROM nse_insider
+           WHERE known_at_utc IS NOT NULL AND securities_value > 0
+             AND transaction_type IN ('Buy', 'Sell')"""
+    ).df()
+    if ins.empty:
+        return empty
+    category = ins["person_category"].astype(str).str.upper()
+    ins = ins[category.str.contains(
+        "PROMOTER|DIRECTOR|KEY MANAGERIAL|IMMEDIATE RELATIVE", regex=True, na=False)].copy()
+    if ins.empty:
+        return empty
+    windows = symbol_windows(con)
+    if windows.empty:
+        return empty
+    ins["_date"] = pd.to_datetime(ist_date(ins["known_at_utc"])).dt.normalize()
+    ins = ins.dropna(subset=["_date", "symbol"])
+    if ins.empty:
+        return empty
+    resolved = pd.merge_asof(
+        ins.sort_values("_date"),
+        windows.rename(columns={"first_date": "_from", "last_date": "_to"})
+        .assign(_nse=lambda f: f["exch"].eq("NSE"))
+        .sort_values(["_from", "_nse"]),
+        left_on="_date",
+        right_on="_from",
+        by="symbol",
+        direction="backward",
+    )
+    resolved = resolved[
+        resolved["entity_id"].notna()
+        & (resolved["_to"].isna() | (resolved["_date"] <= resolved["_to"]))
+    ]
+    resolved = resolved.drop_duplicates(
+        ["symbol", "known_at_utc", "transaction_type", "securities_value"])
+    if resolved.empty:
+        return empty
+    resolved["date_known"] = pit_sessions(
+        resolved["known_at_utc"], pd.DatetimeIndex(cal["date"])).to_numpy()
+    resolved = resolved.dropna(subset=["date_known"]).copy()
+    resolved["date_known"] = pd.to_datetime(resolved["date_known"]).dt.normalize()
+    resolved["value"] = np.where(resolved["transaction_type"].eq("Buy"),
+                                 resolved["securities_value"], -resolved["securities_value"])
+    return resolved[["entity_id", "date_known", "value"]].reset_index(drop=True)
+
+
+def entity_isin_history(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
+    """Per-entity ISIN validity windows: where each ISIN actually traded."""
+    columns = ["entity_id", "isin", "first_date", "last_date"]
+    windows = symbol_windows(con)
+    if windows.empty:
+        return pd.DataFrame(columns=columns)
+    hist = (windows.groupby(["entity_id", "isin"], as_index=False)
+            .agg(first_date=("first_date", "min"), last_date=("last_date", "max")))
+    hist = hist.dropna(subset=["entity_id", "isin", "first_date"]).copy()
+    hist["entity_id"] = hist["entity_id"].astype(str)
+    hist["first_date"] = pd.to_datetime(hist["first_date"]).dt.normalize()
+    hist["last_date"] = pd.to_datetime(hist["last_date"]).dt.normalize()
+    hist = hist.sort_values(["entity_id", "first_date", "last_date"]).drop_duplicates(
+        ["entity_id", "first_date"], keep="last")
+    return hist[columns].reset_index(drop=True)
+
+
+def attach_isin_asof(frame: pd.DataFrame, con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
+    """Attach the entity's ISIN valid on each row's date (latest ISIN as fallback)."""
+    out = frame.copy()
+    if out.empty:
+        out["isin"] = pd.Series(dtype=object)
+        return out
+    hist = entity_isin_history(con)
+    if hist.empty:
+        out["isin"] = pd.NA
+        return out
+    left = out.assign(_row=np.arange(len(out)))
+    left["date"] = pd.to_datetime(left["date"]).dt.normalize()
+    merged = pd.merge_asof(
+        left.sort_values("date"),
+        hist.rename(columns={"first_date": "date"}).sort_values("date"),
+        on="date",
+        by="entity_id",
+        direction="backward",
+    )
+    stale = merged["last_date"].notna() & (merged["date"] > merged["last_date"])
+    merged.loc[stale, "isin"] = pd.NA
+    latest = hist.sort_values(["entity_id", "first_date"]).groupby(
+        "entity_id")["isin"].last()
+    merged["isin"] = merged["isin"].fillna(merged["entity_id"].map(latest))
+    return merged.sort_values("_row").drop(columns=["_row"]).reset_index(drop=True)
+
+
+def build_flow_veto_table(con: duckdb.DuckDBPyConnection, start: str, end: str,
+                          cal: pd.DataFrame | None = None, *,
+                          include_delivery: bool = False,
+                          events: pd.DataFrame | None = None,
+                          promoter_events: pd.DataFrame | None = None) -> pd.DataFrame:
+    """Frozen PIT flow-veto table, one row per (date, entity), causal columns only.
+
+    ``events`` overrides the DuckDB signal build (``entity_id, signal, date_known``);
+    tests use it to avoid the earnings pipeline. When omitted, ``bad_quarter`` comes
+    from :func:`results_events` and ``volume_spike_up`` from :func:`market_events`,
+    both at the session their inputs were public.
+
+    Columns: the two veto booleans, their OR, the trailing-30-day promoter net flow
+    in Rs crore (0.0 = no disclosed trade), and, when ``include_delivery`` is set,
+    the previous session's delivery conviction. Absent flags are False, absent
+    conviction is NaN.
+    """
+    if cal is None:
+        cal = trading_calendar(con, start, end)
+    if events is None:
+        mkt, _ = market_events(con, start, end)
+        v2 = mkt.loc[mkt["signal"].eq("volume_spike_up"), ["company", "date_known", "signal"]]
+        v1_all = results_events(con, cal, start)
+        v1 = v1_all.loc[v1_all["signal"].eq("bad_quarter"), ["company", "date_known", "signal"]]
+        events = pd.concat([v1, v2], ignore_index=True).rename(columns={"company": "entity_id"})
+    else:
+        events = events.copy()
+        if "company" in events.columns and "entity_id" not in events.columns:
+            events = events.rename(columns={"company": "entity_id"})
+    events = events.loc[events["signal"].isin(VETO_SIGNAL_WINDOWS),
+                        ["entity_id", "signal", "date_known"]].copy()
+    events["entity_id"] = events["entity_id"].astype(str)
+
+    flags = expand_veto_windows(events, cal)
+    if flags.empty:
+        table = pd.DataFrame(columns=["entity_id", "date"])
+    else:
+        table = (flags.assign(_flag=True)
+                 .pivot_table(index=["entity_id", "date"], columns="signal",
+                              values="_flag", aggfunc="max", fill_value=False)
+                 .reset_index())
+        for signal, column in (("bad_quarter", "v1_bad_qtr_veto"),
+                               ("volume_spike_up", "v2_vol_spike_veto")):
+            table[column] = table[signal].astype(bool) if signal in table.columns else False
+            table = table.drop(columns=[signal], errors="ignore")
+    table["v1_bad_qtr_veto"] = table.get("v1_bad_qtr_veto", False)
+    table["v2_vol_spike_veto"] = table.get("v2_vol_spike_veto", False)
+    table["v12_any_veto"] = (table["v1_bad_qtr_veto"].astype(bool)
+                             | table["v2_vol_spike_veto"].astype(bool))
+
+    if promoter_events is None:
+        promoter_events = promoter_flow_events(con, cal)
+    promoter = promoter_flow_asof(promoter_events, cal)
+    if promoter.empty:
+        table["promoter_net_flow"] = 0.0
+    else:
+        table = table.merge(promoter, on=["entity_id", "date"], how="outer")
+        table["promoter_net_flow"] = table["promoter_net_flow"].fillna(0.0)
+
+    if include_delivery:
+        delivery = delivery_conviction_frame(con, start, end)
+        keep = delivery.loc[delivery["delivery_conviction"].notna(),
+                            ["entity_id", "date_known", "delivery_conviction"]]
+        keep = keep.rename(columns={"date_known": "date"})
+        table = table.merge(keep, on=["entity_id", "date"], how="outer")
+    if "delivery_conviction" not in table.columns:
+        table["delivery_conviction"] = np.nan
+
+    for column in ("v1_bad_qtr_veto", "v2_vol_spike_veto", "v12_any_veto"):
+        table[column] = table[column].fillna(False).astype(bool)
+    table["delivery_conviction"] = pd.to_numeric(table["delivery_conviction"],
+                                                 errors="coerce")
+    table = table.dropna(subset=["entity_id", "date"])
+    table["entity_id"] = table["entity_id"].astype(str)
+    table["date"] = pd.to_datetime(table["date"]).dt.normalize()
+    table = attach_isin_asof(table, con)
+    table = table[table["date"].between(pd.Timestamp(start), pd.Timestamp(end))]
+    return table[list(FLOW_VETO_COLUMNS)].sort_values(
+        ["date", "entity_id"]).reset_index(drop=True)
+
+
+def validate_flow_veto_table(table: pd.DataFrame, events: pd.DataFrame,
+                             cal: pd.DataFrame,
+                             windows: dict[str, int] | None = None) -> dict:
+    """Coverage counts plus a zero-future-leak proof for a frozen veto table.
+
+    Every flagged row must be explained by a signal whose own usable session is at
+    or before the row and at most ``window`` sessions earlier. Returns counts and
+    ``leak_violations`` (must be 0).
+    """
+    windows = VETO_SIGNAL_WINDOWS if windows is None else windows
+    cal_dates = pd.DatetimeIndex(cal["date"]).normalize()
+    report: dict = {
+        "rows": int(len(table)),
+        "entities": int(table["entity_id"].nunique()) if len(table) else 0,
+        "isins": int(table["isin"].nunique()) if "isin" in table else 0,
+    }
+    if len(table) == 0:
+        report.update({f"{c}_count": 0 for c in FLOW_VETO_COLUMNS[3:]})
+        report["leak_violations"] = 0
+        return report
+    for column in FLOW_VETO_COLUMNS[3:]:
+        series = table[column]
+        if column == "promoter_net_flow":
+            present = pd.to_numeric(series, errors="coerce").fillna(0.0) != 0.0
+        elif column == "delivery_conviction":
+            present = pd.to_numeric(series, errors="coerce").notna()
+        else:
+            present = series.fillna(False).astype(bool)
+        report[f"{column}_count"] = int(present.sum())
+        dates = pd.to_datetime(table.loc[present, "date"])
+        report[f"{column}_first"] = str(dates.min().date()) if present.any() else ""
+        report[f"{column}_last"] = str(dates.max().date()) if present.any() else ""
+    violations = 0
+    if events is not None and not events.empty:
+        ev = events.copy()
+        if "company" in ev.columns and "entity_id" not in ev.columns:
+            ev = ev.rename(columns={"company": "entity_id"})
+        ev["entity_id"] = ev["entity_id"].astype(str)
+        ev["i"] = session_index(ev["date_known"], cal)
+        ev = ev[ev["i"] >= 0]
+        for signal, column in (("bad_quarter", "v1_bad_qtr_veto"),
+                               ("volume_spike_up", "v2_vol_spike_veto")):
+            flagged = table.loc[table[column].astype(bool), ["entity_id", "date"]]
+            if flagged.empty:
+                continue
+            idx = session_index(flagged["date"], cal)
+            by_entity = ev.loc[ev["signal"].eq(signal)].groupby("entity_id")["i"].apply(
+                lambda s: np.sort(s.to_numpy(dtype=np.int64)))
+            width = int(windows.get(signal, 0))
+            for entity, idx_e in zip(flagged["entity_id"].to_numpy(), idx):
+                if idx_e < 0 or entity not in by_entity.index:
+                    violations += 1
+                    continue
+                candidates = by_entity.loc[entity]
+                if not np.any((candidates <= idx_e) & (candidates >= idx_e - width)):
+                    violations += 1
+    report["leak_violations"] = int(violations)
+    return report
+
+
+class FlowVetoLookup:
+    """Cached PIT lookup over a frozen flow-veto table.
+
+    ``attach`` merges the flags onto any frame with a date column and an ``isin``,
+    ``entity_id`` or ``company`` key, filling absent rows with False / 0.0 / NaN.
+    ``reason`` answers forward_backtest's ``_is_vetoed`` shape for one entry.
+    """
+
+    def __init__(self, table: pd.DataFrame, *, include_delivery: bool = False,
+                 manifest: dict | None = None):
+        self.table = table.copy()
+        self.include_delivery = bool(include_delivery)
+        self.manifest = dict(manifest or {})
+        self._keyed = self.table.copy()
+        self._keyed["date"] = pd.to_datetime(self._keyed["date"]).dt.strftime("%Y-%m-%d")
+        self._by_entity = self._keyed.set_index(["entity_id", "date"])
+        self._by_isin = self._keyed.dropna(subset=["isin"]).set_index(["isin", "date"])
+
+    def __len__(self) -> int:
+        return len(self.table)
+
+    def reason(self, entity_id: str | None = None, isin: str | None = None,
+               date: object = None) -> str | None:
+        """``veto_v1`` / ``veto_v2`` / ``None`` for one entry session, causal only."""
+        day = pd.Timestamp(date).strftime("%Y-%m-%d")
+        row = None
+        if entity_id is not None and (str(entity_id), day) in self._by_entity.index:
+            row = self._by_entity.loc[(str(entity_id), day)]
+        elif isin is not None and (str(isin), day) in self._by_isin.index:
+            row = self._by_isin.loc[(str(isin), day)]
+        if row is None:
+            return None
+        if bool(row["v1_bad_qtr_veto"]):
+            return "veto_v1"
+        if bool(row["v2_vol_spike_veto"]):
+            return "veto_v2"
+        return None
+
+    def attach(self, frame: pd.DataFrame, *, key: str = "isin",
+               date_col: str = "date") -> pd.DataFrame:
+        """Vectorized merge of the four PIT columns; never mutates ``frame``."""
+        if key not in frame.columns:
+            if key == "isin" and "entity_id" in frame.columns:
+                key = "entity_id"
+            elif key in ("isin", "entity_id") and "company" in frame.columns:
+                key = "company"
+            else:
+                raise KeyError(f"frame has no {key!r} column; got {list(frame.columns)}")
+        out = frame.copy()
+        out["_flow_date"] = pd.to_datetime(out[date_col]).dt.normalize()
+        right = self.table.copy()
+        right["_flow_date"] = pd.to_datetime(right["date"]).dt.normalize()
+        if key == "company":
+            right = right.rename(columns={"entity_id": "company"})
+        right = right[[key, "_flow_date", *FLOW_VETO_COLUMNS[3:]]].drop_duplicates(
+            [key, "_flow_date"])
+        merged = out.merge(right, on=[key, "_flow_date"], how="left")
+        for column in ("v1_bad_qtr_veto", "v2_vol_spike_veto", "v12_any_veto"):
+            merged[column] = merged[column].fillna(False).astype(bool)
+        merged["promoter_net_flow"] = merged["promoter_net_flow"].fillna(0.0)
+        merged["delivery_conviction"] = pd.to_numeric(
+            merged.get("delivery_conviction"), errors="coerce")
+        return merged.drop(columns=["_flow_date"])
+
+
+def build_flow_veto_lookup(con: duckdb.DuckDBPyConnection, start: str, end: str, *,
+                           include_delivery: bool = False, cal: pd.DataFrame | None = None,
+                           events: pd.DataFrame | None = None,
+                           promoter_events: pd.DataFrame | None = None) -> FlowVetoLookup:
+    """Build the table and its coverage/leak manifest in one pass."""
+    if cal is None:
+        cal = trading_calendar(con, start, end)
+    if events is None:
+        mkt, _ = market_events(con, start, end)
+        v2 = mkt.loc[mkt["signal"].eq("volume_spike_up"), ["company", "date_known", "signal"]]
+        v1_all = results_events(con, cal, start)
+        v1 = v1_all.loc[v1_all["signal"].eq("bad_quarter"), ["company", "date_known", "signal"]]
+        events = pd.concat([v1, v2], ignore_index=True).rename(columns={"company": "entity_id"})
+    table = build_flow_veto_table(con, start, end, cal, include_delivery=include_delivery,
+                                  events=events, promoter_events=promoter_events)
+    manifest = validate_flow_veto_table(table, events, cal)
+    manifest["start"] = str(start)
+    manifest["end"] = str(end)
+    manifest["include_delivery"] = bool(include_delivery)
+    return FlowVetoLookup(table, include_delivery=include_delivery, manifest=manifest)
+
+
+def load_flow_veto_lookup(snapshot: Path | str, start: str = "2019-01-01",
+                          end: str | None = None, *, include_delivery: bool = False,
+                          cache_dir: Path | str | None = None,
+                          refresh: bool = False) -> FlowVetoLookup:
+    """Load or build the cached flow-veto lookup, read-only against the snapshot.
+
+    The snapshot is opened with ``read_only=True``. The in-process cache is keyed
+    by the snapshot path, its mtime, the window and the delivery switch. When
+    ``cache_dir`` is given the table is read from, or written to, a parquet under
+    it (an output file, never a database write).
+    """
+    path = Path(snapshot)
+    if end is None:
+        con = connect(path)
+        end = str(con.execute("SELECT max(date) FROM px_daily").fetchone()[0])
+        con.close()
+    key = (str(path.resolve()), path.stat().st_mtime if path.exists() else 0.0,
+           str(start), str(end), bool(include_delivery))
+    if not refresh and key in _LOOKUP_CACHE:
+        return _LOOKUP_CACHE[key]
+    parquet = None
+    if cache_dir is not None:
+        suffix = "_delivery" if include_delivery else ""
+        parquet = Path(cache_dir) / f"flow_vetoes_{start}_{end}{suffix}.parquet"
+        if parquet.exists() and not refresh:
+            lookup = FlowVetoLookup(pd.read_parquet(parquet), include_delivery=include_delivery)
+            _LOOKUP_CACHE[key] = lookup
+            return lookup
+    con = connect(path)
+    try:
+        lookup = build_flow_veto_lookup(con, start, end, include_delivery=include_delivery)
+    finally:
+        con.close()
+    if parquet is not None:
+        parquet.parent.mkdir(parents=True, exist_ok=True)
+        lookup.table.to_parquet(parquet, index=False)
+        lookup.manifest["parquet"] = str(parquet)
+    _LOOKUP_CACHE[key] = lookup
+    return lookup
+
+
+def attach_flow_flags(frame: pd.DataFrame, lookup: FlowVetoLookup, *,
+                      key: str = "isin", date_col: str = "date") -> pd.DataFrame:
+    """Convenience wrapper around :meth:`FlowVetoLookup.attach`."""
+    return lookup.attach(frame, key=key, date_col=date_col)
+
+
+# --------------------------------------------------------------------------- #
 # Build
 # --------------------------------------------------------------------------- #
 def build_signals(snapshot: Path, start: str, end: str, structured_db: Path | None,
@@ -867,6 +1479,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--end", default=None, help="last price session (default: snapshot end)")
     parser.add_argument("--structured", default=os.environ.get("REALITY_STRUCTURED_DB", STRUCTURED_DEFAULT),
                         help="T-209 structured_universe.db (FPI/MF/insurance categories)")
+    parser.add_argument("--veto-table", default=None,
+                        help="also write the H03 PIT flow-veto lookup parquet here")
+    parser.add_argument("--veto-delivery", action="store_true",
+                        help="include the delivery-conviction column in the veto table")
     args = parser.parse_args(argv)
     snapshot = Path(args.snapshot) if args.snapshot else default_snapshot()
     if args.end:
@@ -876,6 +1492,15 @@ def main(argv: list[str] | None = None) -> int:
         end = str(con.execute("SELECT max(date) FROM px_daily").fetchone()[0])
         con.close()
     structured = Path(args.structured) if args.structured else None
+    if args.veto_table:
+        lookup = load_flow_veto_lookup(snapshot, args.start, end,
+                                       include_delivery=args.veto_delivery)
+        target = Path(args.veto_table)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        lookup.table.to_parquet(target, index=False)
+        print(f"  wrote {len(lookup):,} veto rows to {target}")
+        print(f"  manifest: {json.dumps(lookup.manifest, default=str)}")
+        return 0
     build_signals(snapshot, args.start, end, structured, Path(args.out))
     return 0
 
