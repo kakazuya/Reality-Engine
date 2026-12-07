@@ -5,7 +5,7 @@ History `docs/state_history/` (previous: `STATE_2026-12-06_1554.md`); method `do
 - T-253: `agavaibh` = main (>=10 Jan 2027), PC helper, agents via T3. Work ONLY in `C:/Users/warri/Downloads/Info_Diffusion_Model` (OneDrive/`C:/Users/agarw/Reality-Engine` stale). `D:` = subst `C:/RealityEngine_D`. MCPs: reality-data, code-tools.
 - 5 Dec e2e check passed; PC T-242 outputs in `C:/RealityEngine/t242/`.
 - Factor work: T-211 `factor_rewards_monthly.py`; T-235 flow vetoes only (V1/V2); T-027 `trading_limits.py`; T-257 PIT veto lookup built (`flow_signals.py`, `docs/research/T-235_capital_flow.md` section 12; H03 book tests not run); T-258 `strategy_runner.py` ledger `D:/RealityEngine/backtest_ledger/` (Mon-Fri 19:30 IST, `scheduled-task:5741ec2b`).
-- T-260 v3 store `D:/RealityEngine/t260_v3/`: Rev `0.113` vs naive `0.130`, OCF `0.483` vs `0.505`; `fwd_pe_1y` IC `-0.0833` (expected sign). Detail `docs/research/T-260_forward_store.md`.
+- T-260 v3 store `D:/RealityEngine/t260_v3/`: Rev `0.113` vs naive `0.130`, OCF `0.483` vs `0.505`; `fwd_pe_1y` IC `-0.0833` (expected sign). T-261 v4 store `D:/RealityEngine/t260_v4/`: PAT MdAPE `0.339`->`0.315` (no-change `0.292`); `value_mom_rank` IC `+0.106`, in-sample (features picked on Prove). Runner still reads v3. Detail `docs/research/T-260_forward_store.md`.
 - T-263: docs match code (`docs/DEVELOPER_GUIDE.md` section 0).
 - Results gates: laptop r3h governs (487-page selector not re-run). Tx statements r3-r9c on main; no reparse. Fix loop `docs/FIX_LOOP.md`.
 - 5 Dec grades: results ckpt6 PASS; AR ckpt6 FAIL, r7 merged; fund_raise PASS.

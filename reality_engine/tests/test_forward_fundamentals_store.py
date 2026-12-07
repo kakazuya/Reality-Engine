@@ -1,5 +1,7 @@
 """T-260 forward fundamentals store: synthetic checks, no store or snapshot is opened."""
 
+import json
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -418,10 +420,11 @@ def test_huber_estimates_ignore_a_poisoned_outlier_year():
 def test_expanding_estimates_variants_are_summary_only():
     out, log = ffs.expanding_estimates(_model_panel(), start="2021-01-01", min_train=100, variants=True)
     for col in ("_est_rev_ridge", "_est_pat_ridge", "_est_ocf_ridge", "_est_pat_rawbase", "_est_pat_noclip",
-                "_est_rev_v2", "_est_pat_v2", "_est_rev_anchor"):
+                "_est_rev_v2", "_est_pat_v2", "_est_rev_anchor", "_est_pat_v3"):
         assert out[col].notna().any()
     assert not any(c.startswith("_") for c in ffs.COLUMNS)
-    assert len(ffs.COLUMNS) == 63
+    assert len(ffs.COLUMNS) == 76  # 63 v3 columns + 13 v4 columns appended
+    assert ffs.COLUMNS[62] == "equity_from_ar" and ffs.COLUMNS[63] == "earnings_yield_recurring"
     assert {"rev", "pat", "ocf", "rev_ridge", "pat_rawbase", "rev_v2", "pat_v2"} <= set(log["target"])
 
 
@@ -526,3 +529,251 @@ def test_symbol_windows_join_a_truncated_history_to_the_older_one():
     new = pd.DataFrame({"symbol": ["H"], "isin": ["I1"], "first_date": ["2026-11-11"], "last_date": ["2026-12-04"]})
     out = ffs.symbol_windows(old, new)
     assert out[["first_date", "last_date"]].values.tolist() == [[ts("2018-08-06"), ts("2026-12-04")]]
+
+
+# --------------------------------------------------------------------------- #
+# v4 (T-261): recurring-PAT blend, valuation guard, net debt, price ratios, ranks, Prove-only IC
+# --------------------------------------------------------------------------- #
+def test_v4_pat_is_recurring_plus_half_the_model_change():
+    panel = _model_panel(seed=7)
+    panel["ttm_pat_recurring"] = panel["ttm_pat"] * 0.95  # recurring differs from reported
+    out, _ = ffs.expanding_estimates(panel, start="2021-01-01", min_train=100, variants=True)
+    assert ffs.PAT_MODEL_WEIGHT == 0.5
+    d = out.dropna(subset=["est_pat_1y", "_est_pat_v3", "_est_pat_noclip"])
+    base = d["ttm_pat_recurring"]
+    blend = base + ffs.PAT_MODEL_WEIGHT * (d["_est_pat_noclip"] - base)
+    unclipped = np.isclose(d["_est_pat_v3"], d["_est_pat_noclip"], rtol=1e-12)
+    assert unclipped.mean() > 0.5
+    agree = np.isclose(d.loc[unclipped, "est_pat_1y"], blend[unclipped], rtol=1e-9)
+    assert agree.mean() > 0.9  # where no margin clip binds, v4 = recurring + half the model change
+    # v4 never moves further from recurring PAT than v3 does (clips are monotone)
+    assert ((d["est_pat_1y"] - base).abs() <= (d["_est_pat_v3"] - base).abs() + 1e-6 * base.abs()).mean() > 0.95
+
+
+def test_v4_pat_level_still_respects_the_ten_point_margin_clip():
+    panel = _model_panel(seed=6)
+    panel["ttm_pat_recurring"] = panel["ttm_pat"]
+    panel["fwd_1y_pat"] = panel["ttm_pat"] + panel["ttm_rev"] * 0.9  # +90 points: half is still > 10
+    out, _ = ffs.expanding_estimates(panel, start="2021-06-01", min_train=100)
+    d = out.dropna(subset=["est_pat_1y"])
+    implied = d["est_pat_1y"] / d["est_rev_1y"] - d["ttm_pat"] / d["ttm_rev"]
+    assert implied.max() <= ffs.MAX_MARGIN_CHANGE + 1e-9
+
+
+def _valuation_panel():
+    return pd.DataFrame({
+        "entity_id": ["A", "B", "C", "D", "E"],
+        "date": [ts("2023-06-30")] * 5,
+        "mcap": [100.0, 100.0, 100.0, 100.0, 100.0],
+        "ttm_rev": [5e8, 5e8, 5e8, 5e8, 5e8],
+        "ttm_pat": [10.0, 10.0, 10.0, 10.0, 10.0],
+        "ttm_pat_recurring": [8.0, 10.0, 10.0, 10.0, 10.0],
+        "earnings_yield": [0.1] * 5,
+        "est_pat_1y": [12.0, 200.0, -160.0, 5.0, 20.0],
+        "est_ocf_1y": [9.0, 9.0, 9.0, 9.0, 9.0],
+        "est_rev_1y": [6e8, 6e8, 6e8, 6e8, 6e8],
+    })
+
+
+def test_valuation_guard_blanks_pathological_forward_yields_only():
+    out = ffs.derive_forward_valuation(_valuation_panel())
+    assert out["fwd_valuation_guard"].tolist() == [False, True, True, False, False]  # |fwd_ey| 2.0 and 1.6
+    for col in ffs.FWD_VALUATION_COLS:
+        assert out.loc[1:2, col].isna().all(), col
+    assert out.loc[[0, 3, 4], "fwd_ey_1y"].tolist() == [0.12, 0.05, 0.2]
+    assert out["earnings_yield"].tolist() == [0.1] * 5  # trailing ratios untouched
+    assert out["earnings_yield_recurring"].iloc[0] == pytest.approx(0.08)  # recurring PAT, not reported
+
+
+def test_mcap_step_suspect_flags_a_share_count_out_of_line_with_the_price():
+    dates = [ts("2022-05-31"), ts("2022-06-30"), ts("2022-07-29"), ts("2022-08-31"), ts("2022-12-30")]
+    panel = pd.DataFrame({
+        "entity_id": ["S"] * 5 + ["G"] * 5,
+        "date": dates * 2,
+        # S: split 1:10 on 2022-07-12; the count is still pre-split in July, so mcap drops 10x
+        "mcap": [1000.0, 1050.0, 105.0, 1100.0, 30.0, 100.0, 200.0, 400.0, 800.0, 800.0],
+        "tr_close": [10.0, 10.5, 10.5, 11.0, 11.0, 10.0, 20.0, 40.0, 80.0, 80.0],  # G: a genuine 2x a month
+    })
+    flags = ffs.mcap_step_suspect(panel)
+    assert flags.tolist() == [False, False, True, True, False, False, False, False, False, False]
+    # S row 5 also drops 36x, but the previous month-end is 4 months earlier: not compared
+    assert not ffs.mcap_step_suspect(panel.drop(columns=["tr_close"])).any()
+
+
+def test_split_trap_row_gets_no_forward_valuation():
+    """STEELXIND / NDL pattern: a split between the filing and the date with the count not yet
+    adjusted shows a 10x cheaper stock for one month; the guard blanks its forward valuation."""
+    panel = pd.DataFrame({
+        "entity_id": ["N"] * 3, "date": [ts("2024-07-31"), ts("2024-08-30"), ts("2024-09-30")],
+        "mcap": [1000.0, 1010.0, 101.0], "tr_close": [50.0, 50.5, 50.5],
+        "ttm_rev": [5e8] * 3, "ttm_pat": [50.0] * 3, "earnings_yield": [0.05, 0.05, 0.5],
+        "est_pat_1y": [60.0] * 3, "est_ocf_1y": [40.0] * 3, "est_rev_1y": [6e8] * 3,
+        "split_between_filing_and_date": [False, False, True],
+    })
+    out = ffs.derive_forward_valuation(panel)
+    assert out["fwd_valuation_guard"].tolist() == [False, False, True]
+    assert out.loc[2, ffs.FWD_VALUATION_COLS].isna().all()
+    assert out.loc[0, "fwd_ey_1y"] == pytest.approx(0.06)
+
+
+def test_net_debt_from_balance_sheet():
+    rows = pd.DataFrame({
+        "BorrowingsCurrent": [30.0, np.nan, np.nan, np.nan, 10.0],
+        "BorrowingsNoncurrent": [70.0, np.nan, np.nan, np.nan, np.nan],
+        "ShortTermBorrowings": [np.nan, 5.0, np.nan, np.nan, np.nan],
+        "LongTermBorrowings": [np.nan, 15.0, np.nan, np.nan, np.nan],
+        "CashAndCashEquivalents": [20.0, np.nan, 40.0, np.nan, 5.0],
+        "equity": [500.0, 200.0, 300.0, 300.0, np.nan],
+    })
+    nd = ffs.net_debt_from_balance_sheet(rows)
+    assert nd.iloc[0] == 80.0  # Ind AS: current + non-current - cash
+    assert nd.iloc[1] == 20.0  # old schedule: short + long term, no cash line
+    assert nd.iloc[2] == -40.0  # debt-free: no borrowing line, net cash
+    assert np.isnan(nd.iloc[3])  # balance sheet with no debt or cash item: unknown
+    assert np.isnan(nd.iloc[4])  # no balance sheet in the filing
+
+
+def test_v4_price_ratios_and_their_guards():
+    panel = pd.DataFrame({
+        "mcap": [1000.0, 1000.0, 1000.0, 1000.0],
+        "ttm_rev": [1e8, 1e8, 1e8, 1e8], "est_rev_1y": [1.2e8, 1.2e8, 1.2e8, 1.2e8],
+        "ttm_op": [2e7, -1e7, 2e7, 2e7], "ttm_pat": [1e7] * 4, "est_pat_1y": [1.2e7, 1.2e7, 1.2e7, 1.2e7],
+        "net_debt": [500.0, 500.0, -2000.0, 500.0], "is_financial": [False, False, False, True],
+        "pat_accel": [0.3, 50.0, -50.0, np.nan],
+    })
+    out = ffs.derive_v4_valuation(panel)
+    assert out["est_ebitda_1y"].iloc[0] == pytest.approx(2.4e7)  # trailing EBITDA margin on forecast revenue
+    assert out["ev"].iloc[0] == 1500.0
+    assert out["fwd_ev_ebitda_1y"].iloc[0] == pytest.approx(np.log(1500.0 / 2.4e7))
+    assert out["fwd_ebitda_ev_1y"].iloc[1] == pytest.approx(-1.2e7 / 1500.0)  # loss keeps its sign
+    assert np.isnan(out["fwd_ev_ebitda_1y"].iloc[1])
+    assert out.loc[2, ["ev", "fwd_ev_ebitda_1y", "fwd_ebitda_ev_1y"]].isna().all()  # EV <= 0
+    assert out.loc[3, ["ev", "net_debt", "est_ebitda_1y"]].isna().all()  # financials: no EV / EBITDA
+    assert out["fwd_p_sales_1y"].iloc[0] == pytest.approx(np.log(1000.0 / 1.2e8))
+    assert out["pat_margin_est"].iloc[0] == pytest.approx(0.1)
+    assert out["pat_accel"].tolist()[:3] == [0.3, 5.0, -5.0]
+
+
+def test_sector_neutral_z_winsorises_and_falls_back_to_the_date():
+    n = 120
+    rng = np.random.default_rng(11)
+    panel = pd.DataFrame({"date": [ts("2023-01-31")] * n,
+                          "sector": ["Big"] * 100 + ["Mid"] * 17 + ["Tiny"] * 3,
+                          "fwd_ey_1y": rng.normal(0.05, 0.02, n)})
+    panel.loc[0, "fwd_ey_1y"] = 50.0  # a pathological value
+    z = ffs.sector_neutral_z(panel, "fwd_ey_1y")
+    assert z.iloc[0] < 4.0  # winsorised before the z-score
+    big = panel["sector"] == "Big"
+    assert abs(z[big].mean()) < 1e-9  # z within the sector
+    tiny = panel["sector"] == "Tiny"
+    x = panel["fwd_ey_1y"].clip(panel["fwd_ey_1y"].quantile(0.01), panel["fwd_ey_1y"].quantile(0.99))
+    np.testing.assert_allclose(z[tiny], ((x - x.mean()) / x.std())[tiny])  # < 5 names: the date z-score
+
+
+def test_forward_value_rank_orders_cheap_high_and_needs_two_parts():
+    panel = pd.DataFrame({
+        "date": [ts("2023-01-31")] * 4,
+        "earnings_yield_recurring": [0.10, 0.05, 0.02, np.nan],
+        "fwd_ey_1y": [0.12, 0.06, 0.01, np.nan],
+        "fwd_ebitda_ev_1y": [0.2, 0.1, 0.05, np.nan],
+        "fwd_ocf_yield_1y": [0.1, 0.05, 0.01, 0.3],
+        "fwd_p_sales_1y": [-1.0, 0.0, 1.0, np.nan],
+        "is_financial": [False, False, False, False],
+        "mom_12_1": [0.1, 0.5, -0.2, 0.0],
+    })
+    out = ffs.derive_v4_ranks(panel)
+    r = out["fwd_value_rank"]
+    assert r.iloc[0] > r.iloc[1] > r.iloc[2]
+    assert np.isnan(r.iloc[3])  # one yield only
+    assert out["value_mom_rank"].iloc[0] > out["value_mom_rank"].iloc[2]
+    assert np.isnan(out["value_mom_rank"].iloc[3])
+    fin = panel.assign(is_financial=[False, False, False, True], earnings_yield_recurring=[0.1, 0.05, 0.02, 0.2])
+    out = ffs.derive_v4_ranks(fin)
+    assert np.isnan(out["fwd_value_rank"].iloc[3])  # a bank's OCF yield does not count
+
+
+def test_attach_facts_serves_net_debt_with_the_half_year_staleness_limit():
+    price = pd.DataFrame({"entity_id": ["A"] * 2, "date": [ts("2023-06-30"), ts("2024-06-28")]})
+    quarters = pd.DataFrame({"entity_id": ["A"], "period_end": [ts("2023-03-31")],
+                             "avail_date": [ts("2023-05-15")]})
+    for col in ("ttm_rev", "ttm_rev_prev", "ttm_rev_yoy", "ttm_pat", "ttm_pat_prev", "ttm_pat_yoy",
+                "q_pat_yoy", "ttm_op", "ttm_op_prev", "shares", "pat_accel"):
+        quarters[col] = 10.0
+    ocf = pd.DataFrame({"entity_id": ["A"], "period_end": [ts("2023-03-31")],
+                        "avail_date": [ts("2023-05-20")], "ttm_ocf": [5.0]})
+    equity = ocf.rename(columns={"ttm_ocf": "equity"})
+    debt = ocf.rename(columns={"ttm_ocf": "net_debt"}).assign(net_debt=-7.0)
+    later = pd.DataFrame({"entity_id": ["A"], "period_end": [ts("2023-06-30")],
+                          "avail_date": [ts("2023-07-15")], "net_debt": [3.0]})  # not public on 2023-06-30
+    out, stale = ffs.attach_facts(price, quarters, ocf, equity, pd.concat([debt, later], ignore_index=True))
+    assert out["net_debt"].iloc[0] == -7.0 and out["pat_accel"].iloc[0] == 10.0
+    assert np.isnan(out["net_debt"].iloc[1])  # 2023-06-30 + 300 days < 2024-06-28: stale
+    assert stale["debt_period_end"] == 1
+
+
+def test_guard_vs_mcap_blanks_an_implausible_net_debt():
+    panel = pd.DataFrame({"mcap": [100.0, 100.0], "ttm_rev": [10.0, 10.0], "ttm_pat": [1.0, 1.0],
+                          "ttm_ocf": [1.0, 1.0], "equity": [50.0, 50.0], "net_debt": [80.0, 9000.0],
+                          "is_financial": [False, False]})
+    out, counts = ffs.guard_vs_mcap(panel)
+    assert out["net_debt"].iloc[0] == 80.0 and np.isnan(out["net_debt"].iloc[1])
+    assert counts["net_debt"] == 1
+
+
+def _ic_panel(seed=12):
+    rng = np.random.default_rng(seed)
+    dates = pd.date_range("2020-01-31", "2026-06-30", freq="ME")
+    n = 40
+    panel = pd.DataFrame({"entity_id": np.tile([f"E{i}" for i in range(n)], len(dates)),
+                          "date": np.repeat(dates, n), "is_financial": False})
+    signal = rng.normal(size=len(panel))
+    panel["ret_ex_6m"] = signal + rng.normal(scale=1.0, size=len(panel))
+    panel["ret_ex_12m"] = signal + rng.normal(scale=1.0, size=len(panel))
+    panel["fwd_ey_1y"] = signal
+    panel["fwd_pe_1y"] = -signal
+    return panel
+
+
+def test_prove_return_ic_reads_only_prove_rows_and_keeps_the_sign():
+    panel = _ic_panel()
+    res = ffs.prove_return_ic(panel)
+    assert res["all"]["ret_ex_12m"]["fwd_ey_1y"]["mean_ic"] > 0.3
+    assert res["all"]["ret_ex_12m"]["fwd_pe_1y"]["mean_ic"] < -0.3  # cheap P/E = high return: negative IC
+    assert res["all"]["ret_ex_12m"]["fwd_ey_1y"]["months"] == 60  # 2021-01 .. 2025-12
+    poisoned = panel.copy()
+    outside = (poisoned["date"] >= "2026-01-01") | (poisoned["date"] < "2021-01-01")
+    poisoned.loc[outside, "ret_ex_12m"] = -poisoned.loc[outside, "fwd_ey_1y"] * 100
+    assert ffs.prove_return_ic(poisoned)["all"] == res["all"]
+
+
+def test_prove_return_ic_scores_an_earlier_build_on_common_rows(tmp_path):
+    panel = _ic_panel()
+    old = panel[["entity_id", "date"]].assign(fwd_pe_1y=panel["fwd_pe_1y"] * -1.0, fwd_ey_1y=-panel["fwd_ey_1y"],
+                                               fwd_ocf_yield_1y=np.nan, implied_pat_growth=np.nan)
+    old.to_parquet(tmp_path / "forward_panel.parquet")
+    res = ffs.prove_return_ic(panel, {"v3": tmp_path})
+    assert res["all"]["ret_ex_12m"]["v3:fwd_ey_1y"]["mean_ic"] < -0.3
+    common = res["common_rows"]["v3_vs_v4:fwd_ey_1y"]["ret_ex_12m"]
+    assert common["v3"] == pytest.approx(-common["v4"])
+
+
+def test_newey_west_t():
+    rng = np.random.default_rng(3)
+    s = pd.Series(0.05 + rng.normal(scale=0.05, size=60))
+    t0 = ffs.newey_west_t(s, 0)
+    assert t0 == pytest.approx(s.mean() / (s.std(ddof=0) / np.sqrt(60)), rel=1e-3)
+    assert ffs.newey_west_t(s, 11) > 0
+    assert ffs.newey_west_t(pd.Series([0.1, 0.2]), 5) is None
+
+
+def test_accuracy_scores_prove_rows_only():
+    panel = _model_panel(n_months=78)  # 2020-01 .. 2026-06
+    out, _ = ffs.expanding_estimates(panel, start="2021-01-01", min_train=100, variants=True)
+    out["est_rev_naive"], out["est_pat_naive"], out["est_ocf_naive"] = out["ttm_rev"], out["ttm_pat"], out["ttm_ocf"]
+    out["est_pat_trend"] = out["ttm_pat"]
+    base = ffs.accuracy(out)
+    hit = out.copy()
+    live = hit["date"] >= ffs.LIVE_FROM
+    hit.loc[live, "fwd_1y_pat"] = 1e15
+    assert json.dumps(ffs.accuracy(hit), sort_keys=True) == json.dumps(base, sort_keys=True)  # NaN-safe
+    assert "median_ape" in base["pat"]["model"] and "v3_full_model" in base["pat"]
