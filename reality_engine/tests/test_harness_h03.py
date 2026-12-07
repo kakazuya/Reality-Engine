@@ -3,12 +3,15 @@ from datetime import date, timedelta
 
 import numpy as np
 import pandas as pd
+import pytest
 
+from reality_engine.harness import h03_ledger
 from reality_engine.harness.book import run_book
 from reality_engine.harness.cards.h02_deals import shuffle_dates_within_stock_year
 from reality_engine.harness.costs_tax import TaxRules
 from reality_engine.harness.data import Calendar
 from reality_engine.harness.run_h03 import OPEN_EXIT, VetoIndex, stock_cluster_diff
+from reality_engine.research import strategy_runner as sr
 
 DAYS = np.arange("2024-01-01", "2024-03-01", dtype="datetime64[D]")
 
@@ -57,3 +60,32 @@ def test_open_ended_live_book_sells_open_lots_at_window_end():
 
 def test_closed_book_still_refuses_an_exit_beyond_the_window():
     assert _book(window=(2026, 2026))["fills"] == []
+
+
+def test_ledger_append_keeps_every_earlier_byte(tmp_path):
+    ledger = tmp_path / "ledger"
+    ledger.mkdir()
+    columns = ["run_id", "ran_at_utc", "snapshot", "fingerprint", "spec_hash", "book_key", "book",
+               "description", "phase", "status", "excess_cagr", "max_strategy_dd", "sharpe_period",
+               "n_obs", "skew", "kurt", "p_value", "vetoed_count", *sr._GLOBAL_COLS]
+    old = pd.DataFrame([{c: None for c in columns} | {
+        "run_id": "r0", "ran_at_utc": "2026-12-01T00:00:00Z", "fingerprint": "f0",
+        "book_key": "old@1", "book": "old", "phase": "prove", "status": "ok", "p_value": 0.5,
+        "m_total_cumulative": 1}])
+    old.to_csv(ledger / "trials.csv", index=False)
+    before = (ledger / "trials.csv").read_bytes()
+    book = {"status": "ok", "excess_cagr": -0.1, "max_strategy_dd": 0.09, "p_value": 0.9}
+    contrast = {"n_events": 40, "n_vetoed": 31, "month_t": -1.0, "month_p": 0.4,
+                "stock_t": 2.0, "stock_p": 0.05}
+    result = {"snapshot": "s.duckdb", "phases": {"prove": {
+        "books": {"H01": {"base": book}}, "contrasts": {"T1": contrast}}}}
+    out = h03_ledger.append(ledger, result, backup_dir=tmp_path / "backup")
+    assert (out["m_before"], out["m_after"], out["rows_appended"]) == (1, 3, 2)
+    assert (ledger / "trials.csv").read_bytes().startswith(before)
+    assert list((tmp_path / "backup").glob("backtest_ledger_trials_before_wf04_*.csv"))
+    board = pd.read_csv(ledger / "scoreboard.csv")
+    assert set(board.loc[board["book"].str.contains("T1"), "prove_status"]) == {"EVENT_TEST"}
+    # the expected sign is kept > vetoed, so the wrong-signed month t dominates
+    assert h03_ledger.one_sided(contrast) == 0.8
+    with pytest.raises(ValueError):
+        h03_ledger.append(ledger, result, backup_dir=tmp_path / "backup")
