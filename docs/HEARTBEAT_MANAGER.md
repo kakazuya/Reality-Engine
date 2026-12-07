@@ -9,4 +9,4 @@ The 55-minute scheduled task `heartbeat-55m` (T3, laptop `agavaibh`) keeps cache
 5. Verifier and worker model: `python -m reality_engine.scripts.harness_quota` (`reality_engine/scripts/harness_quota.py`, test `reality_engine/tests/test_harness_quota.py`) picks the most quota left among Claude (Sonnet 5.5 high) and Antigravity (Gemini 4 Hydrogen high). Under 15% left everywhere: launch nothing.
 6. It never merges or pushes. Limits: 4 running code worktrees, 1 new maker per run, no new maker while 3 verified branches wait for merge.
 
-Not for it: planning interviews (`/wayfinder`, grilling), user chat threads, scheduled-task threads.
+Not for it: scheduled-task threads, and interview or chat threads that changed no code and no data. A planning thread that changed either is a work thread.
