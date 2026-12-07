@@ -1,4 +1,4 @@
-# STATE: the one live state. Max 4,000 characters, overwrite in place. Last updated 2026-12-08 IST (Claude, agavaibh, merge of T-263/255/257/261/262)
+# STATE: the one live state. Max 4,000 characters, overwrite in place. Last updated 2026-12-08 IST (Claude, agavaibh, Go key check)
 History `docs/state_history/` (previous: `STATE_2026-12-06_1554.md`); method `docs/PILOT3_BLUEPRINT.md`; v2 `docs/V2_SCHEMA_CONTRACT.md`; run ledger `D:/RealityEngine/ledger/ledger.db`.
 
 ## Now
@@ -9,7 +9,7 @@ History `docs/state_history/` (previous: `STATE_2026-12-06_1554.md`); method `do
 - T-263: docs match code (`docs/DEVELOPER_GUIDE.md` section 0).
 - Results gates: laptop r3h governs (487-page selector not re-run). Tx statements r3-r9c on main; no reparse. Fix loop `docs/FIX_LOOP.md`.
 - 5 Dec grades: results ckpt6 PASS; AR ckpt6 FAIL, r7 merged; fund_raise PASS.
-- Readers (T-234 r3): Kilo revoked (401), Go lapsed (403); OpenRouter `:free` 50/day only (`OPS_PAUSED.txt`). read_gate: transcript BLOCKED; deck/AR/results pass.
+- Readers (T-234 r3): Kilo revoked (401); OpenRouter `:free` 50/day only (`OPS_PAUSED.txt`). OpenCode Go: one key works (8 Dec: T3 child `opencode-go/deepseek-v4.1-flash` max ran; Shivam confirms); the 5 Dec "Go lapsed (403)" is stale; reader scripts not re-tested on it. read_gate: transcript BLOCKED; deck/AR/results pass.
 
 ## Next action
 1. T-242 swapped 6 Dec 00:02: `obs_results_fy27.db` <- r4 (ATALREAL p13 126/43), `obs_ar_fy27.db` <- r8 (105 right, 0 broken); backups `*_before_r4/r8_2026-12-06.db`. Reload 636/636 ok (`C:/RealityEngine/t242/load_2026-12-06/load.log`). Pilot stores (u8) still need `_before_` copies + load.
