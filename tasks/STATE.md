@@ -3,13 +3,13 @@ History `docs/state_history/` (previous: `STATE_2026-12-06_1554.md`); method `do
 
 ## Now
 - T-253: `agavaibh` = main (>=10 Jan 2027), PC helper, agents via T3. Work ONLY in `C:/Users/warri/Downloads/Info_Diffusion_Model` (OneDrive/`C:/Users/agarw/Reality-Engine` stale). `D:` = subst `C:/RealityEngine_D`. MCPs: reality-data, code-tools.
-- 5 Dec e2e check passed; PC T-242 outputs in `C:/RealityEngine/t242/`.
-- Factor work: T-211 `factor_rewards_monthly.py`; T-235 flow vetoes only (V1/V2); T-027 `trading_limits.py`; T-257 PIT veto lookup built (`flow_signals.py`, `docs/research/T-235_capital_flow.md` section 12; H03 book tests not run); T-258 `strategy_runner.py` ledger `D:/RealityEngine/backtest_ledger/` (Mon-Fri 19:30 IST, `scheduled-task:5741ec2b`). T-262 (`forward_backtest.py` DD brake + inverse-vol; 4 books, 22 total) passes Prove (DD `7.71-7.80%`, `+0.92..+2.10%` vs B5) but is NOT promotable: q `0.938`, 2026 Live trails B5 19-23%, tuning sweeps unlogged.
-- T-260 v3 store `D:/RealityEngine/t260_v3/`: Rev `0.113` vs naive `0.130`, OCF `0.483` vs `0.505`; `fwd_pe_1y` IC `-0.0833` (expected sign). T-261 v4 store `D:/RealityEngine/t260_v4/`: PAT MdAPE `0.339`->`0.315` (no-change `0.292`); `value_mom_rank` IC `+0.106`, in-sample (features picked on Prove). Runner still reads v3. Detail `docs/research/T-260_forward_store.md`.
+- PC T-242 outputs in `C:/RealityEngine/t242/`.
+- Factor work: T-211 `factor_rewards_monthly.py`; T-235 flow vetoes only (V1/V2); T-027 `trading_limits.py`; T-257 PIT veto lookup built (`flow_signals.py`, `docs/research/T-235_capital_flow.md` section 12; H03 book tests not run); T-258 `strategy_runner.py` ledger `D:/RealityEngine/backtest_ledger/` (Mon-Fri 19:30 IST, `scheduled-task:5741ec2b`). T-262 (`forward_backtest.py` DD brake + inverse-vol; 4 books, 22 total) passes Prove (DD `7.71-7.80%`, `+0.92..+2.10%` vs B5) but is NOT promotable: q `0.938`, 2026 Live trails B5 19-23%, tuning sweeps unlogged. Defect (WF-05): `nse_insider` ends 2026-05-02 (NSE moved to XBRL); `forward_fundamentals_store.py`, `info_speed.py` read only it, not `nse_pit_filings`/`nse_pit_xbrl_facts` (snapshot to 4 Dec), so `t262_*` run without `insider_net_to_mcap` from mid-2026.
+- T-260 v3 store `D:/RealityEngine/t260_v3/`. T-261 v4 store `D:/RealityEngine/t260_v4/`: `value_mom_rank` IC `+0.106`, in-sample (features picked on Prove). Runner still reads v3. Detail `docs/research/T-260_forward_store.md`.
 - T-263: docs match code (`docs/DEVELOPER_GUIDE.md` section 0).
 - Results gates: laptop r3h governs (487-page selector not re-run). Tx statements r3-r9c on main; no reparse. Fix loop `docs/FIX_LOOP.md`.
-- 5 Dec grades: results ckpt6 PASS; AR ckpt6 FAIL, r7 merged; fund_raise PASS.
-- Readers (T-234 r3): Kilo revoked (401); OpenRouter `:free` 50/day only (`OPS_PAUSED.txt`). OpenCode Go: one key works (8 Dec: T3 child `opencode-go/deepseek-v4.1-flash` max ran; Shivam confirms); the 5 Dec "Go lapsed (403)" is stale; reader scripts not re-tested on it. read_gate: transcript BLOCKED; deck/AR/results pass.
+- 5 Dec grades: results, fund_raise PASS; AR ckpt6 FAIL, r7 merged.
+- Readers (T-234 r3): Kilo revoked (401); OpenRouter `:free` 50/day only (`OPS_PAUSED.txt`). OpenCode Go: one key works (8 Dec, Shivam confirms; 5 Dec "lapsed (403)" stale); reader scripts not re-tested on it. read_gate: transcript BLOCKED; deck/AR/results pass.
 
 ## Next action
 1. T-242 swapped 6 Dec 00:02: `obs_results_fy27.db` <- r4 (ATALREAL p13 126/43), `obs_ar_fy27.db` <- r8 (105 right, 0 broken); backups `*_before_r4/r8_2026-12-06.db`. Reload 636/636 ok (`C:/RealityEngine/t242/load_2026-12-06/load.log`). Pilot stores (u8) still need `_before_` copies + load.
@@ -22,4 +22,4 @@ History `docs/state_history/` (previous: `STATE_2026-12-06_1554.md`); method `do
 Telegram build T-214/T-218: `tasks/handoff/T-214_TG_BUILD_PLAN.md`, queue `D:/RealityEngine/tg_build/build_queue.csv`, repairs `tasks/store_repair/INDEX.md`. Machines: `machines/VAIBHAV_LAPTOP.md` (main), `machines/PERFECT_MACHINE.md` (helper). Run map `tasks/handoff/T-239_T-229_T-228_runmap_2026-12-05.md`.
 
 ## Recipes
-Tests: from a worktree, `REALITY_DATA_ROOT` empty. Store copy: checkpoint -> copy -> `PRAGMA journal_mode=DELETE` (sqlite backup for a live `-wal`). Merge: grader row first; tests per file; docs; log in worker_reviews.jsonl. PC workers: no `isolation: worktree` on the linked PC.
+Tests: from a worktree, `REALITY_DATA_ROOT` empty. Store copy: checkpoint -> copy -> `PRAGMA journal_mode=DELETE` (sqlite backup for a live `-wal`). Merge: grader row first; tests per file; docs; log in worker_reviews.jsonl. No `isolation: worktree` on the linked PC.

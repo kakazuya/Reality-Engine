@@ -101,7 +101,8 @@ By surprise quintile (seasonal PAT change / market value, cut within each calend
 ### 2.3 Promoter and acquirer trades: little on the day, more later
 - **Promoter buys** (12,612): +0.49% on day 0 (t 15), +1.41% by day 60 minus placebo (t 3.8); 35% of it on day 0,
   56% by day 1, 79% by day 5. Small caps +3.08% (t 5.0), large caps nothing. In a falling market (NIFTY 500 TRI
-  below its 200-session mean) +4.98% (t 7.7). Holds in both periods (t 2.1, 3.6).
+  below its 200-session mean) +4.98% (t 7.7). Holds in both periods (t 2.1, 3.6). The regime split leaves out a
+  bad `na` bucket (section 5).
 - **Promoter sells** (6,144): nothing on day 0 (+0.08%), then the stock lags its placebo by 2.86% over 60 sessions
   (t 5.1), almost all of it after session 20; both periods (t 3.8, 3.5), small caps 4.4% (t 4.6). The market does
   not price a promoter sale when it is disclosed.
@@ -115,12 +116,12 @@ By surprise quintile (seasonal PAT change / market value, cut within each calend
 - **Dividends**: drift +1.86% (t 4.1) but only in 2019-2022 (2023-2026 t 0.7): not stable.
 - **Director resignations**: continuation beta 1.15 vs 0.33, drift t 3.7, only in 2023-2026: not stable.
 - **Bulk deals** (32,869): the deal's net side says nothing about the direction (day 0 +0.02%), but whatever the
-  stock did on the deal day continues (drift +1.61% minus placebo, t 6.7, both periods). Block deals: 94 events,
-  too few.
+  stock did on day 0, the session after the deal (section 5), continues (drift +1.61% minus placebo, t 6.7, both
+  periods). Block deals: 94 events, too few.
 
 ### 2.5 What passes the section 1.7 bar
 Moves price (>= 1.2x, n >= 100): results, clarification, bulk deal, dividend, order win, press release.
-Slow information (drift and beta both, both periods): results (good-news side), press releases, bulk-deal days;
+Slow information (drift and beta both, both periods): results (good-news side), press releases, bulk deals;
 and on the signed path minus placebo, promoter buys, promoter sells and SAST acquisitions. Each goes to the
 FRAMEWORK harness (T-258) as an idea card before anything is called a strategy.
 
@@ -145,3 +146,19 @@ FRAMEWORK harness (T-258) as an idea card before anything is called a strategy.
   path of every type rose with the small-cap market, e.g. promoter buys +4.84% raw vs +1.41% minus placebo).
   Absorption, half-life and gap share are blank unless the base move has |t| >= 2. The first report was overwritten;
   its raw signed means remain in summary.csv as `sp<k>` beside the new `xp<k>`.
+
+## 5. Corrections (8 Dec 2026, WF-05 audit; run r1 numbers above are unchanged)
+- **2026 data was used.** r1 includes events whose close before day 0 runs to 2026-08-13, so the pooled cells and the
+  "2023-2026" split see 2026. FRAMEWORK section 5 requires strategy choices on data to 2025-12-31. A re-run with
+  every price path ending by 2025-12-31 (245,922 events) keeps the headline measures: day-60 drift minus placebo t
+  9.5 (results), 3.6 (press releases), 7.6 (bulk deals); signed 60 minus placebo +1.34% t 3.3 (promoter buys),
+  +2.69% lag t 4.6 (promoter sells), +1.99% t 3.8 (SAST acquisitions).
+- **Bulk-deal day 0 is the session after the deal**, not the deal day. Deals are known at 23:59 IST, so the close
+  before day 0 is the deal day's close (99.96% of events).
+- **The regime split has an `na` bucket** (no 200-session index mean yet; events of Jan to Oct 2019) that sections
+  2.3 and 2.5 leave out. Promoter buys there (1,973): -5.59% signed 60 minus placebo (t -8.2), against +4.98% in a
+  falling market. SAST acquisitions (963): -4.07% (t -3.4).
+- **Promoter events stop at 2026-05-02.** `load_promoter_trades` reads only `nse_insider`. NSE moved to XBRL filings,
+  which the snapshot holds in `nse_pit_filings` / `nse_pit_xbrl_facts` (to 2026-12-04) and the module does not read.
+- Also: size terciles are cut over the whole calendar year, so a size split is not tradable as written. The
+  prior-quarter surprise cut of section 3 is still not part of this module.
