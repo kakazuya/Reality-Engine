@@ -1,7 +1,7 @@
 # H03 flow vetoes on the H01 and H02 long books: neither veto passes
 
 Run 2026-12-08 (WF-04, Claude Sonnet 5.5, `agavaibh`). **Not independently verified.**
-Pre-registration: `H03_flow_veto_preregistration.md`. Full numbers: `H03_results.json`.
+Pre-registration: `H03_flow_veto_preregistration.md`. Full numbers: `D:/RealityEngine/h03/H03_results.json` (not in git).
 
 ## Verdict
 
