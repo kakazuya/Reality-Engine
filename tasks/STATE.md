@@ -15,7 +15,7 @@ History `docs/state_history/` (previous: `STATE_2026-12-06_1554.md`); method `do
 1. T-242 swapped 6 Dec 00:02: `obs_results_fy27.db` <- r4 (ATALREAL p13 126/43), `obs_ar_fy27.db` <- r8 (105 right, 0 broken); backups `*_before_r4/r8_2026-12-06.db`. Reload 636/636 ok (`C:/RealityEngine/t242/load_2026-12-06/load.log`). Pilot stores (u8) still need `_before_` copies + load.
 2. Factor studies first (Shivam 5 Dec). T-259 done. Next: ledger every T-262 tuning variant, then judge books; `build_security_master.py` live rebuild under SSD protocol; T-239, T-229, H03 (T-257).
 3. T-255: `conftest.py` blocks SQLite writes to live stores; full-suite "no file changed" check not run, stays open. Telegram fetching on PC. T-248 SSD: 67 legacy findings.
-4. Freehand vs OpenCode test (Shivam 8 Dec, DeepSeek V4.1 Flash `max`, Go): WSL2 install run, laptop restarted 8 Dec; next install `Ubuntu-24.04`, turn off drive automount, run both inside WSL. Clone `C:/Users/agarw/freehand-test/src_repo` (`c6dbc2f`). Its README says Freehand LOSES on this model (23.8% vs 28.9%).
+4. Freehand vs OpenCode test (Shivam 8 Dec: DeepSeek V4.1 Flash `max`, Go; small tasks, 30 min). WSL `Ubuntu-24.04` ready (no Windows drives); Freehand `/opt/fh`, OpenCode 2.4.5 `/opt/bun`, user `runner`. Next: key proxy, 8 tasks, report. Only Go key `_2` answers (`OPENCODE_GO_API_KEY`: 403, subscription ended). README: Freehand LOSES on this model (23.8% vs 28.9%).
 
 ## Standing pointers
 Telegram build T-214/T-218: `tasks/handoff/T-214_TG_BUILD_PLAN.md`, queue `D:/RealityEngine/tg_build/build_queue.csv`, repairs `tasks/store_repair/INDEX.md`. Machines: `machines/VAIBHAV_LAPTOP.md` (main), `machines/PERFECT_MACHINE.md` (helper). Run map `tasks/handoff/T-239_T-229_T-228_runmap_2026-12-05.md`.
