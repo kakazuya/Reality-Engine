@@ -131,6 +131,23 @@ python -m unittest reality_engine.tests.test_derived_substrate
 python -m unittest reality_engine.tests.test_peer_graph_and_hygiene
 ```
 
+#### Test isolation (T-255)
+The live stores under `reality_engine/data/*.db` and `D:\RealityEngine` are the one master copy, so a test run
+never writes them. `reality_engine/tests/conftest.py` enforces this for pytest:
+- On import it points `REALITY_DATA_ROOT` and `REALITY_ENGINE_DATA_DIR` at a throwaway directory (a fresh
+  `tmp_path_factory` dir when the session fixture runs, else a `tempfile.mkdtemp` dir), before any test module
+  imports `reality_engine.config` and binds `DATA_DIR`/`DB_PATH`. An existing value is kept only when it is
+  already outside every live root; a live value is replaced and one warning is printed.
+- A session-scoped autouse fixture (`_t255_isolated_store_root`) wraps `sqlite3.connect` for the whole session.
+  A write connection (`rwc`/`rw`, plain path) into any live root raises `RuntimeError: T-255: refusing to open
+  live store ...`. Read-only `file:...?mode=ro` (or `immutable=1`) URIs, `:memory:` and `mode=memory` stay allowed.
+  "Live root" is path-based: this checkout's and the main checkout's `reality_engine/data`, plus
+  `D:\RealityEngine`, `C:\RealityEngine` and `C:\RealityEngine_D`. A scratch checkout that only looks similar
+  (the dsh-worker tests build `.../test-tmp/.../reality_engine/data`) is a fixture and stays writable.
+- `reality_engine/tests/test_conftest_db_guard.py` covers the guard: blocks a fake live-path write, blocks a
+  write URI, allows a temp-path write, a read-only URI and in-memory connections, and checks the session
+  redirect. To silence the warning, export `REALITY_DATA_ROOT` to an empty directory before running pytest.
+
 ### B. Bootstrap & Data Ingestion
 Initialize the database, ontologies, and historical market data:
 ```bash
