@@ -36,6 +36,13 @@ Optional helper, as `machines/PERFECT_MACHINE.md` says: use it when online, neve
   `results_r3.db` 16:40, both REPORT.md) were copied to `C:/RealityEngine/t242/` and pass `quick_check`.
 - The Access notes below were written for the helper period (4 Dec) and have not been re-checked.
 
+- Laptop to PC T3 link (re-paired 8 Dec 2026, full access, expires 6 Jan 2027): T3 saves the PC's advertised
+  addresses (`https://perfect-machine.taild2c843.ts.net`, then a `t3coderelay.com` address), not the address typed in
+  the link card. Pairing with `http://10.77.0.1:3773` filled in still saved those, so the link runs over Tailscale
+  (direct over home Wi-Fi), not the cable. Do not unlink and retry for this. For large copies address `10.77.0.1`
+  directly (cable up and the PC's port 3773 answering on 8 Dec). Saved address: table `peer_environment_links` in
+  `%USERPROFILE%/.t3/userdata/statev2.sqlite` (read only).
+
 ## Access
 - Tailscale `agavaibh` (100.107.119.117). T3 environment link `agavaibh` (full access, expires 2 Jan 2027):
   start work there with `delegate_task` (`target.environmentId` + projectId of `delegation-scratch`,
