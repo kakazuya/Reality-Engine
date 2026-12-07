@@ -1188,6 +1188,11 @@ class BookSpec:
     breadth_gate: bool = False
     breadth_low_thresh: float = 0.45
     breadth_low_scale: float = 0.40
+    inv_vol_power: float = 0.0
+    dd_brake_start: Optional[float] = None
+    dd_brake_full: Optional[float] = None
+    dd_brake_min_scale: float = 0.10
+    dd_brake_power: float = 1.5
 
 
 V1_BOOKS: Tuple[BookSpec, ...] = (
@@ -1795,6 +1800,88 @@ def _compute_trailing_stop_dist(spec: BookSpec, atr_pct: Optional[float]) -> Opt
     return min(candidates) if candidates else None
 
 
+def _causal_dd_brake_scale(
+    strat_dd: float,
+    *,
+    start: Optional[float],
+    full: Optional[float],
+    min_scale: float = 0.10,
+    power: float = 1.5,
+) -> float:
+    """Convex causal gross-exposure multiplier from current strategy drawdown.
+
+    Returns ``1.0`` below ``start`` or when unconfigured; decays smoothly as
+    ``1 - ((dd - start) / (full - start)) ** power * (1 - min_scale)`` down to
+    ``min_scale`` at ``full``. Strictly uses EOD ``strat_dd`` to size the next
+    session's open.
+    """
+    if start is None or full is None:
+        return 1.0
+    s_f, f_f = float(start), float(full)
+    if not (math.isfinite(s_f) and math.isfinite(f_f)) or f_f <= s_f or strat_dd < s_f:
+        return 1.0
+    frac = min(1.0, max(0.0, (float(strat_dd) - s_f) / (f_f - s_f)))
+    p_f = max(0.1, float(power))
+    m_f = min(1.0, max(0.0, float(min_scale)))
+    return max(m_f, min(1.0, 1.0 - (frac ** p_f) * (1.0 - m_f)))
+
+
+def _causal_entity_vol_20d(
+    ent: str,
+    s_date: str,
+    all_days: Sequence[str],
+    market_ctx: "_Stage3MarketContext",
+    lookback_days: int = 20,
+    floor: float = 0.005,
+    fallback: float = 0.02,
+) -> float:
+    """Trailing daily return std for ``ent`` strictly using closes ``<= s_date``."""
+    ei = market_ctx.ent_to_idx.get(ent)
+    s_pos = bisect.bisect_right(all_days, s_date) - 1
+    if ei is None or s_pos < 5:
+        return fallback
+    start_k = max(1, s_pos - int(lookback_days) + 1)
+    closes = market_ctx.close_mat[ei, start_k - 1 : s_pos + 1]
+    rets: List[float] = []
+    for k in range(1, len(closes)):
+        c1, c0 = float(closes[k]), float(closes[k - 1])
+        if c1 == c1 and c0 == c0 and c0 > 0.0:
+            rets.append(c1 / c0 - 1.0)
+    if len(rets) < 5:
+        return fallback
+    vol = float(np.std(rets, ddof=1))
+    return max(floor, vol) if math.isfinite(vol) else fallback
+
+
+def _compute_inv_vol_weights(
+    vols: Sequence[float],
+    power: float,
+    top_n: int,
+) -> List[float]:
+    """Capped inverse-volatility portfolio weights preserving cash-on-veto discipline.
+
+    Weights are proportional to ``1 / vol ** power``, individually capped at
+    ``2.0 / len(vols)`` and renormalized to ``len(vols) / max(1, top_n)`` so
+    vetoed or rejected top-N slots stay in 0% cash.
+    """
+    n = len(vols)
+    if n == 0:
+        return []
+    slot_fill = n / float(max(1, top_n))
+    if power <= 0.0:
+        return [1.0 / float(max(1, top_n))] * n
+    raw = [1.0 / (max(0.005, float(v)) ** float(power)) for v in vols]
+    total = sum(raw)
+    if total <= 0.0:
+        return [1.0 / float(max(1, top_n))] * n
+    cap = 2.0 / float(n)
+    capped = [min(cap, w / total) for w in raw]
+    c_sum = sum(capped)
+    if c_sum <= 0.0:
+        return [1.0 / float(max(1, top_n))] * n
+    return [(w / c_sum) * slot_fill for w in capped]
+
+
 _STAGE3_CTX: Dict[str, Any] = {}
 _EMPTY_DF = pd.DataFrame()
 
@@ -2258,6 +2345,7 @@ def run_portfolio_book(
     penny_exception_count = 0
     adv_capped_count = 0
     stopped_out_count = 0
+    dd_brake_trims = 0
     regime_bear_rebalances = 0
     breadth_bear_rebalances = 0
     gross_weights_log: List[float] = []
@@ -2270,6 +2358,8 @@ def run_portfolio_book(
     killed_at: Optional[str] = None
     kill_reason: Optional[str] = None
     pending_kill = False
+    target_brake_scale = 1.0
+    pending_brake_trim = False
 
     def _sell_fifo(ent: str, sell_qty: float, price: float, day: str) -> None:
         nonlocal cash, total_costs, total_taxes, trades
@@ -2321,6 +2411,11 @@ def run_portfolio_book(
 
     kill_missing_quote_entities: set[str] = set()
     has_trailing_stop = spec.trailing_stop_pct is not None or spec.trailing_stop_atr_mult is not None
+    has_dd_brake = (
+        spec.dd_brake_start is not None
+        and spec.dd_brake_full is not None
+        and float(spec.dd_brake_full) > float(spec.dd_brake_start)
+    )
     for idx_t, day in enumerate(days):
         # 1. Execute EOD kill triggered on previous session (only on executable quotes)
         if pending_kill:
@@ -2361,8 +2456,35 @@ def run_portfolio_book(
                     pending_stop_sells.discard(ent)
                     stopped_today.add(ent)
 
+        # 1c. Execute causal drawdown-brake trim triggered on previous EOD (reduces exposure only)
+        if killed_at is None and pending_brake_trim and day not in exec_by_day and lots:
+            open_nav_b = cash
+            for ent, trs in lots.items():
+                _, tr_op, tr_cl = _get_quote(ent, day)
+                px = tr_op or tr_cl or stale_price.get(ent, trs[0]["buy_price"])
+                open_nav_b += sum(t["qty"] for t in trs) * px
+            cur_invested = open_nav_b - cash
+            max_allowed = open_nav_b * target_brake_scale
+            if cur_invested > max_allowed + 1.0 and cur_invested > 0.0:
+                keep_ratio = max(0.0, max_allowed / cur_invested)
+                trimmed_any = False
+                for ent in list(lots.keys()):
+                    _, tr_op, tr_cl = _get_quote(ent, day)
+                    px = tr_op or tr_cl
+                    if px is None or px <= 0.0:
+                        continue
+                    cur_q = sum(t["qty"] for t in lots[ent])
+                    sell_q = cur_q * (1.0 - keep_ratio)
+                    if sell_q * px > 1.0:
+                        _sell_fifo(ent, sell_q, px, day)
+                        trimmed_any = True
+                if trimmed_any:
+                    dd_brake_trims += 1
+            pending_brake_trim = False
+
         # 2. Monthly rebalance execution at today's open (decided strictly at yesterday's s_date)
         if killed_at is None and day in exec_by_day:
+            pending_brake_trim = False
             s_date, ranked = exec_by_day[day]
             # Mark NAV at today's open
             open_nav = cash
@@ -2371,8 +2493,8 @@ def run_portfolio_book(
                 px = tr_op or tr_cl or stale_price.get(ent, trs[0]["buy_price"])
                 open_nav += sum(t["qty"] for t in trs) * px
 
-            target_per_name = open_nav / float(max(1, spec.top_n))
             desired_alloc: Dict[str, float] = {}
+            cands: List[Tuple[str, float, Optional[float], Optional[float], bool, bool, float]] = []
             slots_examined = 0
             has_isin_col = "isin" in ranked.columns
             for row in ranked.itertuples(index=False):
@@ -2404,15 +2526,30 @@ def run_portfolio_book(
                 if exec_px is None:
                     continue
                 adv_val = _get_adv(ent, s_date)
+                ent_vol = (
+                    _causal_entity_vol_20d(
+                        ent, s_date, all_days, _market_ctx, lookback_days=spec.vol_lookback_days
+                    )
+                    if spec.inv_vol_power > 0.0
+                    else 1.0
+                )
+                cands.append((
+                    ent, float(row.composite_score), raw_px_sig, adv_val,
+                    bool(row.structural_shift), bool(row.technical_confirm), ent_vol,
+                ))
+
+            cand_weights = _compute_inv_vol_weights(
+                [c[6] for c in cands], spec.inv_vol_power, spec.top_n
+            )
+            for (ent, sc, raw_px_sig, adv_val, s_shift, t_conf, _), cw in zip(cands, cand_weights):
                 signal = tl.Signal(
                     company=ent, date_known=s_date, source="T-260",
-                    name=spec.name, direction=1, strength=float(row.composite_score),
+                    name=spec.name, direction=1, strength=sc,
                 )
                 dec = tl.gate_order(
                     signal, as_of=s_date, raw_price=raw_px_sig, adv=adv_val,
-                    desired_value=target_per_name, strategy_capital=open_nav,
-                    structural_shift=bool(row.structural_shift),
-                    technical_confirm=bool(row.technical_confirm),
+                    desired_value=open_nav * cw, strategy_capital=open_nav,
+                    structural_shift=s_shift, technical_confirm=t_conf,
                 )
                 if not dec.accepted:
                     if "penny" in dec.reasons:
@@ -2453,7 +2590,7 @@ def run_portfolio_book(
                     breadth_weight = float(spec.breadth_low_scale)
             if breadth_weight < 1.0:
                 breadth_bear_rebalances += 1
-            gross_weight = vol_weight * min(regime_weight, breadth_weight)
+            gross_weight = vol_weight * min(regime_weight, breadth_weight, target_brake_scale)
             gross_weights_log.append(gross_weight)
             if gross_weight < 1.0:
                 desired_alloc = {ent: val * gross_weight for ent, val in desired_alloc.items()}
@@ -2542,16 +2679,30 @@ def run_portfolio_book(
                 killed_at = day
                 kill_reason = "portfolio_breach"
                 pending_kill = True
-            elif has_trailing_stop:
-                for ent in list(lots.keys()):
-                    _, _, tr_cl = _get_quote(ent, day)
-                    if tr_cl is None or tr_cl <= 0.0:
-                        continue
-                    pk = max(pos_peak.get(ent, tr_cl), tr_cl)
-                    pos_peak[ent] = pk
-                    stop_dist = _compute_trailing_stop_dist(spec, _get_atr(ent, day))
-                    if stop_dist is not None and pk > 0.0 and (pk - tr_cl) / pk >= stop_dist:
-                        pending_stop_sells.add(ent)
+            else:
+                if has_trailing_stop:
+                    for ent in list(lots.keys()):
+                        _, _, tr_cl = _get_quote(ent, day)
+                        if tr_cl is None or tr_cl <= 0.0:
+                            continue
+                        pk = max(pos_peak.get(ent, tr_cl), tr_cl)
+                        pos_peak[ent] = pk
+                        stop_dist = _compute_trailing_stop_dist(spec, _get_atr(ent, day))
+                        if stop_dist is not None and pk > 0.0 and (pk - tr_cl) / pk >= stop_dist:
+                            pending_stop_sells.add(ent)
+                if has_dd_brake:
+                    new_brake = _causal_dd_brake_scale(
+                        strat_dd,
+                        start=spec.dd_brake_start,
+                        full=spec.dd_brake_full,
+                        min_scale=spec.dd_brake_min_scale,
+                        power=spec.dd_brake_power,
+                    )
+                    if new_brake < target_brake_scale - 0.03:
+                        target_brake_scale = new_brake
+                        pending_brake_trim = True
+                    elif new_brake > target_brake_scale + 0.03:
+                        target_brake_scale = new_brake
 
     # Terminal liquidation of any open positions at final session close so CAGR is fully post-tax/cost
     if lots:
@@ -2623,6 +2774,7 @@ def run_portfolio_book(
         "penny_exception_count": penny_exception_count,
         "adv_capped_count": adv_capped_count,
         "stopped_out_count": stopped_out_count,
+        "dd_brake_trims": dd_brake_trims,
         "clean_excluded_count": clean_excluded_count,
         "regime_bear_rebalances": regime_bear_rebalances,
         "breadth_bear_rebalances": breadth_bear_rebalances,
