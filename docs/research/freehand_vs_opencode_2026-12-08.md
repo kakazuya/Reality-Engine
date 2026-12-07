@@ -2,7 +2,7 @@
 
 **Result: no advantage for Freehand on this model.** The sample is small and the tasks too easy to separate scores.
 
-**Freehand uninstalled 8 Dec 2026 (Shivam's decision).** The `/opt/fh` install and both source clones are gone. Bench scripts and logs are kept; re-running needs a fresh install.
+**Freehand uninstalled 8 Dec 2026 (Shivam's decision).** The `/opt/fh` install and both source clones are gone. The WSL `Ubuntu-24.04` distro was also removed. Bench scripts and logs are kept; re-running needs a fresh distro and install.
 
 | 16 runs each (8 tasks x 2) | Freehand 0.1.3 | OpenCode 2.4.5 |
 |---|---|---|
