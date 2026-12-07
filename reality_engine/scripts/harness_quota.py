@@ -4,7 +4,10 @@ Reads the usage windows T3 caches in ``~/.t3/caches``. Candidates: Claude (Sonne
 Antigravity accounts (Gemini 4 Hydrogen high). OpenCode Go is not a candidate. Quota left is the smallest
 remainder over an account's windows. Disabled accounts and caches older than 3 hours are skipped.
 
-    python -m reality_engine.scripts.harness_quota     # JSON: {"pick": ... or null, "all": [...]}
+Until ``CLAUDE_FIRST_UNTIL`` (Shivam 8 Dec: drain Claude, then use the free reset) Claude is picked while both
+its windows have quota. 5-hour window gone with weekly left: best Antigravity. Weekly gone: no pick.
+
+    python -m reality_engine.scripts.harness_quota     # JSON: {"pick": ... or null, "mode", "note", "all": [...]}
 """
 from __future__ import annotations
 
@@ -22,6 +25,8 @@ CANDIDATES = [
 ]
 FLOOR_PCT = 15.0
 STALE_MINUTES = 180
+GONE_PCT = 2.0
+CLAUDE_FIRST_UNTIL = dt.datetime(2026, 12, 8, 22, 15, tzinfo=dt.timezone.utc)  # 9 Dec 03:45 IST
 
 
 def _time(text: str) -> dt.datetime:
@@ -44,17 +49,34 @@ def quota_left(cache: dict[str, Any], prefix: str, now: dt.datetime) -> tuple[fl
     return (min(left), "") if left else (None, "no windows")
 
 
-def choose(caches: Path, now: dt.datetime) -> dict[str, Any]:
+def choose(caches: Path, now: dt.datetime, claude_first_until: dt.datetime | None = CLAUDE_FIRST_UNTIL) -> dict[str, Any]:
     rows = []
+    claude: dict[str, Any] = {}
     for instance, prefix, selection in CANDIDATES:
         try:
             cache = json.loads((caches / f"{instance}.json").read_text(encoding="utf-8"))
             left, why = quota_left(cache, prefix, now)
+            claude = cache if instance == "claudeAgent" else claude
         except (OSError, ValueError):
             left, why = None, "unreadable"
         rows.append({"instanceId": instance, **selection, "left": None if left is None else round(left, 1), "why": why})
     usable = [r for r in rows if r["left"] is not None and r["left"] >= FLOOR_PCT]
-    return {"pick": max(usable, key=lambda r: r["left"]) if usable else None, "all": rows}
+    best = max(usable, key=lambda r: r["left"]) if usable else None
+    out = {"pick": best, "mode": "most-quota", "note": "", "all": rows}
+    row = rows[-1]  # Claude is the last candidate
+    if claude_first_until is None or now >= claude_first_until or row["left"] is None:
+        return out
+    out["mode"] = "claude-first"
+    weekly, _ = quota_left(claude, "seven_day", now)
+    five, _ = quota_left(claude, "five_hour", now)
+    if weekly is not None and weekly < GONE_PCT:
+        out.update(pick=None, note="Claude weekly quota used up: redeem the free reset")
+    elif five is not None and five < GONE_PCT:
+        others = [r for r in usable if r["instanceId"] != "claudeAgent"]
+        out.update(pick=max(others, key=lambda r: r["left"]) if others else None, note="Claude 5-hour window used up")
+    else:
+        out["pick"] = row
+    return out
 
 
 if __name__ == "__main__":

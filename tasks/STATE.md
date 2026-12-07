@@ -16,7 +16,7 @@ History `docs/state_history/` (previous: `STATE_2026-12-06_1554.md`); method `do
 2. Factor studies first (Shivam 5 Dec). T-259 done. Next: ledger every T-262 tuning variant, then judge books; `build_security_master.py` live rebuild under SSD protocol; T-239, T-229, H03 (T-257).
 3. T-255: `conftest.py` blocks SQLite writes to live stores; full-suite "no file changed" check not run, stays open. Telegram fetching on PC. T-248 SSD: 67 legacy findings.
 4. Freehand test done; Freehand and WSL distro removed 8 Dec: `docs/research/freehand_vs_opencode_2026-12-08.md`. Only Go key `_2` answers. Wayfinder planning skills (mattpocock `b2fb441`) in `~/.claude/skills`: local `.scratch/` tracker, push nothing.
-5. Heartbeat (8 Dec) verifies finished threads and launches `READY` rows of `tasks/QUEUE.md`; never merges: `docs/HEARTBEAT_MANAGER.md`.
+5. Heartbeat (8 Dec) assigns AFK Wayfinder tickets (`.scratch/promotable-trading-strategy/`), verifies them, never merges; Claude drained first until 9 Dec 03:45 IST: `docs/HEARTBEAT_MANAGER.md`. WF-02, 03, 05 launched; 01 in its own thread.
 
 ## Standing pointers
 Telegram build T-214/T-218: `tasks/handoff/T-214_TG_BUILD_PLAN.md`, queue `D:/RealityEngine/tg_build/build_queue.csv`, repairs `tasks/store_repair/INDEX.md`. Machines: `machines/VAIBHAV_LAPTOP.md` (main), `machines/PERFECT_MACHINE.md` (helper). Run map `tasks/handoff/T-239_T-229_T-228_runmap_2026-12-05.md`.
