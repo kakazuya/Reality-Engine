@@ -61,13 +61,14 @@ class B5Path:
     previous session TRI close through today's TRI close. No splice in index
     levels is treated as a return. This timing mismatch is a report deviation.
     """
-    def __init__(self, series, calendar, rules):
+    def __init__(self, series, calendar, rules, *, start=date(2021, 1, 1),
+                 end=date(2025, 12, 31)):
         import numpy as np
         normal_days = set(calendar.days)
         self.series = {name: {day: value for day,value in rows.items() if day in normal_days}
                        for name,rows in series.items()}
         self.calendar, self.rules = calendar, rules
-        self.choices = monthly_choices(self.series)
+        self.choices = monthly_choices(self.series, start, end)
         chosen = {r['month']: r['index'] for r in self.choices}
         self.names, self.factors = [], []
         self.regime_up = []

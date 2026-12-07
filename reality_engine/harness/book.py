@@ -15,18 +15,23 @@ from .execution import position_cap
 
 def run_book(events, calendar, quotes, adtv, rules, benchmark_nav, *,
              has_open=True, capital=10_000_000.0, allocation_fraction=0.10,
-             issuer_fraction=None, risk_policy=None):
+             issuer_fraction=None, risk_policy=None, window=(2021, 2025),
+             open_ended=False):
     """events: entry, exit, isin; quotes[(isin,date)] = open/close mapping.
 
     adtv[(isin,date)] must be strictly lagged 20-session average value.
     benchmark_nav is an after-tax/cost daily unit NAV for a matched B5
     allocation; missing dates raise rather than silently shortening it.
     Negative surprise cohorts must never be passed as executable events.
+    window: first and last calendar year traded (default: evidence window).
+    open_ended: live record. Admit events whose exit lies beyond the data and
+    sell every lot still open at the last session's close (stale mark if no
+    close), with cost and tax, as the benchmark NAV also liquidates.
     Current holding caps are checked at the previous close; required
     reductions execute next session. Exact equality is targeted on each
     admission; prices drift between admissions.
     """
-    days = [d for d in calendar.days if 2021 <= d.year <= 2025]
+    days = [d for d in calendar.days if window[0] <= d.year <= window[1]]
     if not days:
         raise ValueError("No evidence-window sessions")
     for d in days:
@@ -39,7 +44,7 @@ def run_book(events, calendar, quotes, adtv, rules, benchmark_nav, *,
     for event in events:
         if event.get("sign", "positive") != "positive":
             raise ValueError("Avoid cohorts cannot enter the long-only book")
-        if event["entry"] in days and event["exit"] <= days[-1]:
+        if event["entry"] in days and (open_ended or event["exit"] <= days[-1]):
             entries[event["entry"]].append(event)
     fees = taxes = 0.0
     allowance = {}
@@ -196,6 +201,10 @@ def run_book(events, calendar, quotes, adtv, rules, benchmark_nav, *,
                                 'weighted_cost':reference,'peak_close':lot.get('peak_close',lot['cost_price'])}
                     pending_risk[isin] = decision
                     risk_decisions.append(decision)
+        if open_ended and day == days[-1]:
+            for isin in list(lots):
+                sell_units(isin, lots[isin]["qty"], stale.get(isin, lots[isin]["cost_price"]),
+                           day, "window_end")
         # Every admitted event's scheduled exit is within this window. A
         # remaining lot at the terminal date has no executable exit quote.
         # Mark its recovery to zero as a bound; keep the unresolved lot in

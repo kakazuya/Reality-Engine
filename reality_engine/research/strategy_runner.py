@@ -457,6 +457,8 @@ def _truthy(x: Any) -> bool:
 def _phase_status(row: Optional[Mapping[str, Any]]) -> str:
     if row is None:
         return "N/A"
+    if str(row.get("status")) == "event_test":
+        return "EVENT_TEST"  # event-level contrast: counted in m, not a book
     if _truthy(row.get("strategy_killed_flag")) or _truthy(row.get("portfolio_breach_flag")):
         return "KILLED"
     dd = row.get("max_strategy_dd")

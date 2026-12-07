@@ -91,6 +91,9 @@ class Evaluator:
     recomputes their availability, signal/entry date, U1 gate and returns.
     Therefore moving a filing earlier cannot expose unavailable history.
     """
+    # Decision-date window; a live record overrides these on a subclass.
+    DECISION_START, DECISION_END = '2021-01-01', '2026-01-01'
+
     def __init__(self, records, panel, benchmark, rules, *, horizons=(20,60)):
         self.records, self.panel, self.benchmark = records, panel, benchmark
         self.rules = rules
@@ -146,9 +149,9 @@ class Evaluator:
         cols = np.maximum(self.columns, 0)
         entry_open = p.days[safe_entry].astype('datetime64[us]')+np.timedelta64(555, 'm')
         gate = (self.has_bse & self.has_pat & (self.columns >= 0) & (signals >= 0)
-                & (entries < len(p.days)) & (decision >= np.datetime64('2021-01-01'))
-                & (decision < np.datetime64('2026-01-01'))
-                & (stamps >= np.datetime64('2021-01-01')))
+                & (entries < len(p.days)) & (decision >= np.datetime64(self.DECISION_START))
+                & (decision < np.datetime64(self.DECISION_END))
+                & (stamps >= np.datetime64(self.DECISION_START)))
         gate &= p.u1[safe_signal, cols]
         prior = available[np.maximum(self.history, 0)]
         prior_ok = (np.min(self.history, axis=1) >= 0) & np.all(prior < decision[:, None], axis=1)
