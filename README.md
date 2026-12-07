@@ -11,6 +11,21 @@ A **dense-substrate, all-peers ensemble** intelligence platform for Indian equit
 
 ---
 
+## Where the project stands (checked against the code at `c0a34a66`, 7 Dec 2026)
+
+The vision above is the long-range design. What governs and runs today:
+
+- **Authority:** [`tasks/FRAMEWORK.md`](./tasks/FRAMEWORK.md) overrides this README and every older plan. North star (§1): keep winning and cut losses, through position sizing, drawdown control and riding winners; Shivam's goal (8 Nov) is to predict any stock 6m/1y/2y ahead from reliably held data, using the least information that does it. Risk (§4): a strategy is killed at drawdown > 8%; the portfolio limit is 5%, 8% only when the benchmark is also falling. Proof (§5): build and prove on 2021-2025; all of 2026 runs as live. Moat / ENI / ripple seeds are set aside until a tested strategy beats them.
+- **Agent entry:** [`AGENTS.md`](./AGENTS.md), then `tasks/RULINGS.md` and `tasks/STATE.md` (the one live state). Code reference: [`docs/DEVELOPER_GUIDE.md`](./docs/DEVELOPER_GUIDE.md); its section 0 lists the code-vs-doc facts checked at this commit.
+- **Storage:** local SQLite (WAL) stores plus a dated read-only DuckDB snapshot; no PostgreSQL. Document-chunk full text is the FTS5 table `intelligence_fts`.
+- **Search:** `plugins/reality-data/server/search_docs.py` fuses FTS5, the local bge-small 384-d `vector_index` and the stored 4,096-d Nemotron/Qwen vectors (reused, no live query embed unless `REALITY_DATA_ALLOW_PAID_EMBED=1`).
+- **Factor research:** `reality_engine/research/factor_weights.py`, `forward_fundamentals_store.py` and `bse_reg30_vetoes.py` build the T-260 v3 store in `D:/RealityEngine/t260_v3/`; `forward_backtest.py` runs the books (causal breadth gate); `strategy_runner.py` (T-258) keeps the continuous ledger in `D:/RealityEngine/backtest_ledger/`. T-259 measures information-to-price speed per event type; T-257 (open) applies the flow vetoes V1/V2 to the long books. Methods: `docs/research/`; open work: `tasks/TASKS.md`.
+- **Code maps (main checkout, not in git):** `.ua/knowledge-graph.json` (Understand: 3,024 nodes, 9 layers, 14-step tour) and the Archify map `D:\RealityEngine\reports\2026-12-06_reality_engine_architecture.html`.
+
+The numbered design documents below are the original specification. Where they disagree with the code or `tasks/FRAMEWORK.md`, those win.
+
+---
+
 ## 📚 Master Architecture & Documentation Suite
 
 This system is comprehensively documented across modular specification files:

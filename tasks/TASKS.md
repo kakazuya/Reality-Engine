@@ -20,6 +20,7 @@ One row per line, kept in its section.
 - T-243 | DOING Wolf | P1 | Skills catalog + rule hooks: repeatable workflows as project skills; standing rules enforced by a PreToolUse hook | accept: python -m pytest -q reality_engine/tests/test_rule_guard.py | from: Shivam 25 Nov 21:20 | opened 2026-11-25
 - T-244 | OPEN | P2 | dsh launcher: heartbeat control channel fails to bind at start (exit 126) | accept: python -m pytest plugins/dsh-worker/tests -q -k control_bind | from: manual | opened 2026-11-26
 - T-255 | OPEN | P1 | Test suite writes test rows into the live stores; make tests unable to touch reality_engine/data | accept: python -c "import pathlib;assert chr(82)+\"EALITY_DATA_ROOT\" in pathlib.Path(\"reality_engine/tests/conftest.py\").read_text()" | from: manual | opened 2026-12-05
+- T-263 | OPEN Claude | P1 | Realign AGENTS.md, STATE.md, and active docs using .ua knowledge graph and Archify HEAD findings | accept: python reality_engine/scripts/doc_gate.py --sweep | from: Shivam 2026-12-06 alignment | opened 2026-12-07
 
 ## Data
 
@@ -88,6 +89,8 @@ One row per line, kept in its section.
 - T-257 | OPEN | P2 | Flow vetoes V1 (bad quarter, 5 sessions) and V2 (20 sessions after volume spike up) applied to the H01/H02 long books, 2021-25 evidence + 2026 live, per H03 pre-registration | accept: Shivam | from: T-235 r3 (Claude, 5 Dec 2026) | opened 2026-12-05
 - T-259 | DOING Claude | P1 | Information-to-price speed and magnitude per event type (results surprise, BSE announcement kinds, promoter trades, bulk/block deals, SAST): day 0 by IST time, excess path to +60 sessions, gap vs intraday, absorption and half-life, run-up, drift and continuation beta vs placebo, by size/time-of-day/period/regime | accept: python -m pytest -q reality_engine/tests/test_info_speed.py | from: Shivam 5 Dec 2026 | opened 2026-12-05
 - T-260 | DOING Claude | P1 | PIT 1y Forward Fundamentals Store & Two-Stage Backtest (Revenue, PAT, OCF + 1y Fwd PE + Technicals + FRAMEWORK Book) | accept: Shivam | from: Shivam 6 Dec 2026 | opened 2026-12-06
+- T-261 | OPEN Claude | P1 | T-260 v4 PIT store: fix negative fwd_pe_1y IC (-0.0833) and PAT/one-off miss errors plus Price ratios | accept: python -m pytest -q reality_engine/tests/test_forward_fundamentals_store.py | from: Shivam 2026-12-06 alignment | opened 2026-12-07
+- T-262 | OPEN Antigravity | P1 | Clear T-258 Prove <=8% DD and B5 hurdle using T-257 flow vetoes, T-259 PEAD, and Price momentum | accept: python -m pytest -q reality_engine/tests/test_forward_backtest.py reality_engine/tests/test_strategy_runner.py | from: Shivam 2026-12-06 alignment | opened 2026-12-07
 
 ## Machines
 
