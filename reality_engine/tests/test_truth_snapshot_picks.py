@@ -10,6 +10,8 @@ from reality_engine.scripts import build_truth_snapshot as bts
 SHARE, ENTITLEMENT = "INE111A01011", "INE111A20011"
 SPLIT_BSE_SHARE, SPLIT_BSE_RE = "INE222B01012", "INE222B20012"
 OTHER = "INE333C01013"                       # has a split, so the factor tables are not empty
+MAPPED_SHARE, MAPPED_AS = "INE444D01014", "INE444D13014"   # the NSE share row carries a non-share ISIN (HDFC)
+ONLY_RE_SHARE, ONLY_RE = "INE555E01015", "INE555E20015"
 D0, D1 = "2019-06-03", "2019-06-04"
 SCHEMA = {
     "mkt_nse_eq_daily": "date TEXT, symbol TEXT, series TEXT, isin TEXT, open REAL, high REAL, low REAL, close REAL, "
@@ -49,8 +51,12 @@ def _build(tmp_path, monkeypatch, reverse):
             _nse(D0, "SPLIT", "EQ", SPLIT_BSE_SHARE, 50.0, 1000.0),
             _nse(D1, "SPLIT-RE", "BE", SPLIT_BSE_RE, 5.0, 9999.0),
             _nse(D0, "CCC", "EQ", OTHER, 100.0, 10.0), _nse(D1, "CCC", "EQ", OTHER, 50.0, 10.0),
+            _nse(D1, "HDF", "EQ", MAPPED_AS, 2765.0, 9e9),
+            # day 1: only the entitlement of this company traded
+            _nse(D0, "EEE", "EQ", ONLY_RE_SHARE, 70.0, 10.0), _nse(D1, "EEE-RE", "BE", ONLY_RE, 3.0, 10.0),
         ],
-        "mkt_bse_eq_daily": [_bse(D0, "500001", SPLIT_BSE_SHARE, 50.0, 10.0), _bse(D1, "500001", SPLIT_BSE_SHARE, 52.0, 10.0)],
+        "mkt_bse_eq_daily": [_bse(D0, "500001", SPLIT_BSE_SHARE, 50.0, 10.0), _bse(D1, "500001", SPLIT_BSE_SHARE, 52.0, 10.0),
+                             _bse(D1, "500002", MAPPED_SHARE, 2766.0, 100.0)],
         "corporate_actions": [
             _action(SHARE, "AAA", "Interim Dividend - Rs 8 Per Share"),
             _action(SHARE, "AAA", "Special Dividend - Rs 2 Per Share"),
@@ -83,6 +89,8 @@ def _build(tmp_path, monkeypatch, reverse):
     monkeypatch.setattr(bts.cfg, "DB_PATH", db_path)
     out = root / "truth.duckdb"
     bts.build(out, native=False)
+    if reverse:                 # the price steps re-run alone on a built file give the same answer
+        bts.derive_prices(duckdb.connect(str(out)))
     con = duckdb.connect(str(out), read_only=True)
     try:
         px = con.execute("SELECT entity_id, CAST(date AS VARCHAR), exch, isin, close FROM px_daily ORDER BY 1, 2").fetchall()
@@ -104,6 +112,8 @@ def test_picks_do_not_depend_on_row_order_and_prefer_the_share(built):
     assert len(px) == len(forward[0])                                  # one row per company and day
     assert px[("INE111A", D1)] == ("NSE", SHARE, 444.0)                # equal turnover: the share, not the entitlement
     assert px[("INE222B", D1)] == ("BSE", SPLIT_BSE_SHARE, 52.0)       # NSE only had the entitlement, even with more turnover
+    assert px[("INE444D", D1)] == ("NSE", MAPPED_AS, 2765.0)           # another security type is not dropped
+    assert ("INE555E", D1) not in px and ("INE555E", D0) in px         # an entitlement is never the price
     assert px[("INE222B", D0)] == ("NSE", SPLIT_BSE_SHARE, 50.0)       # otherwise NSE still comes first
 
 

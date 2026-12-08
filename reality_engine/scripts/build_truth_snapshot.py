@@ -62,12 +62,12 @@ PRICE_TABLES = ("mkt_nse_eq_daily", "daily_price_delivery", "mkt_bse_eq_daily", 
                 "mkt_bse_delivery_daily", "corporate_actions")
 CLEAN_RATIOS = [1 / 2, 1 / 3, 1 / 4, 1 / 5, 1 / 10, 2 / 3, 2 / 5, 3 / 4, 4 / 5,
                 2, 3, 4, 5, 10, 20, 3 / 2, 5 / 2, 5 / 4]
-# Which price line stands for a company on a day (WF-01, 8 Dec 2026). The share (ISIN security type 01) comes before
-# any other line of the issuer: a rights entitlement (type 20) is not the company's price. Then turnover; the remaining
-# keys only make a tie come out the same way on every build. {venue} = series (NSE) or sc_code (BSE).
-IS_SHARE = "(substr(isin, 8, 2) = '01')"
-PICK_ORDER = (f"NOT {IS_SHARE}, (close IS NULL), coalesce(value_inr, 0) DESC, isin DESC, symbol, {{venue}}, "
-              "close DESC, open DESC, volume DESC")
+# Which price line stands for a company on a day (WF-01, 8 Dec 2026). A rights entitlement (ISIN security type 20) is
+# never the company's price, so it is left out. Among the other lines the most turnover wins, as before; the remaining
+# keys only make a tie come out the same way on every build. Other security types stay in: NSE rows of a real share can
+# carry such an ISIN from the symbol map (HDFC 2021-2023 under INE001A13049). {venue} = series (NSE) or sc_code (BSE).
+NOT_ENTITLEMENT = "(substr(isin, 8, 2) <> '20')"
+PICK_ORDER = "(close IS NULL), coalesce(value_inr, 0) DESC, isin, symbol, {venue}, close DESC, open DESC, volume DESC"
 VENUE = {"px_nse": "series", "px_bse": "sc_code"}
 
 # One row per (entity, ex_date, kind) from corp_action_raw: a parsed factor / amount first, then NSE, NSE SME, BSE.
@@ -338,24 +338,25 @@ def build(out_path: Path, native: bool | None = None):
     ca = ca[ca["ex_date"].notna()]
     sq("CREATE OR REPLACE TABLE corp_action_raw AS SELECT * FROM ca")
 
-    # primary daily close per entity (NSE first), used for factor computation and jump checks. NSE gives way to BSE
-    # only when NSE traded just a non-share line that day and BSE traded the share.
-    best = {t: f"SELECT entity_id, date, close, open, {IS_SHARE} is_share FROM {t} WHERE entity_id IS NOT NULL "
+    return derive_prices(con, sources)
+
+
+def derive_prices(con, sources=None):
+    """Steps after px_nse, px_bse and corp_action_raw: primary series, action factors, adjusted prices, report.
+    Also re-run alone on a built snapshot when only these rules change (it rewrites a fraction of a full build)."""
+    sq = con.execute
+    # primary daily close per entity (NSE first), used for factor computation and jump checks
+    best = {t: f"SELECT entity_id, date, close, open FROM {t} WHERE entity_id IS NOT NULL AND {NOT_ENTITLEMENT} "
                f"QUALIFY row_number() OVER (PARTITION BY entity_id, date ORDER BY {PICK_ORDER.format(venue=v)}) = 1"
             for t, v in VENUE.items()}
     sq(f"""
     CREATE OR REPLACE TABLE px_primary_raw AS
     WITH n AS ({best['px_nse']}),
-         b AS ({best['px_bse']}),
-         j AS (SELECT coalesce(n.entity_id, b.entity_id) entity_id, coalesce(n.date, b.date) date,
-                      n.close n_close, n.open n_open, b.close b_close, b.open b_open,
-                      n.is_share IS NOT DISTINCT FROM b.is_share same_line,
-                      n.close IS NOT NULL AND (n.is_share OR NOT coalesce(b.is_share, false)) use_nse
-                 FROM n FULL OUTER JOIN b ON n.entity_id = b.entity_id AND n.date = b.date)
-    SELECT entity_id, date, CASE WHEN use_nse THEN n_close ELSE b_close END AS "close",
-           CASE WHEN use_nse THEN coalesce(n_open, CASE WHEN same_line THEN b_open END) ELSE b_open END AS "open",
-           CASE WHEN use_nse THEN 'NSE' ELSE 'BSE' END exch
-      FROM j
+         b AS ({best['px_bse']})
+    SELECT coalesce(n.entity_id, b.entity_id) entity_id, coalesce(n.date, b.date) date,
+           coalesce(n.close, b.close) AS "close", coalesce(n.open, b.open) AS "open",
+           CASE WHEN n.close IS NOT NULL THEN 'NSE' ELSE 'BSE' END exch
+      FROM n FULL OUTER JOIN b ON n.entity_id = b.entity_id AND n.date = b.date
     """)
     sq("""
     CREATE OR REPLACE TABLE px_primary_raw AS
@@ -474,25 +475,24 @@ def build(out_path: Path, native: bool | None = None):
           FROM {t}_adj
         """)
 
-    # primary series: one line per exchange (PICK_ORDER), then NSE, unless NSE has only a non-share line and BSE the share
-    ranked = {t: f"SELECT *, {IS_SHARE} is_share, row_number() OVER (PARTITION BY entity_id, date "
-                 f"ORDER BY {PICK_ORDER.format(venue=v)}) rn FROM {t}_adj WHERE entity_id IS NOT NULL"
+    # primary series: one line per exchange (PICK_ORDER), NSE row when the entity traded on NSE that day, else BSE
+    ranked = {t: f"SELECT *, row_number() OVER (PARTITION BY entity_id, date ORDER BY {PICK_ORDER.format(venue=v)}) rn "
+                 f"FROM {t}_adj WHERE entity_id IS NOT NULL AND {NOT_ENTITLEMENT}"
               for t, v in VENUE.items()}
     sq(f"""
     CREATE OR REPLACE TABLE px_daily AS
-    WITH n AS (SELECT * FROM ({ranked['px_nse']}) WHERE rn = 1),
-         b AS (SELECT * FROM ({ranked['px_bse']}) WHERE rn = 1)
+    WITH n AS ({ranked['px_nse']}),
+         b AS ({ranked['px_bse']})
     SELECT 'NSE' exch, entity_id, date, isin, symbol, series AS segment, open, high, low, close, volume,
            value_inr, deliverable_qty, delivery_pct, cum_price_factor, cum_div_factor,
            adj_open, adj_high, adj_low, adj_close, adj_volume, tr_close
-      FROM n WHERE is_share
-        OR NOT EXISTS (SELECT 1 FROM b WHERE b.entity_id = n.entity_id AND b.date = n.date AND b.is_share)
+      FROM n WHERE rn = 1
     UNION ALL
     SELECT 'BSE', b.entity_id, b.date, b.isin, b.symbol, b.sc_group, b.open, b.high, b.low, b.close, b.volume,
            b.value_inr, b.deliverable_qty, b.delivery_pct, b.cum_price_factor, b.cum_div_factor,
            b.adj_open, b.adj_high, b.adj_low, b.adj_close, b.adj_volume, b.tr_close
-      FROM b WHERE NOT EXISTS (SELECT 1 FROM n WHERE n.entity_id = b.entity_id AND n.date = b.date
-                                                AND (n.is_share OR NOT b.is_share))
+      FROM b WHERE rn = 1
+       AND NOT EXISTS (SELECT 1 FROM n WHERE n.entity_id = b.entity_id AND n.date = b.date AND n.rn = 1)
     """)
     sq("""
     CREATE OR REPLACE TABLE entity AS
@@ -521,7 +521,8 @@ def build(out_path: Path, native: bool | None = None):
         SELECT count(*) FROM d WHERE r < 0.6 OR r > 1.7""").fetchone()[0]
     rep["entities"] = sq("SELECT count(*), sum(CASE WHEN on_nse THEN 1 ELSE 0 END) FROM entity").fetchone()
     sq("CREATE OR REPLACE TABLE truth_report AS SELECT * FROM (SELECT ?::VARCHAR AS report_json)", [json.dumps(rep, default=str)])
-    sources.close()
+    if sources is not None:
+        sources.close()
     con.close()
     return rep
 

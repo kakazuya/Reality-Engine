@@ -80,7 +80,17 @@ The same guard now rejects 9 filings it accepted (or did not have) before and ac
 
 - **Event timeline (blocking).** `events` rows now carry the current ISIN while `query/planners/event.py` still asked for one exact ISIN (BAJFINANCE `INE296A01024`, announcements Jul 2024 to May 2025: 127 rows before, 0 after). It now matches the issuer (`isin_bounds`) for both `events` and `event_day0`. `pilot/build_t1.py` `build_events` does the same, and keys its returns, insider and deal flows by company. Two tests in `test_isin_company_match.py`. The price window of `event.py` still matches one ISIN, as before this branch.
 - **Company master lags.** For 21 issuers the newest traded ISIN is not in `master_companies` yet. A resolver run puts their filings on the newest ISIN (the checker counted 49 filings, INTERARCH and VGL, leaving a master-listed ISIN), so a reader joining filings to `master_companies` by exact ISIN misses them. Not changed here: it is a master refresh.
-- **Random picks (Shivam, 8 Dec: fix them).** Rules and measured scope in `docs/DB_BUILD_GUIDELINES.md` section 20. In frozen 12-05: 2 company-days of equal turnover (share against rights entitlement), 19 company-days with two NSE dividend amounts, and 301 company-days on which an entitlement line stood for a traded share.
+- **Random picks (Shivam, 8 Dec: fix them).** Rules in `docs/DB_BUILD_GUIDELINES.md` section 20. Frozen 12-05 had 2 company-days of equal turnover (share against rights entitlement), 19 company-days with two NSE dividend amounts, and 301 company-days on which an entitlement line stood for a traded share.
+
+### Real snapshot `truth_2026-12-08.duckdb` (built 8 Dec 22:22-23:02 IST; frozen 12-05 untouched)
+
+- Resolver first, on the live store: 1,082 filings gain a company, 174 change ISIN inside it, 1 moves (SRPL), 0 lose. Old table: `D:/RealityEngine/backups/filings_isin_before_2026-12-08.db`.
+- Build: 2,423 s, 88.3 GB written by the process (estimate was 60-70), 41 research tables with no count or time-parse failure, `ar_facts` item index skipped, `dk.pages.doc_id` copied as text, no old snapshot removed.
+- The first file ranked ISIN security type `01` above all others and moved 2,205 days of HDFC, SRTRANSFIN, RHFL and one more to BSE. Found in the comparison; repaired with `derive_prices` + `add_isin_entity` (4.7 GB, 181 s) before the file was offered to readers.
+- Against 12-05 after the repair: `px_daily` 13,895,736 rows (117 entitlement-only days gone, 1 company with them, 0 duplicate keys); 301 closes changed, all former entitlement lines; whole-market adjusted day moves beyond 0.6/1.7x fall 2,067 -> 1,868 and none is new on a touched company; 128 inferred factors gone, 0 added; recorded split, bonus and rights factors unchanged; 20 dividend company-days changed; total-return factor differs on 15 companies, price factor on 68.
+- Links: 0 filings lose their company, 1 moves (SRPL); no event kind loses a company; filings with an ISIN 110,457 -> 111,539.
+- Label only: 1,265 GPIL days carry `INE177H01039` where 12-05 has `INE177H01021` (two windows in the symbol map start on 2021-10-27); price and turnover identical.
+- `security_master` and `symbol_isin_history` are larger because the live master was rebuilt after 12-05. BSE announcements end 16 Nov.
 
 ## Callers checked
 

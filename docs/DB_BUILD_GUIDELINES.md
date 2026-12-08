@@ -600,7 +600,8 @@ Windows Smart App Control on `agavaibh` blocks the DuckDB `sqlite_scanner` and `
 
 ## 20. One company, one price a day, the same on every build (WF-01, 8 Dec 2026)
 Rules in `reality_engine/scripts/build_truth_snapshot.py`; test `reality_engine/tests/test_truth_snapshot_picks.py` builds twice with the rows in opposite order.
-- **Price line** (`PICK_ORDER`): the share (ISIN security type `01`) before any other line of the issuer, then turnover, then fixed tie-breaks. NSE before BSE, except when NSE traded only a non-share line and BSE traded the share. In frozen 12-05 a rights entitlement stood as the company's price on 301 days (100 companies) on which the share also traded.
+- **Price line** (`NOT_ENTITLEMENT`, `PICK_ORDER`): a rights entitlement (ISIN security type `20`) is never the company's price; a day on which only the entitlement traded has no row. Among the other lines the most turnover wins, with fixed tie-breaks; NSE before BSE. **Do not rank by security type `01`:** NSE rows of a real share can carry another type from the symbol map (HDFC 2021-2023, SRTRANSFIN, RHFL); a first version of this rule moved 2,205 such days to thin BSE trading.
 - **Dividends** (`ACTIONS_SQL`): different amounts of one ISIN and source on one ex-date are added; the same amount listed twice counts once; sources rank NSE, NSE SME, BSE. A subject line that names two amounts still gives only the first.
 - **Symbol and code maps**: one ISIN per (symbol or code, first date), chosen by a fixed key.
-- Not changed: a day on which only a non-share line traded (117 days in frozen 12-05) still takes that line's price, and `build_flow_snapshot.py` (2010-2018, NSE only) keeps its own older picking rules.
+- **Price steps alone**: `derive_prices(con)` re-runs everything after `px_nse`, `px_bse` and `corp_action_raw` on a built snapshot, for a change in these rules; then `add_isin_entity`.
+- Not changed: the wrong ISIN on those NSE rows, and `build_flow_snapshot.py` (2010-2018, NSE only), which keeps its own older picking rules.
