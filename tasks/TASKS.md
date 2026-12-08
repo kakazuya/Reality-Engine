@@ -38,6 +38,7 @@ One row per line, kept in its section.
 - T-240 | DOING Wolf | P1 | Full store build for the 394 Telegram companies outside the 91: raw fetch (BSE+NSE since FY25), T-214 recipe stores in shards, then hy4 reads (transcripts, results, OCR'd decks; ARs after) | accept: Shivam | from: Shivam 23 Nov | opened 2026-11-23
 - T-241 | DOING Wolf | P1 | Universe store build for FY2026-27: every company that filed on BSE/NSE since 2026-04-01 (~5,170), raw fetch + script stores in shards + observations where hy4 quota allows, uploaded to gdrive by 27 Nov | accept: Shivam | from: Shivam 23 Nov | opened 2026-11-23
 - T-256 | OPEN | P2 | search_docs fails on some queries: chunk id like tg:... is passed to int() | accept: python -c "import sys;sys.path.insert(0,\"plugins/reality-data/server\");import search_docs as s;assert s.search_docs(\"capacity expansion guidance\",limit=2)" | from: manual | opened 2026-12-05
+- T-264 | OPEN Claude | P2 | Read BSE dividend amounts in the truth snapshot: parse_action misses 'Rs. - 3.5000', so 0 of 26,977 raw BSE dividend rows have an amount | accept: python -c "from reality_engine.scripts.build_truth_snapshot import parse_action as p;assert p('Dividend - Rs. - 3.5000')==('dividend',{'amount':3.5}) and p('Interim Dividend - Rs. - 3.0000')[1]['amount']==3.0" | from: Shivam 9 Dec 2026 (yes to opening the task) | opened 2026-12-09
 
 ## OCR and extraction
 

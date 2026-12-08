@@ -104,7 +104,7 @@ Against `t260_v4`: 99,284 rows and 2,307 companies in both, 24,466 cells filled 
 **Known wrong or missing in the new data (found by check 4, not fixed):**
 - `INE477B` (Dhunseri Ventures): the exchange feed carries another company's dividend, now added: 2017-07-28 shows 10 (should be 2), 2025-08-01 shows 6 (should be 5).
 - An interim and a final dividend of the same amount on one day count once (4 cases found).
-- No BSE dividend amount is ever parsed (`build_truth_snapshot.py` `parse_action`): 785 of 3,036 dividend payers have no amount, so their total returns omit dividends. Same in 12-05.
+- No BSE dividend amount is ever parsed (`build_truth_snapshot.py` `parse_action`): 785 of 3,036 dividend payers have no amount, so their total returns omit dividends. Same in 12-05. Cause (9 Dec): BSE writes `Dividend - Rs. - 3.5000` and the amount pattern does not skip the second dash; 0 of 26,977 raw BSE dividend rows parse. Open as T-264.
 - `truth_report.source_db` of 12-08 names a database path that does not exist (the build was launched from the worktree); the build log shows it read the main checkout's store.
 
 ## Callers checked
