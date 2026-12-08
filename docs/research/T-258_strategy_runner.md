@@ -76,6 +76,11 @@ Rank order:
 The Live ordering is for display only. Promotion is decided on Prove (FRAMEWORK s5), and 2026 is the live
 record, never a tuning set.
 
+**H03 rows (WF-04, 8 Dec).** `harness/h03_ledger.py` appended 8 flow-veto books and 4 event
+contrasts (m 298 to 310). A row with status `event_test` is an event-level contrast, not a book:
+it counts in `m_total_cumulative` and the scoreboard shows it as `EVENT_TEST`. Earlier
+`trials.csv` rows were not rewritten. Report: `tasks/backtests/H03_report.md`.
+
 ## Pre-registered T-258 books (fixed 2026-12-06, before any T-258 result)
 All four books use:
 - V1/V2 vetoes and Reg-30 vetoes;
@@ -124,7 +129,36 @@ Four `T262_BOOKS` registered in `strategy_runner.py` (designed strictly on Prove
 
 All 4 `T262` books pass Prove (`<= 8.0%` DD, beat B5 after 0.30% RT cost & tax, 0 kills) and survive 2026 Live with 0 kills (`5.33%–6.84%` Live DD; `t262_rs_ocf_flow_trail_stop` `+0.25%` Live CAGR). Note: because B5 has `18.41%` Prove vol vs `~7%` portfolio vol, daily `(R_p - R_b)` tracking error yields `nw_t <= +0.06` and `global_bh_q = 0.938` (`global_bh_survive = False`).
 
-**Review caveat (merge, 8 Dec 2026): these four books are not promotable.** They were picked after many factor-set, weight and drawdown-brake sweeps in throwaway scripts on the same Prove window. Those variants are **not in the ledger**, against FRAMEWORK section 5 ("every test ever run is logged"). So `m_total_cumulative = 22` undercounts the tests, and the BH q-values and deflated Sharpe above are too favourable even before they fail (`global_bh_survive = False`). In 2026 Live all four trail B5 by 19-23%. The sweeps read only `phase="prove"`; the merge review found no 2026 evaluation in them. Before any promotion: log the swept variants in the ledger, then run placebo / shuffled-date and regime-stability tests.
+**These four books are not promotable (merge review 8 Dec 2026).** `global_bh_survive = False`, and in 2026 Live all four trail B5 by 19-23%. The table above is run `54c9a3` at `m_total = 22`; the corrected figures are below. Still to run before any promotion: placebo / shuffled-date and regime-stability tests.
+
+## WF-02: the unlogged T-262 sweeps, now in the ledger (`research/sweep_backfill.py`, 8 Dec 2026)
+The four books were picked after factor-set, weight and drawdown-brake sweeps that were not logged (against FRAMEWORK s5). The worker's 15 scratch scripts, cached inputs and run logs survived and were replayed on the code they used (parent of `731134a5`). All 317 printed result lines reproduced exactly. No Live (2026) evaluation was run.
+
+| Count | Value |
+|---|---|
+| Evaluations in the 15 scripts | 317 |
+| Equal to a book already in the ledger | 12 |
+| Distinct new trials appended (parameters + NAV series) | 276 (67 of them with the kill switch off) |
+| `m_total_cumulative` | 22 -> **298** |
+| Unrecoverable trials added as a count adjustment | 0 for the T-262 session |
+
+| Multiple-testing control (Prove) | m = 22 | m = 298 |
+|---|---|---|
+| BH cutoff for the best p-value (`0.10 / m`) | 0.00455 | 0.00034 |
+| Smallest p-value in the family | 0.477 | 0.225 |
+| Prove BH survivors | 0 | 0 |
+| Deflated-Sharpe floor SR0, excess vs B5, annualised | 0.527 | 0.784 |
+| `global_bh_q`, all four `t262_*` books | 0.938 | 0.964 |
+| `global_deflated_sharpe`: core / trail_stop / ey_blend / pead | 0.134 / 0.119 / 0.108 / 0.106 | 0.047 / 0.040 / 0.035 / 0.035 |
+
+- Backfill rows: `fingerprint = wf02-t262-sweeps`, `book` = `sweep262_NNN_<scratch name>`, Prove only, so the scoreboard shows Live `N/A` for them. 19 of the 276 pass the Prove screen; none survives BH.
+- Append-only: the earlier 80 rows are byte-identical, so their `global_*` / `m_total_cumulative` cells still hold the m = 22 values until the next runner run recomputes them. `scoreboard.csv` / `.md` already use 298.
+- Lower bound if identical NAV series counted once: 22 + 247 = 269. Neither count changes a verdict.
+- The scratch simulators differ from the merged code: three of the four chosen configurations end within 0.23% of the registered book's final NAV, the fourth exactly.
+- Not audited: whether the V1-V3 and T-258 design rounds also tried unregistered variants (no scratch backtest script of theirs was found).
+- Evidence: `D:/RealityEngine/backtest_ledger/sweep_evidence_t262/` (`report.json`, scripts, logs, `replay.pkl`, worker transcript). Backups: `D:/RealityEngine/backups/backtest_ledger_*_before_wf02_2026-12-08.*`.
+- `sweep_backfill append` is a dry run without `--apply`, refuses a second backfill, and refuses to write if the replay differs from the logs. Tests: `reality_engine/tests/test_sweep_backfill.py`.
+- Rule from now: a sweep is not finished until every variant is in the ledger.
 
 ## How `trading_limits.py` is enforced (`Signal` -> `gate_order`)
 Every admission in `run_portfolio_book` builds `tl.Signal(company, date_known=s_date, source="T-260",

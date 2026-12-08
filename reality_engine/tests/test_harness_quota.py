@@ -19,7 +19,7 @@ def test_pick_uses_the_tightest_window_and_only_gemini_windows(tmp_path):
     _cache(tmp_path, "claudeAgent", [_w("five_hour", 10), _w("seven_day", 66)])
     _cache(tmp_path, "antigravity", [_w("gemini-5h", 28), _w("gemini-weekly", 7)])
     _cache(tmp_path, "antigravity_neo", [_w("gemini-5h", 50), _w("3p-5h", 0)])
-    out = hq.choose(tmp_path, NOW)
+    out = hq.choose(tmp_path, NOW, claude_first_until=None)
     assert [r["left"] for r in out["all"]] == [50.0, 72.0, 34.0]
     assert out["pick"]["instanceId"] == "antigravity" and out["pick"]["model"] == "gemini-4-hydrogen"
 
@@ -28,11 +28,24 @@ def test_reset_window_counts_as_full_and_stale_or_disabled_are_skipped(tmp_path)
     _cache(tmp_path, "claudeAgent", [_w("five_hour", 99, "2026-12-08T11:00:00Z")])
     _cache(tmp_path, "antigravity", [_w("gemini-5h", 0)], checked="2026-12-08T01:00:00Z")
     _cache(tmp_path, "antigravity_neo", [_w("gemini-5h", 0)], enabled=False)
-    out = hq.choose(tmp_path, NOW)
+    out = hq.choose(tmp_path, NOW, claude_first_until=None)
     assert out["pick"]["instanceId"] == "claudeAgent" and out["pick"]["left"] == 100.0
     assert [r["why"] for r in out["all"]] == ["disabled", "stale", ""]
 
 
 def test_no_pick_below_the_floor(tmp_path):
     _cache(tmp_path, "claudeAgent", [_w("seven_day", 90)])
-    assert hq.choose(tmp_path, NOW)["pick"] is None
+    assert hq.choose(tmp_path, NOW, claude_first_until=None)["pick"] is None
+
+
+def test_claude_first_window(tmp_path):
+    later = NOW + dt.timedelta(hours=1)
+    _cache(tmp_path, "antigravity", [_w("gemini-5h", 0)])
+    _cache(tmp_path, "claudeAgent", [_w("five_hour", 50), _w("seven_day", 95)])
+    assert hq.choose(tmp_path, NOW, later)["pick"]["instanceId"] == "claudeAgent"  # under the floor, still Claude
+    assert hq.choose(tmp_path, later, later)["pick"]["instanceId"] == "antigravity"  # window over
+    _cache(tmp_path, "claudeAgent", [_w("five_hour", 100), _w("seven_day", 60)])
+    assert hq.choose(tmp_path, NOW, later)["pick"]["instanceId"] == "antigravity"
+    _cache(tmp_path, "claudeAgent", [_w("five_hour", 10), _w("seven_day", 100)])
+    out = hq.choose(tmp_path, NOW, later)
+    assert out["pick"] is None and "free reset" in out["note"]

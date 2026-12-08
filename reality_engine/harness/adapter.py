@@ -54,11 +54,11 @@ def load_tax(connection):
     return TaxRules(intervals)
 
 
-def load_indexes(connection):
+def load_indexes(connection, end='2025-12-31'):
     aliases = {n.upper(): n for n in INDEX_NAMES}
     series = {name: {} for name in INDEX_NAMES}
     for name, day, tri, method in connection.execute(
-            "SELECT index_name,date,tri,method FROM index_tri WHERE date<='2025-12-31'").fetchall():
+            "SELECT index_name,date,tri,method FROM index_tri WHERE date<=?", [end]).fetchall():
         if name.upper() in aliases:
             series[aliases[name.upper()]][as_date(day)] = (tri, method)
     return series
@@ -70,26 +70,26 @@ class Panel:
     As in the diffusion study, liquidity is lagged and missing cells remain
     NaN. The universe and holding history are never today's survivor list.
     """
-    def __init__(self, connection, threshold=5_000_000.):
+    def __init__(self, connection, threshold=5_000_000., end='2025-12-31'):
         self.threshold = threshold
         dates = [r[0] for r in connection.execute("""
             SELECT DISTINCT cast(date AS DATE) FROM index_tri
-            WHERE index_name='NIFTY 50' AND date BETWEEN '2019-01-01' AND '2025-12-31'
-            ORDER BY 1""").fetchall()]
+            WHERE index_name='NIFTY 50' AND date BETWEEN '2019-01-01' AND ?
+            ORDER BY 1""", [end]).fetchall()]
         self.calendar = Calendar.normal_sessions(dates)
         excluded_sessions = sorted(set(map(as_date, dates)) - set(self.calendar.days))
         self.days = np.array(self.calendar.days, dtype='datetime64[D]')
         self.entities = [r[0] for r in connection.execute("""
             SELECT DISTINCT p.entity_id FROM px_daily p JOIN security_master s ON p.isin=s.isin
-            WHERE p.date BETWEEN '2019-01-01' AND '2025-12-31' ORDER BY 1""").fetchall()]
+            WHERE p.date BETWEEN '2019-01-01' AND ? ORDER BY 1""", [end]).fetchall()]
         self.col = {e: j for j, e in enumerate(self.entities)}
         frame = connection.execute("""
             WITH raw AS (
               SELECT 'NSE' AS exch,entity_id,isin,date,close FROM px_nse
-              WHERE date BETWEEN '2019-01-01' AND '2025-12-31'
+              WHERE date BETWEEN '2019-01-01' AND ?
               UNION ALL
               SELECT 'BSE',entity_id,isin,date,close FROM px_bse
-              WHERE date BETWEEN '2019-01-01' AND '2025-12-31'
+              WHERE date BETWEEN '2019-01-01' AND ?
             ), unique_raw AS (
               SELECT exch,entity_id,isin,date,
                      CASE WHEN count(*)=1 THEN min(close) END AS raw_close
@@ -102,9 +102,9 @@ class Panel:
             FROM px_daily p JOIN security_master s ON p.isin=s.isin
             LEFT JOIN unique_raw r ON p.exch=r.exch AND p.entity_id=r.entity_id
               AND p.isin=r.isin AND p.date=r.date
-            WHERE p.date BETWEEN '2019-01-01' AND '2025-12-31'
+            WHERE p.date BETWEEN '2019-01-01' AND ?
             ORDER BY p.entity_id,p.date
-        """).df()
+        """, [end, end, end]).df()
         if frame.duplicated(['entity_id', 'date']).any():
             raise ValueError('Ambiguous primary issuer/session price')
         ti = pd.Index(self.days).get_indexer(frame.date.to_numpy(dtype='datetime64[D]'))
@@ -203,8 +203,10 @@ class ADTV:
         return float(v) if np.isfinite(v) else default
 
 
-def load_filings(connection):
+def load_filings(connection, cutoff='2026-01-01'):
     """First XBRL per issuer/period/basis, never a later revised file.
+
+    Nothing disseminated on or after ``cutoff`` is read (default: no 2026).
 
     Warm-up/history can use an XBRL's own dissemination when BSE is absent.
     A trade itself ALWAYS requires a BSE Financial Results trigger. Data
@@ -221,7 +223,7 @@ def load_filings(connection):
     for code, subject, stamp in connection.execute("""
             SELECT SCRIP_CD,NEWSSUB,DissemDT FROM bse_ann
             WHERE SUBCATNAME='Financial Results' AND DissemDT IS NOT NULL
-            AND DissemDT<'2026-01-01'""").fetchall():
+            AND DissemDT<?""", [cutoff]).fetchall():
         mapped = codes.get(str(code), set())
         if len(mapped) != 1:
             audit['ann_ambiguous_or_unmapped_code'] += 1
@@ -253,10 +255,10 @@ def load_filings(connection):
           x.interest_fact,x.interest_count
         FROM results_key k JOIN results_filings f ON k.file=f.file
         LEFT JOIN facts x ON k.file=x.file
-        WHERE k.period_end BETWEEN '2019-01-01' AND '2025-12-31'
-          AND f.known_at_utc<'2026-01-01' AND f.same_issuer=1 AND f.status='ok'
+        WHERE k.period_end >= '2019-01-01' AND k.period_end < ?
+          AND f.known_at_utc<? AND f.same_issuer=1 AND f.status='ok'
         ORDER BY f.known_at_utc,k.file
-    """).fetchall()
+    """, [cutoff, cutoff]).fetchall()
     selected = {}
     bank_seen = set()
     for (file, isin, symbol, taxonomy, basis, start, end, pat, revenue, interest,

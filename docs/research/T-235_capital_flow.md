@@ -1077,3 +1077,12 @@ python -m pytest reality_engine/tests/test_flow_signals.py -q
 python -m reality_engine.research.flow_signals --veto-table .tmp/t257/flow_vetoes.parquet --veto-delivery
 ```
 
+
+## 13. H03 book comparison run (8 Dec 2026, WF-04, checker PASS)
+
+Neither veto passes. V1 and V2 fail all of T1-T4; V2 removes better-than-kept events on H01.
+No H01 or H02 book, filtered or not, stays within 8% drawdown or beats B5. The declared
+within-stock-year placebo cannot change a flag (p = 1.0 by construction). The vetoes are not
+proven filters; books that already carry V1/V2 do so without book-level evidence. Numbers,
+defects and reproduction: `tasks/backtests/H03_report.md` (`harness/run_h03.py`,
+`harness/h03_ledger.py`).
