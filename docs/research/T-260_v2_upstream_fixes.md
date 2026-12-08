@@ -23,12 +23,11 @@ Effect on stored numbers: a fact filed after 15:30 IST now appears one day later
 
 Behaviour change to note: the old query had no exchange filter; NSE rows only now (BSE codes are not NSE symbols).
 
-### Root cause of the truncation (not fixed here)
+### Root cause of the truncation (fixed in live `equity_intelligence.db` on 2026-12-08; frozen snapshot unchanged)
 
-- The live SQLite table is truncated: `equity_intelligence.db` `symbol_isin_history` NSE rows (3,223) all start on or after 2026-11-11. The DuckDB snapshot only copies it (`snapshot_research_tables.py`, `DIRECT`, `SELECT * FROM ei.symbol_isin_history`).
-- Cause: `build_security_master.py` runs `DROP TABLE` then rebuilds from the bhavcopy zips on disk in `nse_cm` and `nse_cm_isin` (`nse_rows`). Only the files present then give windows; the older history is not on disk in that form.
-- `build_truth_snapshot.py` builds the full `nse_symbol_isin` from `mkt_nse_eq_daily` and `daily_price_delivery` (observed, 2011 on) plus the exchange listing. It is correct and was not changed.
-- **Fix needed, deliberately not made** (the snapshot builders are not covered by tests, and a rebuild writes the live store, which needs the SSD protocol and Shivam's go): in `snapshot_research_tables.py` build `symbol_isin_history` NSE rows as the union of `ei.symbol_isin_history` and `nse_symbol_isin` (observed rows only, `min(first)`, `max(last)`, `n_days`); or rerun `build_security_master.py` from `mkt_nse_eq_daily`. Until then every reader that touches `symbol_isin_history` on this snapshot needs the same fallback.
+- **Historical state (6 Dec):** `equity_intelligence.db` `symbol_isin_history` NSE rows (`3,223`) all started on or after `2026-11-11` because `build_security_master.py` previously ran `DROP TABLE` and rebuilt strictly from on-disk bhavcopy zips (`nse_cm`, `nse_cm_isin`). `truth_2026-12-05.duckdb` copied that truncated table (`snapshot_research_tables.py`, `DIRECT`, `SELECT * FROM ei.symbol_isin_history`).
+- **Live fix (8 Dec):** `build_security_master.py` now merges prior/seeded NSE runs (`mkt_nse_eq_daily`, `truth_2026-11-04.duckdb` seed, and on-disk zips) incrementally without double-counting, and live `equity_intelligence.db` `symbol_isin_history` was rebuilt (`4,782` NSE rows `2011-06-22..2026-12-04`, `5,359` BSE rows, `8,746` `security_master` ISINs, `PRAGMA quick_check=ok`).
+- **Frozen snapshot & downstream status:** `build_truth_snapshot.py` builds `nse_symbol_isin` from `mkt_nse_eq_daily` and `daily_price_delivery` plus exchange listings (`2011` on). `truth_2026-12-05.duckdb` stays frozen with its pre-rebuild `symbol_isin_history` / `events` / `results_filings` / `results_key` tables, and `results_xbrl.db` `filings_isin` remains stale (`1,082` unresolved files) until `resolve_results_isin` runs prior to any new snapshot. Readers querying `symbol_isin_history` on `truth_2026-12-05.duckdb` still need the `nse_symbol_isin` fallback (`nse_symbol_windows`).
 
 ## Callers checked
 
