@@ -296,6 +296,6 @@ Blanked: stale quarterly TTM 703 rows, OCF 2,686, equity 491; implausible market
 - Share count is the filed one, cleaned and split/bonus-adjusted (v2 section). Splits missing from `adj_factor` (kind `inferred`, rights) are not applied.
 - Not point in time: the choice of basis (uses the company's whole filing history), sector labels (current, 76% of rows), ISIN and entity mapping.
 - The last filing per period is used, so a revised quarter appears only from its revision date.
-- `insider_net_to_mcap` is filled on 19.7% of rows (blank = no insider trade in 91 days, or none mapped); the source's latest intimation date is 2026-05-02.
+- `insider_net_to_mcap` is filled on 19.7% of rows (blank = no insider trade in 91 days, or none mapped); the source's latest intimation date is 2026-05-02. **Defect (found 8 Dec):** `load_insider` reads only `nse_insider`. NSE moved to XBRL filings, which the snapshot holds in `nse_pit_filings` / `nse_pit_xbrl_facts` (to 2026-12-04). The column is therefore 5% filled in June 2026, 5 rows in July and empty from August, and the `t262_*` books that weight it run without it, with no error.
 - Equity before late 2022 is almost absent from XBRL; v2 fills 1,904 company-years from annual reports, served only until 300 days after the FY end (13,031 stale equity rows blanked).
 - `ocf_to_pat` and `ocf_yield` still include banks and NBFCs; filter on `is_financial`.
