@@ -109,3 +109,7 @@ Wolf's recommendation he answered: "grade every 5th checkpoint for transcripts a
 
 ## 2026-12-05 (How we work: heartbeat)
 - "I know that mostly all of the harnesses keep the cache warm for at least 60 minutes before dumping it out of KV cache. So let's set a heartbeat for T3 codes as well, mandatory for any unsettled or working thread. To keep the cache warm, and that's why start a heartbeat every 55 minutes. It is also a standing rule"
+
+## 2026-12-08 (Telling Shivam: plain replies, caveman removed)
+- "you need to work on your communication style, deactivate & delete /caveman across all models, harnesses and devices"
+- (on being asked to decide the security master rebuild) "explain in more detail first"
