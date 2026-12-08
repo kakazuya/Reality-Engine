@@ -589,3 +589,11 @@ A split or face-value change gives a company a new ISIN; the 7-character issuer 
 - **Snapshot** (`snapshot_research_tables.py`): `events` rows from symbol or BSE-code sources carry the current ISIN, and the new table `isin_entity` maps every ISIN of a priced company to its `entity_id`, because `px_daily` holds only the ISINs that traded in it.
 - **Readers**: research joins use `isin_entity_sql` (`factor_weights.py`, `flow_signals.py`, `forward_backtest.py`, `info_speed.py`). A snapshot without `isin_entity` keeps the old exact-ISIN join, so results on frozen files do not change. The planners `query/planners/facts.py` and `compare.py` match any ISIN of the company.
 - **Check before a rebuild**: `reality_engine/scripts/verify_isin_match.py` compares a frozen snapshot with what the current code gives, filing by filing, event by event and panel by panel, writing only into a scratch folder.
+
+## 19. Snapshot builds without DuckDB's sqlite extension (8 Dec 2026)
+Windows Smart App Control on `agavaibh` blocks the DuckDB `sqlite_scanner` and `fts` extensions. It has no per-file exception, and it stays on (Shivam chose the code change).
+- `reality_engine/db/duck_sqlite.py` (`SqliteSources`) is the one way a builder reads SQLite: it uses the extension when it loads, and otherwise copies the tables a query names through Python's `sqlite3` (read-only) into a scratch DuckDB file attached under the same alias, deleted at the end. Used by `build_truth_snapshot.py`, `snapshot_research_tables.py` and `build_flow_snapshot.py`. Never add a bare `ATTACH ... (TYPE sqlite)`. Test: `reality_engine/tests/test_duck_sqlite.py`.
+- Types follow the extension, including untyped columns as `BLOB` (so `bse_ann` text keeps the same `\xNN` escapes as earlier snapshots). A column holding a value its declared type cannot take is copied as text, that column only.
+- Without `fts`, `ar_facts` gets `fact_id` but no item index: item searches scan the table (`query_speed_check.py` query on `fts_main_ar_facts` fails on such a snapshot).
+- BSE announcements are read from `analysis/bse_announcements.db`, or `reality_engine/data/bse_announcements.db` where the first is absent (`agavaibh`; newest row 16 Nov 2026).
+- SSD: the price layer alone wrote 26 GB (4.0 GB file, 509 s). A full build is estimated, not measured, at 60-70 GB: check the day's budget first.

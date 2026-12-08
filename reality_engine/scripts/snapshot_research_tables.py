@@ -32,17 +32,24 @@ a source time, and rows whose source time did not parse (must be 0).
 import time
 from pathlib import Path
 
+import duckdb
+
+from reality_engine.db.duck_sqlite import SqliteSources
 from reality_engine.identity import CURRENT_ISIN_SQL, EQUITY_ISIN_RE
 
 DATA = Path(__file__).resolve().parents[1] / "data"
 ROOT = DATA.parents[1]
+# BSE announcements: analysis/ where it exists, else data/ (agavaibh holds only data/bse_announcements.db).
+ANN_DB = ROOT / "analysis" / "bse_announcements.db"
+if not ANN_DB.exists():
+    ANN_DB = DATA / "bse_announcements.db"
 SOURCES = {
     "ei": DATA / "equity_intelligence.db",
     "rx": DATA / "results_xbrl.db",
     "ar": DATA / "ar_facts.db",
     "dk": DATA / "deck_figures.db",
     "cc": DATA / "concall_facts.db",
-    "an": ROOT / "analysis" / "bse_announcements.db",
+    "an": ANN_DB,
 }
 # Concepts pivoted into results_key (raw XBRL names; the metric ontology is Phase C).
 KEY_CONCEPTS = ["RevenueFromOperations", "Income", "OtherIncome", "Expenses", "CostOfMaterialsConsumed",
@@ -189,14 +196,22 @@ def add_ar_item_index(con, log=print):
             SELECT t.docid FROM fts_main_ar_facts.terms t JOIN fts_main_ar_facts.dict d USING (termid)
             WHERE d.term IN ('order', 'book') GROUP BY t.docid HAVING count(DISTINCT d.term) = 2) m
         ON m.docid = f.fact_id
-    (terms are lower-case, no stemming, no stop words; match_bm25 also works but scores every row.)"""
+    (terms are lower-case, no stemming, no stop words; match_bm25 also works but scores every row.)
+
+    A speed index only: where the fts extension cannot load (Smart App Control, agavaibh, 8 Dec 2026) fact_id is
+    still added and the index is skipped with a log line; item searches then scan ar_facts. -> True when built."""
     t0 = time.time()
-    con.execute("INSTALL fts; LOAD fts;")
     con.execute("CREATE OR REPLACE TABLE ar_facts AS SELECT row_number() OVER () AS fact_id, * FROM ar_facts")
+    try:
+        con.execute("INSTALL fts; LOAD fts;")
+    except duckdb.Error as e:
+        log(f"  ar_facts item index SKIPPED: fts extension unavailable ({str(e).splitlines()[0][:160]})")
+        return False
     con.execute("PRAGMA create_fts_index('ar_facts', 'fact_id', 'item', stemmer='none', stopwords='none', "
                 "lower=1, overwrite=1)")
     con.execute("CREATE OR REPLACE TABLE fts_main_ar_facts.terms AS SELECT * FROM fts_main_ar_facts.terms ORDER BY termid")
     log(f"  ar_facts item index: {time.time() - t0:.0f}s")
+    return True
 
 
 EVENTS_SQL = """
@@ -297,12 +312,42 @@ def add_isin_entity(con, log=print):
     return n
 
 
-def add_research_tables(con, log=print, only=None):
-    con.execute("INSTALL sqlite; LOAD sqlite;")
-    for alias, path in SOURCES.items():
-        if alias in [r[0] for r in con.execute("SELECT database_name FROM duckdb_databases()").fetchall()]:
-            continue
-        con.execute(f"ATTACH '{path.as_posix()}' AS {alias} (TYPE sqlite, READ_ONLY)")
+def _copy_table(con, sources, name, sql, order, log):
+    """Create one snapshot table -> (copy_mode, source rows before, after)."""
+    src = DIRECT.get(name)
+    q = f"CREATE OR REPLACE TABLE {name} AS {sql}" + (f" ORDER BY {order}" if order else "")
+    if not sources.native:
+        sources.load_for(q)
+        con.execute(q)
+        mixed = any(c.rsplit(".", 1)[0] == src for c in sources.text_columns)
+        return ("varchar" if mixed else "typed"), *sources.counts.get(src, (None, None))
+    count = lambda: con.execute(f"SELECT count(*) FROM {src}").fetchone()[0] if src else None   # noqa: E731
+    before = count()
+    try:
+        con.execute("SET sqlite_all_varchar = false")
+        con.execute(q)
+        mode = "typed"
+    except Exception as e:   # noqa: BLE001 - SQLite columns with mixed types: copy as text, report it
+        log(f"  {name}: typed copy failed ({str(e)[:120]}); copying as text")
+        con.execute("SET sqlite_all_varchar = true")
+        con.execute(q)
+        con.execute("SET sqlite_all_varchar = false")
+        mode = "varchar"
+    return mode, before, count()
+
+
+def add_research_tables(con, log=print, only=None, native=None):
+    out = con.execute("SELECT path FROM duckdb_databases() WHERE database_name = current_database()").fetchone()
+    sources = SqliteSources(con, Path(out[0]).parent / "duckdb_tmp" if out and out[0] else None, log, native)
+    try:
+        for alias, path in SOURCES.items():
+            sources.attach(alias, path)
+        return _add_research_tables(con, sources, log, only)
+    finally:
+        sources.close()
+
+
+def _add_research_tables(con, sources, log, only):
     for m in MACROS:
         con.execute(m)
     report = []
@@ -311,20 +356,8 @@ def add_research_tables(con, log=print, only=None):
             continue
         t0 = time.time()
         src = DIRECT.get(name)
-        before = con.execute(f"SELECT count(*) FROM {src}").fetchone()[0] if src else None
-        q = f"CREATE OR REPLACE TABLE {name} AS {sql}" + (f" ORDER BY {order}" if order else "")
-        try:
-            con.execute("SET sqlite_all_varchar = false")
-            con.execute(q)
-            mode = "typed"
-        except Exception as e:   # noqa: BLE001 - SQLite columns with mixed types: copy as text, report it
-            log(f"  {name}: typed copy failed ({str(e)[:120]}); copying as text")
-            con.execute("SET sqlite_all_varchar = true")
-            con.execute(q)
-            con.execute("SET sqlite_all_varchar = false")
-            mode = "varchar"
+        mode, before, after = _copy_table(con, sources, name, sql, order, log)
         n = con.execute(f"SELECT count(*) FROM {name}").fetchone()[0]
-        after = con.execute(f"SELECT count(*) FROM {src}").fetchone()[0] if src else None
         count_ok = None if src is None else before <= n <= after
         cols = [r[0] for r in con.execute(f"DESCRIBE {name}").fetchall()]
         if "known_at_utc" in cols:

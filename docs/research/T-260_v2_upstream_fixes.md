@@ -67,7 +67,14 @@ Behaviour change to note: the old query had no exchange filter; NSE rows only no
 
 The same guard now rejects 9 filings it accepted (or did not have) before and accepts 2 it rejected. Input values change (not just fill) on 4 companies. Estimates change on almost every row because the expanding-window fits get more training data, so rank-based results will not be identical.
 
-**Not tested.** The price layer was not rebuilt, and no real snapshot was built: Windows Application Control blocks DuckDB's `sqlite_scanner` extension for this session, so `build_truth_snapshot.py` stops at its first step. `results_filings` / `results_key` were emulated by swapping `trading_isin`; `events` and `isin_entity` ran the real SQL.
+**Not tested in the matching check.** `results_filings` / `results_key` were emulated by swapping `trading_isin`; `events` and `isin_entity` ran the real SQL. No real snapshot was built: Smart App Control blocked DuckDB's `sqlite_scanner` extension.
+
+**Builds without that extension (later on 8 Dec, `db/duck_sqlite.py`, `docs/DB_BUILD_GUIDELINES.md` section 19).** Tested into a temporary file, now deleted, against `truth_2026-12-05`:
+- **Price layer** (`build_truth_snapshot.py`): same schemas; `px_nse`, `px_bse` identical; `px_daily` 13,895,853 rows with the same keys. It differs in 1 price row and in the total-return factor of 5 companies (12,406 rows).
+- **Cause: ties the existing SQL breaks at random**, not the new reader. `INE729D` 2025-08-04: the share and its rights entitlement have equal turnover (this also removes a 0.2 / 5.0 pair of inferred factors the frozen file has). 22 company-days have two NSE dividends of different amounts and only one is counted. 33 SME corporate actions got another ISIN serial of the same company. **Not fixed here.**
+- **Research tables** (`snapshot_research_tables.py`, all but `ar_facts`, `results_facts`, `results_key`, `deck_facts`): same column types; row counts equal except `security_master` and `symbol_isin_history` (live master rebuilt since) and the new `isin_entity`; `bse_ann`, `corporate_actions`, `nse_insider`, `cc_docs`, `ar_docs`, `deck_pages` rows all found in the frozen file; no count or time-parse failure.
+- **Not tested:** the four largest tables (declared types of three match the frozen ones), the `fts` item index (blocked too; skipped), `build_flow_snapshot.py` end to end, and the extension path (cannot load here).
+- `reality_engine/tests/test_duck_sqlite.py` passes. A wider run of 560 tests had 9 failures: 8 also fail on `main` at `383f9bd6`, and the 9th (`test_hp_worker`, a module-name clash) fails only in the combined run, with or without the new test file.
 
 ## Callers checked
 

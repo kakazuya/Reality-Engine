@@ -38,6 +38,7 @@ import numpy as np
 import pandas as pd
 
 from reality_engine import config as cfg
+from reality_engine.db.duck_sqlite import SqliteSources
 from reality_engine.scripts.build_truth_snapshot import (
     EQUITY_ISIN_SQL,
     nearest_clean_ratio,
@@ -52,9 +53,15 @@ BASE_TABLES = ("px_daily", "px_nse", "shp_index", "results_key", "company_indust
                "corporate_actions", "security_master")
 
 
-def _sqlite_attach(con, db: Path) -> None:
-    con.execute("INSTALL sqlite; LOAD sqlite;")
-    con.execute(f"ATTACH '{db.as_posix()}' AS re (TYPE sqlite, READ_ONLY)")
+FLOW_TABLES = ("mkt_nse_eq_daily", "corporate_actions", "mkt_bse_index_daily", "mkt_nse_deals", "mkt_bse_deals",
+               "mkt_nse_insider")
+
+
+def _sqlite_attach(con, db: Path, scratch: Path) -> SqliteSources:
+    sources = SqliteSources(con, scratch)
+    sources.attach("re", db)
+    sources.load("re", *FLOW_TABLES)
+    return sources
 
 
 def _base_first(con) -> pd.DataFrame:
@@ -303,7 +310,7 @@ def build(truth: Path, db: Path, out: Path) -> dict:
     con.execute("SET memory_limit='4GB'")
     con.execute("SET preserve_insertion_order=false")
     con.execute(f"SET temp_directory='{tmp.as_posix()}'")
-    _sqlite_attach(con, db)
+    sources = _sqlite_attach(con, db, tmp)
     con.execute(f"ATTACH '{truth.as_posix()}' AS base (TYPE duckdb, READ_ONLY)")
     rep: dict[str, object] = {}
     try:
@@ -448,6 +455,7 @@ def build(truth: Path, db: Path, out: Path) -> dict:
             "px_end": str(con.execute("SELECT max(date) FROM px_daily").fetchone()[0]),
         })
     finally:
+        sources.close()
         con.close()
     return rep
 

@@ -1,7 +1,8 @@
 """
 Truth layer: build a dated, read-only research snapshot of clean daily prices.
 
-Reads the live SQLite DB (read-only) and the raw scrip lists / BSE corporate actions in
+Reads the live SQLite DB (read-only; through ``db/duck_sqlite.py``, which copies the tables with Python's sqlite3
+when DuckDB's sqlite extension cannot load) and the raw scrip lists / BSE corporate actions in
 ``RAW_ROOT/raw_market/``, and writes one DuckDB file:
 
     reality_engine/data/snapshots/truth_<YYYY-MM-DD>.duckdb
@@ -49,12 +50,16 @@ import duckdb
 import pandas as pd
 
 from reality_engine import config as cfg
+from reality_engine.db.duck_sqlite import SqliteSources
 
 RAW = cfg.raw_dir("raw_market")
 SNAP_DIR = cfg.DATA_DIR / "snapshots"
 NSE_EQUITY_SERIES = ("EQ", "BE", "BZ", "SM", "ST")
 EQUITY_ISIN_SQL = "regexp_matches(isin, '^INE[A-Z0-9]{4}[0-9]{2}[A-Z0-9]{2}[0-9]$')"
 NSE_OLD_FORMAT_LAST = "2021-10-26"   # mkt_nse_eq_daily up to here, mkt_nse_full_daily after
+# Live-DB tables the price layer reads (copied first when DuckDB's sqlite extension cannot load).
+PRICE_TABLES = ("mkt_nse_eq_daily", "daily_price_delivery", "mkt_bse_eq_daily", "mkt_nse_full_daily",
+                "mkt_bse_delivery_daily", "corporate_actions")
 CLEAN_RATIOS = [1 / 2, 1 / 3, 1 / 4, 1 / 5, 1 / 10, 2 / 3, 2 / 5, 3 / 4, 4 / 5,
                 2, 3, 4, 5, 10, 20, 3 / 2, 5 / 2, 5 / 4]
 
@@ -131,18 +136,19 @@ def missing_raw_inputs(raw: Path = RAW) -> list[str]:
 
 
 # ----------------------------------------------------------------------------
-def build(out_path: Path):
+def build(out_path: Path, native: bool | None = None):
     missing = missing_raw_inputs()
     if missing:
         raise SystemExit(f"raw inputs missing under {RAW} (restore them from Drive first): {', '.join(missing)}")
     con = duckdb.connect(str(out_path))
-    con.execute("INSTALL sqlite; LOAD sqlite;")
-    con.execute(f"ATTACH '{cfg.DB_PATH.as_posix()}' AS re (TYPE sqlite, READ_ONLY)")
     con.execute("SET preserve_insertion_order=false")
     # DuckDB defaults to 80% of RAM; the 2026-10-19 build took ~11 GB and left the machine at 0 GB free while other
     # jobs ran (watchdog low_ram). Capped: it spills to a temp dir beside the snapshot instead.
     con.execute("SET memory_limit='4GB'")
     con.execute(f"SET temp_directory='{(out_path.parent / 'duckdb_tmp').as_posix()}'")
+    sources = SqliteSources(con, out_path.parent / "duckdb_tmp", native=native)
+    sources.attach("re", cfg.DB_PATH)
+    sources.load("re", *PRICE_TABLES)
     sq = con.execute
 
     # ---------------- masters ----------------
@@ -471,6 +477,7 @@ def build(out_path: Path):
         SELECT count(*) FROM d WHERE r < 0.6 OR r > 1.7""").fetchone()[0]
     rep["entities"] = sq("SELECT count(*), sum(CASE WHEN on_nse THEN 1 ELSE 0 END) FROM entity").fetchone()
     sq("CREATE OR REPLACE TABLE truth_report AS SELECT * FROM (SELECT ?::VARCHAR AS report_json)", [json.dumps(rep, default=str)])
+    sources.close()
     con.close()
     return rep
 
