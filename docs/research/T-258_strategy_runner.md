@@ -160,6 +160,22 @@ The four books were picked after factor-set, weight and drawdown-brake sweeps th
 - `sweep_backfill append` is a dry run without `--apply`, refuses a second backfill, and refuses to write if the replay differs from the logs. Tests: `reality_engine/tests/test_sweep_backfill.py`.
 - Rule from now: a sweep is not finished until every variant is in the ledger.
 
+## WF-05: the information-speed audit tests, counted (`research/wf05_ledger.py`, 8 Dec 2026)
+The v4 and information-speed audit computed two sets of event measurements on data ending 2025-12-31. Shivam approved counting them (8 Dec).
+
+| Set | Computed | Appended |
+|---|---|---|
+| After-day-0 cells (event type and slice) | 45 | 45 |
+| T-259 re-run without 2026 (event type, split, level) | 72 | 71 (`bulk_deal bucket=post_close` equals `bulk_deal all` in every measured value) |
+| `m_total_cumulative` | 310 | **426** |
+
+- Rows: `fingerprint = wf05-infospeed-truth_2026-12-05.duckdb`, `status = event_test`, Prove only, one row per table row (a re-run row holds several measures).
+- **No p-value is stored**, so each counts as p = 1: they raise `m` and can make nothing survive. This differs from H03, whose event tests had a pre-registered direction. The t-statistics are in `description`.
+- No book survived before or after. The four `t262_*` books: q 0.980 -> 1.000, deflated Sharpe 0.031-0.042 -> 0.027-0.037 (both recomputed over the whole ledger).
+- Not appended: the surprise quintile table, nine panel cells first computed with a wrong universe, and the original T-259 run (it used 2026 and is not in the ledger).
+- Append-only; a second `--apply` adds nothing and rewrites nothing. It finishes the scoreboard and run record if a first run stopped between them, and refuses if only some of the rows are present. Dry run without `--apply`.
+- Inputs copied to `D:/RealityEngine/backtest_ledger/event_evidence_wf05/`. Backups: `D:/RealityEngine/backups/backtest_ledger_*_before_wf05_2026-12-08.*`. Tests: `reality_engine/tests/test_wf05_ledger.py`.
+
 ## How `trading_limits.py` is enforced (`Signal` -> `gate_order`)
 Every admission in `run_portfolio_book` builds `tl.Signal(company, date_known=s_date, source="T-260",
 name=book, direction=1, strength=composite_score)`. It then calls `tl.gate_order(signal, as_of=s_date,

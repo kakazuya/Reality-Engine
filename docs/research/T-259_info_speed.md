@@ -152,7 +152,8 @@ FRAMEWORK harness (T-258) as an idea card before anything is called a strategy.
   "2023-2026" split see 2026. FRAMEWORK section 5 requires strategy choices on data to 2025-12-31. A re-run with
   every price path ending by 2025-12-31 (245,922 events) keeps the headline measures: day-60 drift minus placebo t
   9.5 (results), 3.6 (press releases), 7.6 (bulk deals); signed 60 minus placebo +1.34% t 3.3 (promoter buys),
-  +2.69% lag t 4.6 (promoter sells), +1.99% t 3.8 (SAST acquisitions).
+  +2.69% lag t 4.6 (promoter sells), +1.99% t 3.8 (SAST acquisitions). That re-run (71 distinct rows) and 45
+  after-day-0 cells are counted in the strategy ledger (`docs/research/T-258_strategy_runner.md`, WF-05); run r1 is not.
 - **Bulk-deal day 0 is the session after the deal**, not the deal day. Deals are known at 23:59 IST, so the close
   before day 0 is the deal day's close (99.96% of events).
 - **The regime split has an `na` bucket** (no 200-session index mean yet; events of Jan to Oct 2019) that sections
