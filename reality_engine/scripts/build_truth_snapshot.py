@@ -1,7 +1,8 @@
 """
 Truth layer: build a dated, read-only research snapshot of clean daily prices.
 
-Reads the live SQLite DB (read-only) and the raw scrip lists / BSE corporate actions in
+Reads the live SQLite DB (read-only; through ``db/duck_sqlite.py``, which copies the tables with Python's sqlite3
+when DuckDB's sqlite extension cannot load) and the raw scrip lists / BSE corporate actions in
 ``RAW_ROOT/raw_market/``, and writes one DuckDB file:
 
     reality_engine/data/snapshots/truth_<YYYY-MM-DD>.duckdb
@@ -49,14 +50,56 @@ import duckdb
 import pandas as pd
 
 from reality_engine import config as cfg
+from reality_engine.db.duck_sqlite import SqliteSources
 
 RAW = cfg.raw_dir("raw_market")
 SNAP_DIR = cfg.DATA_DIR / "snapshots"
 NSE_EQUITY_SERIES = ("EQ", "BE", "BZ", "SM", "ST")
 EQUITY_ISIN_SQL = "regexp_matches(isin, '^INE[A-Z0-9]{4}[0-9]{2}[A-Z0-9]{2}[0-9]$')"
 NSE_OLD_FORMAT_LAST = "2021-10-26"   # mkt_nse_eq_daily up to here, mkt_nse_full_daily after
+# Live-DB tables the price layer reads (copied first when DuckDB's sqlite extension cannot load).
+PRICE_TABLES = ("mkt_nse_eq_daily", "daily_price_delivery", "mkt_bse_eq_daily", "mkt_nse_full_daily",
+                "mkt_bse_delivery_daily", "corporate_actions")
 CLEAN_RATIOS = [1 / 2, 1 / 3, 1 / 4, 1 / 5, 1 / 10, 2 / 3, 2 / 5, 3 / 4, 4 / 5,
                 2, 3, 4, 5, 10, 20, 3 / 2, 5 / 2, 5 / 4]
+# Which price line stands for a company on a day (WF-01, 8 Dec 2026). A rights entitlement (ISIN security type 20) is
+# never the company's price, so it is left out. Among the other lines the most turnover wins, as before; the remaining
+# keys only make a tie come out the same way on every build. Other security types stay in: NSE rows of a real share can
+# carry such an ISIN from the symbol map (HDFC 2021-2023 under INE001A13049). {venue} = series (NSE) or sc_code (BSE).
+NOT_ENTITLEMENT = "(substr(isin, 8, 2) <> '20')"
+PICK_ORDER = "(close IS NULL), coalesce(value_inr, 0) DESC, isin, symbol, {venue}, close DESC, open DESC, volume DESC"
+VENUE = {"px_nse": "series", "px_bse": "sc_code"}
+
+# One row per (entity, ex_date, kind) from corp_action_raw: a parsed factor / amount first, then NSE, NSE SME, BSE.
+# Different dividend amounts of one ISIN and source on one ex-date (interim + final, regular + special) are all paid,
+# so they are added; the same amount listed twice counts once.
+ACTIONS_SQL = """
+    WITH c AS (
+        SELECT a.*, json_extract(params, '$.factor')::DOUBLE factor, json_extract(params, '$.amount')::DOUBLE amount,
+               CASE source WHEN 'nse' THEN 0 WHEN 'nse_sme' THEN 1 ELSE 2 END src_rank
+          FROM corp_action_raw a
+         WHERE kind IN ('split', 'bonus', 'consolidation', 'rights', 'dividend', 'restructure') AND entity_id <> ''
+    ), one AS (
+        SELECT *, row_number() OVER (PARTITION BY entity_id, ex_date, kind
+                                     ORDER BY factor IS NULL, (kind = 'dividend' AND amount IS NULL), src_rank,
+                                              isin DESC, params, text) rn
+          FROM c
+    ), paid AS (
+        SELECT entity_id, ex_date, source, isin, amount, min(text) AS text
+          FROM c WHERE kind = 'dividend' AND amount IS NOT NULL GROUP BY ALL
+    ), added AS (
+        SELECT entity_id, ex_date, source, isin, count(*) n, sum(amount) total,
+               string_agg(text, ' + ' ORDER BY amount, text) AS text
+          FROM paid GROUP BY ALL
+    )
+    SELECT o.entity_id, o.ex_date, o.kind,
+           CASE WHEN d.n > 1 THEN CAST(json_object('amount', round(d.total, 6)) AS VARCHAR) ELSE o.params END AS params,
+           CASE WHEN d.n > 1 THEN d.text ELSE o.text END AS text, o.source, o.factor
+      FROM one o
+      LEFT JOIN added d ON o.kind = 'dividend' AND d.entity_id = o.entity_id AND d.ex_date = o.ex_date
+           AND d.source = o.source AND d.isin = o.isin
+     WHERE o.rn = 1
+"""
 
 
 # ----------------------------------------------------------------------------
@@ -131,18 +174,19 @@ def missing_raw_inputs(raw: Path = RAW) -> list[str]:
 
 
 # ----------------------------------------------------------------------------
-def build(out_path: Path):
+def build(out_path: Path, native: bool | None = None):
     missing = missing_raw_inputs()
     if missing:
         raise SystemExit(f"raw inputs missing under {RAW} (restore them from Drive first): {', '.join(missing)}")
     con = duckdb.connect(str(out_path))
-    con.execute("INSTALL sqlite; LOAD sqlite;")
-    con.execute(f"ATTACH '{cfg.DB_PATH.as_posix()}' AS re (TYPE sqlite, READ_ONLY)")
     con.execute("SET preserve_insertion_order=false")
     # DuckDB defaults to 80% of RAM; the 2026-10-19 build took ~11 GB and left the machine at 0 GB free while other
     # jobs ran (watchdog low_ram). Capped: it spills to a temp dir beside the snapshot instead.
     con.execute("SET memory_limit='4GB'")
     con.execute(f"SET temp_directory='{(out_path.parent / 'duckdb_tmp').as_posix()}'")
+    sources = SqliteSources(con, out_path.parent / "duckdb_tmp", native=native)
+    sources.attach("re", cfg.DB_PATH)
+    sources.load("re", *PRICE_TABLES)
     sq = con.execute
 
     # ---------------- masters ----------------
@@ -211,7 +255,8 @@ def build(out_path: Path):
                volume, turnover_lacs * 1e5 AS value_inr, num_trades, deliverable_qty, delivery_pct
           FROM re.mkt_nse_full_daily
          WHERE series IN ({eq}) AND date > '{NSE_OLD_FORMAT_LAST}'
-    ), w AS (SELECT * FROM nse_symbol_isin),
+    ), w AS (SELECT symbol, first_date, arg_max(isin, concat_ws('|', last_date, isin)) AS isin
+               FROM nse_symbol_isin GROUP BY 1, 2),
     asof_hit AS (
         SELECT f.*, w.isin FROM full_rows f ASOF LEFT JOIN w ON f.symbol = w.symbol AND f.date >= w.first_date
     ), earliest AS (
@@ -231,7 +276,8 @@ def build(out_path: Path):
           FROM re.mkt_bse_eq_daily
          WHERE (file_format = 'legacy' AND sc_type = 'Q')
             OR (file_format = 'udiff' AND substr(isin, 8, 2) = '01' AND isin LIKE 'INE%')
-    ), w AS (SELECT * FROM bse_code_isin),
+    ), w AS (SELECT sc_code, first_date, arg_max(isin, concat_ws('|', last_date, isin)) AS isin
+               FROM bse_code_isin GROUP BY 1, 2),
     asof_hit AS (
         SELECT r.*, w.isin AS map_isin FROM raw r ASOF LEFT JOIN w ON r.sc_code = w.sc_code AND r.date >= w.first_date
     ), earliest AS (SELECT sc_code, arg_min(isin, first_date) isin FROM w GROUP BY 1)
@@ -257,14 +303,17 @@ def build(out_path: Path):
         ev.append({"entity_id": (r[0] or "")[:7], "isin": r[0], "ex_date": r[4], "kind": kind, "params": json.dumps(p or {}),
                    "text": r[2], "source": "nse"})
     # NSE SME feed: its "isin" field is an internal number, so map symbol -> ISIN as of the ex-date.
-    sym_windows = sq("SELECT symbol, isin, first_date, last_date FROM nse_symbol_isin").df()
+    sym_windows = sq("SELECT symbol, isin, first_date, last_date FROM nse_symbol_isin "
+                     "ORDER BY symbol, first_date, last_date, isin").df()
 
     def sym_to_isin(sym, d):
         w = sym_windows[sym_windows["symbol"] == sym]
         if w.empty:
             return None
         hit = w[(w["first_date"] <= pd.Timestamp(d)) & (w["last_date"] >= pd.Timestamp(d))]
-        return (hit if not hit.empty else w).iloc[0]["isin"]
+        if hit.empty:   # outside every window: the last one that had started, else the first
+            hit = w[w["first_date"] <= pd.Timestamp(d)]
+        return hit.iloc[-1]["isin"] if not hit.empty else w.iloc[0]["isin"]
 
     for f in glob.glob(str(RAW / "nse_corpact_sme" / "*.json")):
         for x in json.load(open(f, encoding="utf-8")):
@@ -276,7 +325,8 @@ def build(out_path: Path):
             kind, p = parse_action(x.get("subject"), x.get("faceVal"))
             ev.append({"entity_id": (isin or "")[:7], "isin": isin, "ex_date": exd, "kind": kind,
                        "params": json.dumps(p or {}), "text": x.get("subject"), "source": "nse_sme"})
-    code_isin = dict(sq("SELECT sc_code, arg_max(isin, last_date) FROM bse_code_isin GROUP BY 1").fetchall())
+    code_isin = dict(sq("SELECT sc_code, arg_max(isin, concat_ws('|', last_date, isin)) "
+                        "FROM bse_code_isin GROUP BY 1").fetchall())
     for f in glob.glob(str(RAW / "bse_corpact" / "*.json")):
         for x in json.load(open(f, encoding="utf-8")):
             isin = code_isin.get(str(x.get("scrip_code")))
@@ -288,15 +338,21 @@ def build(out_path: Path):
     ca = ca[ca["ex_date"].notna()]
     sq("CREATE OR REPLACE TABLE corp_action_raw AS SELECT * FROM ca")
 
+    return derive_prices(con, sources)
+
+
+def derive_prices(con, sources=None):
+    """Steps after px_nse, px_bse and corp_action_raw: primary series, action factors, adjusted prices, report.
+    Also re-run alone on a built snapshot when only these rules change (it rewrites a fraction of a full build)."""
+    sq = con.execute
     # primary daily close per entity (NSE first), used for factor computation and jump checks
-    sq("""
+    best = {t: f"SELECT entity_id, date, close, open FROM {t} WHERE entity_id IS NOT NULL AND {NOT_ENTITLEMENT} "
+               f"QUALIFY row_number() OVER (PARTITION BY entity_id, date ORDER BY {PICK_ORDER.format(venue=v)}) = 1"
+            for t, v in VENUE.items()}
+    sq(f"""
     CREATE OR REPLACE TABLE px_primary_raw AS
-    WITH n AS (SELECT entity_id, date, arg_max(close, coalesce(value_inr, 0)) AS close,
-                      arg_max(open, coalesce(value_inr, 0)) AS open, sum(value_inr) value_inr FROM px_nse
-                WHERE entity_id IS NOT NULL GROUP BY 1, 2),
-         b AS (SELECT entity_id, date, arg_max(close, coalesce(value_inr, 0)) AS close,
-                      arg_max(open, coalesce(value_inr, 0)) AS open, sum(value_inr) value_inr FROM px_bse
-                WHERE entity_id IS NOT NULL GROUP BY 1, 2)
+    WITH n AS ({best['px_nse']}),
+         b AS ({best['px_bse']})
     SELECT coalesce(n.entity_id, b.entity_id) entity_id, coalesce(n.date, b.date) date,
            coalesce(n.close, b.close) AS "close", coalesce(n.open, b.open) AS "open",
            CASE WHEN n.close IS NOT NULL THEN 'NSE' ELSE 'BSE' END exch
@@ -309,20 +365,13 @@ def build(out_path: Path):
       FROM px_primary_raw
     """)
 
-    # one row per (entity, ex_date, kind): prefer a parsed factor; NSE text over BSE text
+    # one row per (entity, ex_date, kind): see ACTIONS_SQL
+    sq(f"CREATE OR REPLACE TEMP TABLE action_pick AS {ACTIONS_SQL}")
     cap = sq("""
-    WITH c AS (
-        SELECT a.*, json_extract(params, '$.factor')::DOUBLE factor,
-               row_number() OVER (PARTITION BY entity_id, ex_date, kind
-                                  ORDER BY (json_extract(params, '$.factor') IS NULL), (source <> 'nse')) rn
-          FROM corp_action_raw a
-         WHERE kind IN ('split', 'bonus', 'consolidation', 'rights', 'dividend', 'restructure') AND entity_id <> ''
-    )
-    SELECT c.entity_id, c.ex_date, c.kind, c.params, c.text, c.source, c.factor,
-           p.prev_close, p.close AS ex_close, p.open AS ex_open
-      FROM c
+    SELECT c.*, p.prev_close, p.close AS ex_close, p.open AS ex_open
+      FROM action_pick c
       LEFT JOIN px_primary_raw p ON p.entity_id = c.entity_id AND p.date = c.ex_date
-     WHERE rn = 1
+     ORDER BY c.entity_id, c.ex_date, c.kind
     """).df()
 
     def price_factor(r):
@@ -426,13 +475,14 @@ def build(out_path: Path):
           FROM {t}_adj
         """)
 
-    # primary series: NSE row when the entity traded on NSE that day, else BSE
-    sq("""
+    # primary series: one line per exchange (PICK_ORDER), NSE row when the entity traded on NSE that day, else BSE
+    ranked = {t: f"SELECT *, row_number() OVER (PARTITION BY entity_id, date ORDER BY {PICK_ORDER.format(venue=v)}) rn "
+                 f"FROM {t}_adj WHERE entity_id IS NOT NULL AND {NOT_ENTITLEMENT}"
+              for t, v in VENUE.items()}
+    sq(f"""
     CREATE OR REPLACE TABLE px_daily AS
-    WITH n AS (SELECT *, row_number() OVER (PARTITION BY entity_id, date ORDER BY value_inr DESC NULLS LAST) rn
-                 FROM px_nse_adj WHERE entity_id IS NOT NULL),
-         b AS (SELECT *, row_number() OVER (PARTITION BY entity_id, date ORDER BY value_inr DESC NULLS LAST) rn
-                 FROM px_bse_adj WHERE entity_id IS NOT NULL)
+    WITH n AS ({ranked['px_nse']}),
+         b AS ({ranked['px_bse']})
     SELECT 'NSE' exch, entity_id, date, isin, symbol, series AS segment, open, high, low, close, volume,
            value_inr, deliverable_qty, delivery_pct, cum_price_factor, cum_div_factor,
            adj_open, adj_high, adj_low, adj_close, adj_volume, tr_close
@@ -471,6 +521,8 @@ def build(out_path: Path):
         SELECT count(*) FROM d WHERE r < 0.6 OR r > 1.7""").fetchone()[0]
     rep["entities"] = sq("SELECT count(*), sum(CASE WHEN on_nse THEN 1 ELSE 0 END) FROM entity").fetchone()
     sq("CREATE OR REPLACE TABLE truth_report AS SELECT * FROM (SELECT ?::VARCHAR AS report_json)", [json.dumps(rep, default=str)])
+    if sources is not None:
+        sources.close()
     con.close()
     return rep
 

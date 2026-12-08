@@ -28,6 +28,8 @@ import duckdb
 import numpy as np
 import pandas as pd
 
+from reality_engine.identity import isin_entity_sql
+
 IST = timezone(timedelta(hours=5, minutes=30))
 CLOSE_IST_SECONDS = 15 * 3600 + 30 * 60  # 15:30 IST; a filing after this counts next session
 SNAPSHOT_NAME = "truth_2026-11-04.duckdb"
@@ -399,9 +401,7 @@ def connect(snapshot: Path, memory_limit: str = "2GB", threads: int = 2) -> duck
 
 
 def _isin_entity(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
-    return con.execute(
-        "SELECT isin, any_value(entity_id) AS entity_id FROM px_daily WHERE isin IS NOT NULL GROUP BY isin"
-    ).df()
+    return con.execute(isin_entity_sql(con)).df()
 
 
 def _init_price_tables(con: duckdb.DuckDBPyConnection, start: str, end: str) -> pd.DataFrame:

@@ -1,4 +1,4 @@
-# STATE: the one live state. Max 4,000 characters, overwrite in place. Last updated 2026-12-08 IST (Claude, agavaibh, WF-05)
+# STATE: the one live state. Max 4,000 characters, overwrite in place. Last updated 2026-12-08 IST (Claude, agavaibh, WF-01)
 History `docs/state_history/` (previous: `STATE_2026-12-06_1554.md`); method `docs/PILOT3_BLUEPRINT.md`; v2 `docs/V2_SCHEMA_CONTRACT.md`; run ledger `D:/RealityEngine/ledger/ledger.db`.
 
 ## Now
@@ -9,14 +9,14 @@ History `docs/state_history/` (previous: `STATE_2026-12-06_1554.md`); method `do
 - T-263: docs match code (`docs/DEVELOPER_GUIDE.md` section 0).
 - Results gates: laptop r3h governs (487-page selector not re-run). Tx statements r3-r9c on main; no reparse. Fix loop `docs/FIX_LOOP.md`.
 - 5 Dec grades: results, fund_raise PASS; AR ckpt6 FAIL, r7 merged.
-- Readers (T-234 r3): Kilo revoked (401); OpenRouter `:free` 50/day only (`OPS_PAUSED.txt`). OpenCode Go: one key works (8 Dec, Shivam confirms; 5 Dec "lapsed (403)" stale); reader scripts not re-tested on it. read_gate: transcript BLOCKED; deck/AR/results pass.
+- Readers (T-234 r3): Kilo revoked (401); OpenRouter `:free` 50/day only (`OPS_PAUSED.txt`). OpenCode Go: one key works (8 Dec); readers not re-tested. read_gate: transcript BLOCKED; deck/AR/results pass.
 
 ## Next action
 1. T-242 swapped 6 Dec 00:02: `obs_results_fy27.db` <- r4 (ATALREAL p13 126/43), `obs_ar_fy27.db` <- r8 (105 right, 0 broken); backups `*_before_r4/r8_2026-12-06.db`. Reload 636/636 ok (`C:/RealityEngine/t242/load_2026-12-06/load.log`). Pilot stores (u8) still need `_before_` copies + load.
-2. Factor studies first (Shivam 5 Dec): Wayfinder map `.scratch/promotable-trading-strategy/`; later T-239, T-229. **Ticket 01 on `t3/wf-01-isin-match` (live filing links updated 8 Dec, new snapshot building): until merged do NOT run `resolve_results_isin`, `run_eod_market.py` or a snapshot rebuild from main.**
+2. Factor studies first (5 Dec): map `.scratch/promotable-trading-strategy/`; later T-239, T-229. **Ticket 01 merged 8 Dec (check 4 PASS), not pushed: new data `truth_2026-12-08` + `D:/RealityEngine/t260_v5/`; 12-05 frozen. WF-08 `mcp:3a43092e` told to run (Prove only). `scheduled-task:5741ec2b` pinned to 12-05 until Shivam moves the ledger. Open: BSE dividend amounts never parsed, 2 wrong `INE477B` dividends (`docs/research/T-260_v2_upstream_fixes.md` section 3).**
 3. T-255: `conftest.py` blocks SQLite writes to live stores; full-suite "no file changed" check not run, stays open. Telegram fetching on PC. T-248 SSD: 67 legacy findings.
-4. Freehand removed (`docs/research/freehand_vs_opencode_2026-12-08.md`). Wayfinder skills in `~/.claude/skills`: local `.scratch/` tracker, push nothing.
-5. Heartbeat (8 Dec) assigns, verifies, merges+pushes first-pass PASS; Claude first until 9 Dec 03:45 IST: `docs/HEARTBEAT_MANAGER.md`. WF-02, 04, 05 merged (05: 4th check PASS). WF-08 (4 candidate books) builds on `t3/wf-08-candidate-books`; its logged test waits for the checked new data.
+4. `docs/research/freehand_vs_opencode_2026-12-08.md`. Wayfinder skills: `.scratch/` tracker, push nothing.
+5. Heartbeat (8 Dec) assigns, verifies, merges+pushes first-pass PASS; Claude first until 9 Dec 03:45 IST: `docs/HEARTBEAT_MANAGER.md`. WF-02, 04, 05 merged (05: 4th check PASS). WF-08 books: `t3/wf-08-candidate-books`.
 
 ## Standing pointers
 Telegram build T-214/T-218: `tasks/handoff/T-214_TG_BUILD_PLAN.md`, queue `D:/RealityEngine/tg_build/build_queue.csv`, repairs `tasks/store_repair/INDEX.md`. Machines: `machines/VAIBHAV_LAPTOP.md` (main), `machines/PERFECT_MACHINE.md` (helper). Run map `tasks/handoff/T-239_T-229_T-228_runmap_2026-12-05.md`.

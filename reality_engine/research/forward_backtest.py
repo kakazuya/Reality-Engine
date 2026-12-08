@@ -33,6 +33,7 @@ import numpy as np
 import pandas as pd
 
 from reality_engine.harness.stats import bh_fdr, student_p
+from reality_engine.identity import isin_entity_sql
 from reality_engine.processing import trading_limits as tl
 from reality_engine.research.factor_weights import (
     BENCHMARK,
@@ -355,8 +356,8 @@ def build_technicals_from_duckdb(
         pd.to_datetime(con.execute("SELECT date FROM t260_rebal ORDER BY date").df()["date"])
     )
     sectors = con.execute(
-        """SELECT p.entity_id, any_value(ci.sector) AS sector
-           FROM (SELECT DISTINCT entity_id, isin FROM px_daily WHERE isin IS NOT NULL) p
+        f"""SELECT p.entity_id, any_value(ci.sector) AS sector
+           FROM ({isin_entity_sql(con)}) p
            JOIN company_industry ci ON ci.isin = p.isin
            WHERE ci.sector IS NOT NULL
            GROUP BY 1"""
@@ -2930,10 +2931,7 @@ def flag_split_between_filing_and_rebal(
     acts["ex_date"] = pd.to_datetime(acts["ex_date"]).dt.normalize()
 
     filings = con.execute(
-        """WITH isin_ent AS (
-             SELECT isin, any_value(entity_id) AS entity_id
-             FROM px_daily WHERE isin IS NOT NULL GROUP BY isin
-           )
+        f"""WITH isin_ent AS ({isin_entity_sql(con)})
            SELECT ie.entity_id, CAST(r.period_end AS DATE) AS period_end, r.known_at_utc
            FROM results_key r
            JOIN isin_ent ie ON ie.isin = r.trading_isin

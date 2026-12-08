@@ -32,6 +32,7 @@ import duckdb
 import numpy as np
 import pandas as pd
 
+from reality_engine.identity import isin_entity_sql
 from reality_engine.research.factor_weights import (
     BENCHMARK, IST, connect, default_snapshot, newey_west_tstat, pit_sessions,
 )
@@ -236,16 +237,14 @@ def paths(con: duckdb.DuckDBPyConnection, anchors: pd.DataFrame) -> pd.DataFrame
 # Events
 # --------------------------------------------------------------------------- #
 def isin_entity(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
-    return con.execute(
-        "SELECT isin, any_value(entity_id) AS company FROM px_daily WHERE isin IS NOT NULL GROUP BY isin").df()
+    return con.execute(f"SELECT isin, entity_id AS company FROM ({isin_entity_sql(con)})").df()
 
 
 def symbol_entity(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
     """NSE symbol -> entity, using the symbol's ISIN history (latest ISIN wins for a symbol reused over time)."""
-    return con.execute("""
+    return con.execute(f"""
         SELECT s.symbol, any_value(p.entity_id ORDER BY s.last_date DESC) AS company
-        FROM nse_symbol_isin s JOIN (SELECT isin, any_value(entity_id) AS entity_id FROM px_daily
-                                     WHERE isin IS NOT NULL GROUP BY isin) p ON p.isin = s.isin
+        FROM nse_symbol_isin s JOIN ({isin_entity_sql(con)}) p ON p.isin = s.isin
         GROUP BY s.symbol""").df()
 
 

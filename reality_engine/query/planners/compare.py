@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from reality_engine.identity import isin_bounds
 from reality_engine.query import compute
 
 from . import envelope, fmt_num, in_period, isin_of
@@ -86,12 +87,15 @@ def _fin_growth(ctx: Any, isins: list[str], as_of: str,
                 ) -> dict[str, tuple[float, str]]:
     if not isins:
         return {}
-    marks = ",".join("?" * len(isins))
-    where = [f"fi.isin IN ({marks})", "x.concept = 'RevenueFromOperations'",
+    asked: dict[str, str] = {}          # company -> the peer ISIN asked for; filings may sit under another of its ISINs
+    for isin in isins:
+        asked.setdefault(isin_bounds(isin)[0], isin)
+    ranges = " OR ".join("fi.isin >= ? AND fi.isin <= ?" for _ in asked)
+    where = [f"({ranges})", "x.concept = 'RevenueFromOperations'",
              "x.value IS NOT NULL",
              "COALESCE(f.dissem_ts,f.broadcast_ts,f.filing_ts) <> ''",
              "substr(COALESCE(f.dissem_ts,f.broadcast_ts,f.filing_ts),1,10) <= ?"]
-    params: list[Any] = [*isins, as_of]
+    params: list[Any] = [*(v for isin in asked.values() for v in isin_bounds(isin)), as_of]
     if period[0] and period[1]:
         from datetime import date, timedelta
         low = period[0]
@@ -112,7 +116,8 @@ def _fin_growth(ctx: Any, isins: list[str], as_of: str,
         return {}
     bucket: dict[str, list[tuple[str, float]]] = {}
     for row in rows:
-        bucket.setdefault(row["isin"], []).append((str(row["period_end"])[:10], row["value"]))
+        peer = asked.get(isin_bounds(row["isin"])[0], row["isin"])
+        bucket.setdefault(peer, []).append((str(row["period_end"])[:10], row["value"]))
     out: dict[str, tuple[float, str]] = {}
     for isin, points in bucket.items():
         points = sorted({d: v for d, v in points}.items())

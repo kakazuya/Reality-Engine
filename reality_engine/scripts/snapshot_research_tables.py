@@ -15,6 +15,7 @@ store to the same file, read-only from SQLite:
   flows       fii_dii_cash, nsdl_fpi_daily
   policy      policy_events, pib_releases (metadata only)
   events      one row per company event across all stores (isin, known_at_utc, kind, source_ref, summary)
+  identity    isin_entity (every ISIN of a priced company -> entity_id, so old and new ISINs match one company)
 
 Point in time: every table with a time it became public gets
   known_at_src        the original string, unchanged
@@ -31,15 +32,24 @@ a source time, and rows whose source time did not parse (must be 0).
 import time
 from pathlib import Path
 
+import duckdb
+
+from reality_engine.db.duck_sqlite import SqliteSources
+from reality_engine.identity import CURRENT_ISIN_SQL, EQUITY_ISIN_RE
+
 DATA = Path(__file__).resolve().parents[1] / "data"
 ROOT = DATA.parents[1]
+# BSE announcements: analysis/ where it exists, else data/ (agavaibh holds only data/bse_announcements.db).
+ANN_DB = ROOT / "analysis" / "bse_announcements.db"
+if not ANN_DB.exists():
+    ANN_DB = DATA / "bse_announcements.db"
 SOURCES = {
     "ei": DATA / "equity_intelligence.db",
     "rx": DATA / "results_xbrl.db",
     "ar": DATA / "ar_facts.db",
     "dk": DATA / "deck_figures.db",
     "cc": DATA / "concall_facts.db",
-    "an": ROOT / "analysis" / "bse_announcements.db",
+    "an": ANN_DB,
 }
 # Concepts pivoted into results_key (raw XBRL names; the metric ontology is Phase C).
 KEY_CONCEPTS = ["RevenueFromOperations", "Income", "OtherIncome", "Expenses", "CostOfMaterialsConsumed",
@@ -186,19 +196,28 @@ def add_ar_item_index(con, log=print):
             SELECT t.docid FROM fts_main_ar_facts.terms t JOIN fts_main_ar_facts.dict d USING (termid)
             WHERE d.term IN ('order', 'book') GROUP BY t.docid HAVING count(DISTINCT d.term) = 2) m
         ON m.docid = f.fact_id
-    (terms are lower-case, no stemming, no stop words; match_bm25 also works but scores every row.)"""
+    (terms are lower-case, no stemming, no stop words; match_bm25 also works but scores every row.)
+
+    A speed index only: where the fts extension cannot load (Smart App Control, agavaibh, 8 Dec 2026) fact_id is
+    still added and the index is skipped with a log line; item searches then scan ar_facts. -> True when built."""
     t0 = time.time()
-    con.execute("INSTALL fts; LOAD fts;")
     con.execute("CREATE OR REPLACE TABLE ar_facts AS SELECT row_number() OVER () AS fact_id, * FROM ar_facts")
+    try:
+        con.execute("INSTALL fts; LOAD fts;")
+    except duckdb.Error as e:
+        log(f"  ar_facts item index SKIPPED: fts extension unavailable ({str(e).splitlines()[0][:160]})")
+        return False
     con.execute("PRAGMA create_fts_index('ar_facts', 'fact_id', 'item', stemmer='none', stopwords='none', "
                 "lower=1, overwrite=1)")
     con.execute("CREATE OR REPLACE TABLE fts_main_ar_facts.terms AS SELECT * FROM fts_main_ar_facts.terms ORDER BY termid")
     log(f"  ar_facts item index: {time.time() - t0:.0f}s")
+    return True
 
 
 EVENTS_SQL = """
 CREATE OR REPLACE TABLE events AS
-WITH nse_map AS (SELECT symbol, isin, CAST(first_date AS DATE) f, CAST(last_date AS DATE) l FROM symbol_isin_history
+WITH cur AS (""" + CURRENT_ISIN_SQL + """),   -- symbol / code sources give the company's current ISIN (WF-01)
+     nse_map AS (SELECT symbol, isin, CAST(first_date AS DATE) f, CAST(last_date AS DATE) l FROM symbol_isin_history
                  WHERE exchange = 'NSE'),
      bse_map AS (SELECT symbol AS code, isin, CAST(first_date AS DATE) f, CAST(last_date AS DATE) l FROM symbol_isin_history
                  WHERE exchange = 'BSE'),
@@ -213,14 +232,14 @@ by_sym AS (   -- symbol-keyed sources: ISIN valid on the event's IST date
            concat_ws(' ', 'meeting', meeting_date, purpose) FROM board_meetings
 ),
 sym_ev AS (
-    SELECT b.kind, coalesce(m.isin, b2.isin) isin, b.known_at_utc, b.source_ref, b.summary
+    SELECT b.kind, coalesce(m.isin, b2.isin) at_isin, b.known_at_utc, b.source_ref, b.summary
       FROM by_sym b
       LEFT JOIN nse_map m ON m.symbol = b.symbol
            AND CAST(b.known_at_utc + INTERVAL 330 MINUTE AS DATE) BETWEEN m.f AND m.l
       LEFT JOIN (SELECT symbol, arg_max(isin, l) isin FROM nse_map GROUP BY 1) b2 ON b2.symbol = b.symbol
 ),
 code_ev AS (
-    SELECT 'announcement' kind, coalesce(m.isin, b2.isin) isin, a.known_at_utc, a.NEWSID source_ref,
+    SELECT 'announcement' kind, coalesce(m.isin, b2.isin) at_isin, a.known_at_utc, a.NEWSID source_ref,
            concat_ws(' / ', a.CATEGORYNAME, a.SUBCATNAME, a.HEADLINE) summary
       FROM bse_ann a
       LEFT JOIN bse_map m ON m.code = a.SCRIP_CD AND CAST(a.known_at_utc + INTERVAL 330 MINUTE AS DATE) BETWEEN m.f AND m.l
@@ -245,8 +264,10 @@ isin_ev AS (
            concat_ws(' ', quarter_end, 'promoter', CAST(promoter_pct AS VARCHAR)) FROM shp_index
 )
 SELECT isin, known_at_utc, kind, source_ref, summary FROM isin_ev
-UNION ALL SELECT isin, known_at_utc, kind, source_ref, summary FROM sym_ev
-UNION ALL SELECT isin, known_at_utc, kind, source_ref, summary FROM code_ev
+UNION ALL SELECT coalesce(c.isin, e.at_isin), e.known_at_utc, e.kind, e.source_ref, e.summary
+      FROM (SELECT kind, at_isin, known_at_utc, source_ref, summary FROM sym_ev
+            UNION ALL SELECT kind, at_isin, known_at_utc, source_ref, summary FROM code_ev) e
+      LEFT JOIN cur c ON c.issuer = substr(e.at_isin, 1, 7)
 ORDER BY isin, known_at_utc
 """
 
@@ -261,12 +282,72 @@ def add_events(con, log=print):
     return r
 
 
-def add_research_tables(con, log=print, only=None):
-    con.execute("INSTALL sqlite; LOAD sqlite;")
-    for alias, path in SOURCES.items():
-        if alias in [r[0] for r in con.execute("SELECT database_name FROM duckdb_databases()").fetchall()]:
-            continue
-        con.execute(f"ATTACH '{path.as_posix()}' AS {alias} (TYPE sqlite, READ_ONLY)")
+# Every column a reader maps to a company. isin_entity covers the ISINs found in the ones the snapshot holds.
+ISIN_COLUMNS = [("px_daily", "isin"), ("security_master", "isin"), ("symbol_isin_history", "isin"),
+                ("nse_symbol_isin", "isin"), ("bse_code_isin", "isin"), ("results_filings", "trading_isin"),
+                ("shp_index", "isin"), ("company_industry", "isin"), ("ar_docs", "isin"), ("ar_facts", "isin"),
+                ("deck_sources", "isin"), ("cc_docs", "isin"), ("events", "isin")]
+
+
+def add_isin_entity(con, log=print):
+    """isin_entity (isin, entity_id): every ISIN of a priced company -> that company, matched by issuer code only.
+
+    px_daily holds only the ISINs that traded in it, so a pre-split ISIN would otherwise join to nothing."""
+    t0 = time.time()
+    have = set(con.execute("SELECT table_name, column_name FROM information_schema.columns").fetchall())
+    union = " UNION ".join(f"SELECT {c} AS isin FROM {t}" for t, c in ISIN_COLUMNS if (t, c) in have)
+    con.execute(f"""
+    CREATE OR REPLACE TABLE isin_entity AS
+    WITH priced AS (SELECT isin, any_value(entity_id) AS entity_id FROM px_daily WHERE isin IS NOT NULL GROUP BY isin),
+         company AS (SELECT DISTINCT entity_id FROM px_daily WHERE entity_id IS NOT NULL),
+         other AS (SELECT isin FROM ({union}) WHERE regexp_matches(isin, '{EQUITY_ISIN_RE}')
+                   EXCEPT SELECT isin FROM priced)
+    SELECT isin, entity_id FROM priced
+    UNION ALL
+    SELECT o.isin, c.entity_id FROM other o JOIN company c ON c.entity_id = substr(o.isin, 1, 7)
+    ORDER BY isin
+    """)
+    n = con.execute("SELECT count(*) FROM isin_entity").fetchone()[0]
+    log(f"  isin_entity: {n:,} ISINs ({time.time() - t0:.0f}s)")
+    return n
+
+
+def _copy_table(con, sources, name, sql, order, log):
+    """Create one snapshot table -> (copy_mode, source rows before, after)."""
+    src = DIRECT.get(name)
+    q = f"CREATE OR REPLACE TABLE {name} AS {sql}" + (f" ORDER BY {order}" if order else "")
+    if not sources.native:
+        sources.load_for(q)
+        con.execute(q)
+        mixed = any(c.rsplit(".", 1)[0] == src for c in sources.text_columns)
+        return ("varchar" if mixed else "typed"), *sources.counts.get(src, (None, None))
+    count = lambda: con.execute(f"SELECT count(*) FROM {src}").fetchone()[0] if src else None   # noqa: E731
+    before = count()
+    try:
+        con.execute("SET sqlite_all_varchar = false")
+        con.execute(q)
+        mode = "typed"
+    except Exception as e:   # noqa: BLE001 - SQLite columns with mixed types: copy as text, report it
+        log(f"  {name}: typed copy failed ({str(e)[:120]}); copying as text")
+        con.execute("SET sqlite_all_varchar = true")
+        con.execute(q)
+        con.execute("SET sqlite_all_varchar = false")
+        mode = "varchar"
+    return mode, before, count()
+
+
+def add_research_tables(con, log=print, only=None, native=None):
+    out = con.execute("SELECT path FROM duckdb_databases() WHERE database_name = current_database()").fetchone()
+    sources = SqliteSources(con, Path(out[0]).parent / "duckdb_tmp" if out and out[0] else None, log, native)
+    try:
+        for alias, path in SOURCES.items():
+            sources.attach(alias, path)
+        return _add_research_tables(con, sources, log, only)
+    finally:
+        sources.close()
+
+
+def _add_research_tables(con, sources, log, only):
     for m in MACROS:
         con.execute(m)
     report = []
@@ -275,20 +356,8 @@ def add_research_tables(con, log=print, only=None):
             continue
         t0 = time.time()
         src = DIRECT.get(name)
-        before = con.execute(f"SELECT count(*) FROM {src}").fetchone()[0] if src else None
-        q = f"CREATE OR REPLACE TABLE {name} AS {sql}" + (f" ORDER BY {order}" if order else "")
-        try:
-            con.execute("SET sqlite_all_varchar = false")
-            con.execute(q)
-            mode = "typed"
-        except Exception as e:   # noqa: BLE001 - SQLite columns with mixed types: copy as text, report it
-            log(f"  {name}: typed copy failed ({str(e)[:120]}); copying as text")
-            con.execute("SET sqlite_all_varchar = true")
-            con.execute(q)
-            con.execute("SET sqlite_all_varchar = false")
-            mode = "varchar"
+        mode, before, after = _copy_table(con, sources, name, sql, order, log)
         n = con.execute(f"SELECT count(*) FROM {name}").fetchone()[0]
-        after = con.execute(f"SELECT count(*) FROM {src}").fetchone()[0] if src else None
         count_ok = None if src is None else before <= n <= after
         cols = [r[0] for r in con.execute(f"DESCRIBE {name}").fetchall()]
         if "known_at_utc" in cols:
@@ -304,6 +373,7 @@ def add_research_tables(con, log=print, only=None):
         add_ar_item_index(con, log)
     if not only:
         add_events(con, log)
+        add_isin_entity(con, log)
     con.execute("CREATE OR REPLACE TABLE pit_report (table_name VARCHAR, n_rows BIGINT, src_rows_before BIGINT, "
                 "src_rows_after BIGINT, count_ok BOOLEAN, copy_mode VARCHAR, "
                 "n_with_time BIGINT, n_time_unparsed BIGINT, min_known_at_utc VARCHAR, max_known_at_utc VARCHAR, "

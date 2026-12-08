@@ -44,6 +44,10 @@ REPO = Path(__file__).resolve().parents[2]
 SCHEMA_SQL = REPO / "tasks" / "arch_v3" / "SCHEMA_V3.sql"
 CASE_MAP = REPO / "tasks" / "arch_v3" / "CASE_MAP.jsonl"
 
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+from reality_engine.identity import isin_bounds  # noqa: E402
+
 DATA_ROOT = Path(os.environ.get("REALITY_DATA_ROOT", REPO / "reality_engine" / "data"))
 SNAPSHOT = DATA_ROOT / "snapshots" / "truth_2026-10-19.duckdb"
 EI = DATA_ROOT / "equity_intelligence.db"
@@ -407,6 +411,19 @@ def _isin_clause(universe) -> str:
     if not universe:
         return ""
     return "WHERE isin IN (%s)" % ",".join("'%s'" % i for i in universe)
+
+
+def _company_key(isin: str) -> str:
+    """One key for every ISIN of a company: the issuer code for equity, else the ISIN itself."""
+    return isin_bounds(isin or "")[0]
+
+
+def _company_clause(universe) -> str:
+    """Like ``_isin_clause`` but takes every ISIN of each company: a split changes the ISIN, not the company."""
+    if not universe:
+        return ""
+    ranges = sorted({isin_bounds(i) for i in universe})
+    return "WHERE " + " OR ".join(f"(isin >= '{lo}' AND isin <= '{hi}')" for lo, hi in ranges)
 
 
 # ---------------------------------------------------------------------------------------
@@ -1087,7 +1104,7 @@ def build_events(mcon: sqlite3.Connection, universe, log) -> dict:
     cal = trading_calendar(log)
     cal_set = set(cal)
     dcon = duckdb_snapshot()
-    where = _isin_clause(universe)
+    where = _company_clause(universe)   # events and prices of one company may sit under its old or new ISIN
     ev = dcon.execute(f"""
         SELECT isin, CAST(known_at_utc AS VARCHAR) AS known_at_utc, kind,
                CAST(source_ref AS VARCHAR) AS source_ref
@@ -1117,21 +1134,22 @@ def build_events(mcon: sqlite3.Connection, universe, log) -> dict:
     log(f"event_day0: {n0:,} rows")
 
     # price/delivery panel for the universe
-    pwhere = _isin_clause(universe)
+    pwhere = _company_clause(universe)
     px = dcon.execute(f"""
         SELECT isin, CAST(date AS VARCHAR) AS date, adj_close, delivery_pct
         FROM px_daily {pwhere}
     """).df()
     dcon.close()
     px["date"] = px.date.astype(str)
-    px = px.sort_values(["isin", "date"])
-    g = px.groupby("isin", sort=False)
+    px["company"] = px["isin"].map(_company_key)
+    px = px.sort_values(["company", "date"])
+    g = px.groupby("company", sort=False)
     px["ret_pct"] = (g.adj_close.pct_change() * 100.0).round(6)
     mean = g.delivery_pct.transform(lambda s: s.rolling(60, min_periods=20).mean())
     std = g.delivery_pct.transform(lambda s: s.rolling(60, min_periods=20).std())
     px["delivery_z"] = ((px.delivery_pct - mean) / std.where(std > 0)).round(6)
     stats = {(r[0], r[1]): (r[2], r[3]) for r in
-             px[["isin", "date", "ret_pct", "delivery_z"]].itertuples(index=False)}
+             px[["company", "date", "ret_pct", "delivery_z"]].itertuples(index=False)}
 
     ei = ro(EI)
     inside = defaultdict(float)
@@ -1142,7 +1160,7 @@ def build_events(mcon: sqlite3.Connection, universe, log) -> dict:
         if not (isin and d and d >= BACKCAST_START):
             continue
         sign = 1 if re.search(r"acq|buy|purchase", (typ or ""), re.I) else -1
-        inside[(isin, d[:10])] += sign * float(val)
+        inside[(_company_key(isin), d[:10])] += sign * float(val)
     deals = defaultdict(float)
     for isin, d, bs, qty, price in ei.execute(
             "SELECT isin, deal_date, buy_sell, quantity, trade_price FROM bulk_block_deals "
@@ -1150,13 +1168,14 @@ def build_events(mcon: sqlite3.Connection, universe, log) -> dict:
         if not (isin and d and d >= BACKCAST_START):
             continue
         sign = 1 if re.search(r"buy", (bs or ""), re.I) else -1
-        deals[(isin, str(d)[:10])] += sign * float(qty or 0) * float(price or 0)
+        deals[(_company_key(isin), str(d)[:10])] += sign * float(qty or 0) * float(price or 0)
     ei.close()
     log(f"flow panels: {len(inside):,} insider (isin,date), {len(deals):,} deal (isin,date)")
 
     idx = {d: i for i, d in enumerate(cal)}
     leak_rows = []
     for eid, isin, session, known in leak_events:
+        company = _company_key(isin)
         i = idx.get(session)
         if i is None:
             continue
@@ -1165,13 +1184,13 @@ def build_events(mcon: sqlite3.Connection, universe, log) -> dict:
             j = i + k
             if 0 <= j < len(cal):
                 d = cal[j]
-                stat = stats.get((isin, d))
+                stat = stats.get((company, d))
                 leak_rows.append((
                     eid, isin, k, d,
                     None if stat is None or pd.isna(stat[0]) else float(stat[0]),
                     None if stat is None or pd.isna(stat[1]) else float(stat[1]),
-                    round(inside.get((isin, d), 0.0), 2) or None,
-                    round(deals.get((isin, d), 0.0), 2) or None,
+                    round(inside.get((company, d), 0.0), 2) or None,
+                    round(deals.get((company, d), 0.0), 2) or None,
                     kn,
                 ))
     clear(mcon, "event_leakage_window")

@@ -67,6 +67,7 @@ import duckdb
 import numpy as np
 import pandas as pd
 
+from reality_engine.identity import isin_entity_sql
 from reality_engine.research.factor_weights import (
     IST,
     connect,
@@ -294,9 +295,7 @@ def trading_calendar(con: duckdb.DuckDBPyConnection, start: str, end: str) -> pd
 
 
 def isin_entity_map(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
-    return con.execute(
-        "SELECT isin, any_value(entity_id) AS entity_id FROM px_daily WHERE isin IS NOT NULL GROUP BY isin"
-    ).df()
+    return con.execute(isin_entity_sql(con)).df()
 
 
 def load_shares(con: duckdb.DuckDBPyConnection, cal: pd.DataFrame) -> pd.DataFrame:
