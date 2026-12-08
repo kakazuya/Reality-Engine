@@ -39,7 +39,7 @@ Behaviour change to note: the old query had no exchange filter; NSE rows only no
 - Resolver (`resolve_results_isin.py`): stores the company's current ISIN, keeps the dated one in `isin_at_date`. Many readers match one ISIN. Against today's table this rewrites 174 ISINs inside the same company; storing the dated ISIN would rewrite 6,311.
 - Snapshot (`snapshot_research_tables.py`): new `isin_entity` table; `events` rows from symbol / BSE-code sources carry the current ISIN. The resolver alone still loses 50 filings, because the price layer lacks the newest ISIN of some companies.
 - Readers: `factor_weights.py`, `flow_signals.py`, `forward_backtest.py`, `info_speed.py` use `isin_entity_sql`; `query/planners/facts.py` and `compare.py` match any ISIN of the company. Without `isin_entity` (frozen files) the old join is used: this code on the frozen snapshot reproduces stored `t260_v4` with 0 cells different.
-- Not changed: `pilot/build_t1.py`, `pilot3/registry.py`, `forward_miss_audit.py` still match exact ISIN.
+- Not changed: `pilot3/registry.py`, `forward_miss_audit.py`, `forward_ocf_check.py` still match exact ISIN. (`pilot/build_t1.py` events and `query/planners/event.py` were fixed after the 8 Dec check, below.)
 
 **Measured** (before = frozen 12-05; after = this code on it, price layer unchanged). Reproduce with `reality_engine/scripts/verify_isin_match.py` (command in its docstring); saved output `D:/RealityEngine/reports/2026-12-08_wf01_isin_match/`.
 
@@ -71,10 +71,16 @@ The same guard now rejects 9 filings it accepted (or did not have) before and ac
 
 **Builds without that extension (later on 8 Dec, `db/duck_sqlite.py`, `docs/DB_BUILD_GUIDELINES.md` section 19).** Tested into a temporary file, now deleted, against `truth_2026-12-05`:
 - **Price layer** (`build_truth_snapshot.py`): same schemas; `px_nse`, `px_bse` identical; `px_daily` 13,895,853 rows with the same keys. It differs in 1 price row and in the total-return factor of 5 companies (12,406 rows).
-- **Cause: ties the existing SQL breaks at random**, not the new reader. `INE729D` 2025-08-04: the share and its rights entitlement have equal turnover (this also removes a 0.2 / 5.0 pair of inferred factors the frozen file has). 22 company-days have two NSE dividends of different amounts and only one is counted. 33 SME corporate actions got another ISIN serial of the same company. **Not fixed here.**
+- **Cause: ties the existing SQL breaks at random**, not the new reader. `INE729D` 2025-08-04: the share and its rights entitlement have equal turnover (this also removes a 0.2 / 5.0 pair of inferred factors the frozen file has). 22 company-days have two NSE dividends of different amounts and only one is counted. 33 SME corporate actions got another ISIN serial of the same company. Fixed afterwards, see below.
 - **Research tables** (`snapshot_research_tables.py`, all but `ar_facts`, `results_facts`, `results_key`, `deck_facts`): same column types; row counts equal except `security_master` and `symbol_isin_history` (live master rebuilt since) and the new `isin_entity`; `bse_ann`, `corporate_actions`, `nse_insider`, `cc_docs`, `ar_docs`, `deck_pages` rows all found in the frozen file; no count or time-parse failure.
 - **Not tested:** the four largest tables (declared types of three match the frozen ones), the `fts` item index (blocked too; skipped), `build_flow_snapshot.py` end to end, and the extension path (cannot load here).
-- `reality_engine/tests/test_duck_sqlite.py` passes. A wider run of 560 tests had 9 failures: 8 also fail on `main` at `383f9bd6`, and the 9th (`test_hp_worker`, a module-name clash) fails only in the combined run, with or without the new test file.
+- `reality_engine/tests/test_duck_sqlite.py` passes. A wider run of 565 tests had 9 failures: 8 also fail on `main` at `383f9bd6`, and the 9th (`test_hp_worker`, a module-name clash) fails only in the combined run, with or without the new test file.
+
+### After the failed check of 8 Dec (verify thread `...62ddf1b63`)
+
+- **Event timeline (blocking).** `events` rows now carry the current ISIN while `query/planners/event.py` still asked for one exact ISIN (BAJFINANCE `INE296A01024`, announcements Jul 2024 to May 2025: 127 rows before, 0 after). It now matches the issuer (`isin_bounds`) for both `events` and `event_day0`. `pilot/build_t1.py` `build_events` does the same, and keys its returns, insider and deal flows by company. Two tests in `test_isin_company_match.py`. The price window of `event.py` still matches one ISIN, as before this branch.
+- **Company master lags.** For 21 issuers the newest traded ISIN is not in `master_companies` yet. A resolver run puts their filings on the newest ISIN (the checker counted 49 filings, INTERARCH and VGL, leaving a master-listed ISIN), so a reader joining filings to `master_companies` by exact ISIN misses them. Not changed here: it is a master refresh.
+- **Random picks (Shivam, 8 Dec: fix them).** Rules and measured scope in `docs/DB_BUILD_GUIDELINES.md` section 20. In frozen 12-05: 2 company-days of equal turnover (share against rights entitlement), 19 company-days with two NSE dividend amounts, and 301 company-days on which an entitlement line stood for a traded share.
 
 ## Callers checked
 

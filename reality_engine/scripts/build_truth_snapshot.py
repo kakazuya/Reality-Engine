@@ -62,6 +62,44 @@ PRICE_TABLES = ("mkt_nse_eq_daily", "daily_price_delivery", "mkt_bse_eq_daily", 
                 "mkt_bse_delivery_daily", "corporate_actions")
 CLEAN_RATIOS = [1 / 2, 1 / 3, 1 / 4, 1 / 5, 1 / 10, 2 / 3, 2 / 5, 3 / 4, 4 / 5,
                 2, 3, 4, 5, 10, 20, 3 / 2, 5 / 2, 5 / 4]
+# Which price line stands for a company on a day (WF-01, 8 Dec 2026). The share (ISIN security type 01) comes before
+# any other line of the issuer: a rights entitlement (type 20) is not the company's price. Then turnover; the remaining
+# keys only make a tie come out the same way on every build. {venue} = series (NSE) or sc_code (BSE).
+IS_SHARE = "(substr(isin, 8, 2) = '01')"
+PICK_ORDER = (f"NOT {IS_SHARE}, (close IS NULL), coalesce(value_inr, 0) DESC, isin DESC, symbol, {{venue}}, "
+              "close DESC, open DESC, volume DESC")
+VENUE = {"px_nse": "series", "px_bse": "sc_code"}
+
+# One row per (entity, ex_date, kind) from corp_action_raw: a parsed factor / amount first, then NSE, NSE SME, BSE.
+# Different dividend amounts of one ISIN and source on one ex-date (interim + final, regular + special) are all paid,
+# so they are added; the same amount listed twice counts once.
+ACTIONS_SQL = """
+    WITH c AS (
+        SELECT a.*, json_extract(params, '$.factor')::DOUBLE factor, json_extract(params, '$.amount')::DOUBLE amount,
+               CASE source WHEN 'nse' THEN 0 WHEN 'nse_sme' THEN 1 ELSE 2 END src_rank
+          FROM corp_action_raw a
+         WHERE kind IN ('split', 'bonus', 'consolidation', 'rights', 'dividend', 'restructure') AND entity_id <> ''
+    ), one AS (
+        SELECT *, row_number() OVER (PARTITION BY entity_id, ex_date, kind
+                                     ORDER BY factor IS NULL, (kind = 'dividend' AND amount IS NULL), src_rank,
+                                              isin DESC, params, text) rn
+          FROM c
+    ), paid AS (
+        SELECT entity_id, ex_date, source, isin, amount, min(text) AS text
+          FROM c WHERE kind = 'dividend' AND amount IS NOT NULL GROUP BY ALL
+    ), added AS (
+        SELECT entity_id, ex_date, source, isin, count(*) n, sum(amount) total,
+               string_agg(text, ' + ' ORDER BY amount, text) AS text
+          FROM paid GROUP BY ALL
+    )
+    SELECT o.entity_id, o.ex_date, o.kind,
+           CASE WHEN d.n > 1 THEN CAST(json_object('amount', round(d.total, 6)) AS VARCHAR) ELSE o.params END AS params,
+           CASE WHEN d.n > 1 THEN d.text ELSE o.text END AS text, o.source, o.factor
+      FROM one o
+      LEFT JOIN added d ON o.kind = 'dividend' AND d.entity_id = o.entity_id AND d.ex_date = o.ex_date
+           AND d.source = o.source AND d.isin = o.isin
+     WHERE o.rn = 1
+"""
 
 
 # ----------------------------------------------------------------------------
@@ -217,7 +255,8 @@ def build(out_path: Path, native: bool | None = None):
                volume, turnover_lacs * 1e5 AS value_inr, num_trades, deliverable_qty, delivery_pct
           FROM re.mkt_nse_full_daily
          WHERE series IN ({eq}) AND date > '{NSE_OLD_FORMAT_LAST}'
-    ), w AS (SELECT * FROM nse_symbol_isin),
+    ), w AS (SELECT symbol, first_date, arg_max(isin, concat_ws('|', last_date, isin)) AS isin
+               FROM nse_symbol_isin GROUP BY 1, 2),
     asof_hit AS (
         SELECT f.*, w.isin FROM full_rows f ASOF LEFT JOIN w ON f.symbol = w.symbol AND f.date >= w.first_date
     ), earliest AS (
@@ -237,7 +276,8 @@ def build(out_path: Path, native: bool | None = None):
           FROM re.mkt_bse_eq_daily
          WHERE (file_format = 'legacy' AND sc_type = 'Q')
             OR (file_format = 'udiff' AND substr(isin, 8, 2) = '01' AND isin LIKE 'INE%')
-    ), w AS (SELECT * FROM bse_code_isin),
+    ), w AS (SELECT sc_code, first_date, arg_max(isin, concat_ws('|', last_date, isin)) AS isin
+               FROM bse_code_isin GROUP BY 1, 2),
     asof_hit AS (
         SELECT r.*, w.isin AS map_isin FROM raw r ASOF LEFT JOIN w ON r.sc_code = w.sc_code AND r.date >= w.first_date
     ), earliest AS (SELECT sc_code, arg_min(isin, first_date) isin FROM w GROUP BY 1)
@@ -263,14 +303,17 @@ def build(out_path: Path, native: bool | None = None):
         ev.append({"entity_id": (r[0] or "")[:7], "isin": r[0], "ex_date": r[4], "kind": kind, "params": json.dumps(p or {}),
                    "text": r[2], "source": "nse"})
     # NSE SME feed: its "isin" field is an internal number, so map symbol -> ISIN as of the ex-date.
-    sym_windows = sq("SELECT symbol, isin, first_date, last_date FROM nse_symbol_isin").df()
+    sym_windows = sq("SELECT symbol, isin, first_date, last_date FROM nse_symbol_isin "
+                     "ORDER BY symbol, first_date, last_date, isin").df()
 
     def sym_to_isin(sym, d):
         w = sym_windows[sym_windows["symbol"] == sym]
         if w.empty:
             return None
         hit = w[(w["first_date"] <= pd.Timestamp(d)) & (w["last_date"] >= pd.Timestamp(d))]
-        return (hit if not hit.empty else w).iloc[0]["isin"]
+        if hit.empty:   # outside every window: the last one that had started, else the first
+            hit = w[w["first_date"] <= pd.Timestamp(d)]
+        return hit.iloc[-1]["isin"] if not hit.empty else w.iloc[0]["isin"]
 
     for f in glob.glob(str(RAW / "nse_corpact_sme" / "*.json")):
         for x in json.load(open(f, encoding="utf-8")):
@@ -282,7 +325,8 @@ def build(out_path: Path, native: bool | None = None):
             kind, p = parse_action(x.get("subject"), x.get("faceVal"))
             ev.append({"entity_id": (isin or "")[:7], "isin": isin, "ex_date": exd, "kind": kind,
                        "params": json.dumps(p or {}), "text": x.get("subject"), "source": "nse_sme"})
-    code_isin = dict(sq("SELECT sc_code, arg_max(isin, last_date) FROM bse_code_isin GROUP BY 1").fetchall())
+    code_isin = dict(sq("SELECT sc_code, arg_max(isin, concat_ws('|', last_date, isin)) "
+                        "FROM bse_code_isin GROUP BY 1").fetchall())
     for f in glob.glob(str(RAW / "bse_corpact" / "*.json")):
         for x in json.load(open(f, encoding="utf-8")):
             isin = code_isin.get(str(x.get("scrip_code")))
@@ -294,19 +338,24 @@ def build(out_path: Path, native: bool | None = None):
     ca = ca[ca["ex_date"].notna()]
     sq("CREATE OR REPLACE TABLE corp_action_raw AS SELECT * FROM ca")
 
-    # primary daily close per entity (NSE first), used for factor computation and jump checks
-    sq("""
+    # primary daily close per entity (NSE first), used for factor computation and jump checks. NSE gives way to BSE
+    # only when NSE traded just a non-share line that day and BSE traded the share.
+    best = {t: f"SELECT entity_id, date, close, open, {IS_SHARE} is_share FROM {t} WHERE entity_id IS NOT NULL "
+               f"QUALIFY row_number() OVER (PARTITION BY entity_id, date ORDER BY {PICK_ORDER.format(venue=v)}) = 1"
+            for t, v in VENUE.items()}
+    sq(f"""
     CREATE OR REPLACE TABLE px_primary_raw AS
-    WITH n AS (SELECT entity_id, date, arg_max(close, coalesce(value_inr, 0)) AS close,
-                      arg_max(open, coalesce(value_inr, 0)) AS open, sum(value_inr) value_inr FROM px_nse
-                WHERE entity_id IS NOT NULL GROUP BY 1, 2),
-         b AS (SELECT entity_id, date, arg_max(close, coalesce(value_inr, 0)) AS close,
-                      arg_max(open, coalesce(value_inr, 0)) AS open, sum(value_inr) value_inr FROM px_bse
-                WHERE entity_id IS NOT NULL GROUP BY 1, 2)
-    SELECT coalesce(n.entity_id, b.entity_id) entity_id, coalesce(n.date, b.date) date,
-           coalesce(n.close, b.close) AS "close", coalesce(n.open, b.open) AS "open",
-           CASE WHEN n.close IS NOT NULL THEN 'NSE' ELSE 'BSE' END exch
-      FROM n FULL OUTER JOIN b ON n.entity_id = b.entity_id AND n.date = b.date
+    WITH n AS ({best['px_nse']}),
+         b AS ({best['px_bse']}),
+         j AS (SELECT coalesce(n.entity_id, b.entity_id) entity_id, coalesce(n.date, b.date) date,
+                      n.close n_close, n.open n_open, b.close b_close, b.open b_open,
+                      n.is_share IS NOT DISTINCT FROM b.is_share same_line,
+                      n.close IS NOT NULL AND (n.is_share OR NOT coalesce(b.is_share, false)) use_nse
+                 FROM n FULL OUTER JOIN b ON n.entity_id = b.entity_id AND n.date = b.date)
+    SELECT entity_id, date, CASE WHEN use_nse THEN n_close ELSE b_close END AS "close",
+           CASE WHEN use_nse THEN coalesce(n_open, CASE WHEN same_line THEN b_open END) ELSE b_open END AS "open",
+           CASE WHEN use_nse THEN 'NSE' ELSE 'BSE' END exch
+      FROM j
     """)
     sq("""
     CREATE OR REPLACE TABLE px_primary_raw AS
@@ -315,20 +364,13 @@ def build(out_path: Path, native: bool | None = None):
       FROM px_primary_raw
     """)
 
-    # one row per (entity, ex_date, kind): prefer a parsed factor; NSE text over BSE text
+    # one row per (entity, ex_date, kind): see ACTIONS_SQL
+    sq(f"CREATE OR REPLACE TEMP TABLE action_pick AS {ACTIONS_SQL}")
     cap = sq("""
-    WITH c AS (
-        SELECT a.*, json_extract(params, '$.factor')::DOUBLE factor,
-               row_number() OVER (PARTITION BY entity_id, ex_date, kind
-                                  ORDER BY (json_extract(params, '$.factor') IS NULL), (source <> 'nse')) rn
-          FROM corp_action_raw a
-         WHERE kind IN ('split', 'bonus', 'consolidation', 'rights', 'dividend', 'restructure') AND entity_id <> ''
-    )
-    SELECT c.entity_id, c.ex_date, c.kind, c.params, c.text, c.source, c.factor,
-           p.prev_close, p.close AS ex_close, p.open AS ex_open
-      FROM c
+    SELECT c.*, p.prev_close, p.close AS ex_close, p.open AS ex_open
+      FROM action_pick c
       LEFT JOIN px_primary_raw p ON p.entity_id = c.entity_id AND p.date = c.ex_date
-     WHERE rn = 1
+     ORDER BY c.entity_id, c.ex_date, c.kind
     """).df()
 
     def price_factor(r):
@@ -432,23 +474,25 @@ def build(out_path: Path, native: bool | None = None):
           FROM {t}_adj
         """)
 
-    # primary series: NSE row when the entity traded on NSE that day, else BSE
-    sq("""
+    # primary series: one line per exchange (PICK_ORDER), then NSE, unless NSE has only a non-share line and BSE the share
+    ranked = {t: f"SELECT *, {IS_SHARE} is_share, row_number() OVER (PARTITION BY entity_id, date "
+                 f"ORDER BY {PICK_ORDER.format(venue=v)}) rn FROM {t}_adj WHERE entity_id IS NOT NULL"
+              for t, v in VENUE.items()}
+    sq(f"""
     CREATE OR REPLACE TABLE px_daily AS
-    WITH n AS (SELECT *, row_number() OVER (PARTITION BY entity_id, date ORDER BY value_inr DESC NULLS LAST) rn
-                 FROM px_nse_adj WHERE entity_id IS NOT NULL),
-         b AS (SELECT *, row_number() OVER (PARTITION BY entity_id, date ORDER BY value_inr DESC NULLS LAST) rn
-                 FROM px_bse_adj WHERE entity_id IS NOT NULL)
+    WITH n AS (SELECT * FROM ({ranked['px_nse']}) WHERE rn = 1),
+         b AS (SELECT * FROM ({ranked['px_bse']}) WHERE rn = 1)
     SELECT 'NSE' exch, entity_id, date, isin, symbol, series AS segment, open, high, low, close, volume,
            value_inr, deliverable_qty, delivery_pct, cum_price_factor, cum_div_factor,
            adj_open, adj_high, adj_low, adj_close, adj_volume, tr_close
-      FROM n WHERE rn = 1
+      FROM n WHERE is_share
+        OR NOT EXISTS (SELECT 1 FROM b WHERE b.entity_id = n.entity_id AND b.date = n.date AND b.is_share)
     UNION ALL
     SELECT 'BSE', b.entity_id, b.date, b.isin, b.symbol, b.sc_group, b.open, b.high, b.low, b.close, b.volume,
            b.value_inr, b.deliverable_qty, b.delivery_pct, b.cum_price_factor, b.cum_div_factor,
            b.adj_open, b.adj_high, b.adj_low, b.adj_close, b.adj_volume, b.tr_close
-      FROM b WHERE rn = 1
-       AND NOT EXISTS (SELECT 1 FROM n WHERE n.entity_id = b.entity_id AND n.date = b.date AND n.rn = 1)
+      FROM b WHERE NOT EXISTS (SELECT 1 FROM n WHERE n.entity_id = b.entity_id AND n.date = b.date
+                                                AND (n.is_share OR NOT b.is_share))
     """)
     sq("""
     CREATE OR REPLACE TABLE entity AS

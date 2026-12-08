@@ -13,6 +13,7 @@ import re
 from datetime import date, datetime, timedelta
 from typing import Any
 
+from reality_engine.identity import isin_bounds
 from reality_engine.query import compute
 
 from . import envelope, fmt_num, identity_symbols, in_period, isin_of
@@ -56,9 +57,9 @@ def _day0_rows(ctx: Any, isin: str, lo: str, hi: str,
         return ctx.rows(
             "market_state",
             "SELECT event_id, event_kind, known_at, session_0 FROM event_day0 "
-            "WHERE isin = ? AND session_0 >= ? AND session_0 <= ? AND known_at <= ? "
+            "WHERE isin >= ? AND isin <= ? AND session_0 >= ? AND session_0 <= ? AND known_at <= ? "
             "ORDER BY session_0 DESC, known_at DESC LIMIT 60",
-            (isin, lo, hi, f"{as_of}T23:59:59")), True
+            (*isin_bounds(isin), lo, hi, f"{as_of}T23:59:59")), True
     except Exception:  # noqa: BLE001 - the T1 store is optional; ann is the next source
         return [], False
 
@@ -85,10 +86,10 @@ def _snapshot_rows(ctx: Any, isin: str, lo: str, hi: str,
     try:
         return ctx.duck_rows(
             "SELECT isin, known_at_utc, kind, source_ref, summary FROM events "
-            "WHERE isin = ? AND CAST(known_at_utc AS DATE) >= CAST(? AS DATE) "
+            "WHERE isin >= ? AND isin <= ? AND CAST(known_at_utc AS DATE) >= CAST(? AS DATE) "
             "AND CAST(known_at_utc AS DATE) <= CAST(? AS DATE) "
             "AND CAST(known_at_utc AS DATE) <= CAST(? AS DATE) "
-            "ORDER BY known_at_utc LIMIT 25", [isin, lo, hi, as_of])
+            "ORDER BY known_at_utc LIMIT 25", [*isin_bounds(isin), lo, hi, as_of])
     except Exception:  # noqa: BLE001 - duckdb/snapshot are optional in a fixture root
         return []
 
