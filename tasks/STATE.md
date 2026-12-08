@@ -16,7 +16,7 @@ History `docs/state_history/` (previous: `STATE_2026-12-06_1554.md`); method `do
 2. Factor studies first (5 Dec): map `.scratch/promotable-trading-strategy/`; later T-239, T-229. **Ticket 01 merged 8 Dec (check 4 PASS), not pushed: new data `truth_2026-12-08` + `D:/RealityEngine/t260_v5/`; 12-05 frozen. WF-08 `mcp:3a43092e` told to run (Prove only). `scheduled-task:5741ec2b` pinned to 12-05 until Shivam moves the ledger. Open: BSE dividend amounts never parsed, 2 wrong `INE477B` dividends (`docs/research/T-260_v2_upstream_fixes.md` section 3).**
 3. T-255: `conftest.py` blocks SQLite writes to live stores; full-suite "no file changed" check not run, stays open. Telegram fetching on PC. T-248 SSD: 67 legacy findings.
 4. `docs/research/freehand_vs_opencode_2026-12-08.md`. Wayfinder skills: `.scratch/` tracker, push nothing.
-5. Heartbeat (8 Dec) assigns, verifies, merges+pushes first-pass PASS; Claude first until 9 Dec 03:45 IST: `docs/HEARTBEAT_MANAGER.md`. WF-02, 04, 05 merged (05: 4th check PASS). WF-08 books: `t3/wf-08-candidate-books`.
+5. Heartbeat (8 Dec) assigns, verifies, merges+pushes first-pass PASS; Claude first until 11 Dec 23:30 IST: `docs/HEARTBEAT_MANAGER.md`. WF-02, 04, 05 merged (05: 4th check PASS). WF-08 books: `t3/wf-08-candidate-books`.
 
 ## Standing pointers
 Telegram build T-214/T-218: `tasks/handoff/T-214_TG_BUILD_PLAN.md`, queue `D:/RealityEngine/tg_build/build_queue.csv`, repairs `tasks/store_repair/INDEX.md`. Machines: `machines/VAIBHAV_LAPTOP.md` (main), `machines/PERFECT_MACHINE.md` (helper). Run map `tasks/handoff/T-239_T-229_T-228_runmap_2026-12-05.md`.

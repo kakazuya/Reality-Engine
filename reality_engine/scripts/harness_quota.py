@@ -4,8 +4,9 @@ Reads the usage windows T3 caches in ``~/.t3/caches``. Candidates: Claude (Sonne
 Antigravity accounts (Gemini 4 Hydrogen high). OpenCode Go is not a candidate. Quota left is the smallest
 remainder over an account's windows. Disabled accounts and caches older than 3 hours are skipped.
 
-Until ``CLAUDE_FIRST_UNTIL`` (Shivam 8 Dec: drain Claude, then use the free reset) Claude is picked while both
-its windows have quota. 5-hour window gone with weekly left: best Antigravity. Weekly gone: no pick.
+Until ``CLAUDE_FIRST_UNTIL`` (Shivam 9 Dec: Claude first until its weekly window resets) Claude is picked while
+both its windows have quota. A window gone: best Antigravity. Weekly gone with a free reset still unused: no
+pick, ask for it to be redeemed.
 
     python -m reality_engine.scripts.harness_quota     # JSON: {"pick": ... or null, "mode", "note", "all": [...]}
 """
@@ -26,7 +27,7 @@ CANDIDATES = [
 FLOOR_PCT = 15.0
 STALE_MINUTES = 180
 GONE_PCT = 2.0
-CLAUDE_FIRST_UNTIL = dt.datetime(2026, 12, 8, 22, 15, tzinfo=dt.timezone.utc)  # 9 Dec 03:45 IST
+CLAUDE_FIRST_UNTIL = dt.datetime(2026, 12, 11, 18, 0, tzinfo=dt.timezone.utc)  # 11 Dec 23:30 IST, weekly reset
 
 
 def _time(text: str) -> dt.datetime:
@@ -69,11 +70,16 @@ def choose(caches: Path, now: dt.datetime, claude_first_until: dt.datetime | Non
     out["mode"] = "claude-first"
     weekly, _ = quota_left(claude, "seven_day", now)
     five, _ = quota_left(claude, "five_hour", now)
+    others = [r for r in usable if r["instanceId"] != "claudeAgent"]
+    fallback = max(others, key=lambda r: r["left"]) if others else None
+    credits = ((claude.get("usageLimits") or {}).get("resetCredits") or {}).get("availableCount", 0)
     if weekly is not None and weekly < GONE_PCT:
-        out.update(pick=None, note="Claude weekly quota used up: redeem the free reset")
+        if credits:
+            out.update(pick=None, note="Claude weekly quota used up: redeem the free reset")
+        else:
+            out.update(pick=fallback, note="Claude weekly quota used up until it resets")
     elif five is not None and five < GONE_PCT:
-        others = [r for r in usable if r["instanceId"] != "claudeAgent"]
-        out.update(pick=max(others, key=lambda r: r["left"]) if others else None, note="Claude 5-hour window used up")
+        out.update(pick=fallback, note="Claude 5-hour window used up")
     else:
         out["pick"] = row
     return out

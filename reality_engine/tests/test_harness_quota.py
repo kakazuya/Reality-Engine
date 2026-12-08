@@ -48,4 +48,9 @@ def test_claude_first_window(tmp_path):
     assert hq.choose(tmp_path, NOW, later)["pick"]["instanceId"] == "antigravity"
     _cache(tmp_path, "claudeAgent", [_w("five_hour", 10), _w("seven_day", 100)])
     out = hq.choose(tmp_path, NOW, later)
+    assert out["pick"]["instanceId"] == "antigravity" and "until it resets" in out["note"]
+    body = json.loads((tmp_path / "claudeAgent.json").read_text(encoding="utf-8"))
+    body["usageLimits"]["resetCredits"] = {"availableCount": 1}
+    (tmp_path / "claudeAgent.json").write_text(json.dumps(body), encoding="utf-8")
+    out = hq.choose(tmp_path, NOW, later)
     assert out["pick"] is None and "free reset" in out["note"]
