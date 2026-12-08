@@ -92,6 +92,21 @@ The same guard now rejects 9 filings it accepted (or did not have) before and ac
 - Label only: 1,265 GPIL days carry `INE177H01039` where 12-05 has `INE177H01021` (two windows in the symbol map start on 2021-10-27); price and turnover identical.
 - `security_master` and `symbol_isin_history` are larger because the live master was rebuilt after 12-05. BSE announcements end 16 Nov.
 
+### Panel and veto file on the new data: `D:/RealityEngine/t260_v5/` (8 Dec; v3 and v4 untouched)
+
+```
+python -m reality_engine.research.forward_fundamentals_store --snapshot <truth_2026-12-08.duckdb> --out D:/RealityEngine/t260_v5 --v1-dir D:/RealityEngine/t260 --v2-dir D:/RealityEngine/t260_v2 --v3-dir D:/RealityEngine/t260_v3 --workers 4
+python -m reality_engine.research.bse_reg30_vetoes --snapshot <truth_2026-12-08.duckdb> --panel D:/RealityEngine/t260_v5/forward_panel.parquet --out D:/RealityEngine/t260_v5
+```
+
+Against `t260_v4`: 99,284 rows and 2,307 companies in both, 24,466 cells filled and 59 emptied (the 24,444 above came from the earlier emulation on the 12-05 price layer). Veto totals unchanged against `t260_v3`. Newly linked filings switch 7 companies between consolidated and standalone accounts (`factor_weights.py` picks the basis; JB Chemicals revenue is now standalone, about 7% lower). **Check 4 (8 Dec): PASS** (verify thread `...d9c6a6d6`).
+
+**Known wrong or missing in the new data (found by check 4, not fixed):**
+- `INE477B` (Dhunseri Ventures): the exchange feed carries another company's dividend, now added: 2017-07-28 shows 10 (should be 2), 2025-08-01 shows 6 (should be 5).
+- An interim and a final dividend of the same amount on one day count once (4 cases found).
+- No BSE dividend amount is ever parsed (`build_truth_snapshot.py` `parse_action`): 785 of 3,036 dividend payers have no amount, so their total returns omit dividends. Same in 12-05.
+- `truth_report.source_db` of 12-08 names a database path that does not exist (the build was launched from the worktree); the build log shows it read the main checkout's store.
+
 ## Callers checked
 
 | Caller | Uses | Status |
