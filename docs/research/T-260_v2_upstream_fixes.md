@@ -27,7 +27,47 @@ Behaviour change to note: the old query had no exchange filter; NSE rows only no
 
 - **Historical state (6 Dec):** `equity_intelligence.db` `symbol_isin_history` NSE rows (`3,223`) all started on or after `2026-11-11` because `build_security_master.py` previously ran `DROP TABLE` and rebuilt strictly from on-disk bhavcopy zips (`nse_cm`, `nse_cm_isin`). `truth_2026-12-05.duckdb` copied that truncated table (`snapshot_research_tables.py`, `DIRECT`, `SELECT * FROM ei.symbol_isin_history`).
 - **Live fix (8 Dec):** `build_security_master.py` now merges prior/seeded NSE runs (`mkt_nse_eq_daily`, `truth_2026-11-04.duckdb` seed, and on-disk zips) incrementally without double-counting, and live `equity_intelligence.db` `symbol_isin_history` was rebuilt (`4,782` NSE rows `2011-06-22..2026-12-04`, `5,359` BSE rows, `8,746` `security_master` ISINs, `PRAGMA quick_check=ok`).
-- **Frozen snapshot & downstream status:** `build_truth_snapshot.py` builds `nse_symbol_isin` from `mkt_nse_eq_daily` and `daily_price_delivery` plus exchange listings (`2011` on). `truth_2026-12-05.duckdb` stays frozen with its pre-rebuild `symbol_isin_history` / `events` / `results_filings` / `results_key` tables, and `results_xbrl.db` `filings_isin` remains stale (`1,082` unresolved files) until `resolve_results_isin` runs prior to any new snapshot. Readers querying `symbol_isin_history` on `truth_2026-12-05.duckdb` still need the `nse_symbol_isin` fallback (`nse_symbol_windows`).
+- **Frozen snapshot & downstream status:** `truth_2026-12-05.duckdb` stays frozen with its pre-rebuild `symbol_isin_history` / `events` / `results_filings` / `results_key`, and live `results_xbrl.db` `filings_isin` is still the old resolution. **Do NOT run `resolve_results_isin`, `run_eod_market.py` or a snapshot rebuild until the WF-01 company match below is merged and Shivam has picked an option in ticket 01.** The code before it would take the company link from 393 filings (50 companies). Readers of `symbol_isin_history` on the frozen file still need the `nse_symbol_isin` fallback (`nse_symbol_windows`).
+
+## 3. WF-01: old and new ISINs are one company (8 Dec, tested on copies, not merged)
+
+**Cause of the 393.** The resolver moves a filing to the ISIN valid on its date; `px_daily` holds only the ISINs that traded in it, and the research joins matched ISIN exactly.
+
+**Rule.** Same company = same 7-character issuer code (the price layer's `entity_id`), never the symbol (`reality_engine/identity.py`).
+
+**Where, and why both places.**
+- Resolver (`resolve_results_isin.py`): stores the company's current ISIN, keeps the dated one in `isin_at_date`. Many readers match one ISIN. Against today's table this rewrites 174 ISINs inside the same company; storing the dated ISIN would rewrite 6,311.
+- Snapshot (`snapshot_research_tables.py`): new `isin_entity` table; `events` rows from symbol / BSE-code sources carry the current ISIN. The resolver alone still loses 50 filings, because the price layer lacks the newest ISIN of some companies.
+- Readers: `factor_weights.py`, `flow_signals.py`, `forward_backtest.py`, `info_speed.py` use `isin_entity_sql`; `query/planners/facts.py` and `compare.py` match any ISIN of the company. Without `isin_entity` (frozen files) the old join is used: this code on the frozen snapshot reproduces stored `t260_v4` with 0 cells different.
+- Not changed: `pilot/build_t1.py`, `pilot3/registry.py`, `forward_miss_audit.py` still match exact ISIN.
+
+**Measured** (before = frozen 12-05; after = this code on it, price layer unchanged). Reproduce with `reality_engine/scripts/verify_isin_match.py` (command in its docstring); saved output `D:/RealityEngine/reports/2026-12-08_wf01_isin_match/`.
+
+| Filings, `period_end` 2016 on (110,547) | Result |
+|---|---|
+| Linked before / after | 109,101 / 110,268 |
+| **Lost** | **0** (all years, 111,727 filings: also 0) |
+| Gained | 1,167 filings, 74 companies (all years: 1,202, 84) |
+| Against the old 1,088 / 72 | all 1,088 included; 79 more (32 had a stored ISIN with no price rows, 47 had none) |
+| Of the 393 that a plain re-run would lose | 392 stay on their company; 1 is the move below |
+| Still unlinked | 279: 184 have no ISIN from any rule, 95 belong to a company with no price rows |
+| Moved to another company | 1 |
+
+- **The move:** `INTEGRATED_FILING_INDAS_1573586_13112025050829_WEB.xml` (symbol SRPL, 2025-09-30) goes from `INE614Z` (Giriraj Civil Developers) to `INE008Z` (Shree Ram Proteins). The filing names Shree Ram Proteins and reports its paid-up capital 214,200,000 at face value 1; it carries Giriraj's ISIN by mistake.
+- **New links whose filed ISIN names another issuer** (32 filings, typos; company names match): BLUEBLENDS 21, GBGLOBAL 9, TULSI 2. 49 gained filings have a blank filed ISIN and rest on symbol or code history alone (`new_links_by_company.csv`).
+- **`events`** (3,469,188 rows, same count): 0 rows and 0 companies lost in any of the 14 kinds. Gains: circuit_hit 87,156 (to 239,857 linked), insider 51,730, deal_nse 50,145, board meetings 7,106, SAST 5,170, announcement 3,442, shareholding 3,114, results 1,202, BSE deals 242, annual report 87, deck 27, concall 10. Only move: the SRPL filing.
+- **Panels:** `t260_v3` and `t260_v4` (2,307 companies, 99,284 rows each): no company or row missing, none has fewer filings, 31 have more, 14 go from none to some. Value-level rebuild is v4 code only (v3 was built by older code): 24,444 cells filled, **59 emptied on 19 companies**.
+
+| Emptied cells | Why | Real loss? |
+|---|---|---|
+| 17, `fwd_pe_1y`, 15 companies | refit estimate of profit went from small positive to negative, so no P/E | no |
+| 15, `fwd_*` and ranks, `INE752P` 2021-09-30, `INE221H` 2023-04-28 | refit estimate crossed the existing forward-valuation guard | no |
+| 10, `equity` / `roe`, `INE754A` 2021 | the old value was 100x too big (annual report "Rs crore" for lakh); now rejected | no |
+| 17, year-on-year, `pat_accel`, `est_pat_trend`, `INE619A` (Ruchi Soya) 2021-2022 | with earlier quarters now present, the existing unit-slip guard rejects its 2019-12 quarter (a large one-off profit that looks genuine) | **yes**; guard not changed |
+
+The same guard now rejects 9 filings it accepted (or did not have) before and accepts 2 it rejected. Input values change (not just fill) on 4 companies. Estimates change on almost every row because the expanding-window fits get more training data, so rank-based results will not be identical.
+
+**Not tested.** The price layer was not rebuilt, and no real snapshot was built: Windows Application Control blocks DuckDB's `sqlite_scanner` extension for this session, so `build_truth_snapshot.py` stops at its first step. `results_filings` / `results_key` were emulated by swapping `trading_isin`; `events` and `isin_entity` ran the real SQL.
 
 ## Callers checked
 
@@ -47,4 +87,4 @@ All with `REALITY_DATA_ROOT` set to an empty temp folder.
 - `test_factor_weights_pit.py`: 12 passed (15:29 vs 15:31 IST for the helper, `promoter_history`, `quarter_facts`; Friday after close to Monday; Saturday, Sunday, holiday; calendar rule equals session rule; truncated history with and without `nse_symbol_isin`; `nse_listing` rows never outrank observed; after-close insider trade on the rebalance day not counted).
 - Existing: `test_factor_weights.py`, `test_factor_deep.py`, `test_flow_signals.py` with the new file: 68 passed. `test_factor_rewards*.py`, `test_factor_store91*.py`: 44 passed.
 - `python reality_engine/scripts/ssd_write_lint.py` on `factor_weights.py` and `test_factor_weights_pit.py`: `0 finding(s)`.
-- No live store or snapshot was written. The snapshot and live SQLite were opened read-only to confirm the truncation (HDFCAMC: `symbol_isin_history` 2026-11-11 to 2026-12-04; `nse_symbol_isin` 2018-08-06 to 2026-10-23).
+- Sections 1-2: no live store or snapshot was written. The snapshot and live SQLite were opened read-only to confirm the truncation (HDFCAMC: `symbol_isin_history` 2026-11-11 to 2026-12-04; `nse_symbol_isin` 2018-08-06 to 2026-10-23).

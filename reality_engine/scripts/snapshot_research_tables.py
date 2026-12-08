@@ -15,6 +15,7 @@ store to the same file, read-only from SQLite:
   flows       fii_dii_cash, nsdl_fpi_daily
   policy      policy_events, pib_releases (metadata only)
   events      one row per company event across all stores (isin, known_at_utc, kind, source_ref, summary)
+  identity    isin_entity (every ISIN of a priced company -> entity_id, so old and new ISINs match one company)
 
 Point in time: every table with a time it became public gets
   known_at_src        the original string, unchanged
@@ -30,6 +31,8 @@ a source time, and rows whose source time did not parse (must be 0).
 """
 import time
 from pathlib import Path
+
+from reality_engine.identity import CURRENT_ISIN_SQL, EQUITY_ISIN_RE
 
 DATA = Path(__file__).resolve().parents[1] / "data"
 ROOT = DATA.parents[1]
@@ -198,7 +201,8 @@ def add_ar_item_index(con, log=print):
 
 EVENTS_SQL = """
 CREATE OR REPLACE TABLE events AS
-WITH nse_map AS (SELECT symbol, isin, CAST(first_date AS DATE) f, CAST(last_date AS DATE) l FROM symbol_isin_history
+WITH cur AS (""" + CURRENT_ISIN_SQL + """),   -- symbol / code sources give the company's current ISIN (WF-01)
+     nse_map AS (SELECT symbol, isin, CAST(first_date AS DATE) f, CAST(last_date AS DATE) l FROM symbol_isin_history
                  WHERE exchange = 'NSE'),
      bse_map AS (SELECT symbol AS code, isin, CAST(first_date AS DATE) f, CAST(last_date AS DATE) l FROM symbol_isin_history
                  WHERE exchange = 'BSE'),
@@ -213,14 +217,14 @@ by_sym AS (   -- symbol-keyed sources: ISIN valid on the event's IST date
            concat_ws(' ', 'meeting', meeting_date, purpose) FROM board_meetings
 ),
 sym_ev AS (
-    SELECT b.kind, coalesce(m.isin, b2.isin) isin, b.known_at_utc, b.source_ref, b.summary
+    SELECT b.kind, coalesce(m.isin, b2.isin) at_isin, b.known_at_utc, b.source_ref, b.summary
       FROM by_sym b
       LEFT JOIN nse_map m ON m.symbol = b.symbol
            AND CAST(b.known_at_utc + INTERVAL 330 MINUTE AS DATE) BETWEEN m.f AND m.l
       LEFT JOIN (SELECT symbol, arg_max(isin, l) isin FROM nse_map GROUP BY 1) b2 ON b2.symbol = b.symbol
 ),
 code_ev AS (
-    SELECT 'announcement' kind, coalesce(m.isin, b2.isin) isin, a.known_at_utc, a.NEWSID source_ref,
+    SELECT 'announcement' kind, coalesce(m.isin, b2.isin) at_isin, a.known_at_utc, a.NEWSID source_ref,
            concat_ws(' / ', a.CATEGORYNAME, a.SUBCATNAME, a.HEADLINE) summary
       FROM bse_ann a
       LEFT JOIN bse_map m ON m.code = a.SCRIP_CD AND CAST(a.known_at_utc + INTERVAL 330 MINUTE AS DATE) BETWEEN m.f AND m.l
@@ -245,8 +249,10 @@ isin_ev AS (
            concat_ws(' ', quarter_end, 'promoter', CAST(promoter_pct AS VARCHAR)) FROM shp_index
 )
 SELECT isin, known_at_utc, kind, source_ref, summary FROM isin_ev
-UNION ALL SELECT isin, known_at_utc, kind, source_ref, summary FROM sym_ev
-UNION ALL SELECT isin, known_at_utc, kind, source_ref, summary FROM code_ev
+UNION ALL SELECT coalesce(c.isin, e.at_isin), e.known_at_utc, e.kind, e.source_ref, e.summary
+      FROM (SELECT kind, at_isin, known_at_utc, source_ref, summary FROM sym_ev
+            UNION ALL SELECT kind, at_isin, known_at_utc, source_ref, summary FROM code_ev) e
+      LEFT JOIN cur c ON c.issuer = substr(e.at_isin, 1, 7)
 ORDER BY isin, known_at_utc
 """
 
@@ -259,6 +265,36 @@ def add_events(con, log=print):
     r = con.execute("SELECT count(*), count(isin), count(known_at_utc) FROM events").fetchone()
     log(f"  events: {r[0]:,} rows, {r[1]:,} with isin, {r[2]:,} with time ({time.time() - t0:.0f}s)")
     return r
+
+
+# Every column a reader maps to a company. isin_entity covers the ISINs found in the ones the snapshot holds.
+ISIN_COLUMNS = [("px_daily", "isin"), ("security_master", "isin"), ("symbol_isin_history", "isin"),
+                ("nse_symbol_isin", "isin"), ("bse_code_isin", "isin"), ("results_filings", "trading_isin"),
+                ("shp_index", "isin"), ("company_industry", "isin"), ("ar_docs", "isin"), ("ar_facts", "isin"),
+                ("deck_sources", "isin"), ("cc_docs", "isin"), ("events", "isin")]
+
+
+def add_isin_entity(con, log=print):
+    """isin_entity (isin, entity_id): every ISIN of a priced company -> that company, matched by issuer code only.
+
+    px_daily holds only the ISINs that traded in it, so a pre-split ISIN would otherwise join to nothing."""
+    t0 = time.time()
+    have = set(con.execute("SELECT table_name, column_name FROM information_schema.columns").fetchall())
+    union = " UNION ".join(f"SELECT {c} AS isin FROM {t}" for t, c in ISIN_COLUMNS if (t, c) in have)
+    con.execute(f"""
+    CREATE OR REPLACE TABLE isin_entity AS
+    WITH priced AS (SELECT isin, any_value(entity_id) AS entity_id FROM px_daily WHERE isin IS NOT NULL GROUP BY isin),
+         company AS (SELECT DISTINCT entity_id FROM px_daily WHERE entity_id IS NOT NULL),
+         other AS (SELECT isin FROM ({union}) WHERE regexp_matches(isin, '{EQUITY_ISIN_RE}')
+                   EXCEPT SELECT isin FROM priced)
+    SELECT isin, entity_id FROM priced
+    UNION ALL
+    SELECT o.isin, c.entity_id FROM other o JOIN company c ON c.entity_id = substr(o.isin, 1, 7)
+    ORDER BY isin
+    """)
+    n = con.execute("SELECT count(*) FROM isin_entity").fetchone()[0]
+    log(f"  isin_entity: {n:,} ISINs ({time.time() - t0:.0f}s)")
+    return n
 
 
 def add_research_tables(con, log=print, only=None):
@@ -304,6 +340,7 @@ def add_research_tables(con, log=print, only=None):
         add_ar_item_index(con, log)
     if not only:
         add_events(con, log)
+        add_isin_entity(con, log)
     con.execute("CREATE OR REPLACE TABLE pit_report (table_name VARCHAR, n_rows BIGINT, src_rows_before BIGINT, "
                 "src_rows_after BIGINT, count_ok BOOLEAN, copy_mode VARCHAR, "
                 "n_with_time BIGINT, n_time_unparsed BIGINT, min_known_at_utc VARCHAR, max_known_at_utc VARCHAR, "

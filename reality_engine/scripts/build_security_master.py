@@ -34,7 +34,7 @@ import json
 import re
 import sqlite3
 import zipfile
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 
 from reality_engine.config import raw_dir
@@ -86,11 +86,35 @@ def nse_rows(raw: Path = RAW):
                     yield dd, r["SYMBOL"], r.get("SERIES"), r.get("ISIN"), None
 
 
+def union_run(a: tuple[str, str, int], b: tuple[str, str, int]) -> tuple[str, str, int]:
+    """One run from two stored aggregates ``(first, last, n_days)`` of the same (exchange, symbol, isin).
+
+    Disjoint windows add up (exact). A window inside the other adds nothing (the larger count). A partial overlap has no
+    per-day record, so the earlier run's days before the later one starts are prorated by calendar days (an estimate).
+    """
+    first, last = min(a[0], b[0]), max(a[1], b[1])
+    na, nb = int(a[2]), int(b[2])
+    if a[1] < b[0] or b[1] < a[0]:
+        return first, last, na + nb
+    if (a[0] <= b[0] and b[1] <= a[1]) or (b[0] <= a[0] and a[1] <= b[1]):
+        return first, last, max(na, nb)
+    early, late = (a, b) if a[0] < b[0] else (b, a)
+    span = (date.fromisoformat(early[1]) - date.fromisoformat(early[0])).days + 1
+    before = (date.fromisoformat(late[0]) - date.fromisoformat(early[0])).days
+    return first, last, max(na, nb, int(late[2]) + round(int(early[2]) * before / span))
+
+
 def merge_runs(
     prior_runs: dict[tuple[str, str, str], tuple[str, str, int]],
     obs_dates: dict[tuple[str, str, str], set[str]],
+    spans: dict[tuple[str, str, str], list[tuple[str, str]]] | None = None,
 ) -> dict[tuple[str, str, str], tuple[str, str, int]]:
-    """Combine preserved ``(exchange, symbol, isin)`` runs with exact date observations without double-counting."""
+    """Combine preserved ``(exchange, symbol, isin)`` runs with exact date observations without double-counting.
+
+    ``spans`` lists the windows a prior count was actually made over, when it joins separate runs: a day observed in a
+    gap between them is still new.
+    """
+    spans = spans or {}
     merged: dict[tuple[str, str, str], tuple[str, str, int]] = {}
     for key in set(prior_runs) | set(obs_dates):
         ds = obs_dates.get(key)
@@ -102,7 +126,8 @@ def merge_runs(
             merged[key] = pr
         else:
             pfd, pld, pnd = pr
-            extra = sum(1 for d in ds if d < pfd or d > pld)
+            counted = spans.get(key) or [(pfd, pld)]
+            extra = sum(1 for d in ds if not any(a <= d <= b for a, b in counted))
             merged[key] = (min(pfd, min(ds)), max(pld, max(ds)), max(int(pnd) + extra, len(ds)))
     return merged
 
@@ -274,21 +299,21 @@ def build(
                 if d > bse_last.get(isin, ("", None, None))[0]:
                     bse_last[isin] = (d, str(code), sym)
 
-        if seed_runs:
-            # Merge seed NSE runs with live NSE prior without dropping live-only runs or double-counting covered zips.
-            for k, sr in seed_runs.items():
-                pr = prior_runs.get(k)
-                if pr is None:
-                    prior_runs[k] = sr
-                    continue
-                ds = obs_dates.get(k, set())
-                covered = sum(1 for d in ds if pr[0] <= d <= pr[1]) >= int(pr[2])
-                if covered:
-                    prior_runs[k] = sr
-                else:
-                    prior_runs[k] = (min(pr[0], sr[0]), max(pr[1], sr[1]), max(int(pr[2]), int(sr[2])))
+        # Merge seed runs with live prior without dropping live-only runs or double-counting covered zips.
+        spans: dict[tuple[str, str, str], list[tuple[str, str]]] = {}
+        for k, sr in seed_runs.items():
+            pr = prior_runs.get(k)
+            if pr is None:
+                prior_runs[k] = sr
+                continue
+            ds = obs_dates.get(k, set())
+            if sum(1 for d in ds if pr[0] <= d <= pr[1]) >= int(pr[2]):
+                prior_runs[k] = sr      # every live day is observed again: merge_runs adds those outside the seed
+            else:
+                prior_runs[k] = union_run(pr, sr)
+                spans[k] = [pr[:2], sr[:2]]
 
-        hist = merge_runs(prior_runs, obs_dates)
+        hist = merge_runs(prior_runs, obs_dates, spans)
 
         # Preserve historical NSE last-seen / names for ISINs no longer in on-disk bhavcopies
         for isin, val in prior_nse_last.items():

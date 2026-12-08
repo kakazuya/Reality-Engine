@@ -80,6 +80,50 @@ def test_ssd_write_lint_clean():
     assert ssd_write_lint.lint_source(src, "reality_engine/scripts/build_security_master.py") == []
 
 
+def test_union_run_adds_disjoint_runs_and_never_double_counts():
+    seed = ("2019-01-01", "2020-12-31", 500)
+    assert bsm.union_run(("2022-01-01", "2025-12-31", 1000), seed) == ("2019-01-01", "2025-12-31", 1500)
+    assert bsm.union_run(seed, ("2019-06-01", "2020-06-01", 250)) == ("2019-01-01", "2020-12-31", 500)   # nested
+    first, last, n = bsm.union_run(seed, ("2020-01-01", "2021-12-31", 500))                              # partial
+    assert (first, last) == ("2019-01-01", "2021-12-31") and 740 <= n <= 760
+
+
+def test_seed_with_a_separate_window_adds_its_days_once(tmp_path):
+    """The second check's case: 500 seed days + 1,000 live days that do not overlap used to give 1,000."""
+    raw = tmp_path / "raw_market"
+    _init_raw_tree(raw)
+    db_path = tmp_path / "equity.db"
+    con = sqlite3.connect(db_path)
+    con.execute("CREATE TABLE symbol_isin_history (exchange TEXT, symbol TEXT, isin TEXT, first_date TEXT, "
+                "last_date TEXT, n_days INTEGER)")
+    con.execute("INSERT INTO symbol_isin_history VALUES "
+                "('NSE','GAPCO','INE555A01011','2022-01-03','2025-12-31',1000)")
+    con.commit()
+    con.close()
+    snap = tmp_path / "seed.duckdb"
+    dcon = duckdb.connect(str(snap))
+    dcon.execute("CREATE TABLE symbol_isin_history (exchange VARCHAR, symbol VARCHAR, isin VARCHAR, "
+                 "first_date VARCHAR, last_date VARCHAR, n_days INTEGER)")
+    dcon.execute("INSERT INTO symbol_isin_history VALUES ('NSE','GAPCO','INE555A01011','2019-01-01','2020-12-31',500)")
+    dcon.execute("CREATE TABLE security_master (isin VARCHAR, name VARCHAR, nse_symbol VARCHAR, last_seen_nse VARCHAR)")
+    dcon.close()
+    # one observed day in the gap between the two runs, one inside the live run
+    _write_nse_udiff_zip(raw / "nse_cm_isin", "2021-06-01", [("GAPCO", "EQ", "INE555A01011", "GAP CO")])
+    _write_nse_udiff_zip(raw / "nse_cm_isin", "2025-12-31", [("GAPCO", "EQ", "INE555A01011", "GAP CO")])
+
+    def run():
+        bsm.build(db_path=db_path, raw=raw, seed_snapshot=snap)
+        db = sqlite3.connect(db_path)
+        try:
+            return db.execute("SELECT first_date, last_date, n_days FROM symbol_isin_history "
+                              "WHERE symbol='GAPCO'").fetchone()
+        finally:
+            db.close()
+
+    assert run() == ("2019-01-01", "2025-12-31", 1501)
+    assert run() == ("2019-01-01", "2025-12-31", 1501)   # the same seed again changes nothing
+
+
 def test_incremental_rebuild_preserves_history_and_splits(tmp_path):
     raw = tmp_path / "raw_market"
     _init_raw_tree(raw)

@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from reality_engine.identity import isin_bounds
 from reality_engine.query import compute
 
 from . import envelope, fmt_num, in_period, isin_of, normalise_label, terms_clause
@@ -306,10 +307,10 @@ def _row(store: str, item: str, value: Any, unit: str | None, period: str | None
 
 def _results(ctx: Any, isin: str, as_of: str, period: tuple[str | None, str | None],
              metric: str | None) -> tuple[list[dict[str, Any]], int]:
-    where = ["fi.isin = ?",
+    where = ["fi.isin >= ? AND fi.isin <= ?",
              "COALESCE(f.dissem_ts, f.broadcast_ts, f.filing_ts) <> ''",
              "substr(COALESCE(f.dissem_ts, f.broadcast_ts, f.filing_ts),1,10) <= ?"]
-    params: list[Any] = [isin, as_of]
+    params: list[Any] = [*isin_bounds(isin), as_of]
     if period[0] and period[1]:
         where.append("f.period_end >= ? AND f.period_end <= ?")
         params.extend([period[0], period[1]])
@@ -541,11 +542,11 @@ def _promoter_facts(ctx: Any, isin: str, as_of: str,
                 "SELECT f.file, x.concept, x.value, "
                 "COALESCE(f.dissem_ts,f.broadcast_ts,f.filing_ts) AS known_at FROM filings f "
                 "JOIN filings_isin fi ON fi.file = f.file JOIN facts x ON x.file = f.file "
-                "WHERE fi.isin = ? AND x.concept IN ('PaidUpValueOfEquityShareCapital', "
+                "WHERE fi.isin >= ? AND fi.isin <= ? AND x.concept IN ('PaidUpValueOfEquityShareCapital', "
                 "'FaceValueOfEquityShareCapital') AND x.value IS NOT NULL "
                 "AND COALESCE(f.dissem_ts,f.broadcast_ts,f.filing_ts) <> '' "
                 "AND substr(COALESCE(f.dissem_ts,f.broadcast_ts,f.filing_ts),1,10) <= ? "
-                "ORDER BY f.period_end DESC LIMIT 8", (isin, as_of))
+                "ORDER BY f.period_end DESC LIMIT 8", (*isin_bounds(isin), as_of))
         except Exception:
             capital = []
         paid = next((r for r in capital if r["concept"] == "PaidUpValueOfEquityShareCapital"), None)
