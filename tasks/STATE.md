@@ -13,10 +13,10 @@ History `docs/state_history/` (previous: `STATE_2026-12-06_1554.md`); method `do
 
 ## Next action
 1. T-242 swapped 6 Dec 00:02: `obs_results_fy27.db` <- r4 (ATALREAL p13 126/43), `obs_ar_fy27.db` <- r8 (105 right, 0 broken); backups `*_before_r4/r8_2026-12-06.db`. Reload 636/636 ok (`C:/RealityEngine/t242/load_2026-12-06/load.log`). Pilot stores (u8) still need `_before_` copies + load.
-2. Factor studies first (Shivam 5 Dec): Wayfinder map `.scratch/promotable-trading-strategy/`; later T-239, T-229. **Ticket 01 (resolved-unverified; Shivam picks an option): do NOT run `resolve_results_isin`, `run_eod_market.py` or a snapshot rebuild until `t3/wf-01-isin-match` is merged.** WF-01 on copies: 0 filings/events lost, +1,167 filings, 59 v4 cells emptied (17 real); Application Control blocks snapshot builds here (`docs/research/T-260_v2_upstream_fixes.md` §3).
+2. Factor studies first (Shivam 5 Dec): Wayfinder map `.scratch/promotable-trading-strategy/`; later T-239, T-229. **Ticket 01: Shivam approved option A 8 Dec ("go ahead"). Next: independent check of `t3/wf-01-isin-match`, merge (compare main's 4 uncommitted maker files with `7fb88e63` first), resolver, new snapshot, `t260_v5`. Until merged: NO `resolve_results_isin`, `run_eod_market.py`, snapshot build.** Smart App Control blocks builds (Shivam). Detail `docs/research/T-260_v2_upstream_fixes.md` §3.
 3. T-255 open: `conftest.py` blocks live-store writes; full-suite "no file changed" check not run. Telegram fetching on PC. T-248 SSD: 67 legacy findings.
 4. Freehand and WSL removed 8 Dec: `docs/research/freehand_vs_opencode_2026-12-08.md`. Only Go key `_2` answers. Wayfinder skills (mattpocock `b2fb441`, `~/.claude/skills`): `.scratch/` tracker, push nothing.
-5. Heartbeat (8 Dec) assigns, verifies, merges+pushes first-pass PASS; Claude first until 9 Dec 03:45 IST: `docs/HEARTBEAT_MANAGER.md`. WF-02, 04 merged; 05 waits for Shivam; 01 third attempt awaits check.
+5. Heartbeat (8 Dec) assigns, verifies, merges+pushes first-pass PASS; Claude first until 9 Dec 03:45 IST: `docs/HEARTBEAT_MANAGER.md`. WF-02, 04 merged; 05 waits for Shivam.
 
 ## Standing pointers
 Telegram build T-214/T-218: `tasks/handoff/T-214_TG_BUILD_PLAN.md`, queue `D:/RealityEngine/tg_build/build_queue.csv`, repairs `tasks/store_repair/INDEX.md`. Machines: `machines/VAIBHAV_LAPTOP.md` (main), `machines/PERFECT_MACHINE.md` (helper). Run map `tasks/handoff/T-239_T-229_T-228_runmap_2026-12-05.md`.
