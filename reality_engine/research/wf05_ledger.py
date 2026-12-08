@@ -7,9 +7,9 @@ pre-registered direction, so every row is ``status=event_test`` with no
 p-value: it raises ``m_total_cumulative`` and counts as p=1 in BH. The measured
 t-statistics are kept in the description.
 
-One trial is one (parameters, measured values) pair, as in ``sweep_backfill``:
-a row whose every measured value equals an earlier row of the same event type
-is dropped.
+One trial is one row. A row whose every measured value equals an earlier row of
+the same event type is dropped, because its filter changed nothing (unlike
+``sweep_backfill``, which counts identical results from different parameters).
 
 Dry run unless ``--apply``. Safe to re-run: rows already present are not added
 again. ``trials.csv`` keeps its existing bytes.
