@@ -115,7 +115,7 @@ def _dedupe_frame(frame):
                  "rows_after_dedupe": int(len(out))}
 
 
-def _load_raw_deals(path):
+def _load_raw_deals(path, end=EVIDENCE_END):
     """Load both exchange feeds and map to issuer through the snapshot only."""
     import duckdb
 
@@ -146,7 +146,7 @@ def _load_raw_deals(path):
                 ON h.exchange='NSE' AND h.symbol=d.symbol
                AND d.date BETWEEN h.first_date AND h.last_date
               LEFT JOIN snap.security_master sm ON sm.isin=h.isin
-              WHERE d.date BETWEEN '{WARMUP_START}' AND '{EVIDENCE_END}'
+              WHERE d.date BETWEEN '{WARMUP_START}' AND '{end}'
             ), nse_one AS (
               SELECT * FROM nse_candidates
               QUALIFY row_number() OVER (PARTITION BY source_rowid ORDER BY isin) = 1
@@ -156,7 +156,7 @@ def _load_raw_deals(path):
                      d.price::DOUBLE AS px, m.isin, m.issuer, 'BSE' AS exch
               FROM snap.bse_deals d
               LEFT JOIN bse_map m ON m.bse_code=d.sc_code
-              WHERE d.date BETWEEN '{WARMUP_START}' AND '{EVIDENCE_END}'
+              WHERE d.date BETWEEN '{WARMUP_START}' AND '{end}'
             )
             SELECT * FROM nse_one UNION ALL SELECT * FROM bse_one
         """).df()
@@ -310,9 +310,9 @@ def aggregate_events(frame, threshold=EVENT_THRESHOLD_INR):
     return out
 
 
-def load_deals(path):
+def load_deals(path, end=EVIDENCE_END):
     """Full declared deal pipeline up to (but excluding) any price outcome."""
-    raw_all = _load_raw_deals(path)
+    raw_all = _load_raw_deals(path, end)
     audit = {"raw_rows": int(len(raw_all)),
              "raw_value_inr": float(raw_all["value"].sum())}
     mapped = raw_all.loc[raw_all["isin"].notna() & raw_all["issuer"].notna()
@@ -349,7 +349,7 @@ def load_deals(path):
     audit["evidence_value_inr"] = float(clean.loc[clean["date"] >= EVIDENCE_START, "value"].sum())
 
     evidence = clean.loc[(clean["date"] >= EVIDENCE_START)
-                         & (clean["date"] <= EVIDENCE_END)].copy()
+                         & (clean["date"] <= end)].copy()
     evidence["m1"] = marquee_mask(evidence["client_n"])
     m1 = evidence.loc[evidence["m1"]].copy()
     m2_list, m2_names = select_m2(evidence)

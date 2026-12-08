@@ -76,6 +76,11 @@ Rank order:
 The Live ordering is for display only. Promotion is decided on Prove (FRAMEWORK s5), and 2026 is the live
 record, never a tuning set.
 
+**H03 rows (WF-04, 8 Dec).** `harness/h03_ledger.py` appended 8 flow-veto books and 4 event
+contrasts (m 298 to 310). A row with status `event_test` is an event-level contrast, not a book:
+it counts in `m_total_cumulative` and the scoreboard shows it as `EVENT_TEST`. Earlier
+`trials.csv` rows were not rewritten. Report: `tasks/backtests/H03_report.md`.
+
 ## Pre-registered T-258 books (fixed 2026-12-06, before any T-258 result)
 All four books use:
 - V1/V2 vetoes and Reg-30 vetoes;

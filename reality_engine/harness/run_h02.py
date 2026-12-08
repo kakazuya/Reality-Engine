@@ -85,6 +85,9 @@ def load_h01_lead(connection, panel, benchmark, rules, horizon=180):
 class DealEvaluator:
     """Vectorized event/placebo evaluator over one fixed deal definition."""
 
+    # Deal-date window; a live record overrides these on a subclass.
+    DATE_START, DATE_END = "2021-01-01", "2025-12-31"
+
     def __init__(self, data: DealData, panel, benchmark, rules):
         self.data = data
         self.panel = panel
@@ -145,7 +148,7 @@ class DealEvaluator:
         dates, signal, entry = self._indices(dates)
         t = self.t
         valid = (cols >= 0) & (signal >= 0) & (entry < t) & (entry + horizon < t)
-        valid &= (dates >= np.datetime64("2021-01-01")) & (dates <= np.datetime64("2025-12-31"))
+        valid &= (dates >= np.datetime64(self.DATE_START)) & (dates <= np.datetime64(self.DATE_END))
         safe_signal = np.clip(signal, 0, t - 1)
         safe_entry = np.clip(entry, 0, t - 1)
         safe_col = np.maximum(cols, 0)
