@@ -12,6 +12,10 @@ pick, ask for it to be redeemed.
 After that: most quota left among Claude and the two Antigravity accounts, skipping readings older than 3 hours
 and anything under 15%. OpenCode Go is not used.
 
+Makers (ticket workers), Shivam 9 Dec: until ``MUSE_FREE_UNTIL`` (end of 15 Dec IST) a worker runs on free Muse Ember 1.1
+through OpenCode (``MUSE_FREE``) whenever OpenCode is enabled and installed; verifiers keep ``pick``. The JSON key
+``maker`` holds the worker's model (``pick`` when the free week is over or OpenCode is off). No DeepSeek that week.
+
     python -m reality_engine.scripts.harness_quota     # JSON: {"pick": ... or null, "mode", "note", "all": [...]}
 """
 from __future__ import annotations
@@ -34,6 +38,8 @@ FLOOR_PCT = 15.0
 STALE_MINUTES = 180
 GONE_PCT = 2.0
 CLAUDE_FIRST_UNTIL = dt.datetime(2026, 12, 11, 18, 0, tzinfo=dt.timezone.utc)  # 11 Dec 23:30 IST, weekly reset
+MUSE_FREE = ("opencode", {"model": "kilo/meta/muse-ember-1.1:free", "options": {"variant": "max"}})
+MUSE_FREE_UNTIL = dt.datetime(2026, 12, 15, 18, 30, tzinfo=dt.timezone.utc)  # 16 Dec 00:00 IST
 
 
 def _time(text: str) -> dt.datetime:
@@ -59,7 +65,23 @@ def quota_left(cache: dict[str, Any], prefix: str, now: dt.datetime,
     return (min(left), "") if left else (None, "no windows")
 
 
-def choose(caches: Path, now: dt.datetime, claude_first_until: dt.datetime | None = CLAUDE_FIRST_UNTIL) -> dict[str, Any]:
+def choose(caches: Path, now: dt.datetime, claude_first_until: dt.datetime | None = CLAUDE_FIRST_UNTIL,
+           muse_free_until: dt.datetime | None = MUSE_FREE_UNTIL) -> dict[str, Any]:
+    """Verifier pick, plus ``maker``: free Muse Ember while ``muse_free_until`` lasts and OpenCode is on."""
+    out = _choose(caches, now, claude_first_until)
+    out["maker"] = out["pick"]
+    if muse_free_until is not None and now < muse_free_until:
+        instance, selection = MUSE_FREE
+        try:
+            cache = json.loads((caches / f"{instance}.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            cache = {}
+        if cache.get("enabled") and cache.get("installed"):
+            out["maker"] = {"instanceId": instance, **selection, "left": None, "why": "free until 15 Dec"}
+    return out
+
+
+def _choose(caches: Path, now: dt.datetime, claude_first_until: dt.datetime | None) -> dict[str, Any]:
     rows: dict[str, dict[str, Any]] = {}
     data: dict[str, tuple[dict[str, Any], str]] = {}
     for instance, prefix, selection in [*CANDIDATES, LAST_RESORT]:

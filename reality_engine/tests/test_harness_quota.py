@@ -70,3 +70,16 @@ def test_fixed_order_in_the_claude_first_window(tmp_path):
     pick = hq.choose(tmp_path, NOW, later)["pick"]
     assert pick["instanceId"] == "opencode" and pick["options"] == {"variant": "max"}
     assert hq.choose(tmp_path, later, later)["pick"] is None  # after the window OpenCode is not used
+
+
+def test_maker_is_free_muse_ember_until_15_dec(tmp_path):
+    _cache(tmp_path, "antigravity", [_w("gemini-pro", 10)])
+    out = hq.choose(tmp_path, NOW, claude_first_until=None)
+    assert out["maker"] == out["pick"]  # OpenCode cache missing: maker falls back to the verifier pick
+    _cache(tmp_path, "opencode", [])
+    out = hq.choose(tmp_path, NOW, claude_first_until=None)
+    assert out["maker"]["model"] == "kilo/meta/muse-ember-1.1:free"
+    assert out["pick"]["instanceId"] == "antigravity"  # verifiers unchanged
+    after = dt.datetime(2026, 12, 16, 0, 0, tzinfo=dt.timezone.utc)
+    _cache(tmp_path, "antigravity", [_w("gemini-pro", 10)], checked="2026-12-15T23:30:00Z")
+    assert hq.choose(tmp_path, after, claude_first_until=None)["maker"]["instanceId"] == "antigravity"
