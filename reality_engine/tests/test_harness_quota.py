@@ -90,3 +90,20 @@ def test_ember_chains_until_15_dec(tmp_path):
     after = dt.datetime(2026, 12, 16, 0, 0, tzinfo=dt.timezone.utc)
     _cache(tmp_path, "antigravity", [_w("gemini-pro", 10)], checked="2026-12-15T23:30:00Z")
     assert hq.choose(tmp_path, after, claude_first_until=None)["maker"]["instanceId"] == "antigravity"
+
+
+def test_new_threads_on_claude_until_reset(tmp_path):
+    until = dt.datetime(2026, 12, 11, 18, 0, tzinfo=dt.timezone.utc)
+    _cache(tmp_path, "opencode", [])
+    _cache(tmp_path, "muse", [])
+    _cache(tmp_path, "claudeAgent", [_w("five_hour", 50), _w("seven_day", 30)])
+    out = hq.choose(tmp_path, NOW, claude_first_until=until)
+    assert out["new_thread"]["instanceId"] == "claudeAgent" and out["new_thread"]["options"] == {"effort": "high"}
+    assert out["maker"] == out["maker_alt"] == out["task_chain"][0] == out["new_thread"]
+    assert [l["instanceId"] for l in out["task_chain"][1:]] == ["muse", "opencode", "opencode"]
+    _cache(tmp_path, "claudeAgent", [_w("five_hour", 95), _w("seven_day", 30)])  # 5% left: back to Ember
+    out = hq.choose(tmp_path, NOW, claude_first_until=until)
+    assert out["new_thread"]["instanceId"] == "muse" and out["maker_alt"]["instanceId"] == "opencode"
+    after = dt.datetime(2026, 12, 11, 18, 1, tzinfo=dt.timezone.utc)
+    _cache(tmp_path, "claudeAgent", [_w("five_hour", 10, reset="2026-12-12T00:00:00Z")], checked="2026-12-11T18:00:00Z")
+    assert hq.choose(tmp_path, after, claude_first_until=until)["new_thread"]["instanceId"] == "muse"

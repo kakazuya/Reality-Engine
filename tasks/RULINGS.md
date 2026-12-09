@@ -8,12 +8,12 @@
 - Scope is query AND compute: an unstated number is a formula. Empty store = not extracted, never "not held" before checking `tasks/DATA_INVENTORY.md` and raw text; read results tables' QoQ/YoY columns before calling a quarter missing.
 - Verbatim first (8 Nov): store what management, officials and regulators said verbatim with source, date, speaker; the model judges at query time; XBRL stays as filed. At scale, judgment and 2nd/3rd-order links come from our own compute, not Opus. Calls (24 Nov): statements gate; call numbers unverified until a held filing matches within 1%.
 - Documents (7 Nov, 17 Nov): a small company's data sits in its annual report, quarterly results, rating documents and ad hoc announcements (order wins, material gain/loss, audit, management change): read those first. Type documents by their pages, not the exchange's category. Parent calls (18 Nov): a subsidiary's store keeps its parent's call transcripts, labelled.
-- Brokerage reports: stated facts only, never targets (8 Nov). Policy (10 Nov): English text first; each policy maps to companies touched (for/against/neutral) with why and a figure.
+- Brokerage reports: facts only, no targets. Policy: each maps to companies touched (for/against/neutral), why, a figure.
 - Banks: rulings bind (frozen 1,901 bank); undated = `as_of` 2026-10-19; hand-read scores only; proxy last, reported apart; never loosen a grader. Unpublished data: 'data not found' + what was searched + nearest point, labelled.
 
 ## Models and keys
 - Ladder after 15 Dec (5 Dec): errands -> free Go; harder -> DeepSeek (OpenCode, max effort) off-peak (peak Mon-Fri 06:30-09:30, 11:30-15:30 IST) / agy Hydrogen peak; failing -> Hydrogen high, then Neon medium; review -> Opus medium. Free only while free [check: free_model_check]. No headless Opus unless asked. Reading: Kilo free models that passed the test.
-- Until 15 Dec (9 Dec): most work on free Muse Ember 1.1 (`opencode/muse-ember-1.1-free`, Muse Code), max effort everywhere; tasks Meta>Zen>Go, else Zen>Go>Meta; no DeepSeek; orchestrator Hydrogen high (agy) or Sonnet 5.5 high; no Opus/Neon orchestrating. Checks: Ember, then Sonnet high (low usage: agy SV, then Neo Hydrogen high), Opus medium, Neon high.
+- Until 15 Dec (9 Dec): most work on free Muse Ember 1.1 (`opencode/muse-ember-1.1-free`, Muse Code), max effort everywhere; tasks Meta>Zen>Go, else Zen>Go>Meta; no DeepSeek; orchestrator Hydrogen high (agy) or Sonnet 5.5 high; no Opus/Neon orchestrating. New threads on Claude Sonnet high till 11 Dec 23:30 IST unless its 5h quota <10%. Checks: Ember, then Sonnet high (low usage: agy SV, then Neo Hydrogen high), Opus medium, Neon high.
 
 ## How we work
 - Claude reviews, workers build; Opus writes ~20-25% (design, tests, review, one working example). Briefs per `worker-brief-merge` (evidence, steps, limits, stop rule); unknown method -> Opus prototypes first. Check a finished worker on Opus's own tests and sample, log, merge [check: worker_review] [check: merge_tests]. No pilot bank reasoning to workers. Page-reading subagents: batches of 8 pages, under 100k context, Haiku medium.
@@ -25,7 +25,7 @@
 - Watch every running job (finish, stall, errors); check real progress before reporting; review a finished worker at once. [check: T-050 stop hook] Heartbeat (5 Dec): T3 task `heartbeat-55m` pings unsettled/working threads every 55 min.
 - A new task from Shivam becomes a ticket first (`task_board add`); commits on `main` name a ticket. [check: commit-msg]
 - Log every worker (`tasks/efficiency/worker_reviews.jsonl`) and apply lessons to the next brief. [check: worker_review] Bring ranked ideas unprompted. Idle RAM/CPU = start useful work. Decide what you can; never argue rulings.
-- Run ledger (11 Nov): log every model run; report overfit at once. Journal (13 Nov): JOURNAL.md entry (worked, failed, why) at wrap-up; read the latest at start.
+- Run ledger: log every model run; report overfit at once. Journal (13 Nov): JOURNAL.md entry (worked, failed, why) at wrap-up; read the latest at start.
 - Full authority (9 Dec): Claude merges and pushes main on its own judgement after tests, docs and push_scan pass.
 
 ## Data and machines

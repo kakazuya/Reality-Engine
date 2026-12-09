@@ -49,6 +49,10 @@ TASK_CHAIN = [EMBER_META, EMBER_ZEN, EMBER_GO]
 # Everything else on Ember (the heartbeat thread, short calls): Zen, then Go, then Meta.
 EMBER_CHAIN = [EMBER_ZEN, EMBER_GO, EMBER_META]
 MUSE_FREE_UNTIL = dt.datetime(2026, 12, 15, 18, 30, tzinfo=dt.timezone.utc)  # 16 Dec 00:00 IST
+# Shivam 9 Dec evening: every NEW thread (orchestrator, worker, checker) starts on Claude until the weekly reset,
+# unless Claude's 5-hour window has under 10% left; then the Ember chains apply.
+CLAUDE_NEW_THREADS = ("claudeAgent", {"model": "claude-sonnet-5-5", "options": {"effort": "high"}})
+CLAUDE_FIVE_HOUR_FLOOR = 10.0
 
 
 def _time(text: str) -> dt.datetime:
@@ -98,7 +102,29 @@ def choose(caches: Path, now: dt.datetime, claude_first_until: dt.datetime | Non
             out["maker"] = out["task_chain"][0]
         if len(out["task_chain"]) > 1:
             out["maker_alt"] = out["task_chain"][1]
+    claude = _claude_lane(caches, now, claude_first_until)
+    if claude is not None:
+        out["task_chain"] = [claude, *out.get("task_chain", [])]
+        out["maker"] = out["maker_alt"] = claude
+    out["new_thread"] = out["maker"]
     return out
+
+
+def _claude_lane(caches: Path, now: dt.datetime, until: dt.datetime | None) -> dict[str, Any] | None:
+    """Claude Sonnet high for every new thread until ``until`` while its 5-hour window has >= 10% left."""
+    if until is None or now >= until:
+        return None
+    try:
+        cache = json.loads((caches / "claudeAgent.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    five, _ = quota_left(cache, "five_hour", now, None)
+    weekly, _ = quota_left(cache, "seven_day", now, None)
+    if five is None or five < CLAUDE_FIVE_HOUR_FLOOR or (weekly is not None and weekly < GONE_PCT):
+        return None
+    instance, selection = CLAUDE_NEW_THREADS
+    return {"instanceId": instance, **selection, "left": round(five, 1),
+            "why": "Claude first for new threads until 11 Dec 23:30 IST"}
 
 
 def _choose(caches: Path, now: dt.datetime, claude_first_until: dt.datetime | None) -> dict[str, Any]:

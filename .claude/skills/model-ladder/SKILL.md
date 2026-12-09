@@ -11,6 +11,8 @@ Gemma is being retired. Call `orchestrator_capabilities` once per thread first: 
 current sign-ins really have. Settings (model, effort) go in `target.options`.
 
 ## Free week: 9-15 Dec 2026 (Shivam 9 Dec) - overrides rungs 1-3 below until 15 Dec ends
+
+**Until 11 Dec 2026 23:30 IST (Shivam 9 Dec evening): every NEW thread starts on Claude Sonnet 5.5 high** (`harness_quota` key `new_thread`) while Claude's 5-hour window has at least 10% left; below that, the Ember task chain below. Running threads keep their model.
 - Most work (errands, code to a brief, extraction, grading, reading) goes to **Muse Ember 1.1, free**:
   `opencode` / `opencode/muse-ember-1.1-free` (Zen), second choice `opencode-go/muse-ember-1.1-free` when Zen
   rate-limits. Both answered at cost 0 on 9 Dec and pass `free_model_check`. Kilo is not used (Shivam 9 Dec: direct providers only);
