@@ -602,6 +602,172 @@ def test_round5_leak_guards():
         "", "Reporting of allotment of non-convertible debentures on private placement basis made to BSE") == ("fundraise", "ncd")
 
 
+def test_round6_leak_guards():
+    # checker round 6 fund-raise leaks, real bse_ann texts (run re-run)
+    # 1. re-purchase of debentures (hyphenated) is not a fund raise
+    assert classify_announcement(
+        "Out Come Of Fund Raising Committee Meeting For Re-Purchase Of Debentures.",
+        "Out Come of Fund Raising Committee Meeting for re-purchase of Debentures.")[0] != "fundraise"
+    assert classify_announcement(
+        "Re-Purchase Of Non Convertible Debentures (Ncds) Maturing Up To 31St July, 2026 At Par",
+        "Intimation for Re-purchase of Non Convertible Debentures (NCDs) maturing upto 31st July, 2026 at par.")[0] != "fundraise"
+    # 2. outbound subsidiary/associate rights participation is spending,
+    #    not the listed company raising (participating / subscription /
+    #    subsidiary-made right-issue offer / infusion wording)
+    assert classify_announcement(
+        "Announcement Under Regulation 30 (LODR) Updates",
+        "We, TVS Srichakra Limited (TSL), wish to inform that we are participating in the Rights Issue offered by our wholly owned subsidiary, TVS Srichakra Investments Limited (TVSSIL), to ....")[0] != "fundraise"
+    assert classify_announcement(
+        "Subscription To Rights Issue And Execution Of Third Supplemental Agreement To SSSHA",
+        "Cravatex Limited has on 17th August, 2021 (a) Subscribed to 2,95,254 nos. of 0.001% Compulsorily Convertible Preference Shares (CCPS) offered by Cravatex Brands Limited, a material subsidiary ....")[0] != "fundraise"
+    assert classify_announcement(
+        "Disclosure Under Regulation 30 Of SEBI (Listing Obligations And Disclosure Requirements) Regulations, 2015",
+        "The Company hereby informs that, Golden-Valley Treasure park Private Limited (GVTPL), subsidiary of the Company, has made Right Issue Offer to Strategic Investors, to raise funds for infra ....")[0] != "fundraise"
+    assert classify_announcement(
+        "Participation In Right Issue Offer Of Numaligarh Refinery Limited [Material Subsidiary Of The Company]",
+        "We would like to inform that the Board of Directors of the Company has approved on 06th March, 2023 to subscribe 20,03,44,555 Equity shares [FV Rs. 10 each] @ Rs. 110/share in the Right ....")[0] != "fundraise"
+    assert classify_announcement(
+        "Intimation Regarding The Infusion Of Additional Capital (Via Right Issue) In Sandhar Technologies Barcelona S.L. (Overseas Wholly Owned Subsidiary Of The Company)",
+        "Investment in overseas wholly owned subsidiary")[0] != "fundraise"
+    # controls: the company's own rights issue still classifies
+    assert classify_announcement(
+        "Intimation For Closure Of Rights Issue Subscription Period",
+        "Intimation for closure of Rights Issue subscription period by company") == ("fundraise", "rights")
+    assert classify_announcement(
+        "", "Subscription period for the Rights Issue of the Company shall be closing on Friday") == ("fundraise", "rights")
+    # 3. Reg-32 derivation/variation non-applicability statements are not
+    #    fund raises (their headlines list past raise routes)
+    assert classify_announcement(
+        "NON Applicability Of Statement Of Derivation Or Variation Under Regulation 32(1) Of SEBI (LODR) Regulation, 2015 For The Quarter Ended On 31St March, 2023",
+        "Pursuant to Regulation 32(1) of the SEBI (LODR) Regulation 2015, the Company has not raised any funds through public issue, Right Issue, Preferential issue, QIP etc. during the Quarter ....")[0] != "fundraise"
+    assert classify_announcement(
+        "NON Applicability Of Statement Of Derivation Or Variation Under Regulation 32(1) Of SEBI (LODR) Regulation, 2015 For The Quarter Ended On 30Th June, 2023",
+        "Pursuant to Regulation 32(1) of SEBI (LODR) Regulation , 2015, the Company has not raised any funds through public issue, Right issue, QIP etc. during the Quarter ended 30th June, 2023.")[0] != "fundraise"
+    assert classify_announcement(
+        "NON Applicability Of Statement Of Derivation Or Variation Under Regulation 32(1) Of SEBI (LODR) Regulation, 2015 For The Quarter Ended On 31St December, 2023",
+        "Pursuant to Regulation 32(1) of the SEBI (LODR) Regulation, 2015, the Company has not raised any funds through public issue, Right Issue, Preferential issue, QIP etc. During the Quarter.")[0] != "fundraise"
+    # control: a genuine raise mentioning derivation-free wording survives
+    assert classify_announcement(
+        "", "Board approves issue of non-convertible debentures worth Rs 500 crore") == ("fundraise", "ncd")
+    # 4. capex: resumption of operations at an existing plant, with no
+    #    new-plant/new-capacity cue, is not capex
+    assert classify_announcement(
+        "Update On The Commencement Of Operations At Kharsundi Plant",
+        "This is pursuant to Regulation 30 of SEBI(LODR) Regulations, 2015 and in continuation to our earlier intimation dated July 2, 2020 concerning resumption of partial operations by the workers ....")[0] != "capex"
+    # control: commencement at a new plant still classifies as capex
+    assert classify_announcement(
+        "", "Commencement of operations at new plant after resumption of operations") == ("capex", "")
+    # 5. order_win wrong rows from checker round 5, real texts: regulator
+    #    orders without a commercial value cue, and a bare enclosure
+    assert classify_announcement(
+        "Intimation Under Regulation 30 Of SEBI (Listing Obligations And Disclosure Requirements) Regulations, 2015",
+        "One of our subsidiary Companies has received order from Assistant Director, Drug Control Administration. Detailed disclosure is enclosed.")[0] != "order_win"
+    assert classify_announcement(
+        "Disclosure Pursuant To Regulation 30 Of The Securities And Exchange Board Of India (Listing Obligations And Disclosure Requirements) Regulations, 2015",
+        "Pursuant to Regulation 30 of the SEBI (Listing Obligations and Disclosure Requirements) Regulations, 2015 we wish to inform you that the Company has received orders from Deputy Excise and ....")[0] != "order_win"
+    assert classify_announcement(
+        "Intimation Under Regulation 30 Of SEBI (Listing And Disclosure Requirements) Regulations, 2015",
+        "Pursuant to Regulation 30 of SEBI (Listing and Disclosure Requirements) Regulations, 2015 this is to inform you that the Company has received an order dated 4th December 2024 from Deputy ....")[0] != "order_win"
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Award_of_Order_Receipt_of_Order",
+        "order regarding proceeding no 9678 & 9680 of 2023")[0] != "order_win"
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Change in Registered Office Address",
+        "The company hereby declares that the Company received the order of RD, North-West Region, for shifting of registered office of the company from the state of Rajasthan to West Bengal.")[0] != "order_win"
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Award_of_Order_Receipt_of_Order",
+        "Enclosed")[0] != "order_win"
+
+
+def test_round6_positive_cue_rule():
+    # positive-cue rule: a real commercial win with a value is kept
+    assert classify_announcement(
+        "", "Received a purchase order worth Rs 120 crore for supply of turbines from Indian Railways")[0] == "order_win"
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Award_of_Order_Receipt_of_Order",
+        "Company has received an order worth Rs 500 crore")[0] == "order_win"
+    # explicit commercial forms without a value are kept (work order /
+    # LOA for supply / contract awarded wording)
+    assert classify_announcement(
+        "", "Received letter of award for supply of equipment to Indian Railways")[0] == "order_win"
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Award_of_Order_Receipt_of_Order",
+        "Company has received a work order for execution of the highway project from NHAI")[0] == "order_win"
+    # Award subject + informative (non-enclosure) headline is kept
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Award_of_Order_Receipt_of_Order",
+        "Pursuant to Regulation 30, BEML Limited has bagged order from MOD for supply of High Mobility vehicles")[0] == "order_win"
+    # a regulator order without a commercial value cue is dropped, even
+    # under a generic regulation subject
+    assert classify_announcement(
+        "", "Receipt of order from Assistant Director, Drug Control Administration")[0] != "order_win"
+    assert classify_announcement(
+        "", "Company has received orders from Deputy Excise and Taxation Officer")[0] != "order_win"
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Award_of_Order_Receipt_of_Order",
+        "Please find enclosed")[0] != "order_win"
+    # lost-wins audit patterns: named-customer receipt, MW-quantity new
+    # order, and LOI for construction are commercial wins; a government
+    # appointment order is not
+    assert classify_announcement(
+        "Intimation Of Receipt Of Order From BSES Yamuna Power Limited",
+        "Receipt of order from BSES Yamuna Power Limited for Network Maintenance Contract of Electricity Distribution Network")[0] == "order_win"
+    assert classify_announcement(
+        "Intimation Of Receiving A New Order Of 33 MWp Solar Power Plant Under CPP Segment",
+        "Company has informed the Exchange about receiving a new order of 33 MWp Solar Power Plant under Captive Power Producer Segment")[0] == "order_win"
+    assert classify_announcement(
+        "Received Letter Of Intent (LOI) For Construction Of Mall Cum Multiplex",
+        "Company has received Letter of Intent for work of construction of Mall cum Multiplex")[0] == "order_win"
+    assert classify_announcement(
+        "", "Company received orders from GoI for appointment of Independent Directors in the Company")[0] != "order_win"
+    # fresh-sample false positives: preamble-only Award headlines, a SEBI
+    # exemption application, and board approval to enter a contract are
+    # not order wins; a tax-commissioner penalty is not capex, and a
+    # government initiative to double national capacity is not the
+    # company's capex
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Award_of_Order_Receipt_of_Order",
+        "Dear Sir / Madam, In accordance with the provisions of the Securities and Exchange Board of India Regulations, 2015, we are pleased to ....")[0] != "order_win"
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Award_of_Order_Receipt_of_Order",
+        "Lakshmi Machine Works Limited had filed an application with Securities and Exchange Board of India (SEBI) seeking exemption/relaxation of ....")[0] != "order_win"
+    assert classify_announcement(
+        "Board Meeting Outcome for Outcome Of Board Meeting",
+        "Meeting held approve to enter into contract with Media Company.")[0] != "order_win"
+    assert classify_announcement(
+        "Announcement Under Regulation 30 Of The SEBI (Listing Obligations And Disclosure Requirements), 2015",
+        "The Company hereby intimates regarding receipt of the penalty order dated 18th March 2026 from the Office of the Assistant Commissioner of State Tax Unit-103, Gandhidham")[0] != "capex"
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Press Release / Media Release",
+        "TCS' Supply Chain Solution Powers New Government Initiative to Double India's Covid-19 Testing Capacity")[0] != "capex"
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Analyst / Investor Meet - Intimation",
+        "Meghmani Finechem Limited informs that the Company is having meeting with Greenfield Advisory and Sixteenth Street Capital on 14th June, 2023 at Singapore.")[0] != "capex"
+    assert classify_announcement(
+        "Brahmaputra Infrastructure Ltd - Announcement under Regulation 30 (LODR) - Awarding of order(s) or contract(s)",
+        "M/s Brahmaputra Infrastructure Limited declared L-1, DETAILED ATTACHMENT FOR THE RECORDS")[0] != "order_win"
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Award_of_Order_Receipt_of_Order",
+        "As per letter attached")[0] != "order_win"
+    assert classify_announcement(
+        "", "Company has received an Order from ....")[0] != "order_win"
+    assert classify_announcement(
+        "Update",
+        "The Company has received Letter of Intent (LOI) from PFC Consulting Limited (a wholly owned subsidiary of Power Finance Corporation Limited) to acquire Paradeep Transmission Limited")[0] != "order_win"
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Award_of_Order_Receipt_of_Order",
+        "Intimation of Award receipt from PLEXCOUNCIL for top exporter for plastic furniture in India.")[0] != "order_win"
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Press Release / Media Release",
+        "A.R.S. Terminals (India) Private Limited, a subsidiary of Accuracy Shipping Limited, has received a Letter of Intent (LOI) from the Central Board of Indirect Taxes and Customs (CBIC) for ....")[0] != "order_win"
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Award_of_Order_Receipt_of_Order",
+        "The Company has received a work order for Digitisation of Registration Records from the Department of Prohibition, Excise and Registration, Government of Bihar- Order Value Rs. 3.77 Crores.")[0] == "order_win"
+    assert classify_announcement(
+        "Intimation Under Regulation 30 Of SEBI (Listing Obligations And Disclosure Requirements) Regulations, 2015 - Additional Investment In Subsidiary Company By Way Of Subscription Towards Rights Issue",
+        "Intimation for investment in Subsidiary Company - Satchmo Foods Private Limited by way of Rights Issue by the Company")[0] != "fundraise"
+
+
 def test_batch_matches_single_on_200_headlines():
     # checker round 3: batch and single paths must share one code path
     # (a keyword prefilter once dropped LOA/NCD rows in batch only)

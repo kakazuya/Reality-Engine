@@ -286,12 +286,12 @@ _AUDITOR_RESIGN_RE = r"(resign\w*.{0,80}auditor|auditor.{0,80}resign\w*)"
 _KMP_RESIGN_RE = r"(resign\w*.{0,80}(director|company\s+secretary|compliance\s+officer|\bcfo\b|chief\s+\w+|key\s+managerial|\bkmp\b|managing\s+director|whole[-\s]?time\s+director)|(director|company\s+secretary|compliance\s+officer|\bcfo\b|key\s+managerial|\bkmp\b).{0,80}resign\w*)"
 _REGULATORY_RE = r"((sebi|\bbse\b|\bnse\b|stock\s+exchange|exchange|market\s+regulator).{0,80}(penal\w+|fine|impos\w+|debar\w+|restrain\w+|show\s+cause|suspend\w+|direct\w+\s+.{0,30}not\s+to)|(penal\w+|fine)\s+(imposed|levied).{0,60}(sebi|\bbse\b|\bnse\b|exchange)|show\s+cause\s+notice.{0,60}(sebi|\bbse\b|\bnse\b|exchange)|enforcement\s+directorate.{0,80}(investigat\w+|attach\w+|seiz\w+|provisional)|investigation\s+by\s+(sebi|enforcement\s+directorate|\bed\b))"
 _RESULTS_RE = r"((board\s+meeting|meeting\s+of\s+the\s+board).{0,120}(result|financial\s+result|audited\s+accounts|to\s+declare|consider.{0,60}result)|(consider|scheduled|intimation).{0,80}(financial\s+results?|quarterly\s+results?|audited\s+results?|annual\s+audited).{0,80}(board|meeting))"
-_ORDER_STRONG_RE = r"(award[_ ]of[_ ]order|receipt\s+of\s+order|order\s+(win\w*|won|bagged|received|awarded|inflow|booking)|win\w*\s+.{0,40}(orders?|contracts?)\b|contracts?\s+(win|wins|won)\b|bag\w*\s+.{0,40}orders?\b|secur\w+\s+.{0,40}(orders?|contracts?)\b|receiv\w+\s+.{0,40}(orders?|work\s+order|letter\s+of\s+(intent|award))|work\s+order|letter\s+of\s+(intent|award)|\bloa\b|orders?\s+worth|contract(s)?\s+(awarded|worth|valued)|award\w*\s+.{0,40}contracts?\b|new\s+orders?\b|order\s+bookings?\s+of|sign\w*\s+.{0,40}(supply\s+contract|service\s+contract|contract\s+worth)|enter\w*\s+into\s+.{0,40}contracts?\b)"
+_ORDER_STRONG_RE = r"(award[_ ]of[_ ]order|receipt\s+of\s+order|order\s+(win\w*|won|bagged|received|awarded|inflow|booking)|win\w*\s+.{0,40}(orders?|contracts?)\b|contracts?\s+(win|wins|won)\b|bag\w*\s+.{0,40}orders?\b|secur\w+\s+.{0,40}(orders?|contracts?)\b|receiv\w+\s+.{0,40}(orders?|work[-\s]+order|letter\s+of\s+(intent|award))|work[-\s]+order|letter\s+of\s+(intent|award)|\bloa\b|orders?\s+worth|contract(s)?\s+(awarded|worth|valued)|award\w*\s+.{0,40}contracts?\b|new\s+orders?\b|order\s+bookings?\s+of|sign\w*\s+.{0,40}(supply\s+contract|service\s+contract|contract\s+worth)|enter\w*\s+into\s+.{0,40}contracts?\b)"
 #: Strong commercial cue that rescues a tax/tribunal-token announcement
 #: (bare "supply"/"contract" words do not: tax demand orders mention both).
-_ORDER_COMMERCIAL_STRONG_RE = r"(work\s+order|purchase\s+order|supply\s+(contract|order|agreement)s?\b|contracts?\s+(won|wins|win|awarded|worth|valued)\b|letter\s+of\s+(intent|award)|\bloa\b|bag\w*\s+.{0,40}orders?\b|win\w*\s+.{0,40}(orders?|contracts?)\b|enter\w*\s+into\s+.{0,40}contracts?\b|sign\w*\s+.{0,40}(supply\s+contract|service\s+contract|contract\s+worth))"
+_ORDER_COMMERCIAL_STRONG_RE = r"(work[-\s]+order|purchase\s+order|supply\s+(contract|order|agreement)s?\b|contracts?\s+(won|wins|win|awarded|worth|valued)\b|letter\s+of\s+(intent|award)|\bloa\b|bag\w*\s+.{0,40}orders?\b|win\w*\s+.{0,40}(orders?|contracts?)\b|enter\w*\s+into\s+.{0,40}contracts?\b|sign\w*\s+.{0,40}(supply\s+contract|service\s+contract|contract\s+worth))"
 _COURT_ORDER_RE = r"(nclt|court|tribunal).{0,40}order|order\s+dated|dated\s+\d{1,2}."
-_CAPEX_RE = r"(\bcapex\b|capital\s+expenditure.{0,60}(approv\w+|plan|project|invest\w+|announc\w+)|capacity\s+(expansion|addition|enhancement|augmentation|increase|added)|expansion\s+of\s+.{0,40}capacity|expand\w+\s+.{0,40}(capacity|manufacturing)|doubl\w+\s+.{0,40}capacity|capacity\s+.{0,40}doubl\w+|new\s+(plant|factory|units?\b|facility|manufacturing\s+facility|manufacturing\s+plant)|set\w*\s+up\s+.{0,40}(plant|factory|units?\b|facility)|setting\s+up\s+.{0,40}(plant|factory)|greenfield|brownfield|\bcommission\w+\s+.{0,60}(plant|capacity|units?\b|facility)|(plant|capacity).{0,40}\bcommissioned|inaugur\w+\s+.{0,40}(factory|plant|facility|units?\b)|commencement\s+of\s+(commercial\s+)?(production|operations).{0,60}(plant|facility|\bunit\b|capacity)|commenc\w+\s+(production|operations).{0,40}(plant|facility|\bunit\b))"
+_CAPEX_RE = r"(\bcapex\b|capital\s+expenditure.{0,60}(approv\w+|plan|project|invest\w+|announc\w+)|capacity\s+(expansion|addition|enhancement|augmentation|increase|added)|expansion\s+of\s+.{0,40}capacity|expand\w+\s+.{0,40}(capacity|manufacturing)|doubl\w+\s+.{0,40}capacity|capacity\s+.{0,40}doubl\w+|new\s+(plant|factory|units?\b|facility|manufacturing\s+facility|manufacturing\s+plant)|set\w*\s+up\s+.{0,40}(plant|factory|units?\b|facility)|setting\s+up\s+.{0,40}(plant|factory)|greenfield|brownfield|\bcommission(?:ing|ed)\s+.{0,60}(plant|capacity|units?\b|facility)|(plant|capacity).{0,40}\bcommissioned|inaugur\w+\s+.{0,40}(factory|plant|facility|units?\b)|commencement\s+of\s+(commercial\s+)?(production|operations).{0,60}(plant|facility|\bunit\b|capacity)|commenc\w+\s+(production|operations).{0,40}(plant|facility|\bunit\b))"
 _ACQUISITION_RE = r"(\bacquis\w+|acquir\w+\s+.{0,40}stake|stake\s+.{0,40}acquir\w+|majority\s+stake|merger|amalgamation|takeover|purchase\s+of\s+.{0,40}stake)"
 _SAST_BOILER_RE = r"(exchange\s+has\s+received\s+the\s+disclosure|disclosure\s+under\s+regulation\s+29|cost\s+of\s+acquisition\s+of\s+equity)"
 _ESOP_RE = r"(allotment\s+of\s+(esop|esps|espp)|shares\s+granted\s+to\s+the\s+eligible\s+employees|scheme\s+of\s+arrangement\s+to\s+shareholders|stock\s+option)"
@@ -326,7 +326,19 @@ def match_fundraise_type(t: str) -> str:
     # agency", "monitoring agency's statement" as well as the adjacent
     # form); appointment/termination/resignation of the agency is likewise
     # a post-raise compliance step, not the raise itself.
-    if _has(r"(deviation|utili[sz]ation)", t):
+    if _has(r"(deviation|derivation|utili[sz]ation)", t):
+        return ""
+    # Round 6: "statement of derivation/variation" (the derivation
+    # mis-spelling of deviation in Reg-32 templates) and non-applicability
+    # of such a statement are the same compliance reports, not raises --
+    # their headlines list past raise routes ("has not raised any funds
+    # through ... Right Issue, Preferential issue, QIP").
+    if _has(r"non[-\s]?applicability.{0,80}(?:derivation|deviation|variation)"
+            r"|(?:derivation|deviation|variation).{0,80}non[-\s]?applicability"
+            r"|statement.{0,60}(?:derivation|variation)"
+            r"|(?:derivation|variation).{0,60}statement"
+            r"|statement\s+(?:on\s+|of\s+)?(?:deviation|variation)"
+            r"|(?:deviation|variation)\s+statement", t):
         return ""
     if _has(r"monitoring\s+agency", t) and _has(
             r"(report|statement|appointment|termination|resign\w+|undertaking|agreement).{0,60}monitoring\s+agency|monitoring\s+agency.{0,60}(report|statement|appointment|termination|resign\w+|agreement)", t) \
@@ -345,12 +357,26 @@ def match_fundraise_type(t: str) -> str:
     # (its own raise, e.g. subscription-period/basis-of-allotment
     # process rows carry no subsidiary object) is preserved.
     _sub = r"(subsidiary|associate|joint\s+venture|\bwos\b)"
-    _inv_sub = r"(investment|invest\w*|subscription|subscrib\w*)"
-    if _has(rf"{_inv_sub}.{{0,140}}{_sub}.{{0,140}}rights?\s+issue"
-            rf"|{_sub}.{{0,140}}{_inv_sub}.{{0,140}}rights?\s+issue"
-            rf"|{_inv_sub}.{{0,140}}rights?\s+issue.{{0,140}}{_sub}", t) \
-            and not _has(r"rights?\s+issue\s+of\s+(the\s+)?(listed\s+)?company\b"
-                         r"|company'?s\s+(own\s+)?rights?\s+issue", t):
+    _inv_sub = r"(investment|invest\w*|subscription|subscrib\w*|participat\w*|infusion)"
+    _own_rights = _has(r"rights?\s+issue\s+of\s+(?:the\s+)?(?:listed\s+)?company\b"
+                       r"|company'?s\s+(?:own\s+)?rights?\s+issue", t)
+    # Round 6: "participating in the rights issue of our subsidiary",
+    # "infusion of capital (via right issue) in [subsidiary]", subscription
+    # to a subsidiary's instruments offered on rights terms, and a
+    # subsidiary that "has made a right issue offer to strategic
+    # investors" all spend/raise the subsidiary's funds, not the listed
+    # company's. The 140-char chain is kept, and the subject-level
+    # co-occurrence (subsidiary/associate token + rights issue +
+    # invest/subscribe/participate/infusion token anywhere in the
+    # NEWSSUB+HEADLINE text) catches headlines truncated past 140 chars.
+    if ((_has(rf"{_inv_sub}.{{0,140}}{_sub}.{{0,140}}rights?\s+issue"
+              rf"|{_sub}.{{0,140}}{_inv_sub}.{{0,140}}rights?\s+issue"
+              rf"|{_inv_sub}.{{0,140}}rights?\s+issue.{{0,140}}{_sub}"
+              rf"|{_sub}.{{0,140}}rights?\s+issue.{{0,140}}{_inv_sub}"
+              rf"|rights?\s+issue.{{0,140}}{_sub}.{{0,140}}{_inv_sub}", t))
+            or (_has(_sub, t) and _has(r"rights?\s+issue", t)
+                and _has(_inv_sub, t))) \
+            and not _own_rights:
         return ""
     # NCD servicing is repayment/compliance, not raising: Reg-57
     # certificates and intimations, interest/premium payment and
@@ -389,7 +415,7 @@ def match_fundraise_type(t: str) -> str:
                          r"|compliance\s+certificate.{0,120}(debentur|ncds?)|(debentur|ncds?).{0,120}compliance\s+certificate"
                          r"|refinanc\w+|takeover\s+of\s+existing)", t)
         _ncd_redeem = _has(r"(redemption|redeemed|redeeming|re[-\s]?(pay\w+|pai\w+))", t)
-        _ncd_repurchase = _has(r"repurchas\w*.{0,80}(debentur|ncds?)|(debentur|ncds?).{0,80}repurchas\w*", t)
+        _ncd_repurchase = _has(r"(?:repurchas\w*|re[-\s]?purchas\w*).{0,80}(debentur|ncds?)|(debentur|ncds?).{0,80}(?:repurchas\w*|re[-\s]?purchas\w*)", t)
         if _ncd_redeem and not _fresh_issue:
             return ""
         if _ncd_repurchase and not _fresh_issue:
@@ -498,7 +524,7 @@ def _classify_lowered(t: str, hl_low: str = "") -> tuple[str, str]:
                  r"|securities\s+appellate\s+tribunal|lok\s+adalat|arbitrat\w+"
                  r"|adjudicat\w+|enforcement\s+directorate|\bed\b"
                  r"|regional\s+director|\bcourt\b|\btribunal\b)")
-        _commercial = _has(r"(work\s+order|purchase\s+order|supply|contracts?\b"
+        _commercial = _has(r"(work[-\s]+order|purchase\s+order|supply|contracts?\b"
                            r"|letter\s+of\s+(intent|award)|\bloa\b)", t_order)
         # Bare "gst" only at tight proximity to "order" here ("GST order
         # received"); prefixed CGST-family forms are document-level below,
@@ -524,7 +550,15 @@ def _classify_lowered(t: str, hl_low: str = "") -> tuple[str, str]:
                         r"|compound\w*\s+orders?\b|orders?\b.{0,30}compound\w*"
                         r"|\bgst\b.{0,60}(act\b|department|dept\b|authority|authorities|officer|commissioner|demand|notice|proceedings|assessment)"
                         r"|(act\b|department|dept\b|authority|officer|commissioner|demand|notice|proceedings|assessment).{0,60}\bgst\b)", t_order)
-        if _tax_doc and _has(_ORDER_COMMERCIAL_STRONG_RE, t_order):
+        # Round 6: the rescue from document-level tax tokens is narrowed --
+        # a bare LOI/letter mention no longer rescues (a CBIC/customs LOI
+        # leaked); a work/purchase/supply order, a won/worth contract, a
+        # bagged order is required (a bare Rs figure does not rescue --
+        # tax demand orders state penalty amounts).
+        if _tax_doc and _has(r"work[-\s]+orders?|purchase\s+orders?"
+                             r"|supply\s+(?:contracts?|orders?|agreements?)"
+                             r"|contracts?\s+(?:won|wins|win|awarded|worth|valued)\b"
+                             r"|\borders?\s+worth\b|(?:bagged|bags)\s+(?:a\s+|an\s+|new\s+)?.{0,30}orders?\b", t_order):
             _tax_doc = False
         amendment = _has(r"amendment\s+agreement|agreement\s+to\s+amend", t_order) and not _has(
             r"new\s+order|receipt\s+of\s+order|award\s+of\s+order", t_order)
@@ -539,23 +573,109 @@ def _classify_lowered(t: str, hl_low: str = "") -> tuple[str, str]:
         # whose only order cue is that boilerplate subject itself.
         _litig_bid = (_has(r"\bsuit\s+(filed|against)\b|seeking\s+injunction|injunction\s+(for|against)"
                            r"|submitted\s+(a\s+|the\s+)?bid\b|bid\s+(was\s+)?submitted|submission\s+of\s+(a\s+)?bid\b"
-                           r"|declared.{0,50}\bl\s*1\b|\bl\s*1\s*(?:\([^)]{0,30}\)\s*)?bid\w*\b|lowest\s+bidder\b|\bpatent\b.{0,50}\b(granted|allowed|sealed)\b", t_order)
+                           r"|declared.{0,50}\bl[-\s]*1\b|\bl[-\s]*1[-\s]*(?:\([^)]{0,30}\)\s*)?bid\w*\b|lowest\s+bidder\b|\bpatent\b.{0,50}\b(granted|allowed|sealed)\b|top\s+exporter\b", t_order)
                       and not _has(_ORDER_COMMERCIAL_STRONG_RE, t_order)
                       and not _has(r"\b(won|win\w*|bag\w*|receiv\w+|awarded|secur\w+)\b.{0,60}orders?\b|orders?\s+(worth|received|bagged|won)", t_order))
         # Withdrawal of an LOI acceptance/order cancels the win even
         # though the withdrawn instrument itself is a strong cue.
         _withdrawn = _has(r"withdraw\w*.{0,60}(acceptance|letter\s+of\s+intent\b|\bloa\b|orders?\b)", t_order) \
-            and not _has(r"new\s+orders?\b|received\s+(a\s+)?(?:new\s+)?orders?\b|bag\w*.{0,40}orders?\b|work\s+orders?\b.{0,40}(received|awarded)", t_order)
+            and not _has(r"new\s+orders?\b|received\s+(a\s+)?(?:new\s+)?orders?\b|bag\w*.{0,40}orders?\b|work[-\s]+orders?\b.{0,40}(received|awarded)", t_order)
         # A penalty-levy/delay intimation carried only by the
         # Award_of_Order subject is a penalty, not a commercial win.
         _penalty_levy = _has(r"levy\s+of\s+penalt\w+|penalt\w*\s+(?:for\s+)?delay|delay.{0,60}penalt\w+|intimation.{0,60}levy\s+of\s+penalt\w+|impos\w+.{0,50}(fine|penalt\w+)|(fine|penalt\w+).{0,50}impos\w+", t_order) \
             and not _has(_ORDER_COMMERCIAL_STRONG_RE, t_order)
         # A non-binding M&A LOI (letter of intent / LOI to acquire a
         # target or stake) is an acquisition step, not a customer order.
-        _acq_loi = _has(r"(letter\s+of\s+intent|\bloi\b).{0,80}(acquir\w+|acquisition)"
-                        r"|(acquir\w+|acquisition).{0,80}(letter\s+of\s+intent|\bloi\b)"
+        _acq_loi = _has(r"(letter\s+of\s+intent|\bloi\b).{0,160}(acquir\w+|acquisition)"
+                        r"|(acquir\w+|acquisition).{0,160}(letter\s+of\s+intent|\bloi\b)"
                         r"|\bloi\s+to\s+acquire\b", t_order) \
-            and not _has(r"work\s+order|purchase\s+order|supply\s+(contract|order|agreement)|\borders?\s+worth\b", t_order)
+            and not _has(r"work[-\s]+order|purchase\s+order|supply\s+(contract|order|agreement)|\borders?\s+worth\b", t_order)
+        # Round 6 (structural): a positive commercial cue is now required.
+        # Rounds 4-5 added exclusion after exclusion and each new sample
+        # found a new non-commercial "order" (Drug Control, Excise, RD
+        # registered-office, proceeding numbers, bare "Enclosed" under the
+        # Award subject). An order_win therefore needs a value figure
+        # (Rs/INR/USD or a crore/lakh/million/billion number), an explicit
+        # commercial form (purchase/work/supply order, LOA/LOI for
+        # supply/work/EPC/project, contract awarded/received/bagged/
+        # secured, order inflow/book, or a supply/execution/construction/
+        # EPC/services wording tied to an order/contract/customer), OR
+        # the Award_of_Order subject together with an informative
+        # (non-enclosure-only) headline. The exclusions above and below
+        # remain as a second guard on top of the cue.
+        _value_cue = _has(r"(?:\b(?:rs\.?|inr|rupees|usd|eur|gbp)\s*\d|\$\s*\d"
+                          r"|\d[\d,\s]*\s*(?:crores?|crs\.?|cr\.?|lakhs?|lacs?|millions?|mns?|billions?)\b)", t_order)
+        _explicit_cue = _has(r"(?:\b(?:purchase|work|supply|sales)\s+orders?\b"
+                             r"|letters?\s+of\s+(?:awards?|acceptance)\b|\bloa\b"
+                             r"|(?:letters?\s+of\s+(?:award|intent|acceptance)|\bloa\b|\bloi\b).{0,80}(?:supply|work|epc|projects?|development|schemes?|capacity|construction|maintenance)\b"
+                             r"|(?:supply|work|epc|projects?|development|schemes?|capacity|construction|maintenance).{0,80}(?:letters?\s+of\s+(?:award|intent|acceptance)|\bloa\b|\bloi\b)"
+                             r"|contracts?\s+(?:awarded|received|bagged|secured|won|wins|win)\b"
+                             r"|(?:bag\w*|win\w*|won|secur\w*|receiv\w*|award\w*).{0,60}contracts?\b"
+                             r"|\border\s+(?:inflow|book\w*)"
+                             r"|(?:new\s+)?orders?.{0,60}\d[\d\.\s]*(?:mw|mwdc|mwp|mwac)\b"
+                             r"|\d[\d\.]*\s*(?:mw|mwdc|mwp|mwac)\b.{0,40}orders?\b"
+                             r"|(?:bag\w*|win\w*|won|orders?|contracts?).{0,80}(?:supply\w*|execut\w*|construction|epc|services?|maintenance|refit|dry\s+docking)\b"
+                             r"|(?:supply\w*|execut\w*|construction|epc|services?|maintenance|refit|dry\s+docking).{0,80}(?:orders?|contracts?)\b)", t_order)
+        # Soft cues (lost-wins audit, round 6): active win verbs
+        # (bags/wins/secures an order), press-release order announcements,
+        # and entered/signed contracts for a named customer/service. These
+        # count as positive cues generally but do NOT rescue a regulator
+        # order (see _regulator_block below). The Award subject phrase is
+        # stripped first so the subject alone cannot trip the win verbs.
+        _no_award = t_order.replace("award_of_order_receipt_of_order", " ").replace(
+            "award of order receipt of order", " ")
+        _auth_from = (r"(?!\.|(?:assistant|deputy|commissioner|director|department|dept|office|authorit\w*"
+                      r"|administration|excise|tax|income|inspector|superintendent|secretary"
+                      r"|ministry\s+of\s+finance|collector|registrar|statutory|appellate|municipal|sebi|nclt|court|tribunal|exchange|bse|nse)\b)")
+        _win_cue = _has(r"(?:bag\w*|wins?\b|won|secur\w*|award\w*).{0,60}(?:orders?|contracts?)\b"
+                        r"|(?:orders?|contracts?).{0,60}(?:bag\w*|won|secur\w*|awarded)"
+                        r"|new\s+(?:\w+\s+){0,2}orders?\b", _no_award) \
+            or (_has(r"press\s+release|media\s+release", t_order)
+                and _has(r"\borders?\b|\bcontracts?\b", _no_award)) \
+            or _has(r"(?:entered|enters|entering\s+into|sign\w*|execut\w*).{0,60}contracts?.{0,80}\b(?:for|with|to)\b", t_order) \
+            or _has(rf"(?:receiv\w*|reciev\w*|receipt\s+of|receiving).{{0,80}}(?:orders?|contracts?|letters?\s+of\s+(?:intent|award|acceptance)|\bloa\b|\bloi\b).{{0,80}}\bfrom[\s:]+{_auth_from}"
+                    rf"|(?:orders?|contracts?).{{0,40}}(?:receiv\w*|reciev\w*).{{0,60}}\bfrom[\s:]+{_auth_from}"
+                    rf"|receipt\s+of\s+(?:orders?|contracts?).{{0,80}}\bby\s+{_auth_from}"
+                    rf"|(?:letters?\s+of\s+(?:intent|acceptance)|\bloi\b).{{0,80}}\bfrom[\s:]+{_auth_from}"
+                    rf"|(?:entered|enters|sign\w*|execut\w*).{{0,60}}(?:letters?\s+of\s+intent|\bloi\b).{{0,60}}\bwith\s+{_auth_from}"
+                    rf"|(?:orders?|contracts?).{{0,80}}\bfrom[\s:]+{_auth_from}"
+                    rf"|receipt\s+of\s+orders?\b.{{0,60}}\bfor\b"
+                    rf"|(?:receiv\w*|reciev\w*).{{0,80}}(?:orders?|contracts?).{{0,60}}\bfor\b"
+                    rf"|(?<!non-)binding\s+(?:letters?\s+of\s+intent|\bloi\b)", t_order)
+        _award_subject = _has(r"award[_ ]of[_ ]order[_ ]receipt[_ ]of[_ ]order", t_order)
+        _hl_core = hl_low.replace("award_of_order_receipt_of_order", " ").replace(
+            "award of order receipt of order", " ")
+        _hl_core = re.sub(r"^[\s\.\,\-\:;]+|[\s\.\,\-\:;]+$", "", _hl_core)
+        _enclosure_only_hl = (not _hl_core) or _has(
+            r"^(?:please\s+find\s+(?:enclosed|attached)\b.*|please\s+refer\b.*"
+            r"|as\s+(?:per\s+(?:\w+\s+){0,3})?(?:enclosed|attached)\b.*|enclosed\b.*|attached\b.*"
+            r"|enclosed\s+herewith\b.*|attached\s+herewith\b.*)$", _hl_core)
+        _award_cue = _award_subject and not _enclosure_only_hl and _has(
+            r"\borders?\b|\bcontracts?\b|letters?\b|\bloa\b|\bloi\b|award\w*|receipt|received"
+            r"|secur(?:e|es|ing|ed)\b|bag\w*|won\b|wins?\b|empanel\w*|tender|work\s+(?:of|for)\b|execut\w*|construction|project|chosen|selected|agreement|engagement", _hl_core)
+        _positive_cue = _value_cue or _explicit_cue or _win_cue or _award_cue
+        # Regulator/authority orders (Drug Control, Excise, ROC/RD/MCA,
+        # registrar of companies, proceedings, registered office -- SEBI/
+        # NCLT/court/tribunal/GST/tax tokens are in _auth/_tax_doc above)
+        # are not wins on the Award subject alone: an explicit commercial
+        # cue or a value figure must also be present.
+        _regulator_order = _has(
+            r"(?:drug\s+control|excise).{0,60}orders?\b|orders?\b.{0,60}(?:drug\s+control|excise)"
+            r"|\b(?:roc|rd|mca)\b.{0,60}orders?\b|orders?\b.{0,60}\b(?:roc|rd|mca)\b"
+            r"|registrar\s+of\s+companies.{0,60}orders?\b|orders?\b.{0,60}registrar\s+of\s+companies"
+            r"|proceeding\w*.{0,60}orders?\b|orders?\b.{0,60}proceeding\w*"
+            r"|(?:reserve\s+bank|\brbi\b).{0,60}orders?\b|orders?\b.{0,60}(?:reserve\s+bank|\brbi\b)"
+            r"|statutory\s+authorit\w*.{0,60}orders?\b|orders?\b.{0,60}statutory\s+authorit\w*"
+            r"|orders?\b.{0,120}appoint\w*.{0,60}(?:directors?|board)"
+            r"|registered\s+office.{0,60}orders?\b|orders?\b.{0,60}registered\s+office", t_order)
+        _regulator_block = _regulator_order and not (_value_cue or _explicit_cue)
+        # Drug Control / Excise orders specifically need a stated value
+        # figure (brief round 6): supplying/work wording alone does not
+        # rescue them, a Rs/crore value does.
+        _drug_excise_order = _has(
+            r"(?:drug\s+control|excise).{0,60}orders?\b|orders?\b.{0,60}(?:drug\s+control|excise)", t_order)
+        if _drug_excise_order and not _value_cue:
+            _regulator_block = True
         _stripped = t_order.replace("award_of_order_receipt_of_order", " ").replace(
             "award of order receipt of order", " ")
         _hl_stripped = hl_low.replace("award_of_order_receipt_of_order", " ").replace(
@@ -563,16 +683,18 @@ def _classify_lowered(t: str, hl_low: str = "") -> tuple[str, str]:
         _enclosed_only = bool(hl_low) and _has(
             r"(please\s+find|please\s+refer|as\s+per\s+attached|as\s+per\s+enclosed|attached\s+herewith|enclosed\s+please\s+find|announcement\s+under\s+regulation\s*30|as\s+attached|refer\s+attached)", hl_low) \
             and not _has(r"orders?\b|contracts?\b|letters?\s+of\s+(award|intent)|\bloa\b|rs\.?\s*\d.{0,30}(crores?|lakhs?|millions?)", _hl_stripped) \
-            and not _has(r"work\s+orders?|purchase\s+orders?|letters?\s+of\s+(award|intent)|\bloa\b"
-                         r"|contracts?\s+(will\s+be\s+)?(worth|awarded|won|wins)|new\s+orders?\b|orders?\s+(worth|received|bagged|won)", _stripped)
-        if tax_order or amendment or _tax_doc or _orderbook or _litig_bid or _withdrawn or _enclosed_only or _penalty_levy or _acq_loi:
+            and not _has(r"work[-\s]+orders?|purchase\s+orders?|letters?\s+of\s+(awards?|intent|acceptance)|\bloa\b"
+                         r"|contracts?\s+(will\s+be\s+)?(worth|awarded|won|wins|for|with)|new\s+orders?\b|orders?\s+(worth|received|bagged|won)", _stripped)
+        if tax_order or amendment or _tax_doc or _orderbook or _litig_bid or _withdrawn or _enclosed_only or _penalty_levy or _acq_loi or _regulator_block:
             t_order = re.sub(r"order", "ordxr", t_order)
         # "Securities Contract (Regulation) Rules" is a statute name, not a contract
         t_order = t_order.replace("securities contract regulation", "securities contractx regulation")
-        if _has(_ORDER_STRONG_RE, t_order):
+        if _positive_cue and _has(_ORDER_STRONG_RE, t_order):
             court_only = _has(_COURT_ORDER_RE, t_order) and not _has(
                 r"(award|win|won|bag|secur|receiv|contract|worth|inflow|booking)", t_order)
-            if not court_only and not _withdrawn and not _penalty_levy and not _acq_loi:
+            if not court_only and not _withdrawn and not _penalty_levy and not _acq_loi \
+                    and not tax_order and not amendment and not _tax_doc and not _orderbook \
+                    and not _litig_bid and not _enclosed_only and not _regulator_block:
                 return "order_win", ""
     if any(k in t for k in ("capex", "capacity", "plant", "factory", "unit",
                              "facility", "manufactur", "greenfield", "brownfield",
@@ -588,14 +710,21 @@ def _classify_lowered(t: str, hl_low: str = "") -> tuple[str, str]:
         if _has(r"(surrender\w*|abandon\w+|cancel\w+|scrapped|dropped\s+the\s+plan).{0,60}(capex|project|plant|capacity|proposal)", t) \
                 or (_has(r"\bcapex\b", t) and _has(r"conference|summit", t)
                     and not _has(r"capacity\s+(expansion|addition)|new\s+(plant|factory|facility)|approv\w+.{0,40}capex|capex\s+(of|plan|budget)|capital\s+expenditure", t)) \
-                or (_has(r"\bdecommission\w*", t) and not _has(r"\bcommission\w+", t)) \
+                or (_has(r"\bdecommission\w*", t) and not _has(r"\bcommission(?:ing|ed)\b", t)) \
                 or (_has(r"\b(?:greenfield|brownfield)\b.{0,80}(?:private\s+limited|\blimited\b)", t)
-                    and not _has(r"capacity\s+(expansion|addition)|new\s+(plant|factory|facility)|setting\s+up\s+.{0,40}(plant|factory)|set\w*\s+up\s+.{0,40}(plant|factory|facility)|\bcommission\w+\s+.{0,60}(plant|capacity|facility)|(?:greenfield|brownfield)\s+(plant|factory|project|capacity|highway\s+project)", t)) \
+                    and not _has(r"capacity\s+(expansion|addition)|new\s+(plant|factory|facility)|setting\s+up\s+.{0,40}(plant|factory)|set\w*\s+up\s+.{0,40}(plant|factory|facility)|\bcommission(?:ing|ed)\s+.{0,60}(plant|capacity|facility)|(?:greenfield|brownfield)\s+(plant|factory|project|capacity|highway\s+project)", t)) \
                 or _has(r"statement\s+(?:on\s+|of\s+)?(?:deviation|variation)|(?:deviation|variation)\s+statement|statement\s+of\s+utili[sz]ation", t) \
                 or _reg32_deviation \
                 or ((_has(r"\bre[-\s]?commenc\w+", t)
                      or (_has(r"\bstrike\b", t) and _has(r"commenc\w+", t)))
-                    and not _has(r"new\s+(plant|unit|facility|capacity)|capacity\s+(expansion|addition)", t)):
+                    and not _has(r"new\s+(plant|unit|facility|capacity)|capacity\s+(expansion|addition)", t)) \
+                or ((_has(r"resum\w+.{0,60}operations", t))
+                    and not _has(r"new\s+(plant|unit|facility|capacity)|capacity\s+(expansion|addition)|setting\s+up\s+.{0,40}(plant|factory|unit|facility)", t)) \
+                or ((_has(r"analyst\s*/\s*investor\s+meet|investor\s+meet", t))
+                    and _has(r"\b(?:greenfield|brownfield)\b", t)
+                    and not _has(r"capacity\s+(expansion|addition)|new\s+(plant|factory|unit|facility)|setting\s+up\s+.{0,40}(plant|factory|unit|facility)", t)) \
+                or ((_has(r"government\s+initiative|initiative\s+to\s+double|double\s+india", t))
+                    and not _has(r"new\s+(plant|factory|unit|facility)|capacity\s+(expansion|addition)|setting\s+up\s+.{0,40}(plant|factory)", t)):
             pass
         else:
             return "capex", ""
