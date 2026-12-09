@@ -25,10 +25,20 @@
   6. `holdings_flows`: `nse_deals` + `bse_deals` (total and institutional bulk/block net/mcap), `nse_sast`, `nse_short`, `px_daily` delivery & volume spikes, `fii_dii_cash` + `nsdl_fpi_daily` trailing 3m market flows.
   7. `price_momentum`: `mom_12_1`, `mom_6_1`, `mom_3_1`, `reversal_1m`, `vol_12m`, `size`, `tech_52w_high_prox`, `tech_dist_sma200`, `tech_dist_sma50`, `tech_rsi_14`, plus panel valuation ratios (`earnings_yield_recurring`, `ps_ratio`, `pe_ratio`, `ocf_yield`) with outlier blanking.
   8. `policy`: `policy_events` matched strictly PIT by canonical sector and direct company lookup (`policy_sector_net_6m/1y`, `policy_sector_pos_6m`, `policy_sector_neg_6m`, `policy_direct_net_1y`).
+  9. `w4_news` (`T-305`): headline tone and counts from `news_dated.db` (`w4_news_count_1m/3m`, `w4_news_tone_1m/3m`, `w4_news_tone_chg_1m_3m`); Bank of India false tags from Reserve/State/Union/Central Bank of India titles removed.
+  10. `w4_crisil` (`T-305`): CRISIL rating upgrades/downgrades per rated listed company over 1y (`w4_crisil_net_1y`, `_upgrade_1y`, `_downgrade_1y`, `_action_count_1y`); the false `INE007A01025` (CRISIL Ltd) tag on 21,591 rows is stripped and the issuer recovered by company name.
+  11. `w4_reg_actions` (`T-305`): RBI and SEBI actions per panel sector (`w4_reg_rbi_count_3m`, `w4_reg_rbi_tone_3m`, `w4_reg_sebi_policy_count_6m`, `w4_reg_sebi_enf_sector_6m`, `w4_reg_sector_total_3m`).
+  12. `w4_nsdl_fpi_sector` (`T-305`): NSDL FPI fortnightly sector net equity flow / AUC and AUC share (`w4_nsdl_fpi_sec_net_1m/3m/6m`, `w4_nsdl_fpi_sec_auc_share`), 62 NSDL sector names mapped to 22 panel sectors.
+  The W4 groups read `D:/RealityEngine/w4_sources/*.db` (`build_source_features(..., w4_root=...)`, `--w4-root`; NaN when a store is missing). Contract, rules and caveats: `docs/W4_DATED_SOURCES.md` (Forecaster ingestion section). The attribution and retrain on all 12 groups are `T-306`.
 
 ## Verification (`T-280`, `truth_2026-12-08.duckdb` + `D:/RealityEngine/t260_v5/forward_panel.parquet`)
 - `python -m pytest -q reality_engine/tests/test_forecaster_sources.py` (`REALITY_DATA_ROOT=""`): 17 passed.
 - `python -m reality_engine.scripts.ssd_write_lint reality_engine/research/forecaster_sources.py`: 0 findings.
+
+## Verification (`T-305`, 4 W4 groups, `truth_2026-12-08.duckdb` + `t260_v5/forward_panel.parquet` + `D:/RealityEngine/w4_sources`)
+- `REALITY_DATA_ROOT='' python -m pytest -q reality_engine/tests/test_forecaster_sources.py`: 31 passed (14 new W4 tests: 15:30 IST cutoff on news and RBI, Bank of India and CRISIL false-tag guards, CRISIL upgrade/downgrade and 1y roll, RBI/SEBI sector map and circular vs order split, 62-to-22 NSDL map, no `Total Financial Services` double count, 2024-03-31 report unusable on 2024-03-28, mislabelled 2023-02-28 NSDL report). `ssd_write_lint`: 0 findings.
+- Real-data run (read-only, nothing written, 99,284 rows x 82 columns): 154 s build. Not-NaN coverage 2021-2025 / 2026: `w4_news` counts 100% / 100%, tone 1m 40.2% / 45.6%, tone 3m 62.6% / 75.3% (NaN with no items); `w4_crisil` 100% / 100% (non-zero on 5.6% of rows); `w4_reg_actions` 100% / 100% (non-zero 12-71%); `w4_nsdl_fpi_sector` 76.0% / 76.7% (the other ~24% of rows have no panel sector). All 4 groups non-zero.
+- False-tag checks: `INE007A01025` rows 21,591 tagged vs 0 CRISIL-named; 2,076 CRISIL events over 1,391 entities, 0 on the CRISIL Ltd entity (max `w4_crisil_action_count_1y` on its panel rows 0). Bank of India news: 1,472 tagged rows -> 434 pass the guard -> 432 events after de-duplication. All 62 NSDL names mapped (142 reports, 22 sectors; the mislabelled 2023-02-28 report now sits on its own date with 22 sectors).
 - Independent checker (`c9465b2e`, OpenCode Muse Ember): **PASS** (237.1s runtime; 70,135 rows in 2021–2025, 15,506 in 2026; 33.4% concall sentiment coverage; 10.67% Aug–Nov 2026 insider buy rate; zero look-ahead).
 
 - **Expanding-Window 2Q/4Q/8Q Forecaster (`reality_engine/research/growth_forecaster.py`, tests `reality_engine/tests/test_growth_forecaster.py`, `T-281`):**

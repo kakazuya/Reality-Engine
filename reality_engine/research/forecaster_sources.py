@@ -1,4 +1,12 @@
-"""T-280: strictly point-in-time features from the 8 non-results sources.
+"""T-280/T-305: strictly point-in-time features from the non-results sources.
+
+T-280 built the 8 original groups from the truth snapshot. T-305 adds 4 W4
+dated public groups read from ``D:/RealityEngine/w4_sources/*.db``
+(``w4_news``, ``w4_crisil``, ``w4_reg_actions``, ``w4_nsdl_fpi_sector``):
+SQLite opened only through ``connect_ro``, rows filtered to
+``timestamp_origin = 'source'``, ``published_at`` mapped to a trading session by
+the same 15:30 IST rule, with known W4 false tags removed (see
+``docs/W4_DATED_SOURCES.md``). A missing store gives NaN for its group.
 
 For W2 growth forecasting & attribution. Every feature at a panel date uses
 only facts whose ``known_at_utc`` was public at or before 15:30 IST on that
@@ -27,16 +35,29 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import sqlite3
 from pathlib import Path
 
 import duckdb
 import numpy as np
 import pandas as pd
 
+from reality_engine.db.readonly import QueryTimeout, connect_ro
 from reality_engine.research.factor_weights import pit_sessions
 
 W3M, W6M, W90D, W1Y = 91, 183, 90, 365
+W1M = 31  # W4 1-month window: (date - 31d, date]
+
+
+def _default_w4_root() -> Path | None:
+    """W4 store folder; ``None`` when ``REALITY_DATA_ROOT`` is set to '' (offline tests)."""
+    if os.environ.get("REALITY_DATA_ROOT") == "":
+        return None
+    return Path(os.environ.get("REALITY_W4_ROOT", "D:/RealityEngine/w4_sources"))
+
+
 ORDER_SUBCAT = "Award of Order / Receipt of Order"
 EQUITY_RAISE_SUBCATS = (
     "Raising of Funds",
@@ -124,6 +145,33 @@ SOURCE_GROUPS: dict[str, tuple[str, ...]] = {
         "policy_sector_neg_6m",
         "policy_sector_net_1y",
         "policy_direct_net_1y",
+    ),
+    # --- T-305: W4 dated public stores (point-in-time, timestamp_origin='source') ---
+    "w4_news": (
+        "w4_news_count_1m",
+        "w4_news_count_3m",
+        "w4_news_tone_1m",
+        "w4_news_tone_3m",
+        "w4_news_tone_chg_1m_3m",
+    ),
+    "w4_crisil": (
+        "w4_crisil_net_1y",
+        "w4_crisil_upgrade_1y",
+        "w4_crisil_downgrade_1y",
+        "w4_crisil_action_count_1y",
+    ),
+    "w4_reg_actions": (
+        "w4_reg_rbi_count_3m",
+        "w4_reg_rbi_tone_3m",
+        "w4_reg_sebi_policy_count_6m",
+        "w4_reg_sebi_enf_sector_6m",
+        "w4_reg_sector_total_3m",
+    ),
+    "w4_nsdl_fpi_sector": (
+        "w4_nsdl_fpi_sec_net_1m",
+        "w4_nsdl_fpi_sec_net_3m",
+        "w4_nsdl_fpi_sec_net_6m",
+        "w4_nsdl_fpi_sec_auc_share",
     ),
 }
 
@@ -1198,11 +1246,598 @@ def _policy_features(panel, sector_events, direct_events) -> pd.DataFrame:
 
 
 # --------------------------------------------------------------------------- #
+# T-305: W4 dated public stores (news, CRISIL, RBI/SEBI, NSDL FPI sectors)
+# --------------------------------------------------------------------------- #
+CRISIL_ISIN = "INE007A01025"      # CRISIL Ltd: false-tagged on 20k+ rating rows
+BANKINDIA_ISIN = "INE084A01016"   # Bank of India: false-tagged by RBI/SBI/Union/Central titles
+
+_BOI_FALSE_RE = re.compile(
+    r"\b(?:reserve|state|union|central|industrial\s+development)\s+bank\s+of\s+india\b",
+    re.IGNORECASE)
+_BOI_TRUE_RE = re.compile(r"\bbank\s+of\s+india\b|\bbankindia\b", re.IGNORECASE)
+
+_NEWS_POS_RE = re.compile(
+    r"\b(?:rises?|rose|rising|surg(?:e|es|ed|ing)|gains?|gained|jumps?|jumped|rall(?:y|ies|ied)"
+    r"|beats?|profits?|profitable|growth|wins?|won|bags?|bagged|bags|upgrad(?:e|es|ed)"
+    r"|bullish|records?|strong(?:er)?|outperform(?:s|ed)?|dividends?|bonus|acquisitions?"
+    r"|approv(?:al|ed|es))\b", re.IGNORECASE)
+_NEWS_NEG_RE = re.compile(
+    r"\b(?:falls?|fell|falling|slumps?|slumped|drops?|dropped|plung(?:e|es|ed)|losers?"
+    r"|loss(?:es)?|declin(?:e|es|ed|ing)|cuts?|downgrad(?:e|es|ed)|reduc(?:e|es|ed)"
+    r"|sell|weak(?:er|ness)?|debt|default(?:s|ed)?|fraud|probe|penalty|resign(?:s|ed)?"
+    r"|shutdown|layoffs?|warning|miss(?:es|ed)?|crash(?:es|ed)?|investigations?"
+    r"|cancel(?:s|led|ed))\b", re.IGNORECASE)
+
+
+def headline_tone_series(text: pd.Series) -> pd.Series:
+    """Deterministic headline tone in [-1, 1]: (pos - neg) / max(pos + neg, 1)."""
+    t = pd.Series(text).fillna("").astype(str)
+    pos = t.str.count(_NEWS_POS_RE).to_numpy(dtype=float)
+    neg = t.str.count(_NEWS_NEG_RE).to_numpy(dtype=float)
+    return pd.Series((pos - neg) / np.maximum(pos + neg, 1.0), index=t.index)
+
+
+def headline_tone(text) -> float:
+    pos = len(_NEWS_POS_RE.findall(_clean_str(text)))
+    neg = len(_NEWS_NEG_RE.findall(_clean_str(text)))
+    return (pos - neg) / max(pos + neg, 1)
+
+
+def bankindia_tag_ok(title) -> bool:
+    """False for titles whose only 'Bank of India' is Reserve/State/Union/Central Bank of India."""
+    stripped = _BOI_FALSE_RE.sub(" ", _clean_str(title))
+    return bool(_BOI_TRUE_RE.search(stripped))
+
+
+_CO_SUFFIX = {"ltd", "limited", "private", "pvt", "llp", "india"}
+_CO_PRIVATE = {"private", "pvt", "llp"}
+
+
+def _norm_co(name) -> str:
+    """Company name -> comparable key (drops Ltd/Limited/Private/Pvt/LLP/India)."""
+    return " ".join(t for t in normalize_text(name).split() if t not in _CO_SUFFIX)
+
+
+def _is_private_entity(name) -> bool:
+    return any(t in _CO_PRIVATE for t in normalize_text(name).split())
+
+
+def _json_list(x) -> list[str]:
+    try:
+        v = json.loads(x) if isinstance(x, str) else []
+    except (ValueError, TypeError):
+        return []
+    return [str(i) for i in v] if isinstance(v, list) else []
+
+
+def _w4_known_at(published_at: pd.Series) -> pd.Series:
+    """ISO strings (Z / offset / naive / minute precision) -> tz-aware UTC.
+
+    Naive stamps are read as UTC; for the date-only midnight stamps the W4
+    stores use that is 05:30 IST, i.e. still before the 15:30 IST cut.
+    """
+    return pd.to_datetime(pd.Series(published_at), utc=True, errors="coerce", format="ISO8601")
+
+
+def _w4_rows(path: Path, sql: str, params=()) -> pd.DataFrame | None:
+    """Rows of a read-only SQLite query; ``None`` when the store/table is missing."""
+    if not Path(path).is_file():
+        return None
+    try:
+        con = connect_ro(path, timeout_s=300)
+    except sqlite3.Error:
+        return None
+    try:
+        cur = con.execute(sql, params)
+        rows = cur.fetchall()
+        cols = [d[0] for d in cur.description]
+    except QueryTimeout:
+        raise
+    except sqlite3.Error:
+        return None
+    finally:
+        con.close()
+    return pd.DataFrame(rows, columns=cols)
+
+
+def _entity_by_isin(isin_entity: pd.DataFrame) -> dict[str, str]:
+    return dict(zip(isin_entity["isin"].astype(str), isin_entity["entity_id"].astype(str)))
+
+
+def _sector_frame(panel: pd.DataFrame) -> pd.DataFrame:
+    """Frame keyed like an entity panel but by normalized sector (for _rolling_sums)."""
+    sec = panel["sector"].astype(object).fillna("").map(normalize_text) \
+        if "sector" in panel.columns else pd.Series("", index=panel.index)
+    return pd.DataFrame({"date": panel["date"].to_numpy(), "entity_id": sec.to_numpy()},
+                        index=panel.index)
+
+
+# ---- W4 news -------------------------------------------------------------- #
+def _w4_news_events(w4_root: Path, sessions, ent_by_isin) -> pd.DataFrame | None:
+    df = _w4_rows(
+        w4_root / "news_dated.db",
+        "SELECT published_at, title, COALESCE(body, '') AS body, isins_json"
+        " FROM dated_items WHERE timestamp_origin = 'source' AND isins_json <> '[]'")
+    if df is None:
+        return None
+    cols = ["entity_id", "avail_date", "_one", "tone"]
+    if df.empty:
+        return pd.DataFrame(columns=cols)
+    df["avail_date"] = pit_sessions(_w4_known_at(df["published_at"]), sessions)
+    df = df.dropna(subset=["avail_date"]).reset_index(drop=True)
+    tone = headline_tone_series(df["title"].fillna("") + " " + df["body"].fillna("")).to_numpy()
+    ents, pos = [], []
+    boi_ok: dict[int, bool] = {}
+    for i, raw in enumerate(df["isins_json"].to_numpy()):
+        for isin in _json_list(raw):
+            ent = ent_by_isin.get(isin)
+            if ent is None:
+                continue
+            if isin == BANKINDIA_ISIN:
+                if i not in boi_ok:
+                    boi_ok[i] = bankindia_tag_ok(df["title"].iat[i])
+                if not boi_ok[i]:
+                    continue
+            ents.append(ent)
+            pos.append(i)
+    if not pos:
+        return pd.DataFrame(columns=cols)
+    pos = np.asarray(pos)
+    titles_norm = df["title"].map(normalize_text).to_numpy()
+    ev = pd.DataFrame({
+        "entity_id": ents,
+        "avail_date": df["avail_date"].to_numpy()[pos],
+        "_one": 1.0,
+        "tone": tone[pos],
+        "_k": titles_norm[pos],
+    })
+    # The same headline carried by two outlets counts once per entity and session.
+    ev = ev.drop_duplicates(["entity_id", "avail_date", "_k"]).drop(columns="_k")
+    return ev.reset_index(drop=True)
+
+
+def _w4_news_features(w4_root: Path, sessions, panel, ent_by_isin) -> pd.DataFrame | None:
+    ev = _w4_news_events(w4_root, sessions, ent_by_isin)
+    if ev is None:
+        return None
+    cols = list(SOURCE_GROUPS["w4_news"])
+    r = _rolling_sums(panel, ev, [("c1", "_one", W1M), ("c3", "_one", W3M),
+                                  ("t1", "tone", W1M), ("t3", "tone", W3M)])
+    out = pd.DataFrame(index=panel.index, columns=cols, dtype=float)
+    out["w4_news_count_1m"] = r["c1"]
+    out["w4_news_count_3m"] = r["c3"]
+    out["w4_news_tone_1m"] = (r["t1"] / r["c1"]).where(r["c1"] > 0)
+    out["w4_news_tone_3m"] = (r["t3"] / r["c3"]).where(r["c3"] > 0)
+    out["w4_news_tone_chg_1m_3m"] = out["w4_news_tone_1m"] - out["w4_news_tone_3m"]
+    return out
+
+
+# ---- W4 CRISIL ratings ----------------------------------------------------- #
+_CR_UP_RE = re.compile(
+    r"\bupgrad(?:e|es|ed|ing)\b|\bcredit_upgrade\b|\boutlook\b[^;]{0,40}?\b(?:revised|changed)\s+to\s+\W{0,3}positive",
+    re.IGNORECASE)
+_CR_DOWN_RE = re.compile(
+    r"\bdowngrad(?:e|es|ed|ing)\b|\bcredit_downgrade\b|\bissuer\s+not\s+cooperating\b"
+    r"|\bdefault(?:s|ed)?\b|\boutlook\b[^;]{0,40}?\b(?:revised|changed)\s+to\s+\W{0,3}negative",
+    re.IGNORECASE)
+
+
+def crisil_action_score(title, sectors=()) -> tuple[float, float, float]:
+    """(net, up, down) for one rating action; down cues win over up cues."""
+    text = _clean_str(title) + " " + " ".join(sectors or [])
+    down = bool(_CR_DOWN_RE.search(text))
+    up = (not down) and bool(_CR_UP_RE.search(text))
+    return (1.0 if up else -1.0 if down else 0.0), float(up), float(down)
+
+
+def _crisil_company_name(extra_json, title) -> str:
+    name = ""
+    try:
+        obj = json.loads(extra_json) if isinstance(extra_json, str) else {}
+        if isinstance(obj, dict):
+            name = _clean_str(obj.get("company_name")).strip()
+    except (ValueError, TypeError):
+        name = ""
+    return name or _clean_str(title).split(":", 1)[0].strip()
+
+
+def _company_name_lookup(con, isin_entity: pd.DataFrame) -> dict[str, str]:
+    """``_norm_co(name)`` -> entity_id for names that resolve to exactly one entity."""
+    ent_map = _entity_by_isin(isin_entity)
+    tabs = _tables(con)
+    pairs: list[tuple[str, str]] = []
+    for tab in ("shp_index", "nse_master"):
+        if tab not in tabs or "name" not in {r[0] for r in con.execute(f"DESCRIBE {tab}").fetchall()}:
+            continue
+        d = con.execute(f"SELECT DISTINCT isin, name FROM {tab}").df()
+        for isin, name in zip(d["isin"], d["name"]):
+            ent = ent_map.get(str(isin))
+            key = _norm_co(name)
+            if ent is not None and len(key) >= 3:
+                pairs.append((key, ent))
+    by_key: dict[str, set[str]] = {}
+    for key, ent in pairs:
+        by_key.setdefault(key, set()).add(ent)
+    return {k: next(iter(v)) for k, v in by_key.items() if len(v) == 1}
+
+
+def _w4_crisil_events(w4_root: Path, sessions, ent_by_isin, name_lookup) -> pd.DataFrame | None:
+    df = _w4_rows(
+        w4_root / "policy_dated.db",
+        "SELECT published_at, title, isins_json, sectors_json, extra_json FROM dated_items"
+        " WHERE source_name = 'crisil_ratings' AND timestamp_origin = 'source'")
+    if df is None:
+        return None
+    cols = ["entity_id", "avail_date", "net", "up", "down", "_one"]
+    if df.empty:
+        return pd.DataFrame(columns=cols)
+    df["avail_date"] = pit_sessions(_w4_known_at(df["published_at"]), sessions)
+    df = df.dropna(subset=["avail_date"]).reset_index(drop=True)
+    ents_out, row_out = [], []
+    score_by_row: dict[int, tuple[float, float, float]] = {}
+    for i, (title, isins, secs, extra) in enumerate(zip(
+            df["title"], df["isins_json"], df["sectors_json"], df["extra_json"])):
+        company = _crisil_company_name(extra, title)
+        is_crisil = normalize_text(company).startswith("crisil")
+        ents = set()
+        for isin in _json_list(isins):
+            if isin == CRISIL_ISIN and not is_crisil:
+                continue  # 'CRISIL B/Stable' in the rating string is not CRISIL Ltd
+            ent = ent_by_isin.get(isin)
+            if ent is not None:
+                ents.add(ent)
+        if not _is_private_entity(company):
+            ent = name_lookup.get(_norm_co(company))
+            if ent is not None:
+                ents.add(ent)
+        if not ents:
+            continue
+        score_by_row[i] = crisil_action_score(title, _json_list(secs))
+        for ent in sorted(ents):
+            ents_out.append(ent)
+            row_out.append(i)
+    if not row_out:
+        return pd.DataFrame(columns=cols)
+    rows = np.asarray(row_out)
+    sc = np.asarray([score_by_row[i] for i in row_out], dtype=float)
+    return pd.DataFrame({
+        "entity_id": ents_out,
+        "avail_date": df["avail_date"].to_numpy()[rows],
+        "net": sc[:, 0], "up": sc[:, 1], "down": sc[:, 2], "_one": 1.0,
+    })
+
+
+def _w4_crisil_features(w4_root: Path, sessions, panel, ent_by_isin, name_lookup):
+    ev = _w4_crisil_events(w4_root, sessions, ent_by_isin, name_lookup)
+    if ev is None:
+        return None
+    r = _rolling_sums(panel, ev, [("n", "net", W1Y), ("u", "up", W1Y),
+                                  ("d", "down", W1Y), ("c", "_one", W1Y)])
+    return pd.DataFrame({
+        "w4_crisil_net_1y": r["n"], "w4_crisil_upgrade_1y": r["u"],
+        "w4_crisil_downgrade_1y": r["d"], "w4_crisil_action_count_1y": r["c"],
+    }, index=panel.index)
+
+
+# ---- W4 RBI / SEBI regulatory actions -------------------------------------- #
+_FS = "Financial Services"
+_RBI_TOPIC_SECTORS: dict[str, tuple[str, ...]] = {
+    "banking": (_FS,), "slr_crr": (_FS,), "nbfc": (_FS,), "housing_finance": (_FS,),
+    "payments": (_FS,), "gold_loan": (_FS,),
+    "monetary_policy": (_FS, "Realty", "Automobile and Auto Components", "Capital Goods",
+                        "Construction", "Consumer Durables"),
+    "forex": ("Information Technology", "Healthcare", "Oil Gas & Consumable Fuels",
+              "Metals & Mining", "Chemicals"),
+    "fema": ("Information Technology", "Healthcare", "Oil Gas & Consumable Fuels",
+             "Metals & Mining", "Chemicals"),
+}
+_SEBI_TOPIC_SECTORS = {t: (_FS,) for t in (
+    "broker_exchange", "mutual_funds", "fpi", "aif", "ipo_offer", "takeover_sast",
+    "insider_trading", "lodr_disclosure")}
+_SEBI_BOILERPLATE = {"capital markets", "exchange and data platform"}
+_FS_ALIAS_TAGS = {
+    "financial services", "finance", "banks", "public sector bank", "private sector bank",
+    "asset management company", "insurance", "other financial services",
+    "depositories clearing houses and other intermediaries",
+}
+_GENERIC_TAGS = {"general diversified", "other", "others", "services", "ratings", "enforcement order"}
+_RBI_POS_RE = re.compile(r"\b(?:easing|eases?|cuts?|liquidity|relief|framework|guidelines)\b",
+                         re.IGNORECASE)
+_RBI_NEG_RE = re.compile(
+    r"\b(?:monetary\s+penalty|imposes?|ban(?:s|ned)?|restrain(?:s|ed|t)?|hikes?|tighten(?:s|ed|ing)?"
+    r"|restrictions?)\b", re.IGNORECASE)
+
+
+def rbi_tone(title) -> float:
+    """+1 easing/relief/framework titles, -1 penalty/ban/tightening, else 0."""
+    t = _clean_str(title)
+    pos, neg = len(_RBI_POS_RE.findall(t)), len(_RBI_NEG_RE.findall(t))
+    return float(np.sign(pos - neg))
+
+
+class _SectorResolver:
+    """Regulatory topic tags + explicit sector tags -> normalized panel sectors."""
+
+    def __init__(self, panel_sectors: list[str]):
+        self.panel_sectors = panel_sectors  # normalized names present in the panel
+        self._cache: dict[str, tuple[str, ...]] = {}
+
+    def explicit(self, tag: str) -> tuple[str, ...]:
+        key = normalize_text(tag)
+        if key in self._cache:
+            return self._cache[key]
+        if not key or key in _GENERIC_TAGS or key in _FS_ALIAS_TAGS or key in _SEBI_BOILERPLATE:
+            res: tuple[str, ...] = ()
+        else:
+            res = tuple(ps for ps in self.panel_sectors if sector_match(key, ps))
+        self._cache[key] = res
+        return res
+
+
+def _topic_sectors(tags: list[str], table: dict[str, tuple[str, ...]]) -> set[str]:
+    out: set[str] = set()
+    for t in tags:
+        for s in table.get(t, ()):
+            out.add(normalize_text(s))
+    return out
+
+
+def _rbi_item_sectors(tags: list[str], resolver: _SectorResolver) -> set[str]:
+    out = _topic_sectors(tags, _RBI_TOPIC_SECTORS)
+    for t in tags:
+        if t not in _RBI_TOPIC_SECTORS:
+            out.update(resolver.explicit(t))
+    return out
+
+
+def _sebi_item_sectors(kind: str, tags: list[str], isins: list[str], resolver: _SectorResolver,
+                       ent_by_isin, ent_sector) -> set[str]:
+    norm_tags = {normalize_text(t) for t in tags}
+    out = _topic_sectors(tags, _SEBI_TOPIC_SECTORS)
+    boiler = bool(norm_tags & _SEBI_BOILERPLATE)
+    for t in tags:
+        if t not in _SEBI_TOPIC_SECTORS:
+            out.update(resolver.explicit(t))
+    if kind == "order":
+        if not boiler:
+            if norm_tags & _FS_ALIAS_TAGS:
+                out.add(normalize_text(_FS))
+            for isin in isins:  # company-linked sector (order against a listed company)
+                sec = ent_sector.get(ent_by_isin.get(isin, ""))
+                if sec:
+                    out.add(sec)
+    else:
+        if norm_tags & (_FS_ALIAS_TAGS | _SEBI_BOILERPLATE):
+            out.add(normalize_text(_FS))
+    return out
+
+
+def _w4_reg_events(w4_root: Path, sessions, panel, ent_by_isin) -> pd.DataFrame | None:
+    rbi = _w4_rows(
+        w4_root / "rbi_dated.db",
+        "SELECT published_at, title, sectors_json FROM dated_items"
+        " WHERE timestamp_origin = 'source'")
+    sebi = _w4_rows(
+        w4_root / "sebi_dated.db",
+        "SELECT published_at, doc_kind, title, sectors_json, isins_json FROM dated_items"
+        " WHERE timestamp_origin = 'source'")
+    if rbi is None and sebi is None:
+        return None
+    panel_secs = sorted({normalize_text(s) for s in panel["sector"].astype(object).dropna().unique()}) \
+        if "sector" in panel.columns else []
+    resolver = _SectorResolver([s for s in panel_secs if s])
+    ent_sector: dict[str, str] = {}
+    if "sector" in panel.columns:
+        last = panel.dropna(subset=["sector"]).sort_values("date").drop_duplicates(
+            "entity_id", keep="last")
+        ent_sector = {str(e): normalize_text(s) for e, s in zip(last["entity_id"], last["sector"])
+                      if normalize_text(s)}
+    cols = ["entity_id", "avail_date", "_rbi", "_rbi_tone", "_sp", "_se", "_tot"]
+    frames = []
+    if rbi is not None and not rbi.empty:
+        rbi["avail_date"] = pit_sessions(_w4_known_at(rbi["published_at"]), sessions)
+        rbi = rbi.dropna(subset=["avail_date"])
+        recs = []
+        for av, title, secs in zip(rbi["avail_date"], rbi["title"], rbi["sectors_json"]):
+            tone = rbi_tone(title)
+            for sec in _rbi_item_sectors(_json_list(secs), resolver):
+                recs.append((sec, av, 1.0, tone, 0.0, 0.0, 1.0))
+        if recs:
+            frames.append(pd.DataFrame(recs, columns=cols))
+    if sebi is not None and not sebi.empty:
+        sebi["avail_date"] = pit_sessions(_w4_known_at(sebi["published_at"]), sessions)
+        sebi = sebi.dropna(subset=["avail_date"])
+        recs = []
+        for av, kind, title, secs, isins in zip(
+                sebi["avail_date"], sebi["doc_kind"], sebi["title"], sebi["sectors_json"],
+                sebi["isins_json"]):
+            kind = str(kind)
+            if kind not in ("circular", "press_release", "consultation_paper", "order"):
+                continue
+            isin_list = [i for i in _json_list(isins)
+                         if i != BANKINDIA_ISIN or bankindia_tag_ok(title)]
+            sectors = _sebi_item_sectors(kind, _json_list(secs), isin_list, resolver,
+                                         ent_by_isin, ent_sector)
+            is_order = kind == "order"
+            for sec in sectors:
+                recs.append((sec, av, 0.0, 0.0, 0.0 if is_order else 1.0,
+                             1.0 if is_order else 0.0, 1.0))
+        if recs:
+            frames.append(pd.DataFrame(recs, columns=cols))
+    if not frames:
+        return pd.DataFrame(columns=cols)
+    return pd.concat(frames, ignore_index=True)
+
+
+def _w4_reg_features(w4_root: Path, sessions, panel, ent_by_isin) -> pd.DataFrame | None:
+    ev = _w4_reg_events(w4_root, sessions, panel, ent_by_isin)
+    if ev is None:
+        return None
+    r = _rolling_sums(_sector_frame(panel), ev, [
+        ("rbi_n", "_rbi", W3M), ("rbi_t", "_rbi_tone", W3M), ("sp", "_sp", W6M),
+        ("se", "_se", W6M), ("tot", "_tot", W3M)])
+    return pd.DataFrame({
+        "w4_reg_rbi_count_3m": r["rbi_n"], "w4_reg_rbi_tone_3m": r["rbi_t"],
+        "w4_reg_sebi_policy_count_6m": r["sp"], "w4_reg_sebi_enf_sector_6m": r["se"],
+        "w4_reg_sector_total_3m": r["tot"],
+    }, index=panel.index)
+
+
+# ---- W4 NSDL FPI fortnightly sector flows ---------------------------------- #
+NSDL_SECTOR_MAP: dict[str, str | None] = {
+    # pre-2022 taxonomy (45 rows per report) -> canonical macro sectors
+    "Airlines": "Services", "Airport Services": "Services",
+    "Automobiles & Auto Components": "Automobile and Auto Components",
+    "Banks": "Financial Services", "Capital Goods": "Capital Goods",
+    "Chemicals & Petrochemicals": "Chemicals", "Coal": "Oil Gas & Consumable Fuels",
+    "Commercial Services & Supplies": "Services", "Construction Materials": "Construction Materials",
+    "Consumer Durables": "Consumer Durables", "Diversified Consumer Services": "Consumer Services",
+    "Diversified2": "Diversified", "Food & Drugs Retailing": "Consumer Services",
+    "Food, Beverages & Tobacco": "Fast Moving Consumer Goods", "Forest Materials": "Forest Materials",
+    "General Industrials": "Capital Goods", "Hardware Technology & Equipment": "Information Technology",
+    "Healthcare Equipment & Supplies": "Healthcare", "Healthcare Services": "Healthcare",
+    "Hotels, Restaurants & Tourism": "Consumer Services",
+    "Household & Personal Products": "Fast Moving Consumer Goods", "Insurance": "Financial Services",
+    "Logistics": "Services", "Marine Port & Services": "Services",
+    "Media": "Media Entertainment & Publication", "Metals & Mining": "Metals & Mining",
+    "Oil & Gas": "Oil Gas & Consumable Fuels", "Other Financial Services1": "Financial Services",
+    "Pharmaceuticals & Biotechnology": "Healthcare", "Real Estate Investment": "Realty",
+    "Realty": "Realty", "Retailing": "Consumer Services", "Roads & Highways": "Construction",
+    "Shipping": "Services", "Software & Services": "Information Technology",
+    "Surface Transportation": "Services", "Telecom Services": "Telecommunication",
+    "Telecommunications Equipment": "Telecommunication",
+    "Textiles, Apparels & Accessories": "Textiles", "Transport Related Services": "Services",
+    "Transportation": "Services", "Utilities3": "Power",
+    "Total Financial Services": "Financial Services",  # dropped when Banks is present
+    "Sovereign": None, "Others4": None, "Others": None,
+    # taxonomy from 2022-02 (24 rows per report)
+    "Automobile and Auto Components": "Automobile and Auto Components", "Chemicals": "Chemicals",
+    "Construction": "Construction", "Consumer Services": "Consumer Services",
+    "Diversified": "Diversified", "Fast Moving Consumer Goods": "Fast Moving Consumer Goods",
+    "Financial Services": "Financial Services", "Healthcare": "Healthcare",
+    "Information Technology": "Information Technology",
+    "Media, Entertainment & Publication": "Media Entertainment & Publication",
+    "Oil, Gas & Consumable Fuels": "Oil Gas & Consumable Fuels", "Power": "Power",
+    "Services": "Services", "Telecommunication": "Telecommunication", "Textiles": "Textiles",
+    "Utilities": "Utilities",
+}
+_NSDL_CANON_BY_NORM = {normalize_text(v): v for v in NSDL_SECTOR_MAP.values() if v}
+_NSDL_URL_DATE_RE = re.compile(r"_([A-Za-z]{3})[A-Za-z]*(\d{2})(\d{4})\.html?$")
+
+
+def nsdl_sector_canonical(name) -> str | None:
+    """NSDL sector_name -> canonical panel macro sector (None: Sovereign/Others)."""
+    n = _clean_str(name).strip()
+    if n in NSDL_SECTOR_MAP:
+        return NSDL_SECTOR_MAP[n]
+    base = re.sub(r"\d+$", "", n).strip()  # footnote digits: 'Others4', 'Utilities3'
+    if base in NSDL_SECTOR_MAP:
+        return NSDL_SECTOR_MAP[base]
+    return _NSDL_CANON_BY_NORM.get(normalize_text(base))
+
+
+def _nsdl_url_date(url) -> pd.Timestamp:
+    """Report date encoded in the NSDL URL (FIIInvestSector_Feb282023.html), else NaT."""
+    m = _NSDL_URL_DATE_RE.search(_clean_str(url))
+    if not m:
+        return pd.NaT
+    return pd.to_datetime(f"{m.group(1)} {m.group(2)} {m.group(3)}", format="%b %d %Y",
+                          errors="coerce")
+
+
+def _w4_nsdl_facts(w4_root: Path, sessions) -> pd.DataFrame | None:
+    """Per (report, canonical sector): avail_date, net_equity_cr, auc_equity_cr, share."""
+    path = w4_root / "pib_nsdl_dated.db"
+    fl = _w4_rows(path, "SELECT report_date, sector_name, auc_equity_cr, net_equity_cr, url"
+                        " FROM nsdl_fpi_fortnight_flows")
+    if fl is None:
+        return None
+    cols = ["sector_norm", "avail_date", "report_date", "net", "auc", "share"]
+    if fl.empty:
+        return pd.DataFrame(columns=cols)
+    pub = _w4_rows(path, "SELECT published_date, MIN(published_at) AS published_at FROM dated_items"
+                         " WHERE source_name = 'nsdl_fpi_fortnight' AND timestamp_origin = 'source'"
+                         " GROUP BY published_date")
+    pub_map = dict(zip(pub["published_date"], pub["published_at"])) if pub is not None else {}
+    fl["report_date"] = fl["report_date"].astype(str)
+    # A report whose URL names a different date was stored under the wrong report_date
+    # (2023-02-28 stored as 2022-02-28): trust the URL date, never the label.
+    url_dt = fl["url"].map(_nsdl_url_date)
+    fixed = url_dt.dt.strftime("%Y-%m-%d")
+    mism = fixed.notna() & (fixed != fl["report_date"])
+    fl.loc[mism, "report_date"] = fixed[mism]
+    fl["_published_at"] = [
+        (pub_map.get(rd) if not m else None) or f"{rd}T00:00:00Z"
+        for rd, m in zip(fl["report_date"], mism)]
+    fl["canon"] = fl["sector_name"].map(nsdl_sector_canonical)
+    has_banks = fl.groupby("report_date")["sector_name"].transform(lambda s: (s == "Banks").any())
+    fl = fl[~((fl["sector_name"] == "Total Financial Services") & has_banks)]
+    fl = fl.dropna(subset=["canon"])
+    if fl.empty:
+        return pd.DataFrame(columns=cols)
+    agg = fl.groupby(["report_date", "canon"], as_index=False).agg(
+        net=("net_equity_cr", "sum"), auc=("auc_equity_cr", "sum"),
+        published_at=("_published_at", "first"))
+    agg["avail_date"] = pit_sessions(_w4_known_at(agg["published_at"]), sessions)
+    agg = agg.dropna(subset=["avail_date"])
+    total = agg.groupby("report_date")["auc"].transform("sum")
+    agg["share"] = np.where(total > 0, agg["auc"] / total.replace(0, np.nan), np.nan)
+    agg["sector_norm"] = agg["canon"].map(normalize_text)
+    return agg[cols].sort_values(["avail_date", "report_date"]).reset_index(drop=True)
+
+
+def _w4_nsdl_features(w4_root: Path, sessions, panel) -> pd.DataFrame | None:
+    facts = _w4_nsdl_facts(w4_root, sessions)
+    if facts is None:
+        return None
+    cols = list(SOURCE_GROUPS["w4_nsdl_fpi_sector"])
+    out = pd.DataFrame(np.nan, index=panel.index, columns=cols)
+    if facts.empty:
+        return out
+    pf = _sector_frame(panel)
+    ev = facts.rename(columns={"sector_norm": "entity_id"})[["entity_id", "avail_date", "net"]]
+    r = _rolling_sums(pf, ev, [("n1", "net", W1M), ("n3", "net", W3M), ("n6", "net", W6M)])
+    latest = facts.drop_duplicates(["sector_norm", "avail_date"], keep="last").rename(
+        columns={"sector_norm": "entity_id"})
+    at = _asof_attach(pf, latest, ["auc", "share"])
+    auc = at["auc"].where(at["auc"] > 0)
+    unknown = pf["entity_id"].isin(["", "unknown"])
+    for col, key in (("w4_nsdl_fpi_sec_net_1m", "n1"), ("w4_nsdl_fpi_sec_net_3m", "n3"),
+                     ("w4_nsdl_fpi_sec_net_6m", "n6")):
+        out[col] = (r[key] / auc).where(~unknown)
+    out["w4_nsdl_fpi_sec_auc_share"] = at["share"].where(auc.notna() & ~unknown)
+    return out
+
+
+def _w4_features(w4_root: Path, con, sessions, panel, isin_entity) -> dict[str, pd.Series]:
+    """All 4 W4 groups; a missing store leaves its columns out (-> NaN)."""
+    feats: dict[str, pd.Series] = {}
+    ent_by_isin = _entity_by_isin(isin_entity)
+    name_lookup = _company_name_lookup(con, isin_entity)
+    for frame in (
+        _w4_news_features(w4_root, sessions, panel, ent_by_isin),
+        _w4_crisil_features(w4_root, sessions, panel, ent_by_isin, name_lookup),
+        _w4_reg_features(w4_root, sessions, panel, ent_by_isin),
+        _w4_nsdl_features(w4_root, sessions, panel),
+    ):
+        if frame is None:
+            continue
+        for c in frame.columns:
+            feats[c] = frame[c]
+    return feats
+
+
+# --------------------------------------------------------------------------- #
 # Assembly
 # --------------------------------------------------------------------------- #
 def build_source_features(snapshot: Path, base_panel: pd.DataFrame,
-                          out_parquet: Path | None = None) -> pd.DataFrame:
-    """PIT features for every (date, entity_id) row of ``base_panel``."""
+                          out_parquet: Path | None = None,
+                          w4_root: Path | None = _default_w4_root()) -> pd.DataFrame:
+    """PIT features for every (date, entity_id) row of ``base_panel``.
+
+    ``w4_root`` is the folder of the W4 dated SQLite stores; ``None`` skips the
+    four W4 groups (their columns are NaN). Stores are opened read-only.
+    """
     panel = base_panel.copy()
     panel["date"] = pd.to_datetime(panel["date"])
     panel = panel.reset_index(drop=True)
@@ -1369,6 +2004,9 @@ def build_source_features(snapshot: Path, base_panel: pd.DataFrame,
         pol = _policy_features(panel, sec_ev, dir_ev)
         for c in pol.columns:
             feats[c] = pol[c]
+        # --- T-305 W4 dated public stores -------------------------------- #
+        if w4_root is not None:
+            feats.update(_w4_features(Path(w4_root), con, sessions, panel, isin_entity))
     finally:
         con.close()
     keys = ["date", "entity_id"] + (["isin"] if "isin" in panel.columns else [])
@@ -1407,9 +2045,12 @@ if __name__ == "__main__":
     ap.add_argument("--snapshot", required=True)
     ap.add_argument("--panel", required=True)
     ap.add_argument("--out", default=None)
+    ap.add_argument("--w4-root", default="D:/RealityEngine/w4_sources",
+                    help="folder of the W4 dated stores; '' or 'none' skips the 4 W4 groups")
     args = ap.parse_args()
     panel_df = pd.read_parquet(args.panel)
+    w4 = None if args.w4_root.strip().lower() in ("", "none") else Path(args.w4_root)
     res = build_source_features(Path(args.snapshot), panel_df,
-                                Path(args.out) if args.out else None)
+                                Path(args.out) if args.out else None, w4_root=w4)
     for line in _coverage_report(res):
         print(line)
