@@ -837,3 +837,64 @@ def test_load_insider_prefers_insider_trades_v2_and_respects_superseded():
     out = ffs.load_insider(con, sessions)
     got = {(str(d.date()), e): v for d, e, v in zip(out["date"], out["entity_id"], out["insider_net_3m"])}
     assert got == {("2024-04-30", "E1"): 600.0, ("2024-04-30", "E2"): 250.0}
+
+
+# (f) T-307 follow-up fixes on the assembled snapshot/panel: F03, F19, F25 ----- #
+def test_trailing_extreme_yields_guard_even_without_a_forward_estimate():
+    """F03: extreme trailing earnings/OCF yields guard (and blank) even when est_pat_1y is NaN."""
+    panel = pd.DataFrame({
+        "entity_id": ["A", "B", "C"],
+        "date": [ts("2023-06-30")] * 3,
+        "mcap": [100.0, 100.0, 100.0],
+        "ttm_rev": [5e8, 5e8, 5e8],
+        "ttm_pat": [10.0, 10.0, 10.0],
+        "ttm_pat_recurring": [10.0, 10.0, 10.0],
+        "earnings_yield": [5.0, 0.1, 0.1],   # A: |ey| > FWD_EY_MAX
+        "ocf_yield": [0.1, 4.0, 0.1],         # B: |ocf_yield| > TRAILING_OCF_YIELD_MAX
+        "est_pat_1y": [np.nan, np.nan, 5.0],
+        "est_ocf_1y": [np.nan, np.nan, 9.0],
+        "est_rev_1y": [6e8, 6e8, 6e8],
+    })
+    out = ffs.derive_forward_valuation(panel)
+    assert out["fwd_valuation_guard"].tolist() == [True, True, False]
+    for col in (*ffs.FWD_VALUATION_COLS, *ffs.TRAILING_VALUATION_COLS):
+        if col in out:
+            assert out.loc[0:1, col].isna().all(), col
+    assert out["earnings_yield"].iloc[2] == 0.1
+    assert out["ocf_yield"].iloc[2] == 0.1
+    assert out["fwd_ey_1y"].iloc[2] == pytest.approx(0.05)
+
+
+def test_sanitise_filed_shares_fixes_pow10_by_eps_and_blanks_unverified():
+    """F19: a 1e5x slip verified by same-filing PAT/BasicEPS is divided back; unverified slips blank."""
+    filed = pd.DataFrame({
+        "entity_id": ["A", "B", "C", "D", "E"],
+        "period_end": pd.to_datetime(["2024-03-31"] * 5),
+        "known": pd.to_datetime(["2024-05-20"] * 5),
+        # A: true 2e7 x 1e5 (PAT/EPS = 2e9/100 = 2e7); B: true 2e7 x 1e6, no EPS evidence;
+        # C: tiny count (1e3 x close 100 < 1e6); D: plausible; E: no PIT close within 30d
+        "shares": [2e12, 2e13, 1e3, 2e7, 1e15],
+        "pat": [2e9, np.nan, np.nan, 2e9, np.nan],
+        "eps_basic": [100.0, np.nan, np.nan, 100.0, np.nan],
+    })
+    px_daily = pd.DataFrame({
+        "entity_id": ["A", "A", "B", "C", "D", "E"],
+        "date": pd.to_datetime(["2024-04-01", "2024-05-19", "2024-05-19", "2024-05-19",
+                                "2024-05-19", "2024-03-01"]),
+        "close": [999.0, 100.0, 100.0, 100.0, 100.0, 100.0],
+    })
+    out, counts = ffs.sanitise_filed_shares(filed, px_daily)
+    got = dict(zip(out["entity_id"], out["shares"]))
+    assert got["A"] == pytest.approx(2e7)       # 2e12 / 1e5, verified by PAT/BasicEPS
+    assert np.isnan(got["B"]) and np.isnan(got["C"])  # unverified implausible counts blanked
+    assert got["D"] == 2e7                      # plausible: untouched
+    assert got["E"] == 1e15                     # no close within 30D: untouched
+    assert counts == {"fixed_pow10_by_eps": 1, "blanked_implausible": 2}
+
+
+def test_fill_unknown_sector_replaces_null_and_blank_sectors():
+    """F25: null/blank/whitespace sectors become "unknown"; real labels are stripped, kept."""
+    panel = pd.DataFrame({"sector": [None, " ", "", " Tech ", "Finance", np.nan]})
+    out = ffs.fill_unknown_sector(panel)
+    assert out["sector"].tolist() == ["unknown", "unknown", "unknown", "Tech", "Finance", "unknown"]
+    assert ffs.fill_unknown_sector(pd.DataFrame({"entity_id": ["A"]}))["sector"].tolist() == ["unknown"]

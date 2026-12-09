@@ -76,7 +76,7 @@ def world(tmp_path: Path, *, omit=(), unlisted=False) -> dict:
                       ("INE0001", "2026-12-02", "INE0001A01001", "11"),
                       ("INE0002", "2026-12-01", "INE0002B01001", "20")]),
         "isin_entity": (["isin VARCHAR", "entity_id VARCHAR"],
-                        [("INE0001A01001", "INE0001"), ("INE0002B01001", "INE0002")]),
+                        [("INE000101001", "INE0001"), ("INE000201001", "INE0002")]),
         "results_key": (["file VARCHAR", "trading_isin VARCHAR", "known_at_src VARCHAR", "known_at_utc TIMESTAMP"],
                         [("f1.xml", "INE0001A01001", "2026-01-01", "2026-01-01 10:00:00"),
                          ("f2.xml", "INE0002B01001", "2026-01-02", "2026-01-02 10:00:00")]),
@@ -102,7 +102,7 @@ def world(tmp_path: Path, *, omit=(), unlisted=False) -> dict:
                             [("INE0001", "2026-12-01", "INE0001A01001", 10.5, "run-a", "px:1"),
                              ("INE0001", "2026-12-02", "INE0001A01001", 11.5, "run-a", "px:2")])
     a_tables["isin_entity"] = (["isin VARCHAR", "entity_id VARCHAR", "run_id VARCHAR", "src_row VARCHAR"],
-                               [("INE0001A01001", "INE0001", "run-a", "isin:INE0001A01001")])
+                               [("INE000101001", "INE0001", "run-a", "isin:INE000101001")])
     silo_a = tmp_path / "a" / "silo.duckdb"
     silo_a.parent.mkdir(parents=True, exist_ok=True)
     _duck(silo_a, {k: v for k, v in a_tables.items() if k not in omit})
@@ -126,8 +126,8 @@ def world(tmp_path: Path, *, omit=(), unlisted=False) -> dict:
 
     c_tables = _stub_tables([t for t in asm.SILO_C_TABLES if t != "isin_entity"])
     c_tables["isin_entity"] = (["isin VARCHAR", "entity_id VARCHAR", "run_id VARCHAR", "src_row VARCHAR"],
-                               [("INE0001A01001", "INE0001", "run-c", "isin:INE0001A01001"),
-                                ("INE0002B01001", "INE0002", "run-c", "isin:INE0002B01001")])
+                               [("INE000101001", "INE0001", "run-c", "isin:INE000101001"),
+                                ("INE000201001", "INE0002", "run-c", "isin:INE000201001")])
     c_tables["bse_insider_known_at"] = (
         ["isin VARCHAR", "entity_id VARCHAR", "known_at_utc TIMESTAMP", "run_id VARCHAR", "src_row VARCHAR"],
         [("INE0001A01001", "INE0001", "2022-06-28 18:29:59", "run-c", "bi:1")],
@@ -285,3 +285,29 @@ def test_guards_refuse_overwriting_old_or_existing(w, tmp_path):
     assert _cli(w, out) == 0
     with pytest.raises(SystemExit):
         asm.build(paths, w["old"], out, asm.build_plan(paths, w["old"]))  # second build onto existing file
+
+
+def test_build_filters_isin_entity_to_equity_only(tmp_path):
+    """F15: Silo C non-equity ('07'), dummy and lone-'13' ISINs never reach the snapshot."""
+    w2 = world(tmp_path)
+    con = duckdb.connect(str(w2["C"]))
+    try:
+        con.executemany("INSERT INTO isin_entity VALUES (?, ?, ?, ?)", [
+            ("INE000901001", "INE0009", "run-c", "isin:INE000901001"),  # type 01: kept
+            ("INE000913001", "INE0009", "run-c", "isin:INE000913001"),  # type 13 with a 01 sibling: kept
+            ("INE001007001", "INE0010", "run-c", "isin:INE001007001"),  # type 07: dropped
+            ("INE111111111", "INE1111", "run-c", "isin:INE111111111"),  # dummy: dropped
+            ("INE001113001", "INE0011", "run-c", "isin:INE001113001"),  # type 13, no 01 sibling: dropped
+            ("INE_AUTO01001", "INEAUTO", "run-c", "isin:INE_AUTO01001"),  # synthetic: dropped
+        ])
+    finally:
+        con.close()
+    assert _plan(w2)["isin_entity"]["new_n"] == 4  # 2 fixture 01s + new 01 + paired 13
+    out = tmp_path / "truth_2026-12-10.duckdb"
+    assert _cli(w2, out) == 0
+    con = duckdb.connect(str(out), read_only=True)
+    try:
+        isins = {r[0] for r in con.execute("SELECT isin FROM isin_entity").fetchall()}
+    finally:
+        con.close()
+    assert isins == {"INE000101001", "INE000201001", "INE000901001", "INE000913001"}
