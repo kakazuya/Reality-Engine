@@ -146,7 +146,9 @@ GEO_KEYWORDS_RAW = [
 ]
 GEO_KEYWORDS = [(label, re.compile(pat, re.I)) for label, pat in GEO_KEYWORDS_RAW]
 LOGISTICS_TOKENS = ("logistics", "freight", "supply chain", "import", "shipping", "port", "railway freight")
-ACRONYM_FALSE_POSITIVES = {"ITC": r"\bITC\s*\(\s*HS\s*\)"}
+ACRONYM_FALSE_POSITIVES = {
+    "ITC": r"\bITC\s*[\(\-]?\s*(?:HS|US)\b|\bInput\s+Tax\s+Credit\b|\bITC\s+Code\b",
+}
 
 
 def _is_fixture(key) -> bool:
@@ -254,10 +256,17 @@ class SymbolResolver:
         return self.isin_to_entity.get(isin) or (isin[:7] if len(isin) == 12 else None)
 
 
-def acronym_blocked(symbol: str, text: str) -> bool:
-    """True when `symbol` in `text` is a known non-company acronym (e.g. ITC (HS))."""
-    rx = ACRONYM_FALSE_POSITIVES.get(str(symbol or "").upper())
-    return bool(rx and re.search(rx, str(text or ""), re.I))
+def acronym_blocked(symbol: str, text: str, source_name: str = "") -> bool:
+    """True when `symbol` in `text` is a known non-company acronym (e.g. ITC HS, Input Tax Credit)."""
+    sym = str(symbol or "").upper()
+    t = str(text or "")
+    rx = ACRONYM_FALSE_POSITIVES.get(sym)
+    if rx and re.search(rx, t, re.I):
+        return True
+    if sym == "ITC" and str(source_name or "").lower() in ("dgft", "pib"):
+        if not re.search(r"\bITC\s+(?:Limited|Ltd|Hotels|Infotech)\b", t, re.I):
+            return True
+    return False
 
 
 def sector_labels(src, isins: set[str], equity_db: Path | None = None,
@@ -1185,6 +1194,7 @@ def _add_policy_edges(gb: GraphBuilder, src, equity_db, w4_dir, resolver: Symbol
                     continue
                 items = _frame(con,
                                "SELECT item_id, source_name, published_at, published_date, title, "
+                               "substr(coalesce(body,''), 1, 1500) AS body_head, "
                                "symbols_json, isins_json, sectors_json FROM dated_items "
                                "WHERE timestamp_origin='source'")
             finally:
@@ -1199,11 +1209,13 @@ def _add_policy_edges(gb: GraphBuilder, src, equity_db, w4_dir, resolver: Symbol
                 pname = str(r.title or f"{dbname} policy item")
                 if _is_fixture(pname):
                     continue
+                src_nm = str(getattr(r, "source_name", "") or "")
+                check_text = f"{pname} {getattr(r, 'body_head', '') or ''}"
                 pnode = gb.ensure_policy(pname, known_at=known_v, src_table=dbname,
                                          src_row=f"{dbname}:{r.item_id}")
                 direction = _direction_from_text(pname)
                 row_syms = [str(s).strip().upper() for s in _json_list(r.symbols_json) if str(s).strip()]
-                blocked_syms = {s for s in row_syms if acronym_blocked(s, pname)}
+                blocked_syms = {s for s in row_syms if acronym_blocked(s, check_text, src_nm)}
                 blocked_isins: set[str] = set()
                 for s in blocked_syms:
                     blocked_isins.update(resolver.symbol_to_isins.get(s, set()))
@@ -1216,12 +1228,12 @@ def _add_policy_edges(gb: GraphBuilder, src, equity_db, w4_dir, resolver: Symbol
                     if isin not in gb.node_isins or isin in blocked_isins:
                         continue
                     node_sym = str((gb.nodes.get(gb.company_node(isin)) or {}).get("symbol") or "").upper()
-                    if node_sym and acronym_blocked(node_sym, pname):
+                    if node_sym and acronym_blocked(node_sym, check_text, src_nm):
                         continue
                     link_policy_company(isin, pnode, direction, known_v,
                                         "w4_dated_isin", dbname, f"{dbname}:{r.item_id}", pname[:300])
                 for sym_s in row_syms:
-                    if sym_s in blocked_syms or acronym_blocked(sym_s, pname):
+                    if sym_s in blocked_syms or acronym_blocked(sym_s, check_text, src_nm):
                         continue
                     isin = resolver.resolve_symbol(sym_s, known_v)
                     link_policy_company(isin, pnode, direction, known_v,

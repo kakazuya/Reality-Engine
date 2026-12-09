@@ -174,9 +174,12 @@ def _w4_fixture(dirpath):
     con.execute("CREATE TABLE dated_items (item_id INT, source_name TEXT, doc_kind TEXT, published_at TEXT, "
                 "published_date TEXT, timestamp_origin TEXT, fetched_at TEXT, url TEXT, pdf_url TEXT, title TEXT, "
                 "body TEXT, content_hash TEXT, symbols_json TEXT, isins_json TEXT, sectors_json TEXT, extra_json TEXT)")
-    # "ITC (HS)" is Harmonized System, NOT ITC Ltd: must produce no ITC policy edge even when isins_json carries ITC ISIN.
+    # "ITC (HS)" / "ITC HS" is Harmonized System, NOT ITC Ltd: must produce no ITC policy edge even when isins_json carries ITC ISIN.
     con.execute("INSERT INTO dated_items VALUES (1,'DGFT','notif','2024-01-10','2024-01-10','source','2024-01-11',NULL,NULL,"
                 "'ITC (HS) classification chapter 88 update',NULL,'h',?, ?, '[]','{}')",
+                [json.dumps(["ITC"]), json.dumps([ISIN_ITC])])
+    con.execute("INSERT INTO dated_items VALUES (3,'DGFT','notif','2024-02-10','2024-02-10','source','2024-02-11',NULL,NULL,"
+                "'Amendment under Chapter 29 of ITC HS, 2022 Schedule I',NULL,'h3',?, ?, '[]','{}')",
                 [json.dumps(["ITC"]), json.dumps([ISIN_ITC])])
     con.execute("INSERT INTO dated_items VALUES (2,'RBI','circular','2024-05-01','2024-05-01','source','2024-05-02',NULL,NULL,"
                 "'FEMA export realisation circular',NULL,'h2','[]',?, '[]','{}')",
@@ -263,6 +266,8 @@ def test_quarantine_sentinel_and_itc_hs_excluded(built):
     # ITC may still get geo edges, but no policy edge from the HS row (and none at all here).
     assert itc_policy[0][0] == 0
     assert acronym_blocked("ITC", "DGFT ITC (HS) 2024 notification") is True
+    assert acronym_blocked("ITC", "Chapter 29 of ITC HS, 2022") is True
+    assert acronym_blocked("ITC", "ITC (US) 2022") is True
     assert acronym_blocked("ITC", "ITC Ltd results") is False
 
 
