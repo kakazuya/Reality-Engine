@@ -109,3 +109,12 @@ The work:
 - tests showing that a shock travelling along these links (for example a policy change, an input price change or a demand surge) predicts the growth forecaster's errors or price moves on 2021-2025.
 
 **Acceptance:** the graph covers the companies in the strategy universe. Every link is traceable to its source. At least one propagation test beats the forecaster without the graph on both halves of the Prove period.
+
+## 9. W8. Colab compute units (Shivam, 10 Dec: "go for both")
+
+There are 200 Colab compute units on the Antigravity Neo Google account, expiring 13 Dec 2026; they are already paid for. Use all of them before then:
+1. **About 100 units, A100.** Run the growth forecaster on GPU boosted trees over the longest point-in-time history held, the leave-one-source-out attribution (including the W4 and W7 sources), and thousands of shuffled-date placebo backtests for the overfitting test.
+2. **About 60 units, CPU then L4.** Download and extract text from the 2010-2020 BSE annual reports not yet read (39,105 pointers, 2,740 done), with GPU OCR for scanned pages. Only compressed text goes to Drive, and PDFs are never kept.
+3. **About 40 units in reserve,** to rerun item 1 on the rebuilt snapshot.
+
+Notebooks live in `gdrive:InfoDiffusion_archive/colab/`, save progress as they go, and contain no secrets (the repo is public). Shivam presses Run all under the Neo account. How-to: `docs/COLAB.md`.
