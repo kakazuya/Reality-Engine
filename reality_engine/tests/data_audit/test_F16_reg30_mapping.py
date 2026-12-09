@@ -50,10 +50,13 @@ def test_F16_reg30_entity_coverage(snap, panel_con):
         # R6: the NSE announcement feed must be consumed into reg30_announcements.
         # Measured on the fetched files: 38,420 items over 150 entities (GODHA has an empty
         # file), ALL 151 formerly unmapped panel entities flagged nse_announcements.
+        _tabs = _tables(snap)
+        _bse_tab = "bse_code_isin" if "bse_code_isin" in _tabs else "mkt_bse_eq_daily_isin_fix"
+        _sm_tab = "security_master" if "security_master" in _tabs else "security_master_clean"
         bse_ents = {r[0][:7] for r in snap.execute(
-            "SELECT DISTINCT isin FROM bse_code_isin WHERE isin IS NOT NULL").fetchall()}
+            f"SELECT DISTINCT isin FROM {_bse_tab} WHERE isin IS NOT NULL").fetchall()}
         sm_ents = {r[0][:7] for r in snap.execute(
-            "SELECT DISTINCT isin FROM security_master WHERE isin IS NOT NULL AND bse_code IS NOT NULL").fetchall()}
+            f"SELECT DISTINCT isin FROM {_sm_tab} WHERE isin IS NOT NULL AND bse_code IS NOT NULL").fetchall()}
         formerly_unmapped = panel_ents - bse_ents - sm_ents
         if "reg30_announcements" not in _tables(snap):
             raise AssertionError(
@@ -84,9 +87,12 @@ def test_F16_reg30_entity_coverage(snap, panel_con):
             "SELECT count(*) FROM reg30_entity_map WHERE announcement_source IN ('nse_missing', 'nse_announcements')").fetchone()[0]
         assert n_nse_rows_flagged >= 100, f"F16: only {n_nse_rows_flagged} NSE-only rows flagged (audit: 155 panel entities)"
         return
-    bse_ents = {r[0][:7] for r in snap.execute("SELECT DISTINCT isin FROM bse_code_isin WHERE isin IS NOT NULL").fetchall()}
+    _tabs = _tables(snap)
+    _bse_tab = "bse_code_isin" if "bse_code_isin" in _tabs else "mkt_bse_eq_daily_isin_fix"
+    _sm_tab = "security_master" if "security_master" in _tabs else "security_master_clean"
+    bse_ents = {r[0][:7] for r in snap.execute(f"SELECT DISTINCT isin FROM {_bse_tab} WHERE isin IS NOT NULL").fetchall()}
     sm_ents = {r[0][:7] for r in snap.execute(
-        "SELECT DISTINCT isin FROM security_master WHERE isin IS NOT NULL AND bse_code IS NOT NULL").fetchall()}
+        f"SELECT DISTINCT isin FROM {_sm_tab} WHERE isin IS NOT NULL AND bse_code IS NOT NULL").fetchall()}
     unmapped = panel_ents - bse_ents - sm_ents
     bse_max = snap.execute("SELECT max(CAST(DissemDT AS VARCHAR)) FROM bse_ann").fetchone()[0]
     raise AssertionError(

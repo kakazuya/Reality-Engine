@@ -197,6 +197,31 @@ def test_R4_dedup_key_ignores_mode():
     assert out[out["is_superseded"]]["src_row"].tolist() == ["m2"]
 
 
+def test_F10_nat_trade_from_refiling_collapses():
+    # C3_check_4: SAJHOTELS shape — trade_from NaT on both, different intimation_dates.
+    df = pd.DataFrame({
+        "isin_resolved": ["INE00MT01022"] * 2, "person_raw": ["LA-TIM LIFE"] * 2,
+        "person_norm": ["LA-TIM LIFE"] * 2, "transaction_type": ["Buy"] * 2,
+        "acquisition_mode": ["Market Purchase"] * 2,
+        "securities_value_clean": [1384200.0, 1384200.0],
+        "trade_from": pd.to_datetime([pd.NaT, pd.NaT]),
+        "intimation_date": pd.to_datetime(["2025-06-13", "2025-06-16"]),
+        "known_at_utc": pd.to_datetime(["2025-06-13T15:59Z", "2025-06-16T07:12Z"], utc=True),
+        "prev_app_id": [pd.NA, pd.NA], "src_row": ["nse_insider:543886", "nse_insider:543972"]})
+    out = silo.dedup_canonical_insider(df)
+    live = out[~out["is_superseded"]]["src_row"].tolist()
+    sup = out[out["is_superseded"]]["src_row"].tolist()
+    assert live == ["nse_insider:543886"] and sup == ["nse_insider:543972"]
+
+
+def test_F10_blank_person_normalizes_to_unknown():
+    # Latent F10 (behind the dups assert): 506 held BSE rows have NULL person_name.
+    assert silo.normalize_person(None) == "UNKNOWN"
+    assert silo.normalize_person("  ") == "UNKNOWN"
+    assert silo.normalize_person("-") == "UNKNOWN"
+    assert silo.normalize_person(" a  shah ") == "A SHAH"
+
+
 def test_F06_value_validation_quarantine_and_replace():
     df = pd.DataFrame({
         "securities_qty": [100.0, 100.0, 100.0, 100.0],

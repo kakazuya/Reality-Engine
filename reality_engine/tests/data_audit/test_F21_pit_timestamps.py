@@ -9,9 +9,6 @@ def _tables(snap):
 
 def test_F21_known_at_and_bse_history(snap):
     tabs = _tables(snap)
-    ca_null = snap.execute("SELECT count(*) FROM corporate_actions WHERE known_at_utc IS NULL").fetchone()[0]
-    bi_null = snap.execute("SELECT count(*) FROM bse_insider WHERE known_at_utc IS NULL").fetchone()[0]
-    bse_min = snap.execute("SELECT min(first_date) FROM symbol_isin_history WHERE exchange='BSE'").fetchone()[0]
     if {"insider_trades_v2", "corporate_action_known_at", "bse_insider_known_at"} <= tabs:
         n_ca = snap.execute("SELECT count(*) FROM corporate_action_known_at").fetchone()[0]
         assert n_ca >= 35000, f"F21: corporate_action_known_at has only {n_ca} rows (blanked output must fail; every held action = 35,654)"
@@ -36,7 +33,7 @@ def test_F21_known_at_and_bse_history(snap):
         assert null_known == 0, f"F21/C3: {null_known} rows have NULL known_at_utc (fallback must fill every action)"
         not_exact = snap.execute("""
             SELECT count(*) FROM corporate_action_known_at
-            WHERE known_at_utc <> CAST(ex_date AS TIMESTAMP) - INTERVAL 5 HOUR 30 MINUTE""").fetchone()[0]
+            WHERE known_at_utc <> CAST(ex_date AS TIMESTAMP) - INTERVAL 330 MINUTE""").fetchone()[0]
         assert not_exact == 0, \
             f"F21/C3: {not_exact} rows have served known_at_utc != ex_date 00:00 IST (announcement-derived served leakage must fail)"
         assert {"candidate_announcement_id", "candidate_known_at_utc", "candidate_match_tier",
@@ -65,6 +62,9 @@ def test_F21_known_at_and_bse_history(snap):
         assert n_bse >= 10000, f"F21: only {n_bse} BSE history rows"
         assert bse2 is not None and bse2 < '2024-07-01', f"F21: BSE symbol history still starts {bse2}"
         return
+    ca_null = snap.execute("SELECT count(*) FROM corporate_actions WHERE known_at_utc IS NULL").fetchone()[0]
+    bi_null = snap.execute("SELECT count(*) FROM bse_insider WHERE known_at_utc IS NULL").fetchone()[0]
+    bse_min = snap.execute("SELECT min(first_date) FROM symbol_isin_history WHERE exchange='BSE'").fetchone()[0]
     broadcast_nonnull = snap.execute("SELECT count(*) FROM corporate_actions WHERE broadcast_date IS NOT NULL").fetchone()[0]
     raise AssertionError(
         f"F21: corporate_actions known_at_utc NULL={ca_null} (audit 35654/35654, broadcast_date non-NULL={broadcast_nonnull}; "

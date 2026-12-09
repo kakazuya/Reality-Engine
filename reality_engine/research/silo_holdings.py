@@ -197,10 +197,13 @@ def default_bse_industry_master(explicit=None) -> Path | None:
 
 
 def normalize_person(name) -> str:
-    """Upper-case, whitespace-collapsed person name (F10 dedup key)."""
+    """Upper-case, whitespace-collapsed person name (F10 dedup key). Blank/NULL/'-'
+    (506 held BSE rows carry NULL person_name in EI, no name in raw) -> 'UNKNOWN'
+    sentinel so live person_norm is never blank (F10); person_raw stays NULL."""
     if name is None or (isinstance(name, float) and np.isnan(name)):
-        return ""
-    return re.sub(r"\s+", " ", str(name)).strip().upper()
+        return "UNKNOWN"
+    s = re.sub(r"\s+", " ", str(name)).strip().upper()
+    return s if s and s != "-" else "UNKNOWN"
 
 
 def parse_date_mixed(value):
@@ -403,7 +406,7 @@ def dedup_canonical_insider(df: pd.DataFrame) -> pd.DataFrame:
         out["person_norm"] = out["person_norm"].fillna(out["person_raw"].map(normalize_person)) if "person_raw" in out else out["person_norm"]
     out["is_superseded"] = out.get("is_superseded", pd.Series(False, index=out.index)).fillna(False).astype(bool)
     out["superseded_by"] = out.get("superseded_by", pd.Series(pd.NA, index=out.index, dtype="string"))
-    dkey = pd.to_datetime(out["trade_from"], errors="coerce").fillna(pd.to_datetime(out["intimation_date"], errors="coerce"))
+    dkey = pd.to_datetime(out["trade_from"], errors="coerce")
     key = pd.DataFrame({
         "isin": out["isin_resolved"].astype(str), "person": out["person_norm"].astype(str),
         "side": out["transaction_type"].astype(str), "day": dkey.dt.normalize().astype(str),
@@ -1533,6 +1536,14 @@ def build_silo(snapshot: Path, out: Path, data_dir: Path | None = None, extra_cs
         ents = None
         if limit_entities:
             ents = set(sorted(ie["entity_id"].dropna().unique())[:limit_entities])
+        # --- isin_entity (C3_check_4/F04): full ISIN->entity map so non-equity-only
+        # panel entities are excludable from label coverage; sliced when ents is set ---
+        ie_out = ie[ie["entity_id"].isin(ents)].copy() if ents is not None else ie.copy()
+        ie_out["run_id"] = run.run_id
+        ie_out["src_row"] = "isin_entity:" + ie_out["isin"].astype(str)
+        con.register("_ie", ie_out)
+        con.execute("CREATE TABLE isin_entity AS SELECT * FROM _ie")
+        counts["isin_entity"] = len(ie_out)
         windows = _windows_from(src)
 
         # --- company_industry (canonical labels, dated, by ISIN) ---
