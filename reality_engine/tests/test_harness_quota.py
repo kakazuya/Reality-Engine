@@ -80,6 +80,10 @@ def test_maker_is_free_muse_ember_until_15_dec(tmp_path):
     out = hq.choose(tmp_path, NOW, claude_first_until=None)
     assert out["maker"]["model"] == "opencode/muse-ember-1.1-free"
     assert out["pick"]["instanceId"] == "antigravity"  # verifiers unchanged
+    assert out["maker"]["options"] == {"variant": "max"} and "maker_alt" not in out
+    _cache(tmp_path, "muse", [])
+    alt = hq.choose(tmp_path, NOW, claude_first_until=None)["maker_alt"]
+    assert alt["instanceId"] == "muse" and alt["options"] == {"reasoningEffort": "max"}
     after = dt.datetime(2026, 12, 16, 0, 0, tzinfo=dt.timezone.utc)
     _cache(tmp_path, "antigravity", [_w("gemini-pro", 10)], checked="2026-12-15T23:30:00Z")
     assert hq.choose(tmp_path, after, claude_first_until=None)["maker"]["instanceId"] == "antigravity"

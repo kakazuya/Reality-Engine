@@ -14,7 +14,8 @@ and anything under 15%. OpenCode Go is not used.
 
 Makers (ticket workers), Shivam 9 Dec: until ``MUSE_FREE_UNTIL`` (end of 15 Dec IST) a worker runs on free Muse Ember 1.1
 through OpenCode (``MUSE_FREE``) whenever OpenCode is enabled and installed; verifiers keep ``pick``. The JSON key
-``maker`` holds the worker's model (``pick`` when the free week is over or OpenCode is off). No DeepSeek that week.
+``maker`` holds the worker's model (``pick`` when the free week is over or OpenCode is off); ``maker_alt`` is the
+Muse Code lane when that provider is on. Muse Ember always runs at max effort. No DeepSeek that week.
 
     python -m reality_engine.scripts.harness_quota     # JSON: {"pick": ... or null, "mode", "note", "all": [...]}
 """
@@ -39,6 +40,8 @@ STALE_MINUTES = 180
 GONE_PCT = 2.0
 CLAUDE_FIRST_UNTIL = dt.datetime(2026, 12, 11, 18, 0, tzinfo=dt.timezone.utc)  # 11 Dec 23:30 IST, weekly reset
 MUSE_FREE = ("opencode", {"model": "opencode/muse-ember-1.1-free", "options": {"variant": "max"}})
+# Second free lane (Shivam 9 Dec): Muse Code CLI, custom model in T3; effort always max on every harness and gateway.
+MUSE_CODE = ("muse", {"model": "muse-ember-1.1", "options": {"reasoningEffort": "max"}})
 MUSE_FREE_UNTIL = dt.datetime(2026, 12, 15, 18, 30, tzinfo=dt.timezone.utc)  # 16 Dec 00:00 IST
 
 
@@ -78,6 +81,12 @@ def choose(caches: Path, now: dt.datetime, claude_first_until: dt.datetime | Non
             cache = {}
         if cache.get("enabled") and cache.get("installed"):
             out["maker"] = {"instanceId": instance, **selection, "left": None, "why": "free until 15 Dec"}
+        try:
+            muse = json.loads((caches / f"{MUSE_CODE[0]}.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            muse = {}
+        if muse.get("enabled") and muse.get("installed"):
+            out["maker_alt"] = {"instanceId": MUSE_CODE[0], **MUSE_CODE[1], "left": None, "why": "free until 15 Dec"}
     return out
 
 

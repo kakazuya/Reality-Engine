@@ -19,6 +19,13 @@ current sign-ins really have. Settings (model, effort) go in `target.options`.
   `%LOCALAPPDATA%\Programs\muse\muse.cmd`; PC the same path under `C:\Users\warri`, with a Bitdefender exception for
   that folder and T3 variable `T3CODE_MUSE_PROBE_TIMEOUT_MS=15000` (Muse starts slowly there). Use it as a second
   parallel lane beside OpenCode.
+- **Effort is always max for Muse Ember** (Shivam 9 Dec), on every device, harness and gateway. Pass it explicitly
+  on every start, never rely on a default (Muse Code defaults to high):
+  - OpenCode Zen / Go / Kilo ids: `target.options = {"variant": "max"}`
+  - Muse Code (Meta) `muse` / `muse-ember-1.1`: `target.options = {"reasoningEffort": "max"}`
+  - direct CLI runs: `opencode run -m opencode/muse-ember-1.1-free#max ...`; `muse exec --model muse-ember-1.1
+    --reasoning-effort max ...` (Muse also has `ultra`; Shivam said max)
+  The picker (`harness_quota.py`) returns `maker` (OpenCode) and `maker_alt` (Muse Code), both at max.
 - **No DeepSeek** until after 15 Dec. No peak/off-peak split this week.
 - **Orchestrator / reviewer** (Shivam 9 Dec correction): `gemini-4-hydrogen` at high through `antigravity_neo` or
   `antigravity` (SV), or `claudeAgent` `claude-sonnet-5-5` at high. No Opus and no Neon as orchestrator until 15 Dec.
