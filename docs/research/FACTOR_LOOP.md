@@ -254,10 +254,10 @@ maxDD −28.4%).
 | (a) index_gate NIFTY 500 sma200 | +33.2% | 1.58 | −19.0% | 19,25,729 | 68,62,631 | 360 | 199 |
 | (b) index_gate NIFTY SMALLCAP 250 sma100 | +29.7% | 1.56 | −19.8% | 23,98,969 | 58,09,765 | 780 | 348 |
 | (c) breadth gate sma50 (off <35%, on >45%) | +24.9% | 1.40 | −20.9% | 17,47,376 | 43,91,387 | 620 | 374 |
-| (d) dd_brake_daily start 4% full 12% | +14.4% | 1.14 | −14.3% | 9,77,429 | 19,65,514 | 9,932 | 0 |
+| (d) dd_brake_daily start 4% full 12%, `cooldown_days=20`, `recover_frac=0.5` (default), `min_scale=0.10`, `power=1.5` (defaults) | +14.4% | 1.14 | −14.3% | 9,77,429 | 19,65,514 | 9,932 | 0 |
 | (e) vol_target 15% | +23.4% | 1.26 | −22.0% | 19,44,922 | 39,26,572 | 17,794 | 0 |
 
-Caveats: (d) and (e) change scale most days, so their trade counts are
+Caveats: demo (d) needs `cooldown_days=20`; with the default (`cooldown_days` unset) the same brake gives +12.2% / -13.4% (second check, own loop). Index and breadth SMA windows count market sessions from `MARKET_START` 2020-09-01, so a 200-day gate has no signal until about June 2021 and the first months of 2021 are ungated. The ledger placebo reuses the monthly scales and gives the null no daily protection, so `placebo_p` is biased toward passing for v2 trials; `passes_all_five` does not use it. `sector_cap` treats each unknown-sector name as its own group, so unknowns are effectively exempt. (d) and (e) change scale most days, so their trade counts are
 inflated by many tiny pro-rata trims (turnover stays 38x/61x — the
 trades are small); a minimum-trade band for those two rules is a
 follow-up if they are promoted. W3-0040's exact stored spec text was
