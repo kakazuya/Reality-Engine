@@ -397,8 +397,8 @@ def test_future_outcome_blocklist_is_case_insensitive():
 # Engine v2 daily risk rules (T-289)
 # --------------------------------------------------------------------------- #
 def _v2_data(*, end="2021-03-31", price_fn=None, index_fn=None, sectors=None,
-             extra_signals=()):
-    days = [d.strftime("%Y-%m-%d") for d in pd.bdate_range("2020-12-01", end)]
+             extra_signals=(), start="2020-12-01", value_fn=None):
+    days = [d.strftime("%Y-%m-%d") for d in pd.bdate_range(start, end)]
     mkt: List[Dict[str, Any]] = []
     for i, d in enumerate(days):
         for ent in ENTS:
@@ -409,7 +409,8 @@ def _v2_data(*, end="2021-03-31", price_fn=None, index_fn=None, sectors=None,
             mkt.append({
                 "entity_id": ent, "date": d, "raw_close": px, "tr_open": px,
                 "tr_close": px, "adj_high": px * 1.01, "adj_low": px * 0.99,
-                "adj_close": px, "value_inr": 100_000_000.0,
+                "adj_close": px,
+                "value_inr": float(value_fn(ent, d, i)) if value_fn else 100_000_000.0,
             })
 
     def _sec(ent):
@@ -661,3 +662,231 @@ def test_extra_feature_join_many_entities_unsorted_input():
     got = {(r.entity_id, r.date): r.feat for r in out.itertuples()}
     assert got[("A", "2021-01-29")] == 1.0 and got[("A", "2021-02-26")] == 2.0
     assert got[("B", "2021-02-26")] == 5.0 and pd.isna(got[("B", "2021-01-29")])
+
+
+# --------------------------------------------------------------------------- #
+# Engine v3 (T-291): staged execution, stress window, rolling starts, grids
+# --------------------------------------------------------------------------- #
+def test_v3_spec_normalisation_hash_and_validation():
+    base = _spec()
+    staged = _spec(execution={"participation": 0.02, "max_sessions": 10})
+    assert staged.execution == {"participation": 0.02, "max_sessions": 10}
+    assert staged.spec_hash() != base.spec_hash()
+    assert _spec(execution=None).spec_hash() == base.spec_hash()  # default off dropped
+    assert _spec(extended_warmup=False).spec_hash() == base.spec_hash()
+    assert _spec(extended_warmup=True).spec_hash() != base.spec_hash()
+    rt = fl.TrialSpec.from_dict(json.loads(json.dumps(staged.to_dict())))
+    assert rt.spec_hash() == staged.spec_hash() and rt.execution == staged.execution
+    assert _spec(execution={"participation": 0.05}).execution["max_sessions"] == 10
+    with pytest.raises(ValueError):
+        _spec(execution={"participation": 0.0})
+    with pytest.raises(ValueError):
+        _spec(execution={"participation": 1.5})
+    with pytest.raises(ValueError):
+        _spec(execution={"participation": 0.02, "max_sessions": 0})
+    with pytest.raises(ValueError):
+        _spec(execution={"participation": 0.02, "bogus": 1})
+
+
+def test_staged_execution_hand_computed_sessions_nav_cost_tax():
+    # Daily traded value Rs 50 lakh/name: ADV20 = 50,00,000 so the position
+    # cap 0.10*ADV = Rs 5,00,000 and the 2% slice cap = Rs 1,00,000/session.
+    # Each top-15 name therefore builds Rs 5 lakh over exactly 5 sessions
+    # (all before E00 doubles on 2021-01-15). Prices then stay put, so the
+    # staged NAV equals the unstaged NAV; slices only change timing/fees
+    # count. Hand NAV: cash after buys 1cr - 75L principal - 75*150 fees;
+    # final sale: E00 5000 sh x 200 = 10L (fee 1500, ST tax 15% of 5L gain),
+    # others 5L each (fee 750). Total below.
+    data = _v2_data(value_fn=lambda e, d, i: 5_000_000.0)
+    spec = _spec(execution={"participation": 0.02, "max_sessions": 10})
+    out = fl.run_trial(spec, data, write_ledger=False, write_postmortem=False)
+    assert out["status"] == "ok", out["error"]
+    res = out["result"]
+    v3 = res["v3"]
+    assert v3["buy_orders"] == 15 and v3["orders"] == 15
+    assert v3["avg_sessions"] == pytest.approx(5.0)
+    assert v3["max_sessions_observed"] == 5
+    assert v3["multi_session_share"] == pytest.approx(1.0)
+    assert v3["dropped_buy_orders"] == 0 and v3["forced_sell_orders"] == 0
+    assert all(r["sessions"] == 5 for r in v3["records"])
+    assert res["nav_after_tax"][-1] == pytest.approx(10_401_750.0, rel=1e-9)
+    assert res["nav_pre_tax"][-1] == pytest.approx(10_476_750.0, rel=1e-9)
+    assert res["costs_inr"] == pytest.approx(23_250.0, rel=1e-9)
+    assert res["taxes_inr"] == pytest.approx(75_000.0, rel=1e-9)
+    assert res["trades"] == 90  # 75 buy slices + 15 final-liquidation sells
+    assert res["entity_pnl"]["E00"] == pytest.approx(423_500.0, rel=1e-9)
+    plain = fl.run_trial(_spec(), data, write_ledger=False, write_postmortem=False)
+    assert plain["status"] == "ok", plain["error"]
+    assert plain["result"]["nav_after_tax"][-1] == pytest.approx(res["nav_after_tax"][-1], rel=1e-9)
+
+
+def test_staged_unfilled_buy_remainder_dropped():
+    # Same Rs 5 lakh orders at Rs 1 lakh/session, but max_sessions=2: each
+    # name fills Rs 2 lakh, Rs 3 lakh is dropped (15 names -> Rs 45 lakh
+    # cash drag). E00 then holds 2000 sh (bought at 100, sold at 200).
+    data = _v2_data(value_fn=lambda e, d, i: 5_000_000.0)
+    spec = _spec(execution={"participation": 0.02, "max_sessions": 2})
+    out = fl.run_trial(spec, data, write_ledger=False, write_postmortem=False)
+    assert out["status"] == "ok", out["error"]
+    res, v3 = out["result"], out["result"]["v3"]
+    assert v3["dropped_buy_orders"] == 15
+    assert v3["dropped_buy_value_inr"] == pytest.approx(4_500_000.0)
+    assert v3["cash_drag_inr"] == pytest.approx(4_500_000.0)
+    assert v3["avg_sessions"] == pytest.approx(2.0)
+    assert res["nav_after_tax"][-1] == pytest.approx(10_160_700.0, rel=1e-9)
+    assert res["costs_inr"] == pytest.approx(9_300.0, rel=1e-9)
+    assert res["taxes_inr"] == pytest.approx(30_000.0, rel=1e-9)
+
+
+def test_staged_sell_force_sold_after_max_sessions():
+    # Buys fill in one session at Rs 10 cr/day value. Value drops to
+    # Rs 50 lakh from 2021-01-08, so the 2021-01-11 gate exit slices at
+    # Rs 1 lakh/day; with max_sessions=2 the remainder is force-sold at
+    # the second session's open. Price is constant, so final NAV matches
+    # the unstaged gate hand value (costs are linear in value).
+    import datetime as _dt
+
+    def idx_fn(d, i):
+        dd = _dt.date.fromisoformat(d)
+        base = _dt.date(2021, 1, 8)
+        return 100.0 if dd < base else 90.0 - (dd - base).days
+    data = _v2_data(price_fn=lambda e, d, i: 100.0, index_fn=idx_fn,
+                    value_fn=lambda e, d, i: 100_000_000.0 if d < "2021-01-08" else 5_000_000.0)
+    spec = _gate_spec(execution={"participation": 0.02, "max_sessions": 2})
+    out = fl.run_trial(spec, data, write_ledger=False, write_postmortem=False)
+    assert out["status"] == "ok", out["error"]
+    res, v3 = out["result"], out["result"]["v3"]
+    assert res["nav_after_tax"][-1] == pytest.approx(1e7 * 0.9985 / 1.0015, rel=1e-6)
+    assert v3["forced_sell_orders"] == 15
+    sells = [r for r in v3["records"] if r["side"] == "sell"]
+    assert len(sells) == 15 and all(r["sessions"] == 2 for r in sells)
+    assert res["v2"]["days_in_cash"] > 40
+
+
+def test_gate_decision_during_build_applies_to_unfilled():
+    # Rs 5 lakh targets at Rs 1 lakh/session (5 sessions from 2021-01-01).
+    # The index gate turns off at the 2021-01-05 close, so at the Jan 6 open
+    # the unfilled Rs 2 lakh/name is cancelled and the invested Rs 3 lakh
+    # (Jan 1, 4, 5 slices) is sold over Jan 6-8. Final = 1cr - buy fees
+    # 15*3*150 - sell fees 15*3*150 = Rs 99,86,500 (price constant 100).
+    import datetime as _dt
+
+    def _idx(d, i):
+        dd = _dt.date.fromisoformat(d)
+        base = _dt.date(2021, 1, 5)
+        return 100.0 if dd < base else 90.0 - (dd - base).days  # declining: stays below SMA5
+
+    data = _v2_data(price_fn=lambda e, d, i: 100.0, index_fn=_idx,
+                    value_fn=lambda e, d, i: 5_000_000.0)
+    spec = _gate_spec(execution={"participation": 0.02, "max_sessions": 10})
+    out = fl.run_trial(spec, data, write_ledger=False, write_postmortem=False)
+    assert out["status"] == "ok", out["error"]
+    res, v3 = out["result"], out["result"]["v3"]
+    assert res["nav_after_tax"][-1] == pytest.approx(9_986_500.0, rel=1e-9)
+    assert res["costs_inr"] == pytest.approx(13_500.0, rel=1e-9)
+    assert v3["cancelled_orders"] >= 15  # pending buys cancelled by the gate
+    assert v3["dropped_buy_orders"] == 0 and v3["forced_sell_orders"] == 0
+    sells = [r for r in v3["records"] if r["side"] == "sell" and r["origin"] == "daily"]
+    assert len(sells) == 15 and all(r["sessions"] == 3 for r in sells)
+
+
+def test_staged_stop_sells_position():
+    data = _v2_data(price_fn=lambda e, d, i: 80.0 if d >= "2021-01-08" else 100.0)
+    spec = _spec(stop_rule={"pct": 0.12},
+                 execution={"participation": 0.02, "max_sessions": 10})
+    out = fl.run_trial(spec, data, write_ledger=False, write_postmortem=False)
+    assert out["status"] == "ok", out["error"]
+    res, v3 = out["result"], out["result"]["v3"]
+    expected = (1e7 / 1.0015) * 0.8 * 0.9985
+    assert res["nav_after_tax"][-1] == pytest.approx(expected, rel=1e-6)
+    assert res["stopped_out_count"] == 15
+    stops = [r for r in v3["records"] if r["origin"] == "stop"]
+    assert len(stops) == 15
+
+
+def test_stress_window_dates_and_verdict():
+    data = _v2_data(start="2018-12-03", end="2021-03-31",
+                    price_fn=lambda e, d, i: 100.0,
+                    extra_signals=[("2019-07-31", lambda e, k: 100.0 - k)])
+    spec = _spec(phase="stress")
+    assert fl.run_window(spec) == ("2019-07-31", "2020-12-31")
+    out = fl.run_trial(spec, data, write_ledger=False, write_postmortem=False)
+    assert out["status"] == "ok", out["error"]
+    res = out["result"]
+    assert res["dates"][0] >= "2019-07-31" and res["dates"][0] <= "2019-08-02"
+    assert res["dates"][-1] <= "2020-12-31"
+    assert out["verdict"]["windows"] == ["stress"]
+    assert "stress" in out["verdict"]["strategy"]
+    # Legacy-built data (starts after the stress window) is refused loudly.
+    try:
+        fl._run_book(spec, _v2_data(), *fl._prepare_signals(spec, _v2_data())[:2])
+        raised = None
+    except ValueError as exc:
+        raised = str(exc)
+    assert raised is not None and "EARLY_MARKET_START" in raised
+
+
+def test_extended_warmup_legacy_truncation_reproduces_old_gate():
+    # Early ctx from 2019-01-01. Index drops to 50 on 2021-01-08 (below any
+    # 200-day mean). Extended warm-up counts the full 200-session window and
+    # the gate sells; legacy (default) counts only from 2020-09-01, so the
+    # 200-session window is still incomplete in Mar 2021 and nothing sells.
+    data = _v2_data(start="2019-01-01", end="2021-03-31",
+                    price_fn=lambda e, d, i: 100.0,
+                    index_fn=lambda d, i: 50.0 if d >= "2021-01-08" else 100.0)
+    gate = {"index": "NIFTY 500", "sma_days": 200, "mode": "all_cash", "confirm_days": 1}
+    legacy = fl.run_trial(_spec(index_gate=gate), data,
+                          write_ledger=False, write_postmortem=False)
+    extended = fl.run_trial(_spec(index_gate=gate, extended_warmup=True), data,
+                            write_ledger=False, write_postmortem=False)
+    assert legacy["status"] == "ok" and extended["status"] == "ok", (legacy["error"], extended["error"])
+    assert legacy["result"]["v2"]["index_gate"]["trades"] == 0
+    assert extended["result"]["v2"]["index_gate"]["trades"] > 0
+    assert extended["result"]["v2"]["days_in_cash"] > 0
+
+
+def test_rolling_helper_descriptive_table(synth_data, tmp_path):
+    rows = fl.run_rolling(_spec(), ["2021-01"], 2, data=synth_data,
+                          out_csv=tmp_path / "rolling.csv")
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["start"] == "2021-01" and row["window_end"] == "2021-02-28"
+    assert row["length_months"] == 2 and 0 <= row["n_beaten"] <= 5
+    assert row["cagr"] == row["cagr"]  # finite check via self-equality is weak; use math below
+    import math
+    assert math.isfinite(row["cagr"]) and math.isfinite(row["sharpe_ann"])
+    assert (tmp_path / "rolling.csv").exists()
+    with pytest.raises(ValueError):
+        fl.run_rolling(_spec(), ["2020-12"], 24, data=synth_data)
+    with pytest.raises(ValueError):
+        fl.run_rolling(_spec(), ["2024-12"], 24, data=synth_data)  # would touch 2026
+
+
+def test_expand_variants_and_grid_csv(tmp_path):
+    base = _gate_spec()
+    variants = fl.expand_variants(base, {"sma_days": [5, 10], "n_stocks": [15, 20]})
+    assert len(variants) == 4
+    assert {v.index_gate["sma_days"] for v in variants} == {5, 10}
+    assert {v.n_stocks for v in variants} == {15, 20}
+    sig_variants = fl.expand_variants(_spec(), {"signal_window": ["sig", "sig2"]})
+    assert [v.score[0][0] for v in sig_variants] == ["sig", "sig2"]
+    data = _v2_data()
+    out_csv = tmp_path / "grid.csv"
+    results = fl.run_grid_expanded(
+        base, {"sma_days": [5]}, data=data, write_ledger=False,
+        write_postmortem=False, placebo_draws=0, out_csv=out_csv)
+    assert [r["status"] for r in results] == ["ok"]
+    df = pd.read_csv(out_csv)
+    assert len(df) == 1 and str(df.iloc[0]["status"]) == "ok"
+    assert str(df.iloc[0]["spec_hash"]) == base.spec_hash()
+
+
+def test_default_off_v3_identity(synth_data):
+    plain = fl.run_trial(_spec(), synth_data, write_ledger=False, write_postmortem=False)
+    assert plain["status"] == "ok", plain["error"]
+    assert plain["result"]["v3"]["orders"] == 0
+    assert plain["result"]["v3"]["participation"] is None
+    same = fl.run_trial(_spec(execution=None, extended_warmup=False), synth_data,
+                        write_ledger=False, write_postmortem=False)
+    assert same["result"]["nav_after_tax"] == plain["result"]["nav_after_tax"]
+    assert same["spec_hash"] == plain["spec_hash"]

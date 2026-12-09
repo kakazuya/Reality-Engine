@@ -265,12 +265,203 @@ not recoverable from the ledger (hypothesis string truncated), so its
 reproduction is covered by the hash-preserving default-off tests and
 the W3-0013 real-data reproduction above, not a direct re-run.
 
+## Engine v3: staged execution, stress window, rolling starts (T-291)
+
+All v3 additions are **default off**: `execution=None` and
+`extended_warmup=False` are dropped from `spec_hash()`, so stored specs
+(W3-0013 `e4e7ec0bd718`, W3-0077 `edbcaa2c1ad6`) keep their hashes and,
+with the legacy warm-up below, their numbers.
+
+### Staged execution (`execution`)
+
+`{"participation": 0.02, "max_sessions": 10}` implements Shivam's rule: a
+position trades at most 2% of a day's traded value per session. Every buy
+or sell — monthly rebalance, daily gate/brake entry or exit, trailing
+stop — becomes a pending order executed in slices at each session's open.
+
+- **Cap value choice:** the slice traded at day *t*'s open is capped by
+  `participation ×` the **previous** session's traded value (`value_inr`,
+  close × volume as held in the snapshot), because day *t*'s traded value
+  does not exist yet at the open. The previous session's ADV20 is the
+  fallback when no value matrix is present (frames built outside
+  `build_engine_data*`).
+- Unfilled quantity carries to the next session at that session's open.
+  Cost (0.15% a side) and FIFO/FY tax apply per executed slice, as today.
+- After `max_sessions` sessions the remainder is **dropped for buys**
+  (it stays in cash — reported as cash drag) and **force-sold at the
+  open for sells**. Counts and Rs values are in `result["v3"]` and the
+  ledger columns `v3_dropped_buy_orders`, `v3_forced_sell_orders`,
+  `v3_dropped_buy_value_inr`.
+- Gate/brake decisions made while an order is in progress apply to the
+  remaining quantity: a new daily scale recomputes the pending order
+  against that day's desired target (a scale of 0 cancels a pending buy
+  and sells what was already bought). Session counts carry over when an
+  order is resized on the same side; opposite-side replacement counts
+  as cancelled. Final book liquidation at the last close is not staged.
+- Per-trial reporting (`result["v3"]`, post-mortem section, ledger):
+  average and maximum sessions per order, share of orders needing more
+  than one session, buy/sell/cancelled/dropped/forced counts, and cash
+  drag (dropped buy value at the drop-day open).
+
+### Stress window and extended warm-up
+
+`phase="stress"` runs signals 2019-07-31..2020-12-31 (window
+2019-07-31..2020-12-31) with the usual single-window verdict logic
+against the five indices. It needs engine data built from the early
+starts — `run_trial`/`run_trials` select them automatically for a stress
+or `extended_warmup=True` spec when building data themselves
+(`market_start=EARLY_MARKET_START` 2018-01-01, `index_start=
+EARLY_INDEX_START` 2017-12-01; the market cache file is keyed by start
+date so legacy rows are never reused for an early build). Passing
+pre-built legacy data to a stress spec raises an error naming this.
+
+Earliest valid signals (measured on truth_2026-12-08): the panel starts
+2019-01-31 and `px_daily` is far older, so ADV20 is valid well before
+2019-07-01 from the 2018-01-01 cache. Index SMA200 is valid at
+2019-07-01 for BSE Sensex / BSE IPO (history from 2010) and BSE 250
+SmallCap (from 2017-12-01), but **not** for the NIFTY series, which start
+2019-01-01 in `index_tri`: their first full 200-session window ends
+2019-10-25, so a NIFTY SMA200 gate is inactive (on) until then. The
+stress window therefore still tests 2019 H2, with NIFTY gates warming up
+inside it.
+
+`extended_warmup=True` counts SMA windows (index gate, breadth gate,
+monthly regime bench) from the data start. The default (`False`) counts
+only from the legacy starts (market 2020-09-01, indices 2019-01-01) even
+on early-built data, so stored trials reproduce exactly. The price of
+extended warm-up on prove: a 200-day gate can now turn off in
+2021 H1, where the legacy gate was still warming up. That delta is
+reported as its own line in the demo evidence below; use
+`extended_warmup=False` (the default) to reproduce stored rows.
+
+### Rolling starts and the neighbourhood grid
+
+`fl.run_rolling(base_spec, starts, length_months, data=..., out_csv=...)`
+runs one fixed spec over windows starting in 2021-01..2024-12 (24- and
+36-month windows; a window that would touch 2026 is refused) and reports
+after-cost-and-tax CAGR, Sharpe, max drawdown and the number of the five
+indices beaten per window. **These rows are descriptive analysis of a
+fixed spec, not ledger trials**: no ledger row is written and no placebo
+is computed. `expand_variants(base_spec, {field: [values]})` builds the
+cartesian product over named fields — plain fields directly, `sma_days`
+into `index_gate`, `signal_window` into `score`, dotted names into dict
+fields — and `fl.run_grid_expanded(..., out_csv=...)` runs them (each
+variant **is** a counted ledger trial when the ledger is on) and writes
+a compact CSV with the fields that differ across variants.
+
+Demo evidence (9 Dec 2026, **temp ledger copy only** — real
+`D:/RealityEngine/backtest_ledger/` untouched; `placebo_draws=0` so
+ledger placebo columns are empty; snapshot truth_2026-12-08, panel
+t260_v5 plus insider features extra). Base spec W3-0077: top-20 by
+`buy_to_prior_holding_3m`, equal weight, `cash_rule=none`,
+`index_gate` NIFTY 500 SMA200 `all_cash` confirm 1, phase prove; all
+other TrialSpec fields at their defaults (rank_buffer 0, no stop, no
+filters/vetoes, regime_bear_scale 0.50, regime_sma_window 200). Stored
+W3-0077 prove: CAGR +30.3%, Sharpe 1.70, maxDD −14.4%, 5/5 beaten.
+
+Reproduction on legacy data (default-off v3, `placebo_draws=0`, no ledger
+write) matches the stored ledger rows exactly at ledger rounding:
+
+| Trial | Spec hash | Prove CAGR | Sharpe | MaxDD | Costs (Rs) | Tax (Rs) | Final NAV (Rs) |
+|---|---|---|---|---|---|---|---|
+| W3-0013 (`ttm_pat_yoy` top-20 equal, cash none) | `e4e7ec0bd718` | +33.0% | 1.40 | −28.4% | 15,47,191 | 63,55,783 | 4,20,07,442 |
+| W3-0069 (`buy_to_prior_holding_3m` top-20 equal, cash `regime`) | `915f56faa489` | +29.5% | 1.55 | −17.8% | 16,11,855 | 54,05,972 | 3,66,37,238 |
+| W3-0077 (base spec above) | `edbcaa2c1ad6` | +30.3% | 1.70 | −14.4% | 20,11,042 | 57,87,181 | 3,78,88,455 |
+
+Extended-warm-up delta (separate line, temp trial W3-0115): W3-0077 with
+`extended_warmup=True` on early-built data (2018-01-01 market /
+2017-12-01 indices) gives **identical** prove numbers to the stored row
+above — CAGR +30.3%, Sharpe 1.70, maxDD −14.4%, 360 daily trades, same
+costs/tax/final NAV. For this spec the full 200-session window changes
+no 2021 H1 gate decision, so 2021–2025 numbers do not change; legacy
+warm-up on the same early data also reproduces the stored row exactly.
+
+| Demo (temp ledger) | Non-default parameters vs W3-0077 base | CAGR | Sharpe | MaxDD | Beaten | Costs (Rs) | Tax (Rs) | Final NAV (Rs) |
+|---|---|---|---|---|---|---|---|---|
+| W3-0116 staged | `execution={"participation": 0.02, "max_sessions": 10}` (warm-up legacy) | +30.2% | 1.70 | −14.2% | 5/5 | 18,82,124 | 57,59,908 | 3,76,98,275 |
+| W3-0117 stress | `phase="stress"` (window 2019-07-31..2020-12-31; execution off; extended warm-up implied by phase) | +17.7% | 0.95 | −16.2% | 0/5 | 2,09,803 | 6,32,263 | 1,27,97,581 |
+
+Staged detail (W3-0116): 1,663 orders (963 buys, 700 sells, 52 cancelled
+by later decisions); average 2.98 sessions per order, maximum 10, 41.9%
+of orders needed more than one session; 3,999 executed trades vs 1,743
+unstaged. 222 buy orders hit `max_sessions` with Rs 76,96,483 never
+invested (cash drag, 0% in this engine); 3 sell orders were force-sold
+(Rs 13,34,826). It still beats all five indices on prove; CAGR is 0.1
+point lower and costs Rs 1.3 lakh lower than unstaged (less invested
+after dropped buys), drawdown slightly shallower.
+
+Stress detail (W3-0117, 408 trades, 93 days in cash): the book loses on
+CAGR to every index in 2019-07-31..2020-12-31 (index CAGRs +19.6%
+Sensex to +42.6% BSE IPO, strategy +17.7%) but its −16.2% drawdown is
+far shallower than the indices' −38% to −45% through the 2020 crash.
+The inherited hypothesis text in this spec still says SMA windows count
+from 2020-09-01; under v3 stress the NIFTY 500 SMA200 window counts from
+the index's first close (2019-01-01) and is first full at 2019-10-25.
+
+Neighbourhood grid (temp ledger, `run_grid_expanded` on the W3-0077 base,
+CSV at `D:/RealityEngine/w3/robustness/t291_w3_0077_grid_sma.csv`):
+variants `sma_days` ∈ {100, 150, 200, 250} in `index_gate` (index NIFTY
+500, mode `all_cash`, confirm_days 1 in every variant; all other fields
+at base defaults; legacy warm-up; execution off).
+
+| Temp trial | `sma_days` | Spec hash | Prove CAGR | Sharpe | MaxDD | Beaten | Costs (Rs) | Tax (Rs) |
+|---|---|---|---|---|---|---|---|---|
+| W3-0118 | 100 | `290247647769` | +27.9% | 1.68 | −12.5% | 5/5 | 21,24,356 | 52,21,050 |
+| W3-0119 | 150 | `4a4ed2e750c2` | +28.4% | 1.66 | −19.7% | 3/5 | 23,02,571 | 53,69,712 |
+| W3-0120 | 200 | `edbcaa2c1ad6` (= W3-0077) | +30.3% | 1.70 | −14.4% | 5/5 | 20,11,042 | 57,87,181 |
+| W3-0121 | 250 | `2ebe1f1a725a` | +28.9% | 1.60 | −18.5% | 3/5 | 19,62,076 | 52,45,515 |
+
+The stored sma200 variant remains the best of the four on CAGR/Sharpe
+and passes all five; sma100 passes all five with the shallowest
+drawdown (−12.5%) at lower CAGR.
+
+Rolling tables (descriptive, not ledger trials) are written to
+`D:/RealityEngine/w3/robustness/t291_w3_0077_rolling24.csv` and
+`..._rolling36.csv`. Starts are quarterly; 24-month starts run
+2021-01..2024-01 and 36-month starts 2021-01..2023-01, because a later
+start's window would touch 2026 and is refused.
+
+Rolling 24-month windows (W3-0077 base spec, descriptive — **not ledger
+trials**; quarterly starts, legacy warm-up, execution off). The
+2022-07..2023-01 starts beat only 1–2 indices because those windows
+contain windows where the smallcap indices' rebound outruns the gated
+book on CAGR/Sharpe despite its shallower drawdown; every other start
+beats 5/5.
+
+| Start | Window end | CAGR | Sharpe | MaxDD | Indices beaten |
+|---|---|---|---|---|---|
+| 2021-01 | 2022-12-31 | +34.5% | 1.74 | −14.4% | 5/5 |
+| 2021-04 | 2023-03-31 | +28.7% | 1.55 | −14.4% | 5/5 |
+| 2021-07 | 2023-06-30 | +28.4% | 1.49 | −15.4% | 5/5 |
+| 2021-10 | 2023-09-30 | +28.5% | 1.54 | −15.4% | 5/5 |
+| 2022-01 | 2023-12-31 | +32.7% | 1.87 | −15.4% | 5/5 |
+| 2022-04 | 2024-03-31 | +37.0% | 2.22 | −12.4% | 5/5 |
+| 2022-07 | 2024-06-30 | +45.5% | 2.35 | −12.5% | 1/5 |
+| 2022-10 | 2024-09-30 | +52.8% | 2.58 | −12.5% | 2/5 |
+| 2023-01 | 2024-12-31 | +41.1% | 2.07 | −12.6% | 1/5 |
+| 2023-04 | 2025-03-31 | +39.4% | 2.00 | −12.6% | 5/5 |
+| 2023-07 | 2025-06-30 | +36.2% | 1.85 | −12.7% | 5/5 |
+| 2023-10 | 2025-09-30 | +25.2% | 1.38 | −12.8% | 5/5 |
+| 2024-01 | 2025-12-31 | +17.8% | 1.05 | −12.6% | 5/5 |
+
+Rolling 36-month windows (same spec and conventions): every quarterly
+start 2021-01..2023-01 beats 5/5, with CAGR +28.3%..+39.5%, Sharpe
+1.64..2.11 and maxDD −12.4%..−15.4% (full rows in the CSV above).
+
 ## Verification
 
 `python -m pytest -q reality_engine/tests/test_factor_loop.py
 reality_engine/tests/test_strategy_runner.py
-reality_engine/tests/test_forward_backtest.py` (67 tests, empty
+reality_engine/tests/test_forward_backtest.py` (78 tests, empty
 `REALITY_DATA_ROOT`): brief index numbers reproduce on `index_tri`;
+engine v3 hand checks — a Rs 5 lakh order at Rs 1 lakh/session fills in
+exactly 5 sessions with hand-computed NAV/cost/tax, unfilled buys drop
+at `max_sessions` (Rs 45 lakh cash drag on the synthetic), sells
+force-sell at the cap, a gate decision mid-build cancels the unfilled
+remainder and sells the built part, staged stops work, stress window
+dates and legacy-truncation reproduction on early-built data, rolling
+window validation (2026-touching windows refused) and grid expansion;
+v3 default-off identity (hash and NAV unchanged);
 a synthetic 20-stock panel with one doubling winner reproduces the
 hand-computed NAV, cost and tax to the rupee; FY tax netting, the
 2024-07-23 rate-change hand checks (ST and LT, cess row ignored) and
@@ -285,4 +476,5 @@ trials still get a row. Live stores under `reality_engine/data/*.db`
 are not touched; the snapshot is read-only.
 
 ## Fix log
+- 9 Dec 2026 (T-291, engine v3): staged execution at 2% of previous-session traded value with `max_sessions` drop/force-sell, stress phase 2019-07-31..2020-12-31 with opt-in extended warm-up (legacy default reproduces stored trials), `run_rolling` descriptive windows and `expand_variants`/`run_grid_expanded` grid helper. See "Engine v3" above.
 - 9 Dec 2026 (T-275): extra-feature joins sort both sides on the time key only (`merge_asof` rejected the earlier entity-then-date order with many entities) and now normalise `known_at` and the signal date to `datetime64[ns]` before `merge_asof` (a parquet written at microsecond precision raised a merge-key dtype error on the first batch run); test `test_extra_feature_join_accepts_mixed_datetime_precision`. Also: the future-outcome blocklist is case-insensitive, and an engine built without the ADV sessions matrix fails closed (no name tradable).
