@@ -237,6 +237,101 @@ def decade_glitch_flags(
     return flags
 
 
+def snap_scale_series(key: pd.Series, values, min_ref: float = 1e6):
+    """Neighbour-relative power-of-ten scale snap for one value series (F09, B_check round 2).
+
+    `key` gives the series (entity|basis); rows must be in period order per series.
+    Three passes, each comparing a value with its own entity's neighbouring
+    periods (never a fixed absolute band):
+    1-2. Median-of-neighbours snap (window 2, then 4): a value >= 2.5 decades from
+         the neighbour median is rescaled by the nearest whole decade when the
+         rescaled value lands within 3.5x of that median (lakhs/paise filings).
+    3. Adjacent-pair scan for the residuals the medians miss (slip runs, series
+         ends): a decade-sized boundary (within 0.3 decades of a whole power of
+         ten) rescales the shorter side's run; a non-decade jump that persists
+         (next two values within 10x of the new level) is a level shift and is
+         kept; anything else is quarantined (NaN) on the minority side.
+    Returns (snapped values aligned to input, scale_fix exponent per row
+    (value_clean = raw / 10**fix), quarantined mask).
+    """
+    vals = pd.to_numeric(pd.Series(values), errors="coerce").to_numpy(dtype=float)
+    snapped = vals.copy()
+    fix = np.zeros(len(vals), dtype=int)
+    quar = np.zeros(len(vals), dtype=bool)
+
+    def _snap_pass(idxs, win):
+        for pos, i in enumerate(idxs):
+            if not np.isfinite(snapped[i]) or snapped[i] == 0 or quar[i]:
+                continue
+            neigh = [snapped[j] for j in idxs[max(0, pos - win):pos + win + 1]
+                     if j != i and np.isfinite(snapped[j]) and snapped[j] != 0 and not quar[j]]
+            if not neigh:
+                continue
+            ref = float(np.median(neigh))
+            if not np.isfinite(ref) or abs(ref) < min_ref:
+                continue
+            dec = float(np.log10(abs(snapped[i] / ref)))
+            if abs(dec) >= 2.5:
+                k = int(round(dec))
+                snapped[i] = snapped[i] / (10.0 ** k)
+                fix[i] += k
+
+    def _within10(a, b):
+        return abs(float(np.log10(abs(a / b)))) < 1.0
+
+    def _pair_pass(idxs):
+        for _ in range(3):
+            seq = [i for i in idxs if np.isfinite(snapped[i]) and snapped[i] != 0 and not quar[i]]
+            changed = False
+            for p in range(len(seq) - 1):
+                a, b = seq[p], seq[p + 1]
+                if quar[a] or quar[b]:
+                    continue
+                dec = float(np.log10(abs(snapped[b] / snapped[a])))
+                if abs(dec) < 2.5:
+                    continue
+                k = int(round(dec))
+                nxt = [seq[q] for q in (p + 2, p + 3) if q < len(seq)]
+                stays_new = all(_within10(snapped[j], snapped[b]) for j in nxt) if nxt else True
+                back_old = bool(nxt) and _within10(snapped[nxt[0]], snapped[a])
+                if abs(dec - k) <= 0.3 and not (stays_new and not back_old and len(nxt) >= 2):
+                    new_run, q = [b], p + 2
+                    while q < len(seq) and _within10(snapped[seq[q]], snapped[b]):
+                        new_run.append(seq[q]); q += 1
+                    old_run, q = [a], p - 1
+                    while q >= 0 and _within10(snapped[seq[q]], snapped[a]):
+                        old_run.append(seq[q]); q -= 1
+                    if len(old_run) < len(new_run):
+                        for j in old_run:
+                            snapped[j] = snapped[j] * (10.0 ** k); fix[j] -= k
+                    else:
+                        for j in new_run:
+                            snapped[j] = snapped[j] / (10.0 ** k); fix[j] += k
+                    changed = True
+                elif stays_new and not back_old:
+                    continue  # persistent level shift (unit regime change): keep
+                elif back_old:
+                    quar[b] = True; changed = True
+                elif p >= 1 and _within10(snapped[seq[p - 1]], snapped[b]):
+                    quar[a] = True; changed = True
+                else:
+                    quar[b] = True; changed = True
+            if not changed:
+                break
+
+    key_arr = pd.Series(key).to_numpy()
+    for _, grp in pd.Series(np.arange(len(vals))).groupby(pd.Series(key_arr), sort=False):
+        idxs = grp.to_numpy()
+        _snap_pass(idxs, 2)
+        _snap_pass(idxs, 2)
+        _snap_pass(idxs, 4)
+        _snap_pass(idxs, 4)
+        _pair_pass(idxs)
+    snapped_out = snapped.copy()
+    snapped_out[quar] = np.nan
+    return snapped_out, fix, quar
+
+
 def _quarter_equivalent(rows: pd.DataFrame, value: str, ytd: str) -> pd.Series:
     """Quarter value, else the year-to-date value divided by the quarters it spans."""
     quarters = ((pd.to_datetime(rows["period_end"]) - pd.to_datetime(rows["fy_start"], errors="coerce")).dt.days
@@ -269,9 +364,25 @@ def quarantine_scale_glitches(last: pd.DataFrame) -> tuple[pd.DataFrame, set, di
     fv_bad = (fv > 1000) | (fv <= 0) | ((fv > 0) & (fv < 0.5))
     pu_bad = pd.to_numeric(d["pu"], errors="coerce").le(0) if "pu" in d else pd.Series(False, index=d.index)
     d.loc[fv_bad | pu_bad.fillna(False), ["pu", "fv"]] = np.nan
+    # F09 round 2: neighbour-relative scale snap on the surviving rev/pat series.
+    # Rescaled values keep the original in the raw column; scale_fix is the decade
+    # exponent applied (clean = raw / 10**fix), NULL where snap-quarantined.
+    snap_meta = {}
+    for col, fix_col, tag in (("rev", "rev_scale_fix", "rev"), ("pat", "pat_scale_fix", "pat")):
+        if col not in d:
+            continue
+        orig_finite = pd.to_numeric(d[col], errors="coerce").notna().to_numpy()
+        snapped, fix_exp, quar_mask = snap_scale_series(series_key.reset_index(drop=True), d[col].to_numpy(dtype=float))
+        d[col] = snapped
+        d[fix_col] = pd.array([pd.NA if (q or not f) else int(k)
+                               for q, f, k in zip(quar_mask, orig_finite, fix_exp)], dtype="Int64")
+        bad = bad | quar_mask
+        snap_meta[f"{tag}_rescaled"] = int((fix_exp != 0).sum())
+        snap_meta[f"{tag}_snap_quarantined"] = int(quar_mask.sum())
     meta = {"filings_checked": int(len(d)), "revenue_unit_slips": int(rev_flag.sum()),
             "pat_unit_slips": int((pat_flag & ~rev_flag).sum()), "filings_quarantined": int(bad.sum()),
-            "face_value_quarantined": int(fv_bad.sum()), "paidup_nonpos_quarantined": int(pu_bad.fillna(False).sum())}
+            "face_value_quarantined": int(fv_bad.sum()), "paidup_nonpos_quarantined": int(pu_bad.fillna(False).sum()),
+            **snap_meta}
     return d, set(d.loc[bad, "file"]), meta
 
 

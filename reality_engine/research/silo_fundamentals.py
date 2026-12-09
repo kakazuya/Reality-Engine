@@ -28,7 +28,7 @@ from reality_engine.research.build_run import BuildRun
 from reality_engine.scripts.snapshot_research_tables import MACROS, add_freshness
 
 SILO_NAME = "fundamentals"
-OWNED_TABLES = ["results_key", "results_facts", "results_filings", "ar_docs", "ar_facts",
+OWNED_TABLES = ["results_key", "results_facts", "results_filings", "identity_quarantine", "ar_docs", "ar_facts",
                 "deck_sources", "deck_pages", "deck_facts", "deck_chart_trends",
                 "share_counts_clean"]
 SYNTHETIC_FILTER = ("coalesce({col},'') NOT LIKE 'INE_AUTO%' AND coalesce({col},'') NOT LIKE 'PHASE5%' "
@@ -110,11 +110,19 @@ def reporting_quarter_norm_py(v):
 
 
 def _filename_known_utc(file: str):
-    """UTC timestamp from an XBRL filename's YYYYMMDDHHMMSS (IST), or None."""
-    m = re.search(r"(\d{8})(\d{6})", str(file or ""))
+    """UTC timestamp from an XBRL filename's YYYYMMDDHHMMSS (IST), or None.
+
+    Allows a separator between date and time (`..._20261020_191249443.xml`,
+    the integrated-filing naming that left 325 trial-build rows undated), and
+    both date orders in held filenames: YYYYMMDD (`..._20261020_191249...`)
+    and DDMMYYYY (`INDAS_..._25012019012548`, `INTEGRATED_..._23102026081509`)."""
+    m = re.search(r"(\d{8})[_\s]?(\d{6})", str(file or ""))
     if not m:
         return pd.NaT
-    ts = pd.to_datetime(m.group(1) + m.group(2), format="%Y%m%d%H%M%S", errors="coerce")
+    stamp = m.group(1) + m.group(2)
+    ts = pd.to_datetime(stamp, format="%Y%m%d%H%M%S", errors="coerce")
+    if pd.isna(ts):
+        ts = pd.to_datetime(stamp, format="%d%m%Y%H%M%S", errors="coerce")
     if pd.isna(ts):
         return pd.NaT
     return ts.tz_localize("Asia/Kolkata").tz_convert("UTC").tz_localize(None)
@@ -140,15 +148,27 @@ SUSPECT_CASE = """CASE
 # the snapshot's results_facts carries no suspect column, so the silo computes it per fact row.
 
 
-def _clean_trading_isin(filings: pd.DataFrame, src: duckdb.DuckDBPyConnection) -> pd.DataFrame:
-    """trading_isin_clean via symbol windows (F17); same_issuer_clean vs the filing ISIN.
+def _clean_trading_isin(filings: pd.DataFrame, src: duckdb.DuckDBPyConnection,
+                        ent_map: dict | None = None) -> pd.DataFrame:
+    """trading_isin_clean by filing identity authority (F17 round 2); same_issuer_clean.
 
-    Only a window containing period_end may supply the clean ISIN (B_check defect 3: the old
-    fallback picked the window with the max last_date, applying a future assignment to an
-    earlier filing). With no containing window the filed trading_isin stands (NULL stays NULL).
-    same_issuer_clean is 1/0 only for a valid filing ISIN with a resolved clean ISIN; an
-    invalid filing ISIN or an unresolved clean value stays NULL with an explicit
-    same_issuer_clean_reason -- never fiat-True.
+    Decision per filing (trial build: 363 filings whose own XBRL ISIN is a different
+    valid company than the symbol-window ISIN):
+    - The filing's own ISIN is the authority when it is valid-format and mapped to an
+      entity (``identity_source='own_isin'``), unless the symbol window containing
+      period_end maps to a different entity AND the symbol's majority own-ISIN entity
+      (over all its mapped filings) is the window's entity -- then the window wins
+      (``symbol_window``; e.g. GILLETTE/ASHAPURMIN integrated filings with a wrong
+      own ISIN). A majority for neither side quarantines the filing
+      (``identity_source='quarantine'``, clean ISIN NULL, listed in
+      ``identity_quarantine``).
+    - Own ISIN valid but unmapped (stale pre-rekey ISINs such as TECILCHEM's
+      INE346301018, or O/0-typo ISINs from the integrated index): the containing
+      symbol window wins when mapped, else the filed trading_isin.
+    - Own ISIN missing/malformed: symbol window containing period_end, else the
+      filed trading_isin, else unresolved NULL. Never a future window (B_check
+      defect 3), never fiat-True: same_issuer_clean is 1/0 only for a valid own
+      ISIN with a resolved clean ISIN, else NULL with same_issuer_clean_reason.
     """
     out = filings.copy()
     tables = {r[0] for r in src.execute("SELECT table_name FROM information_schema.tables").fetchall()}
@@ -166,23 +186,90 @@ def _clean_trading_isin(filings: pd.DataFrame, src: duckdb.DuckDBPyConnection) -
         for r in w.itertuples(index=False):
             if pd.notna(r.symbol) and pd.notna(r.isin):
                 by_symbol.setdefault(str(r.symbol), []).append(r)
-    clean = out.get("trading_isin", pd.Series([None] * len(out), index=out.index)).copy()
+    if ent_map is None:
+        ent_map = {}
+        if "isin_entity" in tables:
+            em = src.execute("SELECT isin, entity_id FROM isin_entity").df()
+            ent_map = dict(zip(em["isin"].astype(str), em["entity_id"].astype(str)))
+    filed = out.get("trading_isin", pd.Series([None] * len(out), index=out.index))
     filing_isin = out["isin"] if "isin" in out else pd.Series([None] * len(out), index=out.index)
+    symbols = out["symbol"].astype("string") if "symbol" in out else pd.Series([None] * len(out), index=out.index)
     period_end = pd.to_datetime(out["period_end"], errors="coerce") if "period_end" in out else pd.Series(pd.NaT, index=out.index)
-    for i, row in enumerate(out.itertuples(index=False)):
-        cand = by_symbol.get(str(getattr(row, "symbol", "")), [])
-        if not cand:
-            continue
+    own_valid_all = (filing_isin.astype("string").str.match(r"^IN[E9F][A-Z0-9]{9}$")
+                     & filing_isin.ne("IN0000000000")).fillna(False)
+    # Majority own-ISIN entity per symbol over mapped filings (held evidence for conflicts).
+    majority_ent: dict[str, str] = {}
+    _tmp = pd.DataFrame({"symbol": symbols, "own": filing_isin.astype("string"), "valid": own_valid_all})
+    _tmp["ent"] = _tmp["own"].map(ent_map)
+    _mapped = _tmp[_tmp["valid"] & _tmp["ent"].notna()]
+    for sym, g in _mapped.groupby("symbol", sort=False):
+        majority_ent[str(sym)] = str(g["ent"].value_counts().idxmax())
+    clean_vals: list = []
+    source_vals: list[str] = []
+    reason_vals: list[str] = []
+    quarantined_vals: list[bool] = []
+    window_vals: list = []
+    for i in range(len(out)):
+        own = filing_isin.iloc[i] if pd.notna(filing_isin.iloc[i]) else None
+        own_str = str(own) if own is not None else None
+        own_valid = bool(own_valid_all.iloc[i])
+        own_ent = ent_map.get(own_str) if own_valid else None
         pe = period_end.iloc[i]
+        cand = by_symbol.get(str(symbols.iloc[i]), [])
         inside = [c for c in cand if pd.notna(c.f) and pd.notna(c.l) and pd.notna(pe)
                   and pd.Timestamp(c.f) <= pe <= pd.Timestamp(c.l)]
-        if not inside:
-            continue  # no future-window fallback: leave the filed trading_isin (or NULL) as-is
-        pick = sorted(inside, key=lambda c: (pd.Timestamp(c.f), pd.Timestamp(c.l), str(c.isin)))[0]
-        cur_isin = filing_isin.iloc[i]
-        if pd.isna(clean.iloc[i]) or (pd.notna(cur_isin) and str(clean.iloc[i])[:7] != str(cur_isin)[:7]):
-            clean.iloc[i] = pick.isin
+        pick = (sorted(inside, key=lambda c: (pd.Timestamp(c.f), pd.Timestamp(c.l), str(c.isin)))[0].isin
+                if inside else None)
+        pick_str = str(pick) if pick is not None else None
+        pick_ent = ent_map.get(pick_str) if pick_str else None
+        filed_i = filed.iloc[i] if pd.notna(filed.iloc[i]) else None
+        filed_str = str(filed_i) if filed_i is not None else None
+        filed_ent = ent_map.get(filed_str) if filed_str else None
+        window_vals.append(pick_str)
+        if own_valid and own_ent:
+            if pick_ent is None or pick_ent == own_ent:
+                clean_vals.append(own_str); source_vals.append("own_isin")
+                reason_vals.append("own_isin_mapped"); quarantined_vals.append(False)
+            else:
+                maj = majority_ent.get(str(symbols.iloc[i]))
+                if maj == pick_ent:
+                    clean_vals.append(pick_str); source_vals.append("symbol_window")
+                    reason_vals.append("majority_symbol_entity"); quarantined_vals.append(False)
+                elif maj == own_ent:
+                    clean_vals.append(own_str); source_vals.append("own_isin")
+                    reason_vals.append("majority_own_entity"); quarantined_vals.append(False)
+                else:
+                    clean_vals.append(None); source_vals.append("quarantine")
+                    reason_vals.append("identity_conflict"); quarantined_vals.append(True)
+        elif own_valid:
+            if pick_ent:
+                clean_vals.append(pick_str); source_vals.append("symbol_window")
+                reason_vals.append("own_isin_unmapped"); quarantined_vals.append(False)
+            elif filed_str:
+                clean_vals.append(filed_str); source_vals.append("filed_trading_isin")
+                reason_vals.append("own_isin_unmapped_filed"); quarantined_vals.append(False)
+            else:
+                # No window and no filed ISIN: the valid own ISIN is the only held
+                # evidence and stands as authority (entity by ISIN prefix; the
+                # snapshot's isin_entity is incomplete for former ISINs).
+                clean_vals.append(own_str); source_vals.append("own_isin")
+                reason_vals.append("own_isin_unmapped_kept"); quarantined_vals.append(False)
+        else:
+            if pick:
+                clean_vals.append(pick_str); source_vals.append("symbol_window")
+                reason_vals.append("own_isin_invalid"); quarantined_vals.append(False)
+            elif filed_str:
+                clean_vals.append(filed_str); source_vals.append("filed_trading_isin")
+                reason_vals.append("own_isin_invalid_filed"); quarantined_vals.append(False)
+            else:
+                clean_vals.append(None); source_vals.append("unresolved")
+                reason_vals.append("own_isin_invalid_no_window"); quarantined_vals.append(False)
+    clean = pd.Series(clean_vals, index=out.index, dtype="string")
     out["trading_isin_clean"] = clean
+    out["identity_source"] = source_vals
+    out["identity_reason"] = reason_vals
+    out["identity_quarantined"] = quarantined_vals
+    out["identity_window_isin"] = window_vals
     valid = (filing_isin.astype("string").str.match(r"^IN[E9F][A-Z0-9]{9}$")
              & filing_isin.ne("IN0000000000")).fillna(False).to_numpy(dtype=bool)
     prefix_eq = clean.astype("string").str[:7].eq(filing_isin.astype("string").str[:7]).fillna(False).to_numpy(dtype=bool)
@@ -209,6 +296,16 @@ def _results_key_transform(src: duckdb.DuckDBPyConnection, ent_map: pd.DataFrame
         rk = rk[rk["entity_id"].isin(ents)].copy()
     rk["period_end"] = pd.to_datetime(rk["period_end"], errors="coerce")
     rk["known_at_utc"] = pd.to_datetime(rk["known_at_utc"], utc=True, errors="coerce")
+    # F08 round 2: integrated filings carry no known_at in the snapshot (325 trial
+    # rows); backfill from the filename timestamp (same rule as results_filings)
+    # so the revision chain is dated. Undated rows sort last, tie-broken by file.
+    miss = rk["known_at_utc"].isna()
+    if miss.any():
+        backfill = pd.to_datetime([_filename_known_utc(f) for f in rk.loc[miss, "file"]], utc=True, errors="coerce")
+        rk.loc[miss, "known_at_utc"] = pd.Series(backfill, index=rk.index[miss]).to_numpy()
+        if "known_at_precision" in rk:
+            rk["known_at_precision"] = rk["known_at_precision"].astype("string")
+            rk.loc[miss & rk["known_at_utc"].notna(), "known_at_precision"] = "second"
     for c in ("fy_start",):
         rk[c] = rk[c].astype("string")
     ann = rk.dropna(subset=["entity_id", "period_end", "known_at_utc"]).copy()
@@ -219,10 +316,22 @@ def _results_key_transform(src: duckdb.DuckDBPyConnection, ent_map: pd.DataFrame
     rk.loc[annotated.index, "causal_basis_at_known"] = annotated["causal_basis_at_known"].to_numpy()
     rk.loc[annotated.index, "served_basis"] = annotated["served_basis"].to_numpy()
 
-    rk = rk.sort_values(["entity_id", "period_end", "basis_family", "known_at_utc"], kind="mergesort").reset_index(drop=True)
+    # Deterministic revision order: known_at (undated last), then file name as the
+    # tie-break for same-timestamp revisions (trial build: 44 groups had no single
+    # open revision because undated successors made superseded_at_utc NULL).
+    rk = rk.sort_values(["entity_id", "period_end", "basis_family", "known_at_utc", "file"],
+                        kind="mergesort", na_position="last").reset_index(drop=True)
     g = rk.groupby(["entity_id", "period_end", "basis_family"], sort=False, dropna=False)
     rk["revision_no"] = g.cumcount() + 1
     rk["superseded_at_utc"] = g["known_at_utc"].shift(-1)
+    rk["is_latest_revision"] = rk["revision_no"] == g["revision_no"].transform("max")
+    # A non-latest row whose successor is undated still gets a superseded stamp:
+    # its own known_at, else the group's latest dated known_at. Exactly one
+    # latest per group is guaranteed by is_latest_revision regardless.
+    grp_max_known = g["known_at_utc"].transform("max")
+    fill = rk["known_at_utc"].fillna(grp_max_known)
+    open_mask = rk["superseded_at_utc"].isna() & ~rk["is_latest_revision"]
+    rk.loc[open_mask, "superseded_at_utc"] = fill[open_mask]
 
     mini = rk.dropna(subset=["entity_id", "period_end", "known_at_utc"]).copy()
     mini = mini.rename(columns={"RevenueFromOperations": "rev", "ProfitLossForPeriod": "pat",
@@ -232,7 +341,7 @@ def _results_key_transform(src: duckdb.DuckDBPyConnection, ent_map: pd.DataFrame
                                 "PaidUpValueOfEquityShareCapital": "pu",
                                 "FaceValueOfEquityShareCapital": "fv", "basis_family": "basis"})
     latest = ffs.latest_filing(mini, ["entity_id", "period_end", "basis"])
-    _, bad_files, _ = ffs.quarantine_scale_glitches(latest)
+    cleaned_latest, bad_files, _ = ffs.quarantine_scale_glitches(latest)
     fv = pd.to_numeric(rk["FaceValueOfEquityShareCapital"], errors="coerce")
     pu = pd.to_numeric(rk["PaidUpValueOfEquityShareCapital"], errors="coerce")
     eps = pd.to_numeric(rk["BasicEarningsLossPerShareFromContinuingAndDiscontinuedOperations"], errors="coerce")
@@ -243,6 +352,22 @@ def _results_key_transform(src: duckdb.DuckDBPyConnection, ent_map: pd.DataFrame
     rk["unit_quarantine"] = (file_bad | fv_bad | pu_bad | eps_bad).fillna(False)
     rk["RevenueFromOperations_clean"] = rk["RevenueFromOperations"].where(~file_bad)
     rk["ProfitLossForPeriod_clean"] = rk["ProfitLossForPeriod"].where(~file_bad)
+    # F09 round 2: the cleaned latest frame is authoritative for its files --
+    # decade-blanked values are NaN there, scale slips are rescaled (original
+    # kept in the raw column) with rev/pat_scale_fix recording the exponent.
+    # Non-latest revisions keep the raw file_bad rule above.
+    rk["rev_scale_fix"] = pd.array([0] * len(rk), dtype="Int64")
+    rk["pat_scale_fix"] = pd.array([0] * len(rk), dtype="Int64")
+    if "file" in cleaned_latest:
+        cmap = cleaned_latest.set_index("file")
+        hit = rk["file"].isin(cmap.index)
+        if hit.any():
+            rk.loc[hit, "RevenueFromOperations_clean"] = rk.loc[hit, "file"].map(cmap["rev"])
+            rk.loc[hit, "ProfitLossForPeriod_clean"] = rk.loc[hit, "file"].map(cmap["pat"])
+            if "rev_scale_fix" in cmap:
+                rk.loc[hit, "rev_scale_fix"] = rk.loc[hit, "file"].map(cmap["rev_scale_fix"]).astype("Int64")
+            if "pat_scale_fix" in cmap:
+                rk.loc[hit, "pat_scale_fix"] = rk.loc[hit, "file"].map(cmap["pat_scale_fix"]).astype("Int64")
     rk["ytd_RevenueFromOperations_clean"] = rk["ytd_RevenueFromOperations"].where(~file_bad)
     rk["ytd_ProfitLossForPeriod_clean"] = rk["ytd_ProfitLossForPeriod"].where(~file_bad)
     rk["PaidUpValueOfEquityShareCapital_clean"] = rk["PaidUpValueOfEquityShareCapital"].where(~(file_bad | fv_bad | pu_bad))
@@ -335,7 +460,8 @@ def build_silo(snapshot: Path, out: Path, limit_entities: int | None = None,
         con.execute("CREATE TABLE results_key AS SELECT * FROM _rk")
 
         filings = src.execute("SELECT * FROM results_filings").df()
-        filings = _clean_trading_isin(filings, src)
+        ent_dict = dict(zip(ent_map["isin"].astype(str), ent_map["entity_id"].astype(str)))
+        filings = _clean_trading_isin(filings, src, ent_dict)
         if ents is not None:
             filings = filings[filings["trading_isin_clean"].astype("string").str[:7].isin(ents)].copy()
         filings["audited_norm"] = filings["audited"].map(audited_norm_py) if "audited" in filings else None
@@ -352,6 +478,12 @@ def build_silo(snapshot: Path, out: Path, limit_entities: int | None = None,
         filings["src_row"] = filings["file"].astype("string")
         con.register("_fil", filings)
         con.execute("CREATE TABLE results_filings AS SELECT * FROM _fil")
+        # F17 round 2: genuinely ambiguous identities listed with a reason.
+        con.execute(f"""CREATE TABLE identity_quarantine AS
+            SELECT file, symbol, isin AS own_isin, identity_window_isin AS window_isin,
+                   trading_isin AS filed_trading_isin, identity_reason AS reason,
+                   '{run.run_id}' AS run_id, CAST(file AS VARCHAR) AS src_row
+            FROM _fil WHERE identity_quarantined""")
 
         shares = _share_counts_clean(rk, src)
         shares["run_id"] = run.run_id

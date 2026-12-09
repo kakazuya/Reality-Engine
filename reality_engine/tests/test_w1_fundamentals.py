@@ -217,18 +217,62 @@ def test_B3_clean_trading_isin_no_future_window_no_fiat():
     src = duckdb.connect()
     src.execute("CREATE TABLE nse_symbol_isin (symbol VARCHAR, isin VARCHAR, first_date VARCHAR, last_date VARCHAR)")
     src.execute("INSERT INTO nse_symbol_isin VALUES ('SYM', 'INE000A00001', '2024-01-01', '2024-12-31')")
-    out = silo._clean_trading_isin(filings, src)
+    ent = {"INE000A00001": "INE000A", "INE111C00003": "INE111C"}
+    out = silo._clean_trading_isin(filings, src, ent)
     src.close()
-    # inside the window: resolved and matching
+    # own ISIN mapped: authority, inside or outside the window (no future-window pick needed)
     assert out["trading_isin_clean"].iloc[0] == "INE000A00001"
-    assert out["same_issuer_clean"].iloc[0] == 1.0 and out["same_issuer_clean_reason"].iloc[0] == "match"
-    # before the window: no future-window pick, stays unresolved NULL
-    assert pd.isna(out["trading_isin_clean"].iloc[1]) and pd.isna(out["same_issuer_clean"].iloc[1])
-    assert out["same_issuer_clean_reason"].iloc[1] == "unresolved"
-    # invalid filing ISIN: NULL + reason, never fiat-True
+    assert out["same_issuer_clean"].iloc[0] == 1.0 and out["identity_source"].iloc[0] == "own_isin"
+    assert out["trading_isin_clean"].iloc[1] == "INE000A00001"
+    assert out["same_issuer_clean"].iloc[1] == 1.0 and out["identity_source"].iloc[1] == "own_isin"
+    # invalid filing ISIN: window pick, same stays NULL + reason, never fiat-True
+    assert out["trading_isin_clean"].iloc[2] == "INE000A00001"
     assert pd.isna(out["same_issuer_clean"].iloc[2]) and out["same_issuer_clean_reason"].iloc[2] == "invalid_isin"
-    # unknown symbol, different filed trading_isin: honest mismatch 0
-    assert out["same_issuer_clean"].iloc[3] == 0.0 and out["same_issuer_clean_reason"].iloc[3] == "mismatch"
+    assert out["identity_source"].iloc[2] == "symbol_window"
+    # unknown symbol: own ISIN authority stands over a different filed trading_isin
+    assert out["trading_isin_clean"].iloc[3] == "INE000A00001"
+    assert out["same_issuer_clean"].iloc[3] == 1.0 and out["identity_source"].iloc[3] == "own_isin"
+
+
+def test_B3_f17_trial_examples_unmapped_majority_quarantine():
+    """Real trial-build patterns (9 Dec): TECILCHEM stale own ISIN, GILLETTE wrong own
+    ISIN outvoted by the symbol majority, and a tie with a third entity -> quarantine."""
+    import duckdb
+    rows = [
+        # symbol, own isin, filed trading, period_end
+        ("TECILCHEM", "INE346301018", "INE014B01011", "2019-03-31"),   # stale own, unmapped
+        ("GILLETTE", "INE179A01014", "INE322A01010", "2025-06-30"),    # wrong own, majority window
+        ("GILLETTE", "INE322A01010", "INE322A01010", "2025-03-31"),
+        ("GILLETTE", "INE322A01010", "INE322A01010", "2024-12-31"),
+        ("GILLETTE", "INE322A01010", "INE322A01010", "2024-09-30"),
+        ("TIECO", "INE111C00003", "INE222D00004", "2025-06-30"),       # majority is a third entity
+        ("TIECO", "INE333E00005", "INE111C00003", "2025-03-31"),
+        ("TIECO", "INE333E00005", "INE111C00003", "2024-12-31"),
+        ("TIECO", "INE333E00005", "INE111C00003", "2024-09-30"),
+        ("TIECO", "INE111C00003", "INE111C00003", "2024-06-30"),
+    ]
+    filings = pd.DataFrame(rows, columns=["symbol", "isin", "trading_isin", "period_end"])
+    src = duckdb.connect()
+    src.execute("CREATE TABLE nse_symbol_isin (symbol VARCHAR, isin VARCHAR, first_date VARCHAR, last_date VARCHAR)")
+    src.executemany("INSERT INTO nse_symbol_isin VALUES (?,?,?,?)", [
+        ("TECILCHEM", "INE014B01011", "2019-01-01", "2026-12-31"),
+        ("GILLETTE", "INE322A01010", "2024-01-01", "2026-12-31"),
+        ("TIECO", "INE222D00004", "2024-01-01", "2026-12-31"),
+    ])
+    ent = {"INE014B01011": "INE014B", "INE179A01014": "INE179A", "INE322A01010": "INE322A",
+           "INE111C00003": "INE111C", "INE222D00004": "INE222D", "INE333E00005": "INE333E"}
+    out = silo._clean_trading_isin(filings, src, ent)
+    src.close()
+    tec = out.iloc[0]
+    assert tec["trading_isin_clean"] == "INE014B01011" and tec["identity_source"] == "symbol_window"
+    assert tec["identity_reason"] == "own_isin_unmapped" and tec["same_issuer_clean"] == 0.0  # explained 0
+    gil = out.iloc[1]
+    assert gil["trading_isin_clean"] == "INE322A01010" and gil["identity_source"] == "symbol_window"
+    assert gil["identity_reason"] == "majority_symbol_entity"
+    tie = out.iloc[5]
+    assert pd.isna(tie["trading_isin_clean"]) and tie["identity_source"] == "quarantine"
+    assert bool(tie["identity_quarantined"]) and tie["identity_reason"] == "identity_conflict"
+    assert pd.isna(tie["same_issuer_clean"]) and tie["same_issuer_clean_reason"] == "unresolved"
 
 
 def test_B4_freshness_carries_run_id_and_source():
@@ -284,3 +328,57 @@ def test_B5_share_fallback_bounded_and_corporate_action_adjusted():
     assert a_jun["shares_basis"] == pd.Timestamp("2024-06-30")
     assert pd.isna(out[(out["entity_id"] == "C")].iloc[1]["shares_clean"])  # 456d stale: expired
     assert counts["last_verified_fallback"] == 1 and counts["fallback_expired"] == 1
+
+
+# --- Round 2 (trial full build residuals) ----------------------------------- #
+
+def test_B6_f08_integrated_filings_backfilled_revision_chain():
+    """Trial group INE685A 2026-09-30 Consolidated: 3 integrated filings with NULL
+    known_at left 3 'open' revisions. Filenames date them; order is (known, file)."""
+    import duckdb
+    files = ["INTEGRATED_FILING_INDAS_1745044_23102026081509_WEB.xml",
+             "INTEGRATED_FILING_INDAS_1745043_23102026081504_WEB.xml",
+             "INTEGRATED_FILING_INDAS_1744988_23102026072530_WEB.xml",
+             "IF_INS_COM_IND_AS_19799_WebXMLFile_20261020_191249443.xml"]
+    df = pd.DataFrame({
+        "file": files, "trading_isin": "INE685A01000", "consolidated": ["Consolidated"] * 3 + ["Non-Consolidated"],
+        "audited": "Unaudited", "period_end": ["2026-09-30"] * 4, "fy_start": "2026-04-01",
+        "known_at_utc": [None] * 4, "known_at_precision": [None] * 4,
+        "RevenueFromOperations": [10.0, 11.0, 12.0, 13.0], "ProfitLossForPeriod": [1.0, 1.1, 1.2, 1.3],
+        "ytd_RevenueFromOperations": np.nan, "ytd_ProfitLossForPeriod": np.nan,
+        "Expenses": 8.0, "FinanceCosts": 0.5, "DepreciationDepletionAndAmortisationExpense": 0.5,
+        "PaidUpValueOfEquityShareCapital": 100.0, "FaceValueOfEquityShareCapital": 10.0,
+        "BasicEarningsLossPerShareFromContinuingAndDiscontinuedOperations": 1.0,
+    })
+    src = duckdb.connect()
+    src.register("rk_src", df)
+    src.execute("CREATE TABLE results_key AS SELECT * FROM rk_src")
+    ent_map = pd.DataFrame({"isin": ["INE685A01000"], "entity_id": ["INE685A"]})
+    rk, _ = silo._results_key_transform(src, ent_map, None)
+    src.close()
+    cons = rk[rk["basis_family"] == "Consolidated"].sort_values("revision_no")
+    assert cons["known_at_utc"].notna().all()  # backfilled from filename (IST -> UTC)
+    assert cons["file"].tolist()[0].endswith("072530_WEB.xml")  # earliest filename first
+    assert cons["is_latest_revision"].sum() == 1 and bool(cons["is_latest_revision"].iloc[-1])
+    assert cons["superseded_at_utc"].iloc[0] == cons["known_at_utc"].iloc[1]
+    assert pd.isna(cons["superseded_at_utc"].iloc[-1])  # only the latest stays open
+    assert rk["is_latest_revision"].groupby([rk["entity_id"], rk["period_end"], rk["basis_family"]]).sum().eq(1).all()
+
+
+def test_B7_snap_scale_series_trial_examples():
+    """Real trial patterns: INE160H paise spike, INE093B lakhs dip, INE147P unit-switch
+    era rescaled, INE126M restart kept, isolated non-decade spike quarantined."""
+    def snap(vals):
+        return ffs.snap_scale_series(pd.Series(["E"] * len(vals)), pd.Series(vals, dtype=float))
+    out, fix, quar = snap([9.8e7, 2.778e12, 3.46e7, 3.5e7, 9.0e7])
+    assert fix[1] > 0 and 1e7 <= out[1] <= 1e9 and not quar[1]
+    out, fix, quar = snap([1.006e9, 1.0e4, 8.29e8, 9e8, 7e8])
+    assert fix[1] < 0 and 1e8 <= out[1] <= 1e10
+    switch = [2.4e6] * 5 + [1.76e9, 6.1e9, 6.2e9, 7.6e9]
+    out, fix, quar = snap(switch)
+    assert (fix[:5] < 0).any() and (fix[5:] == 0).all()  # short lakhs era rescaled up, rupees era kept
+    restart = [4e8, 4.3e8, 1.4e6, -3e5, 0.0, 2.4e6, -2.2e6, 0.0, 2.36e9, 9.7e8, 4.09e9, 3.59e9]
+    out, fix, quar = snap(restart)
+    assert (fix[8:] == 0).all() and not quar[8:].any()  # genuine restart level kept
+    out, fix, quar = snap([5e5, 5e5, 2e8, 5e5, 5e5])
+    assert quar[2] and pd.isna(out[2])  # isolated non-decade spike below snap ref floor: quarantined

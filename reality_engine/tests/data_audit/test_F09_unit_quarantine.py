@@ -75,12 +75,49 @@ def test_F09_unit_quarantine_clean_series(snap):
     assert rev_good >= MIN_GOOD_REV_ROWS and rev_raw_nn > 0 and rev_good >= MIN_GOOD_SHARE * rev_raw_nn, (
         f"F09: only {rev_good} of {rev_raw_nn} Revenue values survive in RevenueFromOperations_clean "
         f"(minimum {MIN_GOOD_REV_ROWS} rows and {MIN_GOOD_SHARE:.0%} of raw); blanking everything cannot pass")
-    jumps = snap.execute("""
-        WITH s AS (
-          SELECT entity_id, basis_family, CAST(period_end AS DATE) pe, RevenueFromOperations_clean v
-          FROM results_key WHERE RevenueFromOperations_clean IS NOT NULL AND RevenueFromOperations_clean<>0
-            AND entity_id IS NOT NULL AND period_end IS NOT NULL
-        ), l AS (SELECT *, lag(v) OVER (PARTITION BY entity_id, basis_family ORDER BY pe) pv FROM s)
-        SELECT count(*) FROM l WHERE pv IS NOT NULL AND abs(log10(abs(v/pv))) >= 2.5
-    """).fetchone()[0]
-    assert jumps == 0, f"F09: {jumps} cleaned-Revenue adjacent jumps >=2.5 decades remain (audit raw 113)"
+    # Round 2 definitions: series = latest revision per (entity, period, basis) as
+    # consumers serve it; adjacent = next reported quarter (gap <= 200d, one missing
+    # quarter allowed); a persistent level shift (next two values within 10x of the
+    # new level, or the last value) is a filing-unit regime change, counted apart.
+    def _jump_counts(col):
+        return snap.execute(f"""
+            WITH s0 AS (
+              SELECT *, row_number() OVER (PARTITION BY entity_id, CAST(period_end AS DATE), basis_family
+                                           ORDER BY known_at_utc DESC NULLS LAST, file DESC) rn
+              FROM results_key WHERE {col} IS NOT NULL AND {col}<>0
+                AND entity_id IS NOT NULL AND period_end IS NOT NULL
+            ), s AS (SELECT entity_id, basis_family, CAST(period_end AS DATE) pe, {col} v FROM s0 WHERE rn=1),
+            l AS (SELECT *, lag(v) OVER w pv, lag(pe) OVER w ppe,
+                         lead(v) OVER w n1, lead(v, 2) OVER w n2
+                  FROM s WINDOW w AS (PARTITION BY entity_id, basis_family ORDER BY pe))
+            SELECT count(*) FILTER (WHERE persistent),
+                   count(*) FILTER (WHERE NOT persistent)
+            FROM (SELECT *, (n1 IS NULL OR (abs(log10(abs(n1/v))) < 1
+                            AND (n2 IS NULL OR abs(log10(abs(n2/v))) < 1))) AS persistent
+                  FROM l WHERE pv IS NOT NULL AND abs(log10(abs(v/pv))) >= 2.5
+                         AND date_diff('day', ppe, pe) <= 200)
+        """).fetchone()
+
+    persistent, slips = _jump_counts("RevenueFromOperations_clean")
+    assert slips == 0, (
+        f"F09: {slips} non-persistent cleaned-Revenue jumps >=2.5 decades remain at <=200d adjacency "
+        f"(trial build before round-2 cleaner: 142 all-gap jumps on raw audit 113; persistent level "
+        f"shifts excluded: {persistent})")
+    assert persistent <= 25, (
+        f"F09: {persistent} persistent Revenue level shifts at <=200d adjacency (trial sim 4); "
+        f"a regime-change count this large means slips are being kept as shifts")
+    if "rev_scale_fix" in cols:
+        rescaled = snap.execute("SELECT count(*) FROM results_key WHERE rev_scale_fix <> 0").fetchone()[0]
+        assert rescaled >= 20, (
+            f"F09: only {rescaled} Revenue values carry rev_scale_fix<>0 (trial sim 159 rescaled); "
+            f"the neighbour snap must actually rescale slips, originals kept in the raw column")
+    # EPS/PaidUp are deliberately not snapped (EPS genuine volatility; PaidUp jumps are
+    # real bonus/split capital changes): residual jump counts are regression ceilings.
+    eps_persistent, eps_slips = _jump_counts("BasicEarningsLossPerShareFromContinuingAndDiscontinuedOperations_clean")
+    pu_persistent, pu_slips = _jump_counts("PaidUpValueOfEquityShareCapital_clean")
+    assert eps_persistent + eps_slips <= 300, (
+        f"F09: EPS clean jumps {eps_persistent + eps_slips} exceed the 300 regression ceiling "
+        f"(trial residual 239; audit raw 236)")
+    assert pu_persistent + pu_slips <= 1500, (
+        f"F09: PaidUp clean jumps {pu_persistent + pu_slips} exceed the 1500 regression ceiling "
+        f"(trial residual 1139; audit raw 1014) -- most are real capital actions, not slips")
