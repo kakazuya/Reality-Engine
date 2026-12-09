@@ -2700,12 +2700,13 @@ def _run_book(
                 _best_ratio = _ratio
                 _v4_trough_day = _i
                 _v4_peak_day = _peak_i
-        if _v4_peak_day is not None and _v4_trough_day is not None and _peak > 0.0:
+        if _v4_peak_day is not None and _v4_trough_day is not None and float(nav_at_list[_v4_peak_day]) > 0.0:
             for _si in range(_n_sleeves):
                 _series = sleeve_daily_values[_si]
                 if len(_series) == len(nav_at_list):
                     _v4_dd_contrib[_si] = float(
-                        (_series[_v4_peak_day] - _series[_v4_trough_day]) / _peak)
+                        (_series[_v4_peak_day] - _series[_v4_trough_day])
+                        / float(nav_at_list[_v4_peak_day]))
     _v4_overlap_shares = [
         (len(r["overlap_names"]) / float(r["unique_count"])) if r["unique_count"] else 0.0
         for r in sleeve_rebalances
@@ -2719,7 +2720,7 @@ def _run_book(
             "sleeve's raw target-weight contribution for the name at its most recent "
             "selection. Daily MTM: holding close value split by the current "
             "selection's contributions. Drawdown contribution: attributed value "
-            "lost from the book peak day to the worst-trough day / peak NAV."),
+            "lost from the peak day of the worst drawdown episode to its trough day, as a share of the NAV on that peak day (the contributions sum to the book's worst drawdown less the unattributed residual)."),
         "per_sleeve": [
             {
                 "index": _si,
@@ -3489,7 +3490,7 @@ def _write_postmortem_file(
     lines.append(f"Unattributed P&L (Rs): {float(_v4.get('unattributed_pnl_inr', 0.0)):,.0f}.")
     lines.append(
         f"Drawdown window: peak {_v4.get('dd_peak_day')}, trough {_v4.get('dd_trough_day')} "
-        "(contributions are attributed holdings value lost peak-to-trough / peak NAV).")
+        "(contributions are attributed holdings value lost from the worst-drawdown episode peak day to its trough day, as a share of the NAV on that peak day).")
     lines += [
         "",
         "## Why it worked or failed",

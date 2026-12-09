@@ -496,8 +496,12 @@ target-weight contribution for the name at its most recent selection.
 Daily sleeve mark-to-market splits each holding's close value by the
 current selection's contributions (overlap split pro-rata). A sleeve's
 drawdown contribution is its attributed holdings value lost between the
-book's running-peak day and its worst-trough day, as a share of that peak
-NAV; cash, costs, tax and unattributed holdings are the residual.
+peak day of the book's worst drawdown episode and that episode's trough
+day, as a share of the book NAV on that peak day (the sleeve values sum to
+the book's worst drawdown, less the unattributed residual of cash, costs,
+tax and unattributed holdings). A first version divided by the all-time
+peak NAV and understated the contributions about threefold; the second
+check found it (T-292).
 
 Demo evidence (9 Dec 2026, **temp ledger only** — real
 `D:/RealityEngine/backtest_ledger/` untouched; `placebo_draws=0`;
