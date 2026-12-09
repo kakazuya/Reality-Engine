@@ -374,6 +374,10 @@ class CompanySectorTagger:
         self._bse_to_keys: dict[str, set[str]] = {}
         self._name_to_keys: dict[str, set[str]] = {}
         self._name_re_cache: dict[str, "re.Pattern[str]"] = {}
+        # Anchor-word prefilter: regex (?<![A-Za-z0-9])key(?![A-Za-z0-9]) can only match
+        # if the first alphanumeric token of key appears in body's lowercase word set.
+        self._name_by_anchor: dict[str, list[tuple[str, "re.Pattern[str]", set[str]]]] = {}
+        self._name_unanchored: list[tuple[str, "re.Pattern[str]", set[str]]] = []
         label_variants: dict[str, set[str]] = {}
         for company in self._companies:
             key = company.key
@@ -393,12 +397,30 @@ class CompanySectorTagger:
                 if "&" in label:
                     alias = _WS_RE.sub(" ", label.replace("&", "and")).strip()
                     label_variants.setdefault(label, set()).add(alias)
+        for name, name_keys in self._name_to_keys.items():
+            pat = _word_pattern(name, re.IGNORECASE)
+            self._name_re_cache[name] = pat
+            toks = re.findall(r"[a-z0-9]+", name.lower())
+            if toks:
+                # Pick longest token as rarest anchor for O(1) prefiltering.
+                anchor = max(toks, key=len)
+                self._name_by_anchor.setdefault(anchor, []).append((name, pat, name_keys))
+            else:
+                self._name_unanchored.append((name, pat, name_keys))
+        self._label_by_anchor: dict[str, list[tuple[str, "re.Pattern[str]"]]] = {}
+        self._label_unanchored: list[tuple[str, "re.Pattern[str]"]] = []
         self._label_patterns: list[tuple[str, list["re.Pattern[str]"]]] = []
         for label, variants in sorted(label_variants.items()):
             flags = re.IGNORECASE if len(label) >= 4 else 0
             patterns = [_word_pattern(v, flags) for v in sorted(variants) if len(v) >= _LABEL_MIN_LEN]
             if patterns:
                 self._label_patterns.append((label, patterns))
+                for v, p in zip((v for v in sorted(variants) if len(v) >= _LABEL_MIN_LEN), patterns):
+                    toks = re.findall(r"[a-z0-9]+", v.lower())
+                    if toks:
+                        self._label_by_anchor.setdefault(max(toks, key=len), []).append((label, p))
+                    else:
+                        self._label_unanchored.append((label, p))
 
     def __len__(self) -> int:
         return len(self._companies)
@@ -493,18 +515,22 @@ class CompanySectorTagger:
                 keys.add(key)
         for code in _BSE_CODE_RE.findall(body):
             keys.update(self._bse_to_keys.get(code, ()))
-        for name, name_keys in self._name_to_keys.items():
-            pattern = self._name_re_cache.get(name)
-            if pattern is None:
-                pattern = _word_pattern(name, re.IGNORECASE)
-                if len(self._name_re_cache) < 50_000:
-                    self._name_re_cache[name] = pattern
+        body_words = set(re.findall(r"[a-z0-9]+", body.lower()))
+        for anchor in body_words:
+            for _, pattern, name_keys in self._name_by_anchor.get(anchor, ()):
+                if pattern.search(body):
+                    keys.update(name_keys)
+        for _, pattern, name_keys in self._name_unanchored:
             if pattern.search(body):
                 keys.update(name_keys)
 
         sector_hits: set[str] = set()
-        for label, patterns in self._label_patterns:
-            if any(p.search(body) for p in patterns):
+        for anchor in body_words:
+            for label, pattern in self._label_by_anchor.get(anchor, ()):
+                if label not in sector_hits and pattern.search(body):
+                    sector_hits.add(label)
+        for label, pattern in self._label_unanchored:
+            if label not in sector_hits and pattern.search(body):
                 sector_hits.add(label)
 
         symbols: set[str] = set()

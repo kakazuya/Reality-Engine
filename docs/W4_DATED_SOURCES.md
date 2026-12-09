@@ -79,7 +79,7 @@ Rule of thumb: backtests query `timestamp_origin = 'source'` (plus any `fetch` r
 
 `CompanySectorTagger.from_db()` loads `(isin, nse_symbol, bse_code, company_name, sector, industry)` from `master_companies` plus `(isin, symbol, sector, industry, basic_industry)` from `company_industry` through `connect_ro` (an optional `db_path` overrides the master DB; a missing or unreadable DB yields an empty tagger, never an exception). `CompanySectorTagger.from_rows(rows)` builds the same index from row dicts with no database, for tests and fixtures.
 
-`tag(text)` returns `(symbols, isins, sectors)`, each sorted and deterministic: uppercase ticker tokens, ISINs, BSE codes and cleaned company names match on word boundaries (the `news_feed_client.tag_symbols` pattern), sector/industry/basic-industry labels match as words (case-insensitively at 4+ characters; under 3 characters never), and a company hit also contributes all of its labels. Symbols are capped at 12 (`MAX_TAG_SYMBOLS`); ISINs and sectors are not capped. Empty text or an empty index returns three empty lists.
+`tag(text)` returns `(symbols, isins, sectors)`, each sorted and deterministic: uppercase ticker tokens, ISINs, BSE codes and cleaned company names match on word boundaries using an O(1) anchor-word prefilter over `body`'s lowercase tokens (the `news_feed_client.tag_symbols` pattern), sector/industry/basic-industry labels match as words (case-insensitively at 4+ characters; under 3 characters never), and a company hit also contributes all of its labels. Symbols are capped at 12 (`MAX_TAG_SYMBOLS`); ISINs and sectors are not capped. Empty text or an empty index returns three empty lists.
 
 ## Inventory
 
