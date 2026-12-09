@@ -332,21 +332,26 @@ def _sha(p):
 
 
 def _seal_lock_record(rec):
-    """Seal per STRATEGY_CHECK.md: record_sha256 = SHA-256 of the
-    canonical JSON (sort_keys, compact separators) of {lock_id,
+    """Seal by the exact record format: record_sha256 = SHA-256 of
+    the UTF-8 canonical JSON (sort_keys, compact separators,
+    ensure_ascii=False, default=str) of {lock_id or lock_version,
     engine_signature, spec_sha256, snapshot_sha256, panel_sha256,
-    extra_feature_sha256: {recorded path: hash}}."""
+    extra_feature_sha256s: [hashes in extra_features order]}."""
     payload = {
-        "lock_id": rec["lock_id"],
-        "engine_signature": rec["engine_signature"],
-        "spec_sha256": rec["spec_sha256"],
-        "snapshot_sha256": rec["snapshot"]["sha256"],
-        "panel_sha256": rec["panel"]["sha256"],
-        "extra_feature_sha256": {e["path"]: e["sha256"]
-                                 for e in rec["extra_features"]},
+        "lock_id": rec.get("lock_id") or rec.get("lock_version"),
+        "engine_signature": rec.get("engine_signature"),
+        "spec_sha256": rec.get("spec_sha256"),
+        "snapshot_sha256": (rec["snapshot"]["sha256"]
+                            if isinstance(rec.get("snapshot"), dict) else None),
+        "panel_sha256": (rec["panel"]["sha256"]
+                         if isinstance(rec.get("panel"), dict) else None),
+        "extra_feature_sha256s": [
+            f["sha256"] if isinstance(f, dict) else None
+            for f in (rec.get("extra_features") or [])],
     }
     rec["record_sha256"] = hashlib.sha256(
-        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        json.dumps(payload, sort_keys=True, separators=(",", ":"),
+                   ensure_ascii=False, default=str).encode("utf-8")
     ).hexdigest()
     return rec
 
@@ -419,12 +424,34 @@ def test_record_seal_tamper_absence_refused(tmp_path):
     lock = _write_lock(tmp_path, rec)
     with pytest.raises(LiveGuardError, match="record_sha256"):
         validate_live_lock(lock, snap, panel, feats, looks)
-    # spec hash absent: the seal cannot be verified
+    # deleting the spec hash changes the sealed payload: mismatch
     rec = _lock_record(snap, panel, feats)
     del rec["spec_sha256"]
     lock = _write_lock(tmp_path, rec)
-    with pytest.raises(LiveGuardError, match="spec_sha256"):
+    with pytest.raises(LiveGuardError, match="record_sha256"):
         validate_live_lock(lock, snap, panel, feats, looks)
+
+
+def test_record_seal_matches_strategy_check_seal_record(tmp_path):
+    # Pin the format to the real tool: import seal_record ONLY here
+    # (inside the test function); the clean-room module must not
+    # import strategy_check at all (its AST independence test).
+    import copy
+
+    from reality_engine.research.strategy_check import seal_record
+
+    snap, panel, feats = _tiny_live_files(tmp_path)
+    rec = _lock_record(snap, panel, feats)
+    base = {k: v for k, v in rec.items() if k != "record_sha256"}
+    ours = _seal_lock_record(copy.deepcopy(base))["record_sha256"]
+    theirs = seal_record(copy.deepcopy(base))["record_sha256"]
+    assert ours == theirs
+    # and our guard accepts the record sealed by the real tool
+    sealed = seal_record(copy.deepcopy(base))
+    lock = _write_lock(tmp_path, sealed)
+    looks = _write_looks(tmp_path, [{"lock_id": "mylock"}])
+    guard = validate_live_lock(lock, snap, panel, feats, looks)
+    assert guard["record_sha256"] == theirs
 
 
 def test_live_lock_hash_mismatch_each_file_refused(tmp_path):

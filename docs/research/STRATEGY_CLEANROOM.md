@@ -351,22 +351,24 @@ before any data is loaded beyond hashing:
 2. **Lock identity and seal.** The record has a non-empty
    `engine_signature` and a `lock_id` equal to the lock file stem
    (the filename without `.json`), and a valid `record_sha256`
-   seal (absent or mismatched refuses). Per
-   `docs/research/STRATEGY_CHECK.md` ("Lock record") the seal is
-   the SHA-256 of the canonical JSON of its identity fields
-   (`lock_id`, `engine_signature`, `spec_sha256`, and the
-   snapshot/panel/extra-feature file hashes); the primary
-   canonical form implemented here is
-   `json.dumps(payload, sort_keys=True, separators=(",", ":"))`
-   over `{lock_id, engine_signature, spec_sha256,
-   snapshot_sha256, panel_sha256, extra_feature_sha256:
-   {recorded path: hash}}`, UTF-8 encoded. Because the doc lists
-   the fields but not the payload's exact key spellings for the
-   file hashes, the straightforward flat/nested spellings of the
-   same fields are also generated and the seal is accepted if it
-   matches any of them; every candidate covers every identity
-   field, so editing any one of them without re-sealing fails.
-   A record with no `spec_sha256` cannot be sealed and refuses.
+   seal (absent or mismatched refuses). Exact definition:
+   `record_sha256` is the SHA-256 hexdigest of the UTF-8 bytes of
+   `json.dumps(payload, sort_keys=True, separators=(",", ":"),
+   ensure_ascii=False, default=str)`, where payload is
+   `{lock_id: record lock_id or lock_version, engine_signature,
+   spec_sha256, snapshot_sha256 (from the nested snapshot dict,
+   else None), panel_sha256 (likewise), extra_feature_sha256s:
+   [each extra_features entry's sha256, in record order]}`.
+   Plainly: the seal covers only these identity fields. Other
+   fields (the spec itself, checker numbers, indices,
+   `numbers_sha256`, `created_utc`) are **not** sealed — editing
+   them does not break `record_sha256` (they are pinned by
+   `numbers_sha256`/`spec_sha256` verification in the checker
+   tool, not by this guard). The formula above is implemented
+   exactly, with no alternative spellings, and is pinned by a
+   test that seals the same real-shape record with
+   `strategy_check.seal_record` (imported only inside that test)
+   and asserts both seals are equal.
 3. **One logged look.** The looks file (default
    `D:/RealityEngine/objective/live_looks.jsonl`) contains exactly
    one line with that exact `lock_id`, and every line is valid
@@ -433,7 +435,7 @@ left unexplained on this window.
 
 ## Verification
 
-- `test_strategy_cleanroom.py`: 17 tests pass — the 6 original
+- `test_strategy_cleanroom.py`: 18 tests pass — the 6 original
   hand-computed tests (staged buy/sell with hand-computed NAV,
   costs and ST tax; pro-rata cash scaling; buy dropped at the
   session cap; FY tax netting with refund and LT exemption;
@@ -446,8 +448,10 @@ left unexplained on this window.
   taxed at 20% ST, loss refunding tax already paid, window book
   untouched); each live-guard refusal (snapshot/panel/features
   hash mismatch or missing, empty/missing signature,
-  `record_sha256` seal tampered/absent/wrong and missing
-  `spec_sha256`, lock_id ≠ file stem, looks file with zero/two
+  `record_sha256` seal tampered/absent/wrong (including a deleted
+  `spec_sha256` changing the sealed payload), and the seal pinned
+  equal to `strategy_check.seal_record` on a real-shape record,
+  lock_id ≠ file stem, looks file with zero/two
   matching lines, invalid JSON, missing/non-string lock_id,
   invalid UTF-8, empty file); the 2026-without-live refusal at
   API and CLI (exit 2); live-without-lock and bad-lock CLI

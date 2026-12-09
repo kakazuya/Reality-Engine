@@ -1331,112 +1331,36 @@ def _choose_lock_entry(record: dict, kind: str, actual_path) -> dict:
     return cands[0]
 
 
-def _raw_dicts_for(record: dict, kind: str) -> list[dict]:
-    out: list[dict] = []
-    for raw in _lock_candidates(record, kind):
-        items = raw if isinstance(raw, list) else [raw]
-        for it in items:
-            if isinstance(it, dict):
-                out.append({str(k): v for k, v in it.items()})
-    return out
-
-
-def _record_seal_candidates(record: dict, snapshot, panel, features) -> set:
-    """Candidate ``record_sha256`` values for a lock record.
-
-    Documented definition (STRATEGY_CHECK.md, "Lock record"): the
-    SHA-256 of the canonical JSON of the identity fields
-    ``lock_id``, ``engine_signature``, ``spec_sha256`` and the
-    snapshot/panel/extra-feature file hashes.  Canonical form used
-    here, first: ``json.dumps(payload, sort_keys=True,
-    separators=(",", ":"))`` with payload
-    ``{lock_id, engine_signature, spec_sha256, snapshot_sha256,
-    panel_sha256, extra_feature_sha256: {recorded path: hash}}``.
-    The doc lists the fields but not the payload's exact key
-    spellings for the file hashes, so the straightforward flat and
-    nested spellings of the same fields (``snapshot``/``panel``/
-    ``extra_features`` entries as recorded, hash-only sub-objects,
-    hash lists/dicts under the usual key names) are all generated
-    and the seal is accepted if it matches any of them.  Every
-    candidate covers every identity field, so editing any one of
-    them without re-sealing fails all candidates.
+def _record_seal(record: dict) -> str:
+    """Exact ``record_sha256`` seal of a lock record (record format;
+    STRATEGY_CHECK.md "Lock record"): SHA-256 hexdigest of the UTF-8
+    canonical JSON of the identity fields only — ``lock_id`` (or
+    ``lock_version``), ``engine_signature``, ``spec_sha256``,
+    ``snapshot_sha256``, ``panel_sha256`` and
+    ``extra_feature_sha256s`` (in the record's ``extra_features``
+    order).  Other fields (spec, checker, indices,
+    ``numbers_sha256``, ``created_utc``) are NOT sealed.
     """
-    snap_e = _choose_lock_entry(record, "snapshot", snapshot)
-    panel_e = _choose_lock_entry(record, "panel", panel)
-    # every recorded feature/extra entry (the seal covers them all)
-    feat_entries: list[dict] = []
-    seen: set = set()
-    for raw in _lock_candidates(record, "features"):
-        for e in _normalize_entry(raw, features):
-            if e["sha256"] is None:
-                continue
-            key = (e["path"], e["sha256"].lower())
-            if key not in seen:
-                seen.add(key)
-                feat_entries.append(e)
-    if not feat_entries:
-        feat_entries = [_choose_lock_entry(record, "features", features)]
-    feat_sorted = sorted(feat_entries,
-                         key=lambda e: (e["path"] or str(features), e["sha256"] or ""))
-    raw_feat = _raw_dicts_for(record, "features")
-
-    def raw_for(kind, chosen):
-        for d in _raw_dicts_for(record, kind):
-            norm = {_norm_key(k): v for k, v in d.items()}
-            h = norm.get("sha256") or norm.get("hash")
-            if h is not None and str(h).lower() == str(chosen["sha256"]).lower():
-                return d
-        return {"sha256": chosen["sha256"]}
-
-    snap_forms = [("snapshot_sha256", snap_e["sha256"]),
-                  ("snapshot", snap_e["sha256"]),
-                  ("snapshot", {"sha256": snap_e["sha256"]}),
-                  ("snapshot", raw_for("snapshot", snap_e))]
-    panel_forms = [("panel_sha256", panel_e["sha256"]),
-                   ("panel", panel_e["sha256"]),
-                   ("panel", {"sha256": panel_e["sha256"]}),
-                   ("panel", raw_for("panel", panel_e))]
-    extra_forms = [
-        {str(e["path"] or features): str(e["sha256"]).lower() for e in feat_sorted},
-        [str(e["sha256"]).lower() for e in feat_sorted],
-        {Path(str(e["path"] or features)).name: str(e["sha256"]).lower()
-         for e in feat_sorted},
-        [{"path": str(e["path"] or features), "sha256": str(e["sha256"]).lower()}
-         for e in feat_sorted],
-    ]
-    if len(feat_sorted) == 1:
-        extra_forms.append(str(feat_sorted[0]["sha256"]).lower())
-    if raw_feat:
-        extra_forms.append(raw_feat)
-    extra_keys = ["extra_feature_sha256", "extra_features_sha256", "extra_sha256",
-                  "features_sha256", "feature_sha256", "extra_features"]
-    payloads: list[dict] = []
-    seen_json: set = set()
-    for skey, sval in snap_forms:
-        for pkey, pval in panel_forms:
-            for ekey in extra_keys:
-                for eval_ in extra_forms:
-                    payload = {"lock_id": record.get("lock_id"),
-                               "engine_signature": record.get("engine_signature"),
-                               "spec_sha256": record.get("spec_sha256"),
-                               skey: sval, pkey: pval, ekey: eval_}
-                    blob = json.dumps(payload, sort_keys=True,
-                                      separators=(",", ":"))
-                    if blob not in seen_json:
-                        seen_json.add(blob)
-                        payloads.append(payload)
-    candidates: set = set()
-    for payload in payloads:
-        for separators in ((",", ":"), (", ", ": ")):
-            for ensure_ascii in (True, False):
-                blob = json.dumps(payload, sort_keys=True, separators=separators,
-                                  ensure_ascii=ensure_ascii).encode("utf-8")
-                candidates.add(hashlib.sha256(blob).hexdigest())
-    return candidates
+    snapshot = record.get("snapshot")
+    panel = record.get("panel")
+    payload = {
+        "lock_id": record.get("lock_id") or record.get("lock_version"),
+        "engine_signature": record.get("engine_signature"),
+        "spec_sha256": record.get("spec_sha256"),
+        "snapshot_sha256": snapshot.get("sha256") if isinstance(snapshot, dict) else None,
+        "panel_sha256": panel.get("sha256") if isinstance(panel, dict) else None,
+        "extra_feature_sha256s": [
+            f.get("sha256") if isinstance(f, dict) else None
+            for f in (record.get("extra_features") or [])
+        ],
+    }
+    blob = json.dumps(payload, sort_keys=True, separators=(",", ":"),
+                      ensure_ascii=False, default=str).encode("utf-8")
+    return hashlib.sha256(blob).hexdigest()
 
 
-def _verify_record_seal(record: dict, snapshot, panel, features) -> str:
-    """Verify ``record_sha256``; refuse on absence or mismatch."""
+def _verify_record_seal(record: dict) -> str:
+    """Verify ``record_sha256`` exactly; refuse on absence or mismatch."""
     recorded = record.get("record_sha256")
     if not isinstance(recorded, str) or not recorded.strip():
         raise LiveGuardError(
@@ -1444,17 +1368,14 @@ def _verify_record_seal(record: dict, snapshot, panel, features) -> str:
     recorded = recorded.strip().lower()
     if len(recorded) != 64 or any(c not in "0123456789abcdef" for c in recorded):
         raise LiveGuardError(f"lock record_sha256 {recorded!r} is not 64 hex chars")
-    spec = record.get("spec_sha256")
-    if not isinstance(spec, str) or not spec.strip():
+    computed = _record_seal(record)
+    if recorded != computed:
         raise LiveGuardError(
-            "lock record has no spec_sha256; cannot verify the record_sha256 seal")
-    candidates = _record_seal_candidates(record, snapshot, panel, features)
-    if recorded not in candidates:
-        raise LiveGuardError(
-            f"record_sha256 mismatch: lock records {recorded}, but the canonical "
-            f"JSON of its identity fields (lock_id, engine_signature, "
-            f"spec_sha256, snapshot/panel/extra file hashes) hashes to a "
-            f"different value; the record was edited after sealing")
+            f"record_sha256 mismatch: lock records {recorded}, but the "
+            f"canonical JSON of its identity fields (lock_id, "
+            f"engine_signature, spec_sha256, snapshot_sha256, "
+            f"panel_sha256, extra_feature_sha256s) hashes to {computed}; "
+            f"the record was edited after sealing")
     return recorded
 
 
@@ -1527,7 +1448,7 @@ def validate_live_lock(lock_file, snapshot, panel, features,
     sig = record.get("engine_signature")
     if not isinstance(sig, str) or not sig.strip():
         raise LiveGuardError("lock record has no non-empty engine_signature")
-    seal = _verify_record_seal(record, snapshot, panel, features)
+    seal = _verify_record_seal(record)
     hashes = {}
     for kind, actual in (("snapshot", snapshot), ("panel", panel),
                          ("features", features)):
