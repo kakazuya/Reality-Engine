@@ -14,8 +14,11 @@ current sign-ins really have. Settings (model, effort) go in `target.options`.
 - Most work (errands, code to a brief, extraction, grading, reading) goes to **Muse Ember 1.1, free**:
   `opencode` / `opencode/muse-ember-1.1-free` (Zen), second choice `opencode-go/muse-ember-1.1-free` when Zen
   rate-limits. Both answered at cost 0 on 9 Dec and pass `free_model_check`. The Kilo ids fail (Kilo sign-in 401);
-  never the openrouter / tokenharbor / non-free ids. `variant` up to `max`. Also the Muse Code CLI (T3 provider `muse`;
-  it was disabled in T3 Settings on 9 Dec, so it cannot run child tasks until Shivam enables it).
+  never the openrouter / tokenharbor / non-free ids. `variant` up to `max`. Also the Muse Code CLI: T3 provider `muse`, model `muse-ember-1.1`
+  (a custom model in T3, since Muse's own catalog comes back empty). Both machines passed a smoke test on 9 Dec: laptop
+  `%LOCALAPPDATA%\Programs\muse\muse.cmd`; PC the same path under `C:\Users\warri`, with a Bitdefender exception for
+  that folder and T3 variable `T3CODE_MUSE_PROBE_TIMEOUT_MS=15000` (Muse starts slowly there). Use it as a second
+  parallel lane beside OpenCode.
 - **No DeepSeek** until after 15 Dec. No peak/off-peak split this week.
 - **Orchestrator / reviewer** (Shivam 9 Dec correction): `gemini-4-hydrogen` at high through `antigravity_neo` or
   `antigravity` (SV), or `claudeAgent` `claude-sonnet-5-5` at high. No Opus and no Neon as orchestrator until 15 Dec.

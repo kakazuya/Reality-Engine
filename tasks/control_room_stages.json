@@ -138,11 +138,6 @@
       "what": "Should the nightly backtest ledger move from truth_2026-12-05 to the new 12-08 data?",
       "where": "scheduled task continuous-backtest-t258",
       "since": "2026-12-08"
-    },
-    {
-      "what": "Switch on Muse Code in T3 (Settings > Providers > Muse Code); it is installed (1.4.28) but switched off",
-      "where": "T3 Code",
-      "since": "2026-12-09"
     }
   ]
 }
