@@ -45,3 +45,35 @@ Not on the evidence so far: a book exists that beats four of five indices on eve
 2. A 2019-2020 stress window (includes the March 2020 crash) as independent evidence.
 3. Event features (T-277: order wins, fund raises, capex) as the next information source in isolation.
 4. W2 forecaster scores when ready; re-run every accepted result on the W1 rebuilt snapshot before it counts.
+
+## Synthesis 2: trials W3-0070 to W3-0114 (9 Dec 2026, night)
+
+Specs: `D:/RealityEngine/w3/specs/phase06_g.json` to `phase09_j.json`. Engine v2 daily rules (T-289) are merged; all books below use the same cost, tax and universe rules.
+
+### Results
+
+| Batch | Trials | What was tried | Result |
+|---|---|---|---|
+| G | 0070-0076 | single monthly-resolution protections on W3-0069 | none lowers the drawdown below -17.8% |
+| H | 0077-0087 | daily gates, brake, vol target, breadth gate on the conviction signal | W3-0077 (NIFTY 500 / 200-day daily gate): learn +40.1%, check +17.1%, prove +30.3%, Sharpe 1.70, DD -14.4%, beats all 5 indices on every leg. W3-0080 (100-day gate): +27.9%, 1.68, -12.5%, also 5/5. |
+| I | 0088-0103 | neighbours of W3-0077, signal swaps, other signals under the gate, random book under the gate, W2 forecaster scores | 5/5 for 15, 25, 30 names and a 3-close confirm; fails at 150 and 250-day gates (DD -19.7%, -18.5%); random book with the gate: +15.5%, Sharpe 0.90 (the signal does the work); W2 forecast revenue growth with the gate: +39.9%, Sharpe 1.84, DD -18.1% (4/5) |
+| J | 0104-0114 | forecaster variants and combinations | forecast revenue growth is the highest-return signal (33-40% prove, check 24-34%), all beat 4 of 5 and fail only the Sensex drawdown by 0.3 to 4.7 points; adding the insider score to it diluted both |
+
+### Recurring strengths
+1. The daily index gate is the first protection that works: on three different signals it cut the drawdown by 9-14 points and kept or raised the CAGR (profit growth -28.4% to -19.0%; conviction insider -17.8% to -14.4%; revenue forecast -18.1%).
+2. Two independent information sources pass the return and Sharpe legs in learn, check and prove: insider conviction buying (Shivam's known signal) and the W2 revenue-growth forecast (Shivam's anchor: predict revenue growth 6 months to 2 years ahead).
+3. The gate is not the cause: a random book under the same gate makes +15.5% with a -21.7% drawdown.
+
+### Recurring mistakes
+1. Mixing the scores of two good signals: W3-0103, 0104, 0112 are all worse than the better component. Sleeves (separate picks, capital split) are the untested alternative (T-292).
+2. Expecting the gate to be smooth in its length. 100 and 200 days pass the drawdown leg; 150 and 250 days fail it. The drawdown depends on the exact timing of two or three episodes (2022 and February-March 2025), so a pass here is weaker evidence than the headline numbers; the stress window and rolling starts (T-291) test this.
+3. Piling protections: gate plus brake, gate plus breadth, gate plus vol target mostly cost return without lowering the drawdown further.
+
+### Statistical position
+Unchanged: Newey-West p for excess over the strongest index stays near 0.1-0.2, so the strict all-trial BH and deflated Sharpe cannot pass (question queued). 114 trials counted.
+
+### Flaw check
+Not a flaw in the approach: two signals beat the whole index set on the return and risk-adjusted legs, and one (W3-0077, with five neighbours) also meets the drawdown leg. Open risks: gate-timing fragility; execution realism (the engine fills each order at one open, the rule is 2% of a day's traded value: T-291 stages it); the forecaster has had one checker pass but not a trading-side leak audit; all numbers are on the 8 Dec snapshot.
+
+### Next
+T-291 (staged execution, 2019-2020 stress window, rolling starts), T-292 (sleeves), independent checker T-278 for the lock candidate, a forecaster leak audit, W1 rebuilt snapshot re-run.
