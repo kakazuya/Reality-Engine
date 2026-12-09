@@ -95,6 +95,7 @@ One row per line, kept in its section.
 - T-260 | DOING Claude | P1 | PIT 1y Forward Fundamentals Store & Two-Stage Backtest (Revenue, PAT, OCF + 1y Fwd PE + Technicals + FRAMEWORK Book) | accept: Shivam | from: Shivam 6 Dec 2026 | opened 2026-12-06
 - T-261 | OPEN Claude | P1 | T-260 v4 PIT store: fix negative fwd_pe_1y IC (-0.0833) and PAT/one-off miss errors plus Price ratios | accept: python -m pytest -q reality_engine/tests/test_forward_fundamentals_store.py | from: Shivam 2026-12-06 alignment | opened 2026-12-07
 - T-262 | OPEN Antigravity | P1 | Clear T-258 Prove <=8% DD and B5 hurdle using T-257 flow vetoes, T-259 PEAD, and Price momentum | accept: python -m pytest -q reality_engine/tests/test_forward_backtest.py reality_engine/tests/test_strategy_runner.py | from: Shivam 2026-12-06 alignment | opened 2026-12-07
+- T-268 | DOING Ember | P1 | Point-in-time insider and promoter trade features (W3 side parquet) | accept: python -m pytest -q reality_engine/tests/test_insider_features.py | from: T-276 brief 2026-12-09 | opened 2026-12-09
 
 ## Machines
 
