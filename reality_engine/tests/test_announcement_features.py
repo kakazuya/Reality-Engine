@@ -421,6 +421,187 @@ def test_round4_leak_guards():
         "", "Work order received for scheme of amalgamation advisory services worth rs 30 crore")[0] == "order_win"
 
 
+def test_round5_leak_guards():
+    # checker round 5 item 1: singular "large entity" DDHS templates
+    # (Non-Applicability / Annual-Initial Disclosure-Confirmation /
+    # not falling under the category) are not fund raises
+    assert classify_announcement(
+        "Confirmation Regarding Non Applicability Of SEBI Circular Dated 26Th November, 2018.",
+        "Pursuant to SEBI circular SEBI/HO/DDHS/CIR/P/2018/144 dated 26th November, 2018, regarding fund raising by issuance of Debt Securities by Large Entity and disclosure and compliance thereof.")[0] != "fundraise"
+    assert classify_announcement(
+        "Annual Disclosure/Confirmation As Per SEBI Circular SEBI/HO/DDHS/CIR/P/2018/144 Dated November 26, 2018",
+        "With reference to the SEBI Circular SEBI/HO/DDHS/CIR/P/2018/144 dated 26th November, 2018 in respect of fund raising by issuance of Debt Securities by Large Entity and disclosures and compliances thereof.")[0] != "fundraise"
+    assert classify_announcement(
+        "Initial Disclosure By Large Entity Pursuant To SEBI Circular SEBI/HO/DDHS/CIR/P/2018/144 Dated 26Th November, 2018",
+        "With reference to the above mentioned subject and in compliance with the SEBI Circular SEBI/HO/DDHS/CIR/P/2018/144 dated 26th November, 2018 issued with respect to fund raising by issuance of Debt Securities by Large Entity.")[0] != "fundraise"
+    assert classify_announcement(
+        "Disclosure-Company Is Not Falling Under Category Of Large Entity.",
+        "As per SEBI Circular number 'SEBI/HO/DDHS/CIR/P/2018/144', dated 26th November, 2018 with respect to fund raising by issuance of Debt Securities by Large Entity, we hereby submit that the company is not a large entity.")[0] != "fundraise"
+    # control: a genuine raise mentioning large-entity status survives
+    assert classify_announcement(
+        "", "Large entity company proposes to issue non-convertible debentures worth Rs 500 crore on private placement") == ("fundraise", "ncd")
+    assert classify_announcement(
+        "", "Company identified as large entity announces QIP issue opening") == ("fundraise", "qip")
+    # checker round 5 item 2: Reg-52(4)/(5)/54/61(4)/7(3) debenture-trustee,
+    # compliance and asset-cover certificates for existing NCDs
+    assert classify_announcement(
+        "Compliances-Reg. 52 (5) - Certificate from Debenture Trustee",
+        "Please find attached the details of NCDs of Tata Steel Limited for half year ended March 31, 2020. This disclosure is made pursuant to Reg 52(4) and Reg 52(5) of SEBI Listing Regulations")[0] != "fundraise"
+    assert classify_announcement(
+        "Certificate Pursuant To Regulation 52(5) Of SEBI Listing Regulations",
+        "Pursuant to Regulation 52(5) of the SEBI Listing Regulations, we hereby submit a certificate received from Vistra ITCL (India) Limited, Debenture Trustee for the NCDs issued by the Company.")[0] != "fundraise"
+    assert classify_announcement(
+        "Compliances-Reg. 54 - Asset Cover details",
+        "Asset Cover Certificate for the period ended December 31, 2023 in respect of listed Non-Convertible Debentures")[0] != "fundraise"
+    assert classify_announcement(
+        "Compliance Certificate For The Half Year Ended On 31St March, 2020 For Senior, Secured, Rated, Listed, Redeemable Non-Convertible Debentures (Ncds)",
+        "Pursuant to the Regulation 61(4) read with Regulation 40(9) and 40(10) of SEBI (Listing Obligations and Disclosure Requirements) Regulations, 2015, we hereby submit the Compliance Certificate.")[0] != "fundraise"
+    assert classify_announcement(
+        "Compliance Certificate For The Financial Year Ended March 31, 2024 - Debt",
+        "Compliance Certificate pursuant to Regulation 7(3) of SEBI (Listing Obligations Disclosure Requirements) Regulations, 2015 for the Non-convertible Debentures of the Company.")[0] != "fundraise"
+    # coupon-rate change/modification on existing NCDs
+    assert classify_announcement(
+        "In-Principle Approval With Regard To Change In Coupon Rate Clause Of Non-Convertible Debentures (ISIN: INE340A07118).",
+        "In-principle approval received from BSE Limited with regard to change in coupon rate clause of Non-Convertible Debentures (ISIN: INE340A07118).")[0] != "fundraise"
+    assert classify_announcement(
+        "Board Meeting Intimation for Modifying/Altering The Coupon Rate On The 1500 Listed, Rated, Secured, Redeemable, Non-Convertible Debentures (Series-IX) (ISIN: INE340A07118).",
+        "The meeting of the Board of Directors is scheduled on 22/03/2024 to consider modifying the coupon rate on the listed non-convertible debentures.")[0] != "fundraise"
+    assert classify_announcement(
+        "Modification In The Coupon Rate Clause Mentioned In The Information Memorandum In Relation To Ncds Issued By The Company.",
+        "The Committee of Directors has approved the modification in the coupon rate clause mentioned in the Information Memorandum in relation to NCDs issued by the Company.")[0] != "fundraise"
+    # NCD repurchase / partial repurchase / meeting to consider repurchase
+    assert classify_announcement(
+        "Intimation About Partial Repurchase Of Unsecured, Listed, Rated, Redeemable, Zero Coupon, Non-Convertible Debentures",
+        "The Company has today partially repurchased Unsecured, Listed, Rated, Redeemable, Zero Coupon, Non-Convertible Debentures of face value Rs. 10,00,000/- each issued by the Company.")[0] != "fundraise"
+    assert classify_announcement(
+        "Intimation Of Meeting Of The Committee Of Directors Interalia To Consider Repurchase Of NCD",
+        "A meeting of the Committee of Directors is scheduled to be held on June 04, 2020 to consider and approve the repurchase of 1,000 Zero Coupon, Secured, Redeemable Non-Convertible Debentures.")[0] != "fundraise"
+    assert classify_announcement(
+        "Approval For Re-Purchase Of Outstanding Non-Convertible Debentures",
+        "The Board approved the repurchase/buy back of Privately Placed Rated Secured Listed Redeemable Non-Convertible Debentures (NCD) issued by the Company.")[0] != "fundraise"
+    # controls: genuine allotment/fresh issue and a stated coupon on a new
+    # issue are not servicing rows
+    assert classify_announcement(
+        "", "Allotment of secured Non-Convertible Debentures, asset cover created on the debentures") == ("fundraise", "ncd")
+    assert classify_announcement(
+        "", "Company proposes to issue non-convertible debentures bearing a coupon rate of 8 percent per annum worth Rs 500 crore") == ("fundraise", "ncd")
+    # checker round 5 item 3: outbound subscription to a subsidiary /
+    # associate / JV rights issue is not the company raising funds
+    assert classify_announcement(
+        "Announcement Under Regulation 30 - Investments In Subsidiary Company By Way Of Subscription Towards Rights Issue",
+        "Investment in Subsidiary Company by way of subscription towards right issue.")[0] != "fundraise"
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Acquisition",
+        "Further investment in wholly owned subsidiary through Rights Issue.")[0] != "fundraise"
+    assert classify_announcement(
+        "Investment In Associate Company Pursuant To Rights Issue",
+        "Intimation of investment in Associate Company pursuant to Rights Issue by way of subscription.")[0] != "fundraise"
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Acquisition",
+        "Intimation of investment in ELTX Systems Pvt Ltd., an Associate and Joint Venture of the Company through a right issue.")[0] != "fundraise"
+    # controls: the company's own rights issue and its process rows survive
+    assert classify_announcement(
+        "Intimation For Closure Of Rights Issue Subscription Period",
+        "Intimation for closure of Rights Issue subscription period by company") == ("fundraise", "rights")
+    assert classify_announcement(
+        "", "Subscription period for the Rights Issue of the Company shall be closing on Friday and no applications either through ASBA mode will be accepted thereafter") == ("fundraise", "rights")
+    assert classify_announcement(
+        "", "Promoters reaffirm commitment with Rs 16 crore subscription in ongoing Rights Issue of the Company") == ("fundraise", "rights")
+    # checker round 5 item 4: SEBI full-name, trade-and-taxes, penalty-levy
+    # and acquisition-LOI false order wins
+    assert classify_announcement(
+        "Announcement Under Regulation 30 Of SEBI (Listing Obligations And Disclosure Requirements) Regulations, 2015",
+        "Company has received an Order dated 27.08.2024 passed by Securities and Exchange Board of India.")[0] != "order_win"
+    assert classify_announcement(
+        "Disclosure Under Regulation 30 Of SEBI (Listing Obligation & Disclosure Requirement), Regulation, 2015",
+        "We wish to inform you that the Company has received an order to drop proceedings dated 27.04.2024 from department of Trade & taxes.")[0] != "order_win"
+    assert classify_announcement(
+        "",
+        "Company has received an order to drop proceedings from the department of trade and taxes")[0] != "order_win"
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Award_of_Order_Receipt_of_Order",
+        "Intimation on levy of penalty - delay of 2 days in submission of Shareholding pattern")[0] != "order_win"
+    assert classify_announcement(
+        "Outcome Of The Board Meeting, Towards A Non-Binding Evaluation Of Potential Acquisition Of Digital Audio Target In North America",
+        "The Board authorized the Chairman to sign a Non-binding Letter of Intent towards acquiring a target in North America.")[0] != "order_win"
+    assert classify_announcement(
+        "",
+        "Company signs LOI to acquire 51 percent stake in a logistics target")[0] != "order_win"
+    # controls: commercial orders mentioning SEBI terms, a penalty clause
+    # or a customer LOI survive
+    assert classify_announcement(
+        "", "Work order received for supply of turbines worth Rs 60 crore pursuant to Securities and Exchange Board of India regulations")[0] == "order_win"
+    assert classify_announcement(
+        "", "Work order received for supply of turbines worth Rs 40 crore, penalty for delay applicable as per contract terms")[0] == "order_win"
+    assert classify_announcement(
+        "", "Letter of intent received from customer for supply of turbines worth Rs 75 crore")[0] == "order_win"
+    # checker round 5 item 5: decommissioning (commissioning substring)
+    # and Reg-32 deviation statements are not capex
+    assert classify_announcement(
+        "Intimation Regarding Decommissioning Of 4.89 MW Wind Mill Unit At Ramgiri (Anantapur)",
+        "The Board of Directors have taken note of the decommissioning of 4.89 MW Wind Mill unit at Ramgiri effective from 31.12.2024 as the cost of running the plant is more than its revenue.")[0] != "capex"
+    assert classify_announcement(
+        "", "Intimation regarding decommissioning of the old plant at the facility")[0] != "capex"
+    assert classify_announcement(
+        "Submission Of The Statement Of Deviation Pursuant To Regulation 32(1) For The Quarter Ended 31St March, 2021 As Per SEBI (LODR) Regulations, 2015.",
+        "We are pleased to submit Statement of raising of funds against the total project cost of Rs. 4031.00 Lakhs to meet the cost of the expansion of the Injectable capacity from 200.00 Lakhs.")[0] != "capex"
+    # controls: genuine commissioning / expansion still classify as capex,
+    # including commissioning a new plant that retires an old unit
+    assert classify_announcement(
+        "", "Commissioning of Solar Power Plant") == ("capex", "")
+    assert classify_announcement(
+        "", "Commissioning of new plant after decommissioning old unit") == ("capex", "")
+    assert classify_announcement(
+        "", "Company approves capacity expansion at its manufacturing plant") == ("capex", "")
+    # round-5 fresh-sample patterns: L1 declaration without the word
+    # bidder, DDHS templates with the large-entity phrase elided in the
+    # truncated headline, the May-19-2022 security-cover circular, the
+    # "unit" substring inside "United", and a capex-named conference
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Award_of_Order_Receipt_of_Order",
+        "Company has been declared as L1 by Karnataka state Fire and Emergency Service")[0] != "order_win"
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Raising of Funds",
+        "Pursuant to BSE Circular No.LIST/COMP/05/2019-20 dated 11th April 2019, read with SEBI Circular No.SEBI/HO/DDHS/CIR/P/2018/144 dated 26th November 2018, in respect of fund raising by issuance ....")[0] != "fundraise"
+    assert classify_announcement(
+        "Intimation As Per SEBI Circular Dated May 19, 2022",
+        "Pursuant to SEBI Circular dated May 19, 2022, please find enclosed herewith details as per Annexure 1 of the above referred circular in respect of unsecured non-convertible debentures.")[0] != "fundraise"
+    assert classify_announcement(
+        "Board Meeting Intimation for Discussion To Set Up A Subsidiary Company In United Kingdom.",
+        "The meeting of the Board of Directors is scheduled to consider and approve to set up a subsidiary company in United Kingdom.")[0] != "capex"
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Analyst / Investor Meet - Intimation",
+        "We wish to inform you that we will be participating in the India Capex - Rising like a phoenix, Conference scheduled on 12th December.")[0] != "capex"
+    # controls: L1 declaration with the award itself, a genuine DDHS-era
+    # private-placement issuance, setting up a real unit, capex approved
+    # at a conference
+    assert classify_announcement(
+        "", "Declared L1 and received letter of award for order worth Rs 90 crore")[0] == "order_win"
+    assert classify_announcement(
+        "", "Board approves issuance of non-convertible debentures on private placement basis worth Rs 500 crore") == ("fundraise", "ncd")
+    assert classify_announcement(
+        "", "Company plans to set up a new manufacturing unit at Dahej") == ("capex", "")
+    assert classify_announcement(
+        "", "Company at its conference presentation approves capex plan of Rs 800 crore for new plant")[0] == "capex"
+    # round-5 second-sample patterns: BSE fine carried by the
+    # Award_of_Order subject, data-reporting for existing privately
+    # placed NCDs, and Greenfield inside a company name
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Award_of_Order_Receipt_of_Order",
+        "The Company has received a Notice from BSE imposing a fine of Rs. 5,900 for delayed submission under Regulation 23(9) of SEBI LODR Regulations, 2015.")[0] == "adverse_regulatory"
+    assert classify_announcement(
+        "Reporting Of Data Pertaining To Privately Placed Non-Convertible Debentures Issued By The Company",
+        "This is with reference to the Securities and Exchange Board of India circular bearing reference number CIR/IMD/DF-1/67/2017 dated June 30, 2017, in connection with specifications related to privately placed debentures.")[0] != "fundraise"
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Acquisition",
+        "Approved further investment in Ceigall Jalbehra Shahbad Greenfield Highway Private Limited, a Subsidiary of the Company for shares offer under rights issue.")[0] != "capex"
+    # controls: genuine greenfield project and allotment reporting survive
+    assert classify_announcement(
+        "", "Board approves greenfield highway project for setting up a new plant")[0] == "capex"
+    assert classify_announcement(
+        "", "Reporting of allotment of non-convertible debentures on private placement basis made to BSE") == ("fundraise", "ncd")
+
+
 def test_batch_matches_single_on_200_headlines():
     # checker round 3: batch and single paths must share one code path
     # (a keyword prefilter once dropped LOA/NCD rows in batch only)
