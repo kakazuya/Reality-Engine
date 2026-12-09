@@ -299,7 +299,12 @@ def isin_entity_map(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
 
 
 def load_shares(con: duckdb.DuckDBPyConnection, cal: pd.DataFrame) -> pd.DataFrame:
-    """Shares outstanding with the session each filing was usable on."""
+    """Shares outstanding with the session each filing was usable on.
+
+    Round 7: PaidUp/FaceValue are SERVED values (a quarantined line is NULL; the filed value is
+    in a ``*_raw`` column no consumer reads), judged per line at the filing's known_at, so this
+    loader needs no cleaning or gating logic of its own.
+    """
     raw = con.execute(
         """SELECT trading_isin, known_at_utc,
                   PaidUpValueOfEquityShareCapital AS pu, FaceValueOfEquityShareCapital AS fv
@@ -727,10 +732,13 @@ def category_events(con: duckdb.DuckDBPyConnection, cal: pd.DataFrame,
 def results_events(con: duckdb.DuckDBPyConnection, cal: pd.DataFrame, start: str) -> pd.DataFrame:
     """Bad-quarter and peak-quarter signals at the TTM availability date."""
     floor = f"{max(2005, int(str(start)[:4]) - 6)}-01-01"
+    # Round 7: results_key holds SERVED values (quarantined = NULL, accepted-later = a revision
+    # row at the confirming known_at, bank revenue already filled from InterestEarned where
+    # revenue was never filed): read the standard columns as they are.
     raw = con.execute(
         """SELECT r.trading_isin, r.consolidated, r.period_end, r.fy_start, r.known_at_utc,
                   r.RevenueFromOperations AS rev, r.ProfitLossForPeriod AS pat,
-                  r.InterestEarned AS interest, r.Expenses AS expense, r.FinanceCosts AS fin_cost,
+                  r.Expenses AS expense, r.FinanceCosts AS fin_cost,
                   r.DepreciationDepletionAndAmortisationExpense AS dep,
                   r.ytd_RevenueFromOperations AS ytd_rev, r.ytd_ProfitLossForPeriod AS ytd_pat,
                   r.PaidUpValueOfEquityShareCapital AS pu, r.FaceValueOfEquityShareCapital AS fv
@@ -739,7 +747,6 @@ def results_events(con: duckdb.DuckDBPyConnection, cal: pd.DataFrame, start: str
     ).df()
     raw = raw.merge(isin_entity_map(con), left_on="trading_isin", right_on="isin", how="left")
     raw = raw.dropna(subset=["entity_id", "period_end", "known_at_utc"]).copy()
-    raw["rev"] = raw["rev"].fillna(raw["interest"])
     raw["avail_date"] = pit_sessions(raw["known_at_utc"], pd.DatetimeIndex(cal["date"])).to_numpy()
     raw["fy_start"] = raw["fy_start"].astype(str)
     # Availability of the 4-quarter TTM level itself (the level does not need the

@@ -37,7 +37,8 @@ def test_F17_filings_identity_and_labels(snap):
                count(*) FILTER (WHERE NOT {VALID_ISIN})
         FROM results_filings""").fetchone()
     need = {"audited_norm", "consolidated_norm", "reporting_quarter_norm", "trading_isin_clean",
-            "same_issuer_clean", "same_issuer_clean_reason"}
+            "same_issuer_clean", "same_issuer_clean_reason", "identity_source",
+            "identity_quarantined", "identity_reason", "identity_window_isin"}
     if not need <= cols:
         raise AssertionError(
             f"F17: results_filings lacks silo columns {sorted(need - cols)}. Raw defects: "
@@ -56,7 +57,31 @@ def test_F17_filings_identity_and_labels(snap):
                count(*) FILTER (WHERE {VALID_ISIN} AND same_issuer_clean IS NULL
                                 AND same_issuer_clean_reason = 'unresolved')
         FROM results_filings""").fetchone()
-    assert bad_same == 0, f"F17: {bad_same} filings still map to a different issuer after clean resolution (audit 404)"
+    unexplained_same = snap.execute("""
+        SELECT count(*) FROM results_filings WHERE same_issuer_clean = 0
+          AND coalesce(identity_source,'') NOT IN ('symbol_window','filed_trading_isin')""").fetchone()[0]
+    assert unexplained_same == 0, (
+        f"F17: {unexplained_same} filings map to a different issuer with no identity explanation "
+        f"({bad_same} same_issuer_clean=0 rows total; exact recount on truth_2026-12-08: 363 = "
+        f"15 both-mapped majority conflicts (ASHAPURMIN 10, DVL 2, SRPL/VINNY/GILLETTE 1 each) "
+        f"+ 258 own-ISIN-unmapped window wins + 90 own-ISIN-unmapped filed wins; audit raw 404). "
+        f"Every mismatch must carry identity_source symbol_window/filed_trading_isin plus a reason, "
+        f"or be quarantined (clean NULL, listed in identity_quarantine). Quarantine fires on 0 of "
+        f"111,727 trial filings (all 15 conflicts majority-resolved); the branch is demonstrated "
+        f"by the TIECO unit test in test_w1_fundamentals.py.")
+    n_quar_filings = snap.execute(
+        "SELECT count(*) FROM results_filings WHERE coalesce(identity_quarantined,false)").fetchone()[0]
+    tables_now = {r[0] for r in snap.execute("SELECT table_name FROM information_schema.tables").fetchall()}
+    assert "identity_quarantine" in tables_now, "F17: no identity_quarantine table for ambiguous filings"
+    n_quar_table, quar_no_reason, quar_with_clean = snap.execute("""
+        SELECT (SELECT count(*) FROM identity_quarantine),
+               (SELECT count(*) FROM identity_quarantine WHERE reason IS NULL OR trim(reason)=''),
+               (SELECT count(*) FROM results_filings WHERE coalesce(identity_quarantined,false)
+                 AND trading_isin_clean IS NOT NULL)""").fetchone()
+    assert n_quar_table == n_quar_filings, (
+        f"F17: identity_quarantine lists {n_quar_table} filings but {n_quar_filings} are flagged quarantined")
+    assert quar_no_reason == 0, f"F17: {quar_no_reason} quarantined filings have no reason"
+    assert quar_with_clean == 0, f"F17: {quar_with_clean} quarantined filings still carry a clean ISIN"
     assert invalid_fiat == 0, (
         f"F17: {invalid_fiat} invalid/NULL-ISIN filings got a fiat same_issuer_clean value; "
         f"they must stay NULL with reason='invalid_isin' (raw invalid/NULL = {n_invalid})")

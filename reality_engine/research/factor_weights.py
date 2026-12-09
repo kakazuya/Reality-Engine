@@ -248,12 +248,20 @@ def causal_basis_series(fin: pd.DataFrame) -> pd.Series:
     work = pd.DataFrame({"entity_id": fin["entity_id"].to_numpy(), "known": known.to_numpy(),
                          "period_end": pd.to_datetime(fin["period_end"], errors="coerce").to_numpy(),
                          "fam": fam.to_numpy(), "idx": np.arange(len(fin))})
+    # Round 7: an accepted-value revision row repeats a filing already counted; it is served the
+    # basis of its own instant but never counts as another filing (no skew of the Consolidated/
+    # Standalone comparison).
+    if "revision_reason" in fin:
+        work["acc"] = fin["revision_reason"].eq("value_accepted").to_numpy()
+    else:
+        work["acc"] = False
     work = work[work["known"].notna()].sort_values(["entity_id", "known"], kind="mergesort")
     vals = np.full(len(fin), None, dtype=object)
     for _, g in work.groupby("entity_id", sort=False):
         knowns = g["known"].to_numpy()
         is_c = (g["fam"] == CONSOLIDATED).to_numpy()
         periods = g["period_end"].to_numpy()
+        accepted_row = g["acc"].to_numpy(dtype=bool)
         idxs = g["idx"].to_numpy()
         nc = ns = 0
         c_periods: set = set()
@@ -261,7 +269,9 @@ def causal_basis_series(fin: pd.DataFrame) -> pd.Series:
         while i < len(g):
             j = i
             while j < len(g) and knowns[j] == knowns[i]:
-                if is_c[j]:
+                if accepted_row[j]:
+                    pass
+                elif is_c[j]:
                     nc += 1
                     c_periods.add(periods[j])
                 else:
@@ -358,16 +368,25 @@ def _quarter_facts_bitemporal(d: pd.DataFrame, sessions: pd.DatetimeIndex | None
 
     fy = {j: lags[j]["fy"].astype("string").fillna("") for j in range(9)}
     rev_q, pat_q, op_q, fin_q = {}, {}, {}, {}
+    # Round 7 NULL arithmetic: a quarantined (NULL) cost is NOT a zero. A cost line (finance
+    # cost, depreciation) that is absent from EVERY one of the 8 quarters of the window is
+    # structurally absent (banks file no finance-cost line) and counts as 0; a NULL among
+    # filed quarters stays NaN, so ttm_fin / ttm_op become NaN instead of a partial sum.
+    def _cost(name):
+        qs = [col(j, name) for j in range(8)]
+        absent = pd.concat([q.isna() for q in qs], axis=1).all(axis=1)
+        return {j: qs[j].where(~absent, 0.0) for j in range(8)}
+    fc_all, dep_all = _cost("fin_cost"), _cost("dep")
     for j in range(8):
         same_fy = fy[j].eq(fy[j + 1])
         rq = col(j, "rev").fillna((col(j, "ytd_rev") - col(j + 1, "ytd_rev")).where(same_fy))
         rq = rq.fillna(col(j, "ytd_rev").where(~same_fy))
         pq = col(j, "pat").fillna((col(j, "ytd_pat") - col(j + 1, "ytd_pat")).where(same_fy))
         pq = pq.fillna(col(j, "ytd_pat").where(~same_fy))
-        fc = col(j, "fin_cost").fillna(0.0)
+        fc = fc_all[j]
         rev_q[j], pat_q[j] = rq, pq
         fin_q[j] = fc
-        op_q[j] = (rq - (col(j, "expense") - fc - col(j, "dep").fillna(0.0))).where(col(j, "expense").notna())
+        op_q[j] = (rq - (col(j, "expense") - fc - dep_all[j])).where(col(j, "expense").notna())
 
     def ttm(qs, lo, hi):
         out = qs[lo]
@@ -669,12 +688,17 @@ def build_price_panel(
 
 
 def build_facts(con: duckdb.DuckDBPyConnection, cal: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
-    """Filing facts per company-quarter, with their PIT availability date."""
+    """Filing facts per company-quarter, with their PIT availability date.
+
+    Round 7: results_key holds SERVED values (quarantined = NULL; a value accepted later is a
+    revision row at the confirming known_at; bank revenue is already filled from InterestEarned
+    where revenue was never filed), so the standard columns are read as they are: no
+    ``*_clean`` / ``valid_from`` / interest-fill logic remains in this consumer.
+    """
     raw = con.execute(
         """SELECT r.trading_isin, r.consolidated, r.period_end, r.fy_start, r.known_at_utc,
                   r.RevenueFromOperations AS rev, r.ProfitLossForPeriod AS pat,
-                  r.InterestEarned AS interest, r.Expenses AS expense,
-                  r.FinanceCosts AS fin_cost,
+                  r.Expenses AS expense, r.FinanceCosts AS fin_cost,
                   r.DepreciationDepletionAndAmortisationExpense AS dep,
                   r.ytd_RevenueFromOperations AS ytd_rev, r.ytd_ProfitLossForPeriod AS ytd_pat,
                   r.PaidUpValueOfEquityShareCapital AS pu, r.FaceValueOfEquityShareCapital AS fv
@@ -683,7 +707,6 @@ def build_facts(con: duckdb.DuckDBPyConnection, cal: pd.DataFrame) -> tuple[pd.D
     raw = raw.merge(_isin_entity(con), left_on="trading_isin", right_on="isin", how="left")
     unmapped = int(raw["entity_id"].isna().sum())
     raw = raw.dropna(subset=["entity_id", "period_end", "known_at_utc"])
-    raw["rev"] = raw["rev"].fillna(raw["interest"])  # a bank reports interest earned, not revenue
     raw["avail_date"] = pit_sessions(raw["known_at_utc"], pd.DatetimeIndex(cal["date"])).to_numpy()
     raw["fy_start"] = raw["fy_start"].astype(str)
     annotated = annotate_causal_basis(raw)  # F01: parallel causal series inside quarter_facts

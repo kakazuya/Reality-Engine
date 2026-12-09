@@ -62,6 +62,23 @@ def _rows(con, sql, params) -> list[dict[str, Any]]:
     return [dict(zip(cols, r)) for r in cur.fetchall()]
 
 
+def _results_select(con) -> str:
+    """SELECT fragment for results_key that never exposes quarantined raw values.
+
+    Round 7 silos carry the filed value in ``<Concept>_raw`` columns beside
+    the served standard columns. Inference must never see ``*_raw``, so when
+    such columns are present they are excluded (DuckDB ``* EXCLUDE``); old
+    snapshots without them select ``*`` unchanged.
+    """
+    cols = [r[0] for r in con.execute(
+        "SELECT column_name FROM information_schema.columns WHERE table_name='results_key'").fetchall()]
+    raw = [c for c in cols if c.endswith("_raw")]
+    if not raw:
+        return "SELECT * FROM results_key"
+    excl = ", ".join('"' + c.replace('"', '""') + '"' for c in raw)
+    return f"SELECT * EXCLUDE ({excl}) FROM results_key"
+
+
 def state(isin: str, t, snapshot: Path | None = None, price_days: int = 260, max_rows: int = 500) -> dict[str, Any]:
     snap = Path(snapshot) if snapshot else latest_snapshot()
     con = _con(snap)
@@ -84,8 +101,8 @@ def state(isin: str, t, snapshot: Path | None = None, price_days: int = 260, max
                          FROM px_daily WHERE entity_id = ?
                           AND CAST(date AS TIMESTAMP) + INTERVAL 12 HOUR + INTERVAL 30 MINUTE <= ?
                         ORDER BY date DESC LIMIT ?) ORDER BY date""", [ent, tu, price_days])
-    out["results"] = _rows(con, """
-        SELECT * FROM results_key WHERE trading_isin IN (SELECT unnest(?)) AND known_at_utc < ?
+    out["results"] = _rows(con, f"""
+        {_results_select(con)} WHERE trading_isin IN (SELECT unnest(?)) AND known_at_utc < ?
         QUALIFY dense_rank() OVER (ORDER BY period_end DESC) <= 8
         ORDER BY period_end DESC, consolidated, known_at_utc DESC""", [ent_isins, tu])
     out["guidance"] = _rows(con, """
