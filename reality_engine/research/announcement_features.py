@@ -1,0 +1,1053 @@
+"""Point-in-time event features from BSE announcements (T-277, W3).
+
+Rule-based features (no model calls) from the snapshot ``bse_ann`` table:
+order wins, fund raises, capex, acquisitions, buybacks, dividends, credit
+ratings, results board meetings and adverse events. Monthly per-company
+features at each panel (rebalance) date, built for the factor engine
+(``factor_loop`` extra-feature joins, keyed ``(date, entity_id)``).
+
+Point in time: an announcement counts at signal date D only if its
+``known_at_utc`` (the earliest source-published time in the snapshot) is at
+or before 15:30 IST on D, i.e. 10:00 UTC on D. Anything published later
+counts from the next signal date. Output rows are one per panel
+(entity, date) with ``date`` = the signal date and no ``known_at`` column,
+so the factor-loop PIT join uses ``date`` (a 10:00 UTC ``known_at`` would
+miss the same-day midnight signal date in its merge_asof).
+
+Company identity is the ISIN, never the symbol: SCRIP_CD is resolved
+through the dated ``bse_code_isin`` windows ASOF the announcement's IST
+day (greatest first_date on or before it; earliest window before all
+windows — the windows are observation bounds, ``observed`` from
+2024-07-01, so containment would drop pre-2024 history), then
+``isin_entity`` to entity_id. Rows whose ``known_at`` is not a real
+published second (``known_at_precision != 'second'`` or NULL) carry no
+usable published time: they are flagged, excluded from features, and
+listed in the coverage JSON (the "month-shard fallback" bucket of the
+brief; in truth_2026-12-08 this is 7 rows with precision ``unknown``).
+
+Reads snapshot tables by name so it re-runs on the W1-rebuilt snapshot.
+Output is one new parquet written once (sorted), plus coverage JSON and a
+precision-sample CSV beside it. No live store is touched; the snapshot is
+opened read-only.
+
+Usage:
+    python -m reality_engine.research.announcement_features \
+        --snapshot <truth_*.duckdb> [--panel D:/RealityEngine/t260_v5/forward_panel.parquet] \
+        [--out-dir D:/RealityEngine/w3/features]
+"""
+
+from __future__ import annotations
+
+import argparse
+import html
+import json
+import re
+import sys
+from pathlib import Path
+
+import duckdb
+import numpy as np
+import pandas as pd
+
+CLASSIFIER_VERSION = "announcement_features_v1"
+IST_OFFSET = pd.Timedelta(hours=5, minutes=30)
+CUTOFF_UTC = pd.Timedelta(hours=10)  # 15:30 IST
+
+EVENT_CLASSES = (
+    "order_win", "fundraise", "capex", "acquisition", "buyback", "dividend",
+    "credit_rating", "results_meeting", "adverse_default", "adverse_fraud",
+    "adverse_auditor_resign", "adverse_kmp_resign", "adverse_regulatory",
+    "other",
+)
+FUNDRAISE_TYPES = ("qip", "preferential", "rights", "ncd", "warrants", "fpo", "other")
+
+EVENT_COLUMNS = [
+    "entity_id", "isin", "scrip_cd", "newsid", "event_class", "fundraise_type",
+    "amount_inr", "amount_suspect", "meeting_date", "known_at", "known_at_quality",
+    "newssub", "headline_norm",
+]
+
+
+# --------------------------------------------------------------------------- #
+# Text cleaning and amount / date parsing (pure, synthetic-testable)
+# --------------------------------------------------------------------------- #
+def clean_text(text) -> str:
+    if text is None or (isinstance(text, float) and np.isnan(text)):
+        return ""
+    s = str(text)
+    if "<" in s or "&" in s:
+        s = html.unescape(s)
+        s = re.sub(r"<[^>]+>", " ", s)
+    return " ".join(s.split())
+
+
+def headline_norm(text) -> str:
+    s = clean_text(text).lower()
+    s = re.sub(r"[^a-z0-9 ]+", " ", s)
+    return re.sub(r"\s+", " ", s).strip()[:300]
+
+
+_NUM = r"(?<![\d,])(\d{1,3}(?:,\s*\d{2,3})*(?:\.\d+)?|\d+(?:\.\d+)?)(?![\d,])"
+_UNIT_MULT = {"crore": 1e7, "crores": 1e7, "cr": 1e7, "crs": 1e7, "lakh": 1e5,
+              "lakhs": 1e5, "lac": 1e5, "lacs": 1e5,
+              "million": 1e6, "millions": 1e6, "mn": 1e6, "mns": 1e6,
+              "billion": 1e9, "billions": 1e9}
+_UNIT_RE = r"(crores?|crs\.?|cr\.?|lakhs?|lacs?|millions?|mns?|billions?)"
+#: Parsed amounts above Rs 5 lakh crore are flagged suspect and excluded
+#: from value features (see build_events / build_monthly_features).
+AMOUNT_SUSPECT_LIMIT = 5e12
+_AMOUNT_CONTEXT = (
+    r"(?:worth|valued\s+at|valued|aggregate\s+(?:value|amount|consideration)|"
+    r"contract\s+value|order\s+value|amounting\s+to|consideration\s+of|"
+    r"issue\s+size|order\s+inflow\s+of|capex\s+of|investment\s+of)"
+)
+_AMOUNT_A = re.compile(
+    _AMOUNT_CONTEXT + r"\s*(?:rs\.?|inr|rupees)?\s*" + _NUM + r"\s*" + _UNIT_RE + r"\b",
+    re.I)
+_AMOUNT_B = re.compile(r"(?:rs\.?|inr|rupees)\s*" + _NUM + r"\s*" + _UNIT_RE + r"\b", re.I)
+_AMOUNT_B2 = re.compile(_NUM + r"\s*" + _UNIT_RE + r"\b", re.I)
+_AMOUNT_C = re.compile(r"(?:rs\.?|inr|rupees)\s*" + _NUM + r"\b", re.I)
+_PER_SHARE_RE = re.compile(r"per\s+(?:equity\s+)?share|face\s+value", re.I)
+_USD_RE = re.compile(r"(?:\$|usd|us\s*dollar|€|eur|euro|gbp|pound\s+sterling)", re.I)
+
+
+def _to_float(num: str) -> float:
+    return float(str(num).replace(",", "").replace(" ", ""))
+
+
+def _valid_grouping(num: str) -> bool:
+    """True when a comma-grouped number follows Indian or Western grouping.
+
+    Malformed groups ("28,00,0000") are unparseable (None upstream), never
+    silently re-read as a sub-token ("0000" -> 0.0).
+    """
+    intpart = str(num).split(".")[0].replace(" ", "")
+    if "," not in intpart:
+        return intpart.isdigit()
+    g = intpart.split(",")
+    if not all(x.isdigit() for x in g):
+        return False
+    western = len(g[0]) <= 3 and all(len(x) == 3 for x in g[1:])
+    indian = len(g) >= 2 and len(g[-1]) == 3 and all(len(x) == 2 for x in g[1:-1]) and len(g[0]) <= 3
+    return western or indian
+
+
+def _apply_unit(base: float, unit: str) -> float:
+    """Multiply by the unit word, unless the number is already in rupees.
+
+    A rupee figure already at crore scale followed by a spurious unit word
+    ("Rs 7,50,00,00,000 crores") must not be multiplied again.
+    """
+    if base >= 1e7:
+        return base
+    return base * _UNIT_MULT[unit.lower().rstrip(".")]
+
+
+def _amount_ok(text: str, num_start: int, end: int, value: float) -> bool:
+    """Reject foreign-currency amounts and per-share/face-value figures.
+
+    The currency guard looks only 15 characters before the number itself,
+    so a dual-stated "USD 14.01 million / Rs 99.94 crore" still parses the
+    rupee figure. Small bare amounts followed by "each" (face value per
+    warrant/share) are rejected.
+    """
+    before = text[max(0, num_start - 15):num_start]
+    if _USD_RE.search(before):
+        return False
+    after = text[end:end + 40]
+    if _PER_SHARE_RE.search(after):
+        return False
+    if value < 100_000 and re.search(r"\beach\b", after[:25], re.I):
+        return False
+    return True
+
+
+def parse_amount_inr(text) -> float:
+    """First stated amount in ``text`` parsed to rupees (NaN when none).
+
+    Priority: an amount tied to worth/valued/aggregate/order-value context,
+    then an Rs/INR amount with a crore/lakh/million/billion unit, then any
+    bare number with a unit, then a bare Rs/INR figure (Indian comma
+    formatting allowed). Per-share and face-value figures are skipped and
+    dollar amounts are not converted (returned as no amount), so a parsed
+    value is always rupees as stated. Word numbers ("two hundred crore")
+    are not parsed.
+    """
+    s = clean_text(text)
+    if not s:
+        return np.nan
+    for m in _AMOUNT_A.finditer(s):
+        if not _valid_grouping(m.group(1)):
+            continue
+        v = _apply_unit(_to_float(m.group(1)), m.group(2))
+        if _amount_ok(s, m.start(1), m.end(), v):
+            return v
+    for rgx in (_AMOUNT_B, _AMOUNT_B2):
+        for m in rgx.finditer(s):
+            if not _valid_grouping(m.group(1)):
+                continue
+            v = _apply_unit(_to_float(m.group(1)), m.group(2))
+            if _amount_ok(s, m.start(1), m.end(), v):
+                return v
+    for m in _AMOUNT_C.finditer(s):
+        if not _valid_grouping(m.group(1)):
+            continue
+        v = _to_float(m.group(1))
+        # bare figures below Rs 1 lakh with no unit word are truncated-unit
+        # or face-value artefacts (e.g. "Rs 61.77 Mn" before Mn parsing)
+        if v < 100_000:
+            continue
+        if _amount_ok(s, m.start(1), m.end(), v):
+            return v
+    return np.nan
+
+
+_MONTHS = {m: i + 1 for i, m in enumerate(
+    ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"])}
+_MONTH_RE = r"(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+_DATE_PATTERNS = [
+    re.compile(r"\b(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4})\b"),
+    re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)?\s+" + _MONTH_RE + r"\s*,?\s*(\d{4})\b", re.I),
+    re.compile(r"\b" + _MONTH_RE + r"\s+(\d{1,2})(?:st|nd|rd|th)?\s*,?\s*(\d{4})\b", re.I),
+    re.compile(r"\b(\d{1,2})\-([A-Za-z]{3,9})\-(\d{4})\b"),
+]
+
+
+def _month_no(name: str) -> int | None:
+    return _MONTHS.get(str(name).lower()[:3])
+
+
+def parse_board_meeting_date(text) -> pd.Timestamp:
+    """Announced board-meeting date stated in ``text`` (NaT when none found).
+
+    Handles DD/MM/YYYY, DD-MM-YYYY, "12 February 2020", "February 12, 2020"
+    (ordinals allowed) and DD-Mon-YYYY. When several dates appear, the one
+    nearest a scheduled/held/meeting phrase wins. Years are restricted to
+    2019-2028 so period-ends in results text are not mistaken for meetings
+    when a meeting-phrase date exists.
+    """
+    s = clean_text(text)
+    if not s:
+        return pd.NaT
+    found: list[tuple[int, pd.Timestamp]] = []
+    for pat in _DATE_PATTERNS:
+        for m in pat.finditer(s):
+            g = m.groups()
+            try:
+                if pat is _DATE_PATTERNS[0]:
+                    d = pd.Timestamp(int(g[2]), int(g[1]), int(g[0]))
+                elif pat is _DATE_PATTERNS[1]:
+                    mo = _month_no(g[1])
+                    if mo is None:
+                        continue
+                    d = pd.Timestamp(int(g[2]), mo, int(g[0]))
+                elif pat is _DATE_PATTERNS[2]:
+                    mo = _month_no(g[0])
+                    if mo is None:
+                        continue
+                    d = pd.Timestamp(int(g[2]), mo, int(g[1]))
+                else:
+                    mo = _month_no(g[1])
+                    if mo is None:
+                        continue
+                    d = pd.Timestamp(int(g[2]), mo, int(g[0]))
+            except (ValueError, OverflowError):
+                continue
+            if 2019 <= d.year <= 2028:
+                found.append((m.start(), d))
+    if not found:
+        return pd.NaT
+    low = s.lower()
+    best, best_score = None, -1.0
+    for pos, d in found:
+        ctx = low[max(0, pos - 60):pos + 10]
+        score = 0.0
+        for kw in ("scheduled on", "will be held on", "to be held on", "held on", "meeting on"):
+            if kw in ctx:
+                score = 2.0
+                break
+        if "meeting" in ctx:
+            score = max(score, 1.0)
+        if score > best_score:
+            best, best_score = d, score
+    return best if best is not None else pd.NaT
+
+
+# --------------------------------------------------------------------------- #
+# Rule-based classifier (explicit regexes, fixed precedence)
+# --------------------------------------------------------------------------- #
+def _has(pat: str, t: str) -> bool:
+    return re.search(pat, t) is not None
+
+
+_FRAUD_RE = r"\bfraud\b|\bwilful\s+defaulter\b"
+_DEFAULT_RE = r"(\bdefault(s|ed)?\b.*\b(payment|loan|interest|principal|repayment|debt|amount)\b|\b(payment|loan)\s+default\b|\bdefaults?\s+on\s+(payment|interest)|\bdefaults?\s+in\s+(payment|repayment)|\binsolvenc\w+|\bcorporate\s+insolvency\s+resolution\b|\bcirp\b|\bnon[-\s]?performing\s+asset|\bnpa\b)"
+_AUDITOR_RESIGN_RE = r"(resign\w*.{0,80}auditor|auditor.{0,80}resign\w*)"
+_KMP_RESIGN_RE = r"(resign\w*.{0,80}(director|company\s+secretary|compliance\s+officer|\bcfo\b|chief\s+\w+|key\s+managerial|\bkmp\b|managing\s+director|whole[-\s]?time\s+director)|(director|company\s+secretary|compliance\s+officer|\bcfo\b|key\s+managerial|\bkmp\b).{0,80}resign\w*)"
+_REGULATORY_RE = r"((sebi|stock\s+exchange|exchange|market\s+regulator).{0,80}(penal\w+|fine|impos\w+|debar\w+|restrain\w+|show\s+cause|suspend\w+|direct\w+\s+.{0,30}not\s+to)|(penal\w+|fine)\s+(imposed|levied).{0,60}(sebi|exchange)|show\s+cause\s+notice.{0,60}(sebi|exchange)|enforcement\s+directorate.{0,80}(investigat\w+|attach\w+|seiz\w+|provisional)|investigation\s+by\s+(sebi|enforcement\s+directorate|\bed\b))"
+_RESULTS_RE = r"((board\s+meeting|meeting\s+of\s+the\s+board).{0,120}(result|financial\s+result|audited\s+accounts|to\s+declare|consider.{0,60}result)|(consider|scheduled|intimation).{0,80}(financial\s+results?|quarterly\s+results?|audited\s+results?|annual\s+audited).{0,80}(board|meeting))"
+_ORDER_STRONG_RE = r"(award[_ ]of[_ ]order|receipt\s+of\s+order|order\s+(win\w*|won|bagged|received|awarded|inflow|booking)|win\w*\s+.{0,40}(orders?|contracts?)\b|contracts?\s+(win|wins|won)\b|bag\w*\s+.{0,40}orders?\b|secur\w+\s+.{0,40}(orders?|contracts?)\b|receiv\w+\s+.{0,40}(orders?|work\s+order|letter\s+of\s+(intent|award))|work\s+order|letter\s+of\s+(intent|award)|\bloa\b|orders?\s+worth|contract(s)?\s+(awarded|worth|valued)|award\w*\s+.{0,40}contracts?\b|new\s+orders?\b|order\s+bookings?\s+of|sign\w*\s+.{0,40}(supply\s+contract|service\s+contract|contract\s+worth)|enter\w*\s+into\s+.{0,40}contracts?\b)"
+_COURT_ORDER_RE = r"(nclt|court|tribunal).{0,40}order|order\s+dated|dated\s+\d{1,2}."
+_CAPEX_RE = r"(\bcapex\b|capital\s+expenditure.{0,60}(approv\w+|plan|project|invest\w+|announc\w+)|capacity\s+(expansion|addition|enhancement|augmentation|increase|added)|expansion\s+of\s+.{0,40}capacity|expand\w+\s+.{0,40}(capacity|manufacturing)|doubl\w+\s+.{0,40}capacity|capacity\s+.{0,40}doubl\w+|new\s+(plant|factory|unit|facility|manufacturing\s+facility|manufacturing\s+plant)|set\w*\s+up\s+.{0,40}(plant|factory|unit|facility)|setting\s+up\s+.{0,40}(plant|factory)|greenfield|brownfield|commission\w+\s+.{0,60}(plant|capacity|unit|facility)|(plant|capacity).{0,40}commissioned|inaugur\w+\s+.{0,40}(factory|plant|facility|unit)|commencement\s+of\s+(commercial\s+)?(production|operations).{0,60}(plant|facility|unit|capacity)|commenc\w+\s+(production|operations).{0,40}(plant|facility|unit))"
+_ACQUISITION_RE = r"(\bacquis\w+|acquir\w+\s+.{0,40}stake|stake\s+.{0,40}acquir\w+|majority\s+stake|merger|amalgamation|takeover|purchase\s+of\s+.{0,40}stake)"
+_SAST_BOILER_RE = r"(exchange\s+has\s+received\s+the\s+disclosure|disclosure\s+under\s+regulation\s+29|cost\s+of\s+acquisition\s+of\s+equity)"
+_ESOP_RE = r"(allotment\s+of\s+(esop|esps|espp)|shares\s+granted\s+to\s+the\s+eligible\s+employees|scheme\s+of\s+arrangement\s+to\s+shareholders|stock\s+option)"
+_FUNDRAISE_PATTERNS = [
+    ("qip", r"(\bqip\b|qualified\s+institutional\s+placement|institutional\s+placement|qualified\s+institutional\s+buyers)"),
+    ("rights", r"(rights?\s+issue)"),
+    ("ncd", r"(non[-\s]?convertible\s+debentures?|\bncds?\b|issue\s+of\s+.{0,40}debentures?|debentures?\s+.{0,40}issue)"),
+    ("warrants", r"((issue|allotment|issu\w+|allott\w+).{0,50}warrants?|warrants?.{0,50}(allott\w+|convert\w+|issue)|issue\s+of\s+warrants?)"),
+    ("preferential", r"(preferential\s+(allotment|issue|offer|basis))"),
+    ("fpo", r"(\bfpo\b|further\s+public\s+offer)"),
+    ("other", r"(fund[-\s]?raising|raising\s+of\s+funds|raise\s+.{0,30}funds|fund[-\s]?rais\w+\s+committee|proposals?\s+for\s+fund)"),
+]
+_NCD_NEG_RE = r"(no\s+(outstanding|non[-\s]?convertible)|does\s+not\s+have\s+any\s+outstanding|nil\s+outstanding)"
+_RATING_RE = r"(credit\s+rating|(issuer\s+rating|long[-\s]?term\s+rating|bank\s+facilit\w+\s+rating).{0,80}(affirm\w+|revis\w+|assign\w+|upgrad\w+|downgrad\w+|outlook)|(affirm\w+|revis\w+|upgrad\w+|downgrad\w+).{0,60}(credit\s+rating|issuer\s+rating|outlook))"
+_ESG_RE = r"\besg\s+rating\b"
+
+
+def match_fundraise_type(t: str) -> str:
+    """Fund-raise type from lowered text, '' when no fund raise is stated.
+
+    Instrument beats route (a preferential allotment of warrants is
+    ``warrants``). ESOP/scheme allotments and "no outstanding NCD"
+    compliance lines are not fund raises.
+    """
+    if _has(_ESOP_RE, t) and not _has(r"\b(qip|preferential|rights?\s+issue|warrants?|debentures?|fund[-\s]?raising)\b", t):
+        return ""
+    # Reg-32 deviation/variation statements (incl. the slash variant
+    # "utilisation/ deviation of funds"), utilisation certificates and
+    # monitoring-agency reports report on a past raise; they are not new
+    # fund-raise announcements. Withdrawn issues are not raises either.
+    if _has(r"(deviation|utili[sz]ation)", t):
+        return ""
+    if _has(r"monitoring\s+agency\s+report", t):
+        return ""
+    if _has(r"withdraw\w*.{0,50}(issue|allotment|preferential|qip|rights)", t):
+        return ""
+    # Redemption/maturity of debentures is repayment, not raising.
+    if _has(r"(redemption|redeemed|redeeming)", t) and not _has(r"(issue|issu\w+|propos\w+|allot\w+|qip|preferential|rights?\s+issue|warrants?)", t):
+        return ""
+    # large-corporate applicability templates (incl. spaced-hyphen and
+    # "Not A Large Corporate" variants) are disclosures, not fund raises
+    if _has(r"non\s*-\s*applicability|non\s+applicability|not\s+a\s+large\s+corporate", t):
+        return ""
+    for typ, pat in _FUNDRAISE_PATTERNS:
+        if typ == "ncd" and _has(_NCD_NEG_RE, t) and not _has(r"(issue|issu\w+|propos\w+).{0,60}debenture|debenture.{0,40}issue", t):
+            continue
+        # interest/principal payment certificates are servicing, not raising
+        if typ == "ncd" and _has(r"(certificate\s+of\s+interest|interest\s+payment|principal\s+payment|payment\s+of\s+(interest|principal)|record\s+date.{0,60}(interest|principal)|regulation\s*57|reg\.\s*57)", t) \
+                and not _has(r"(issue|issu\w+|allot\w+|private\s+placement).{0,60}debenture|debenture.{0,40}(issue|allot\w+)", t):
+            continue
+        # a credit-rating action on existing debentures is not a raise
+        if typ == "ncd" and _has(r"rating", t) and not _has(
+                r"(issue|issu\w+|allot\w+|propos\w+|private\s+placement).{0,60}debenture|debenture.{0,40}(issue|allot\w+)", t):
+            continue
+        if _has(pat, t):
+            return typ
+    return ""
+
+
+def classify_announcement(newssub, headline) -> tuple[str, str]:
+    """Primary event class for one announcement, by fixed precedence.
+
+    Text is NEWSSUB + HEADLINE cleaned and lowered (NEWSSUB carries the
+    subject on most BSE rows; HEADLINE carries the amount/narrative).
+    Precedence: adverse (fraud/default, auditor resign, KMP resign,
+    regulatory) > results meeting > fund raise > order win > capex >
+    acquisition > buyback > dividend > credit rating > other.
+    Returns ``(event_class, fundraise_type)`` (type '' unless fundraise).
+    """
+    t = (clean_text(newssub) + " " + clean_text(headline)).lower()
+    return _classify_lowered(t)
+
+
+def _classify_lowered(t: str) -> tuple[str, str]:
+    """Precedence battery on already-cleaned, lowered text."""
+    if not t:
+        return "other", ""
+    # Cheap substring gates (supersets of each regex's triggers) keep the
+    # full regex battery off rows that cannot match it.
+    if "fraud" in t or "wilful" in t or "default" in t or "insolven" in t \
+            or "cirp" in t or "npa" in t or "non-performing" in t or "non performing" in t:
+        fraud = _has(_FRAUD_RE, t)
+        if fraud or _has(_DEFAULT_RE, t):
+            return ("adverse_fraud" if fraud else "adverse_default"), ""
+    if "auditor" in t and "resign" in t and _has(_AUDITOR_RESIGN_RE, t):
+        return "adverse_auditor_resign", ""
+    if "resign" in t and _has(_KMP_RESIGN_RE, t):
+        return "adverse_kmp_resign", ""
+    if any(k in t for k in ("penal", "show cause", "enforcement directorate",
+                             "debar", "restrain", "investigation by", "fine")) \
+            and _has(_REGULATORY_RE, t):
+        return "adverse_regulatory", ""
+    if ("result" in t or "audited accounts" in t) and _has(_RESULTS_RE, t):
+        return "results_meeting", ""
+    if any(k in t for k in ("qip", "institutional", "preferential", "rights issue",
+                             "right issue", "debenture", "ncd", "warrant",
+                             "fund", "further public offer", "fpo")):
+        ftype = match_fundraise_type(t)
+        if ftype:
+            return "fundraise", ftype
+    if "order" in t or "contract" in t or "letter of" in t or "loa" in t:
+        t_order = re.sub(r"\bin\s+order\s+to\b", "inorderto", t)
+        # a tax/adjudicating-authority order (GST, income-tax, SEBI, SAT,
+        # court, tribunal, Lok Adalat, arbitration, adjudication, ED,
+        # regional-director/MCA orders, bare or qualified forms alike) is
+        # not a commercial order win, unless a commercial cue is present
+        # (work/purchase order, supply, contract, LOA/letter of award).
+        # An amendment to an existing agreement is not a new order either.
+        _auth = (r"(commissioner|\bgst\b|income\s+tax|customs|central\s+excise"
+                 r"|tax\s+(department|officer)|appellate\s+authority|\bsebi\b|\bsat\b"
+                 r"|securities\s+appellate\s+tribunal|lok\s+adalat|arbitrat\w+"
+                 r"|adjudicat\w+|enforcement\s+directorate|\bed\b"
+                 r"|regional\s+director|\bcourt\b|\btribunal\b)")
+        _commercial = _has(r"(work\s+order|purchase\s+order|supply|contracts?\b"
+                           r"|letter\s+of\s+(intent|award)|\bloa\b)", t_order)
+        tax_order = _has(_auth + r".{0,60}orders?\b|orders?\b.{0,60}" + _auth, t_order) \
+            and not _commercial
+        amendment = _has(r"amendment\s+agreement|agreement\s+to\s+amend", t_order) and not _has(
+            r"new\s+order|receipt\s+of\s+order|award\s+of\s+order", t_order)
+        if tax_order or amendment:
+            t_order = re.sub(r"order", "ordxr", t_order)
+        # "Securities Contract (Regulation) Rules" is a statute name, not a contract
+        t_order = t_order.replace("securities contract regulation", "securities contractx regulation")
+        if _has(_ORDER_STRONG_RE, t_order):
+            court_only = _has(_COURT_ORDER_RE, t_order) and not _has(
+                r"(award|win|won|bag|secur|receiv|contract|worth|inflow|booking)", t_order)
+            if not court_only:
+                return "order_win", ""
+    if any(k in t for k in ("capex", "capacity", "plant", "factory", "unit",
+                             "facility", "manufactur", "greenfield", "brownfield",
+                             "capital expend", "commission")) and _has(_CAPEX_RE, t):
+        # surrender/cancellation of a project is not a capex announcement
+        # ("surrender of capex approved..." surrenders the approval)
+        if _has(r"(surrender\w*|abandon\w+|cancel\w+|scrapped|dropped\s+the\s+plan).{0,60}(capex|project|plant|capacity|proposal)", t):
+            pass
+        else:
+            return "capex", ""
+    if any(k in t for k in ("acqui", "merger", "amalgamation", "takeover", "stake")) \
+            and _has(_ACQUISITION_RE, t) and not _has(_SAST_BOILER_RE, t):
+        return "acquisition", ""
+    if "buy" in t and _has(r"buy[-\s]?back", t):
+        return "buyback", ""
+    if "dividend" in t:
+        return "dividend", ""
+    if ("rating" in t or "outlook" in t) and _has(_RATING_RE, t) \
+            and not (_has(_ESG_RE, t) and "credit" not in t):
+        return "credit_rating", ""
+    return "other", ""
+
+
+def classify_batch(newssubs: pd.Series, headlines: pd.Series) -> pd.DataFrame:
+    """Classify a frame of announcements; returns class/type columns.
+
+    Calls ``classify_announcement`` directly — one code path for batch and
+    single rows. (A keyword prefilter here once dropped LOA/NCD rows the
+    single-row path classified, checker round 3; the substring gates in
+    ``_classify_lowered`` keep this fast enough without a prefilter.)
+    """
+    ns = newssubs.to_numpy()
+    hl = headlines.to_numpy()
+    classes = np.empty(len(ns), dtype=object)
+    types = np.empty(len(ns), dtype=object)
+    for i in range(len(ns)):
+        c, ty = classify_announcement(ns[i], hl[i])
+        classes[i] = c
+        types[i] = ty
+    return pd.DataFrame({"event_class": classes, "fundraise_type": types})
+
+
+# --------------------------------------------------------------------------- #
+# ISIN resolution through SCRIP_CD windows (never by symbol alone)
+# --------------------------------------------------------------------------- #
+def scrip_key(scrip) -> str:
+    s = str(scrip or "").strip()
+    return s.lstrip("0") or "0" if s.isdigit() else s
+
+
+def resolve_isin(scrip, day, windows: pd.DataFrame) -> str:
+    """ISIN a SCRIP_CD denoted on ``day`` via dated windows ('' when none).
+
+    ``windows`` carries sc_code_key, isin, first_date, last_date. Resolution
+    is ASOF: the window with the greatest first_date on or before the day
+    (ties: latest last_date, then ISIN). A day before every window falls
+    back to the scrip's earliest window. This mirrors the snapshot builder's
+    own ``px_bse`` mapping (``build_truth_snapshot``: ASOF join, else
+    earliest): the ``observed`` windows only start 2024-07-01 (the udiff
+    daily era) and the ``bse_listing`` windows start 2019-01-01, so strict
+    containment would silently drop all pre-2024 announcements for observed
+    codes. ISIN changes (splits/face-value changes open a new window) still
+    land on the ISIN the code denoted that day.
+    """
+    if windows is None or len(windows) == 0 or pd.isna(day):
+        return ""
+    w = windows[windows["sc_code_key"] == scrip_key(scrip)]
+    if len(w) == 0:
+        return ""
+    day = pd.Timestamp(day)
+    started = w[w["first_date"] <= day]
+    if len(started):
+        started = started.sort_values(["first_date", "last_date", "isin"])
+        return str(started.iloc[-1]["isin"])
+    w = w.sort_values(["first_date", "last_date", "isin"])
+    return str(w.iloc[0]["isin"])
+
+
+def signal_cutoff(d) -> pd.Timestamp:
+    """15:30 IST on signal date D as naive UTC: D + 10 hours."""
+    return pd.Timestamp(d).normalize() + CUTOFF_UTC
+
+
+# --------------------------------------------------------------------------- #
+# Dedupe (NEWSID, then same headline/day/company; earliest real time wins)
+# --------------------------------------------------------------------------- #
+def dedupe_events(events: pd.DataFrame) -> pd.DataFrame:
+    """Count the same announcement once.
+
+    First by NEWSID, then by (entity_id, normalised headline, IST day).
+    A row with a real published time (``known_at_quality='published'``)
+    always beats a fallback row in its group; among published rows the
+    earliest ``known_at`` wins.
+    """
+    if events.empty:
+        return events.copy()
+    ev = events.copy()
+    ev["known_at"] = pd.to_datetime(ev["known_at"], errors="coerce")
+    ev["_rank"] = np.where(ev["known_at_quality"].eq("published") & ev["known_at"].notna(), 0, 1)
+    ev = ev.sort_values(["_rank", "known_at", "newsid"], kind="mergesort")
+    ev = ev.drop_duplicates(subset=["newsid"], keep="first")
+    ev["headline_norm"] = ev["headline_norm"].fillna("")
+    ev["ist_day"] = (ev["known_at"] + IST_OFFSET).dt.normalize()
+    ev = ev.drop_duplicates(subset=["entity_id", "headline_norm", "ist_day"], keep="first")
+    return ev.drop(columns=["_rank", "ist_day"]).sort_values(
+        ["entity_id", "known_at", "newsid"]).reset_index(drop=True)
+
+
+# --------------------------------------------------------------------------- #
+# Monthly features (pure: events + panel grid in, features out)
+# --------------------------------------------------------------------------- #
+BASE_FEATURE_COLUMNS = [
+    "entity_id", "date",
+    "order_win_n_3m", "order_win_n_6m",
+    "order_value_inr_3m", "order_value_inr_6m",
+    "order_value_to_mcap_3m", "order_value_to_mcap_6m",
+    "order_value_known_n_3m", "order_value_known_n_6m",
+    "days_since_last_order_win",
+    "fundraise_any_3m", "fundraise_any_6m",
+    "fundraise_qip_3m", "fundraise_qip_6m",
+    "fundraise_preferential_3m", "fundraise_preferential_6m",
+    "fundraise_rights_3m", "fundraise_rights_6m",
+    "fundraise_ncd_3m", "fundraise_ncd_6m",
+    "fundraise_warrants_3m", "fundraise_warrants_6m",
+    "fundraise_other_6m",
+    "fundraise_value_inr_6m", "fundraise_value_to_mcap_6m",
+    "capex_flag_6m", "capex_n_6m",
+    "acquisition_flag_6m", "buyback_flag_6m", "dividend_flag_6m",
+    "credit_rating_flag_6m",
+    "results_meeting_within_15d", "days_to_next_results_meeting",
+    "adverse_default_6m", "adverse_fraud_6m",
+    "adverse_auditor_resign_6m", "adverse_kmp_resign_6m",
+    "adverse_regulatory_6m", "adverse_any_6m",
+]
+RATIO_FEATURES = [c for c in BASE_FEATURE_COLUMNS
+                  if c.endswith("_to_mcap") or "_to_mcap_" in c]
+CLIP_FEATURES = [f"{c}_clip" for c in RATIO_FEATURES]
+FEATURE_COLUMNS = BASE_FEATURE_COLUMNS + CLIP_FEATURES
+
+ANNOUNCEMENT_WARNINGS = [
+    "Raw *_to_mcap ratios can be extreme (a large parsed order value over a "
+    "tiny market cap); books must use the <feature>_clip columns or their "
+    "own guard. Raw columns are kept unchanged.",
+    "Parsed amounts come only from amounts stated in NEWSSUB/HEADLINE text "
+    "with an explicit unit or Rs/INR figure; word numbers and attachment-"
+    "only amounts are missed (NaN amount, event still counted). Dollar "
+    "amounts are not converted and do not parse.",
+    "Counts and flags are 0/False when no qualifying announcement falls in "
+    "the window; ratios are 0.0 there when market cap is known and NaN "
+    "(never 0.0) only when panel market cap is missing or non-positive.",
+    "Parsed amounts above Rs 5 lakh crore are flagged amount_suspect and "
+    "excluded from value features (the event still counts); they are "
+    "counted in the coverage JSON (amount_suspect_rows, per class).",
+]
+
+
+def _class_mask(events: pd.DataFrame, cls: str) -> np.ndarray:
+    return events["event_class"].eq(cls).to_numpy()
+
+
+def build_monthly_features(events: pd.DataFrame, panel: pd.DataFrame) -> pd.DataFrame:
+    """Monthly features at every panel (entity, date), strictly PIT.
+
+    ``panel`` carries entity_id, date, mcap. ``events`` carries entity_id,
+    known_at (naive UTC), event_class, fundraise_type, amount_inr and
+    meeting_date. An event counts at signal date D only if
+    ``known_at <= signal_cutoff(D)`` (15:30 IST on D); windows are the
+    trailing 3/6 calendar months ending at that cutoff, start-exclusive.
+    """
+    ev = events.copy()
+    if len(ev):
+        ev["known_at"] = pd.to_datetime(ev["known_at"], errors="coerce")
+        ev = ev.dropna(subset=["known_at"]).sort_values(
+            ["entity_id", "known_at"]).reset_index(drop=True)
+        ev["amount_inr"] = pd.to_numeric(ev["amount_inr"], errors="coerce")
+        ev["meeting_date"] = pd.to_datetime(ev["meeting_date"], errors="coerce")
+    p = panel.copy()
+    p["date"] = pd.to_datetime(p["date"])
+    if "mcap" not in p:
+        p["mcap"] = np.nan
+    by_entity = {e: g for e, g in ev.groupby("entity_id")} if len(ev) else {}
+    rows = []
+    for entity, grp in p.groupby("entity_id", sort=True):
+        dates = pd.DatetimeIndex(grp["date"])
+        mcaps = grp["mcap"].to_numpy(dtype=float)
+        g = by_entity.get(entity)
+        rec = {"entity_id": entity, "date": list(dates)}
+        if g is None or len(g) == 0:
+            # No events at all: value sums are 0, so ratios are 0.0 where
+            # market cap is known (0 / mcap), NaN only where mcap is missing.
+            mcap_ok = ~np.isnan(mcaps) & (mcaps > 0)
+            for c in BASE_FEATURE_COLUMNS[2:]:
+                if c in RATIO_FEATURES:
+                    rec[c] = np.where(mcap_ok, 0.0, np.nan)
+                elif c in ("days_since_last_order_win", "days_to_next_results_meeting"):
+                    rec[c] = np.full(len(grp), np.nan)
+                elif c.startswith(("order_value_inr", "fundraise_value_inr")):
+                    rec[c] = np.zeros(len(grp))
+                elif c.startswith(("order_win_n", "order_value_known_n", "capex_n")):
+                    rec[c] = np.zeros(len(grp), dtype=int)
+                else:
+                    rec[c] = np.zeros(len(grp), dtype=bool)
+            rows.append(pd.DataFrame(rec))
+            continue
+        known = g["known_at"].to_numpy(dtype="datetime64[ns]")
+        amt = g["amount_inr"].to_numpy(dtype=float)
+        # suspect amounts (> Rs 5 lakh crore) are excluded from value
+        # features and from the known-amount counts; the event still counts
+        if "amount_suspect" in g:
+            amt = np.where(g["amount_suspect"].fillna(False).astype(bool).to_numpy(), np.nan, amt)
+        else:
+            amt = np.where(amt > AMOUNT_SUSPECT_LIMIT, np.nan, amt)
+        amt_filled = np.where(np.isnan(amt), 0.0, amt)
+        amt_known = (~np.isnan(amt)).astype(int)
+        masks = {cls: _class_mask(g, cls).astype(int) for cls in EVENT_CLASSES}
+        fund_masks = {}
+        for typ in ("qip", "preferential", "rights", "ncd", "warrants"):
+            fund_masks[typ] = (g["event_class"].eq("fundraise")
+                               & g["fundraise_type"].eq(typ)).to_numpy().astype(int)
+        other_fund = (g["event_class"].eq("fundraise")
+                      & ~g["fundraise_type"].isin(
+                          ["qip", "preferential", "rights", "ncd", "warrants"])).to_numpy().astype(int)
+        adverse_any = g["event_class"].str.startswith("adverse_").to_numpy().astype(int)
+        order_known = g.loc[g["event_class"].map(lambda c: c == "order_win"), "known_at"]
+        meet_known = g.loc[g["event_class"].eq("results_meeting"), "known_at"]
+        meet_dates = g.loc[g["event_class"].eq("results_meeting"), "meeting_date"]
+        meet_known_np = meet_known.to_numpy(dtype="datetime64[ns]")
+        meet_dates_np = meet_dates.to_numpy(dtype="datetime64[ns]")
+        valid_meet = ~pd.isna(meet_dates_np)
+        meet_known_np, meet_dates_np = meet_known_np[valid_meet], meet_dates_np[valid_meet]
+        order_known_np = order_known.to_numpy(dtype="datetime64[ns]")
+
+        def csum(mask):
+            return np.concatenate([[0], np.cumsum(mask)])
+
+        cs = {k: csum(v) for k, v in masks.items()}
+        cs_fund = {k: csum(v) for k, v in fund_masks.items()}
+        cs_other = csum(other_fund)
+        cs_adverse = csum(adverse_any)
+        cs_amt_order = csum(masks["order_win"] * amt_filled)
+        cs_amt_order_n = csum(masks["order_win"] * amt_known)
+        cs_amt_fund = csum(masks["fundraise"] * amt_filled)
+
+        def window_idx(d, months):
+            cutoff = signal_cutoff(d)
+            start = pd.Timestamp(d) - pd.DateOffset(months=months) + CUTOFF_UTC
+            a = int(np.searchsorted(known, np.datetime64(start), side="right"))
+            b = int(np.searchsorted(known, np.datetime64(cutoff), side="right"))
+            return a, b
+
+        cols: dict[str, list] = {c: [] for c in BASE_FEATURE_COLUMNS[2:]}
+        for d, mc_raw in zip(dates, mcaps):
+            mc = float(mc_raw) if pd.notna(mc_raw) and float(mc_raw) > 0 else np.nan
+
+            def ratio(v):
+                return v / mc if mc == mc else np.nan
+
+            a3, b3 = window_idx(d, 3)
+            a6, b6 = window_idx(d, 6)
+            vals = {
+                "order_win_n_3m": int(cs["order_win"][b3] - cs["order_win"][a3]),
+                "order_win_n_6m": int(cs["order_win"][b6] - cs["order_win"][a6]),
+                "order_value_inr_3m": float(cs_amt_order[b3] - cs_amt_order[a3]),
+                "order_value_inr_6m": float(cs_amt_order[b6] - cs_amt_order[a6]),
+                "order_value_known_n_3m": int(cs_amt_order_n[b3] - cs_amt_order_n[a3]),
+                "order_value_known_n_6m": int(cs_amt_order_n[b6] - cs_amt_order_n[a6]),
+                "fundraise_any_3m": bool(cs["fundraise"][b3] - cs["fundraise"][a3] > 0),
+                "fundraise_any_6m": bool(cs["fundraise"][b6] - cs["fundraise"][a6] > 0),
+                "fundraise_other_6m": bool(cs_other[b6] - cs_other[a6] > 0),
+                "fundraise_value_inr_6m": float(cs_amt_fund[b6] - cs_amt_fund[a6]),
+                "capex_flag_6m": bool(cs["capex"][b6] - cs["capex"][a6] > 0),
+                "capex_n_6m": int(cs["capex"][b6] - cs["capex"][a6]),
+                "acquisition_flag_6m": bool(cs["acquisition"][b6] - cs["acquisition"][a6] > 0),
+                "buyback_flag_6m": bool(cs["buyback"][b6] - cs["buyback"][a6] > 0),
+                "dividend_flag_6m": bool(cs["dividend"][b6] - cs["dividend"][a6] > 0),
+                "credit_rating_flag_6m": bool(cs["credit_rating"][b6] - cs["credit_rating"][a6] > 0),
+                "adverse_default_6m": bool(cs["adverse_default"][b6] - cs["adverse_default"][a6] > 0),
+                "adverse_fraud_6m": bool(cs["adverse_fraud"][b6] - cs["adverse_fraud"][a6] > 0),
+                "adverse_auditor_resign_6m": bool(cs["adverse_auditor_resign"][b6] - cs["adverse_auditor_resign"][a6] > 0),
+                "adverse_kmp_resign_6m": bool(cs["adverse_kmp_resign"][b6] - cs["adverse_kmp_resign"][a6] > 0),
+                "adverse_regulatory_6m": bool(cs["adverse_regulatory"][b6] - cs["adverse_regulatory"][a6] > 0),
+                "adverse_any_6m": bool(cs_adverse[b6] - cs_adverse[a6] > 0),
+            }
+            for typ in ("qip", "preferential", "rights", "ncd", "warrants"):
+                vals[f"fundraise_{typ}_3m"] = bool(cs_fund[typ][b3] - cs_fund[typ][a3] > 0)
+                vals[f"fundraise_{typ}_6m"] = bool(cs_fund[typ][b6] - cs_fund[typ][a6] > 0)
+            vals["order_value_to_mcap_3m"] = ratio(vals["order_value_inr_3m"])
+            vals["order_value_to_mcap_6m"] = ratio(vals["order_value_inr_6m"])
+            vals["fundraise_value_to_mcap_6m"] = ratio(vals["fundraise_value_inr_6m"])
+            # days since last order win at the cutoff
+            if len(order_known_np):
+                pos = int(np.searchsorted(order_known_np, np.datetime64(signal_cutoff(d)), side="right"))
+                vals["days_since_last_order_win"] = (
+                    float((pd.Timestamp(d).normalize()
+                           - pd.Timestamp(order_known_np[pos - 1] + IST_OFFSET).normalize()).days)
+                    if pos > 0 else np.nan)
+            else:
+                vals["days_since_last_order_win"] = np.nan
+            # next announced results meeting known by the cutoff
+            nxt = np.nan
+            if len(meet_known_np):
+                hi = int(np.searchsorted(meet_known_np, np.datetime64(signal_cutoff(d)), side="right"))
+                if hi > 0:
+                    future = meet_dates_np[:hi]
+                    future = future[future >= np.datetime64(pd.Timestamp(d).normalize())]
+                    if len(future):
+                        nxt = float((pd.Timestamp(future.min()) - pd.Timestamp(d).normalize()).days)
+            vals["days_to_next_results_meeting"] = nxt
+            vals["results_meeting_within_15d"] = bool(nxt == nxt and 0 <= nxt <= 15)
+            for c in BASE_FEATURE_COLUMNS[2:]:
+                cols[c].append(vals.get(c, np.nan))
+        rec.update(cols)
+        rows.append(pd.DataFrame(rec))
+    out = pd.concat(rows, ignore_index=True) if rows else pd.DataFrame(columns=BASE_FEATURE_COLUMNS)
+    out["date"] = pd.to_datetime(out["date"])
+    for c in RATIO_FEATURES:
+        out[f"{c}_clip"] = out[c].clip(lower=-1.0, upper=1.0)
+    return out.sort_values(["entity_id", "date"]).reset_index(drop=True)[FEATURE_COLUMNS]
+
+
+# --------------------------------------------------------------------------- #
+# Snapshot loading (read-only; tables read by name for the W1 rebuild)
+# --------------------------------------------------------------------------- #
+def load_windows_and_entities(con) -> tuple[pd.DataFrame, pd.DataFrame]:
+    windows = con.execute(
+        "SELECT sc_code, isin, first_date, last_date FROM bse_code_isin").df()
+    windows = windows.dropna(subset=["sc_code", "isin"]).copy()
+    windows["sc_code_key"] = windows["sc_code"].map(scrip_key)
+    windows["first_date"] = pd.to_datetime(windows["first_date"], errors="coerce")
+    windows["last_date"] = pd.to_datetime(windows["last_date"], errors="coerce")
+    windows = windows.dropna(subset=["first_date", "last_date"])
+    windows = windows.groupby(["sc_code_key", "isin"], as_index=False).agg(
+        first_date=("first_date", "min"), last_date=("last_date", "max"))
+    entities = con.execute("SELECT isin, entity_id FROM isin_entity").df()
+    return windows, entities
+
+
+def build_events(snapshot: str | Path) -> tuple[pd.DataFrame, dict]:
+    """Load bse_ann (read-only), classify, resolve ISIN->entity, dedupe."""
+    con = duckdb.connect(str(snapshot), read_only=True)
+    try:
+        windows, entities = load_windows_and_entities(con)
+        raw = con.execute("""
+            SELECT NEWSID, SCRIP_CD, NEWSSUB, HEADLINE, known_at_utc,
+                   known_at_precision
+            FROM bse_ann
+        """).df()
+    finally:
+        con.close()
+    stats: dict = {
+        "rows_loaded": int(len(raw)),
+    }
+    raw["known_at"] = pd.to_datetime(raw["known_at_utc"], errors="coerce")
+    published = raw["known_at"].notna() & raw["known_at_precision"].eq("second")
+    fb = raw[~published].copy()
+    fb_years: dict[str, int] = {}
+    for _, r in fb.iterrows():
+        y = str(r.get("known_at_utc") or "")[:4]
+        fb_years[y if y.isdigit() else "unknown"] = fb_years.get(y if y.isdigit() else "unknown", 0) + 1
+    stats["fallback_no_published_time"] = {
+        "rows": int(len(fb)),
+        "by_year": fb_years,
+        "newsids": [str(x) for x in fb["NEWSID"].tolist()[:50]],
+        "rule": "known_at_precision != 'second' or known_at_utc IS NULL; "
+                "flagged and excluded from features (no usable published time)",
+    }
+    raw = raw[published].copy()
+    raw["newsid"] = raw["NEWSID"].astype(str)
+    raw["known_at_quality"] = "published"
+    raw["ist_day"] = (raw["known_at"] + IST_OFFSET).dt.normalize()
+    cls = classify_batch(raw["NEWSSUB"], raw["HEADLINE"])
+    raw["event_class"] = cls["event_class"].to_numpy()
+    raw["fundraise_type"] = cls["fundraise_type"].to_numpy()
+    raw["amount_inr"] = [parse_amount_inr(ns + " " + hl) if c in
+                         ("order_win", "fundraise", "capex", "acquisition", "buyback")
+                         else np.nan
+                         for ns, hl, c in zip(raw["NEWSSUB"], raw["HEADLINE"], raw["event_class"])]
+    raw["meeting_date"] = [parse_board_meeting_date(ns + " " + hl)
+                           if c == "results_meeting" else pd.NaT
+                           for ns, hl, c in zip(raw["NEWSSUB"], raw["HEADLINE"], raw["event_class"])]
+    raw["headline_norm"] = raw["HEADLINE"].map(headline_norm)
+    # ISIN resolution by SCRIP_CD window at the IST day, then entity.
+    # Vectorised equivalent of resolve_isin over the whole frame: merge on
+    # scrip key; ASOF pick (greatest first_date <= IST day, ties latest
+    # last_date), with the scrip's earliest window as the pre-window
+    # fallback. See resolve_isin for why containment is not used.
+    raw["sc_code_key"] = raw["SCRIP_CD"].map(scrip_key)
+    raw["_idx"] = np.arange(len(raw))
+    m = raw.merge(windows, on="sc_code_key", how="left", suffixes=("", "_w"))
+    stats["resolution_mode"] = ("ASOF window (greatest first_date <= IST day), "
+                                 "earliest-window fallback before all windows; "
+                                 "scrips with no window at all stay unresolved")
+    has_win = m["first_date"].notna()
+    started = m[has_win & (m["first_date"] <= m["ist_day"])].sort_values(
+        ["_idx", "first_date", "last_date", "isin"], kind="mergesort")
+    asof = started.drop_duplicates("_idx", keep="last")
+    isin_by_idx = dict(zip(asof["_idx"], asof["isin"].astype(str)))
+    missing_idx = raw["_idx"][~raw["_idx"].isin(isin_by_idx)]
+    if len(missing_idx):
+        earliest = m[has_win].sort_values(
+            ["_idx", "first_date", "last_date", "isin"], kind="mergesort")
+        earliest = earliest.drop_duplicates("_idx", keep="first")
+        isin_by_idx.update(dict(zip(earliest["_idx"], earliest["isin"].astype(str))))
+    raw["isin"] = raw["_idx"].map(isin_by_idx).fillna("")
+    stats["unresolved_scrip_rows"] = int((raw["isin"] == "").sum())
+    stats["pre_window_fallback_rows"] = int(len(missing_idx) - int((raw["isin"] == "").sum())) \
+        if len(missing_idx) else 0
+    raw = raw.drop(columns=["sc_code_key", "_idx"])
+    ent = dict(zip(entities["isin"].astype(str), entities["entity_id"].astype(str)))
+    raw["entity_id"] = raw["isin"].map(ent)
+    stats["no_entity_rows"] = int(raw["entity_id"].isna().sum())
+    ev = raw.dropna(subset=["entity_id"]).copy()
+    ev["scrip_cd"] = ev["SCRIP_CD"].astype(str)
+    ev["newssub"] = ev["NEWSSUB"].map(clean_text)
+    ev["amount_suspect"] = ev["amount_inr"] > AMOUNT_SUSPECT_LIMIT
+    stats["amount_suspect_rows"] = int(ev["amount_suspect"].sum())
+    stats["amount_suspect_limit_inr"] = AMOUNT_SUSPECT_LIMIT
+    out = ev[["entity_id", "isin", "scrip_cd", "newsid", "event_class",
+              "fundraise_type", "amount_inr", "amount_suspect", "meeting_date",
+              "known_at", "known_at_quality", "newssub", "headline_norm"]].copy()
+    before = len(out)
+    out = dedupe_events(out)
+    stats["events_before_dedupe"] = int(before)
+    stats["events_after_dedupe"] = int(len(out))
+    stats["duplicates_removed"] = int(before - len(out))
+    stats["known_at_min"] = str(out["known_at"].min()) if len(out) else None
+    stats["known_at_max"] = str(out["known_at"].max()) if len(out) else None
+    return out.reset_index(drop=True), stats
+
+
+# --------------------------------------------------------------------------- #
+# Coverage, precision sample, signal check
+# --------------------------------------------------------------------------- #
+def coverage_report(events: pd.DataFrame, features: pd.DataFrame,
+                    load_stats: dict) -> dict:
+    ev = events.copy()
+    by_class: dict = {}
+    by_year_class: dict = {}
+    if len(ev):
+        ev["year"] = pd.to_datetime(ev["known_at"]).dt.year
+        for cls, g in ev.groupby("event_class"):
+            by_class[str(cls)] = {
+                "events": int(len(g)),
+                "companies": int(g["entity_id"].nunique()),
+                "known_at_min": str(g["known_at"].min()),
+                "known_at_max": str(g["known_at"].max()),
+                "with_amount": int(g["amount_inr"].notna().sum()),
+                "amount_suspect": int(g["amount_suspect"].sum())
+                if "amount_suspect" in g else 0,
+                "fundraise_types": (g[g["event_class"].eq("fundraise")]
+                                    ["fundraise_type"].value_counts().to_dict()
+                                    if cls == "fundraise" else {}),
+            }
+            by_class[str(cls)]["fundraise_types"] = {
+                str(k): int(v) for k, v in by_class[str(cls)]["fundraise_types"].items()}
+        for (y, cls), g in ev.groupby(["year", "event_class"]):
+            by_year_class.setdefault(str(int(y)), {})[str(cls)] = int(len(g))
+    share = {}
+    if len(features):
+        f = features.copy()
+        f["year"] = pd.to_datetime(f["date"]).dt.year
+        for y, g in f.groupby("year"):
+            share[str(int(y))] = {
+                "month_ends": int(len(g)),
+                "share_order_win_6m": float((g["order_win_n_6m"] > 0).mean()),
+                "share_any_tracked_6m": float(
+                    (g["fundraise_any_6m"] | g["capex_flag_6m"]
+                     | g["adverse_any_6m"] | (g["order_win_n_6m"] > 0)).mean()),
+                "share_mcap_known": float(g["order_value_to_mcap_6m"].notna().mean()),
+            }
+    return {
+        "classifier_version": CLASSIFIER_VERSION,
+        "load_stats": load_stats,
+        "events_after_dedupe": int(len(ev)),
+        "companies_with_any_event": int(ev["entity_id"].nunique()) if len(ev) else 0,
+        "by_class": by_class,
+        "by_year_class": by_year_class,
+        "feature_share_by_year": share,
+        "series_ends": load_stats.get("known_at_max"),
+        "warnings": ANNOUNCEMENT_WARNINGS,
+        "ratio_features": RATIO_FEATURES,
+        "clip_features": CLIP_FEATURES,
+    }
+
+
+def precision_sample(events: pd.DataFrame, per_class: int = 20,
+                     classes=("order_win", "fundraise", "capex")) -> pd.DataFrame:
+    """Deterministic sample of classified headlines for hand judgement.
+
+    Picks start half a step in (offset ``step // 2``) so a re-run after
+    classifier fixes draws a fresh blind sample rather than re-judging the
+    same rows.
+    """
+    rows = []
+    for cls in classes:
+        g = events[events["event_class"].eq(cls)].sort_values(
+            ["known_at", "newsid"]).reset_index(drop=True)
+        if len(g) == 0:
+            continue
+        step = max(1, len(g) // per_class)
+        pick = g.iloc[step // 2::step].head(per_class)
+        for _, r in pick.iterrows():
+            rows.append({
+                "sampled_class": cls,
+                "predicted_class": r["event_class"],
+                "fundraise_type": r["fundraise_type"],
+                "known_at_utc": str(r["known_at"]),
+                "newssub": r["newssub"],
+                "headline_norm": r["headline_norm"],
+                "amount_inr": r["amount_inr"],
+                "judgement": "",
+                "correct": "",
+            })
+    return pd.DataFrame(rows)
+
+
+def signal_check(features: pd.DataFrame, panel: pd.DataFrame) -> dict:
+    """Mean per-month Spearman vs next 6/12m excess return (targets only).
+
+    Labelled signal discovery, not a book result. Base features only
+    (``_clip`` companions are winsorised copies); boolean flags excluded.
+    Splits: 2021-2023 and 2024-2025.
+    """
+    # Non-boolean base features (ratios scored raw; their _clip companions
+    # are winsorised copies and are not scored separately).
+    cols = [c for c in BASE_FEATURE_COLUMNS[2:] if features[c].dtype != bool]
+    keep = ["entity_id", "date", *[c for c in ("ret_ex_6m", "ret_ex_12m") if c in panel]]
+    m = features.merge(panel[keep], on=["entity_id", "date"], how="inner")
+    m["year"] = pd.to_datetime(m["date"]).dt.year
+    out = {}
+    for label, years in (("2021-2023", (2021, 2022, 2023)), ("2024-2025", (2024, 2025))):
+        sub = m[m["year"].isin(years)]
+        per = {}
+        for feat in cols:
+            for tgt in ("ret_ex_6m", "ret_ex_12m"):
+                if tgt not in sub:
+                    continue
+                cors = []
+                for _, g in sub.groupby("date"):
+                    gg = g.dropna(subset=[feat, tgt])
+                    if len(gg) >= 20 and gg[feat].nunique() > 1:
+                        cors.append(gg[feat].corr(gg[tgt], method="spearman"))
+                per[f"{feat}__{tgt}"] = {
+                    "mean_monthly_spearman": float(np.nanmean(cors)) if cors else None,
+                    "months": int(len(cors))}
+        out[label] = per
+    out["_label"] = "signal discovery, not a book result"
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# CLI
+# --------------------------------------------------------------------------- #
+def write_features_parquet(features: pd.DataFrame, path: Path) -> None:
+    """Write parquet with the extreme-ratio warnings in the file metadata."""
+    try:
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+    except ImportError:
+        features.to_parquet(path, index=False)
+        return
+    table = pa.Table.from_pandas(features, preserve_index=False)
+    meta = dict(table.schema.metadata or {})
+    payload = json.dumps(ANNOUNCEMENT_WARNINGS).encode("utf-8")
+    meta[b"announcement_features_warnings"] = payload
+    meta[b"warnings"] = payload
+    meta[b"classifier_version"] = CLASSIFIER_VERSION.encode("utf-8")
+    table = table.replace_schema_metadata(meta)
+    pq.write_table(table, path)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--snapshot", required=True, help="DuckDB snapshot (explicit; no default)")
+    ap.add_argument("--panel", default="D:/RealityEngine/t260_v5/forward_panel.parquet")
+    ap.add_argument("--out-dir", default="D:/RealityEngine/w3/features")
+    ap.add_argument("--start", default=None)
+    ap.add_argument("--end", default=None)
+    ap.add_argument("--overwrite", action="store_true",
+                    help="replace an existing output (default: write once, refuse)")
+    args = ap.parse_args(argv)
+
+    snap = Path(args.snapshot)
+    if not snap.exists():
+        print(f"snapshot not found: {snap}", file=sys.stderr)
+        return 2
+    panel = pd.read_parquet(args.panel)
+    panel["date"] = pd.to_datetime(panel["date"])
+    if args.start:
+        panel = panel[panel["date"] >= pd.Timestamp(args.start)]
+    if args.end:
+        panel = panel[panel["date"] <= pd.Timestamp(args.end)]
+    if "mcap" not in panel:
+        panel["mcap"] = np.nan
+
+    events, load_stats = build_events(snap)
+    print(f"events after dedupe: {len(events):,}")
+    print(f"  load stats: {load_stats}")
+
+    features = build_monthly_features(events, panel[["entity_id", "date", "mcap"]])
+
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stem = snap.stem
+    out_path = out_dir / f"announcement_features_{stem}.parquet"
+    cov_path = out_dir / f"announcement_features_{stem}_coverage.json"
+    prec_path = out_dir / f"announcement_features_{stem}_precision_sample.csv"
+    if out_path.exists() and not args.overwrite:
+        print(f"refusing to overwrite existing output (written once): {out_path}",
+              file=sys.stderr)
+        return 3
+    tmp = out_path.with_name(f"{out_path.stem}.tmp.parquet")
+    cov_tmp = cov_path.with_name(f"{cov_path.stem}.tmp.json")
+    prec_tmp = prec_path.with_name(f"{prec_path.stem}.tmp.csv")
+    write_features_parquet(features, tmp)
+
+    report = coverage_report(events, features, load_stats)
+    report["snapshot"] = str(snap)
+    report["panel"] = args.panel
+    report["output"] = str(out_path)
+    report["rows"] = int(len(features))
+    report["signal_check"] = signal_check(features, panel)
+    cov_tmp.write_text(json.dumps(report, indent=1, default=str), encoding="utf-8")
+    precision_sample(events).to_csv(prec_tmp, index=False)
+    tmp.replace(out_path)
+    cov_tmp.replace(cov_path)
+    prec_tmp.replace(prec_path)
+    print(f"wrote {out_path} ({len(features):,} rows)")
+    print(f"wrote {cov_path}")
+    print(f"wrote {prec_path} (fill judgement/correct columns by reading each headline)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,365 @@
+# BSE announcement event features, point in time (T-277, W3)
+
+Code: `reality_engine/research/announcement_features.py`. Tests:
+`reality_engine/tests/test_announcement_features.py` (73 passed).
+
+```bash
+PYTHONPATH=. python -m reality_engine.research.announcement_features \
+  --snapshot <truth_*.duckdb> [--panel D:/RealityEngine/t260_v5/forward_panel.parquet] \
+  [--out-dir D:/RealityEngine/w3/features]
+```
+
+One output parquet per snapshot, written once (refuses overwrite without
+`--overwrite`), sorted by (`entity_id`, `date`), plus a coverage JSON and a
+precision-sample CSV beside it. First run:
+`D:/RealityEngine/w3/features/announcement_features_truth_2026-12-08.parquet`
+(99,284 rows = every panel (entity, date), 95 signal dates 2019-01-31 to
+2026-11-30), `..._coverage.json`, `..._precision_sample.csv` (judgements
+filled by reading each headline; see Precision). The snapshot is opened
+read-only; no live `reality_engine/data/*.db` store is touched. Tables are
+read by name (`bse_ann`, `bse_code_isin`, `isin_entity`; `symbol_isin_history`
+was checked during exploration but is not used for mapping — SCRIP_CD windows
+are authoritative and symbol-alone resolution is never used), so the same code
+re-runs on the W1-rebuilt snapshot. Output rows carry `date` = signal date and
+no `known_at` column, so the factor-loop PIT join uses `date` (a 10:00 UTC
+`known_at` would miss the same-day midnight signal date in its `merge_asof`;
+features are already computed at the 10:00 UTC cutoff — the T-276 pattern).
+
+## What is in bse_ann (exploration, truth_2026-12-08)
+
+1,982,423 rows, 2020-01-01 to 2026-11-16 (`known_at_utc`); 5,179 distinct
+SCRIP_CD. `HEADLINE` is often generic ("As attached", "Please refer enclosed
+file": thousands of rows) while `NEWSSUB` carries the subject; the classifier
+therefore reads cleaned NEWSSUB + HEADLINE.
+
+CATEGORYNAME (top): Company Update 1,045,437; Board Meeting 212,545; Others
+175,170; Insider Trading / SAST 173,174; AGM/EGM 146,869; Result 145,315;
+Corp. Action 43,094 (+82xx variants). SUBCATNAME is a legacy coarse list
+(General, Financial Results 145,149, Newspaper Publication 142,223, Board
+Meeting 128,829, Credit Rating 12,777, Dividend 12,409, Acquisition 10,931,
+Award of Order / Receipt of Order 8,245, Resignation of Director 8,315,
+Buy back 457); fund raises have no usable SUBCATNAME and live in
+NEWSSUB/HEADLINE text.
+
+40 most common subjects (NEWSSUB, Regulation-30 prefix stripped, top of
+~200 subjects by count): Newspaper Publication 138,083; Closure of Trading
+Window 104,092; Reg. 39(3) loss of certificate 100,394; Reg. 74(5) certificate
+96,785; Analyst/Investor Meet intimation 79,958; Press Release / Media Release
+45,225; Reg. 29(2) SAST disclosure 42,614; AGM outcome 28,340; Analyst meet
+outcome 25,718; Investor Presentation 25,567; Scrutinizer's Report 33,640
+(two spellings); NAV declaration (mutual fund) 34,936; Change in Management
+23,343; Reg. 24(A) secretarial compliance 22,575; Annual Report 30,068; Change
+in Directorate 19,868; Earnings Call Transcript 16,535; Allotment of ESOP/ESPS
+13,404; Credit Rating 12,468; Board Meeting Outcome 11,979; Large Corporate
+format 9,716; Postal Ballot notice 9,647; AGM voting results 8,669;
+Resignation of Director 8,157; **Award_of_Order_Receipt_of_Order 8,029**;
+Reg. 29(1) SAST 7,806; **Acquisition 7,424**; Reg. 31(1) SAST 7,236;
+Allotment 7,227; Appointment of Company Secretary 6,869; Resignation of
+Company Secretary 6,612; Board approves Dividend 6,276; Meeting Updates
+5,971; Appointment of Statutory Auditor 5,000; BRSR 4,929; Postal Ballot
+outcome 4,726; Integrated Filing 4,429. Headline templates worth noting:
+"wins orders worth INR … crores", "has received an order worth Rs …",
+board-meeting intimations "scheduled on DD/MM/YYYY … to consider … financial
+results / fund raising / dividend", quarterly default-disclosure templates,
+and SAST boilerplate ("The Exchange has received the disclosure under
+Regulation 29…") that must not read as the company acquiring.
+
+## Classifier (announcement_features_v1, rules only)
+
+One primary class per announcement by fixed precedence, on cleaned lowered
+NEWSSUB+HEADLINE: adverse_fraud / adverse_default (fraud, wilful defaulter;
+payment/loan default, insolvency/CIRP, NPA) > adverse_auditor_resign
+(resignation of any auditor) > adverse_kmp_resign (director, company
+secretary/compliance officer, CFO, KMP, MD resignations) > adverse_regulatory
+(SEBI/exchange penalty, fine, show-cause, debar, ED investigation — narrow;
+generic "SEBI Regulations" mentions never match) > results_meeting (board
+meeting + results consideration) > fundraise > order_win > capex >
+acquisition > buyback > dividend > credit_rating > other.
+
+- **Order win**: award/receipt of order (incl. the NEWSSUB subject),
+  wins/bags/secures/receives … order(s)/contract(s) (incl. "received large
+  orders", "contract win"), work order, letter of intent/award/LOA, orders
+  worth, contract awarded/valued, order inflow/booking, signed
+  supply/service contract. "In order to" and court/NCLT/tribunal "order
+  dated" lines are stripped/excluded; regulatory, judicial and tax orders
+  with an authority word near "order" (SEBI, SAT, court, tribunal, Lok
+  Adalat, arbitration, adjudication, ED, appellate authority, commissioner,
+  bare GST / income-tax / tax-officer forms, customs, central excise — either
+  direction) are excluded unless a commercial cue (work/purchase order,
+  supply, contract, LOA/letter) is present; amendment agreements without a
+  new order are excluded. "Securities Contract Regulations" is a statute
+  name, not a contract.
+- **Fund raise** by type (instrument beats route): `qip` (QIP, qualified
+  institutional placement/buyers), `rights` (rights/right issue), `ncd`
+  (non-convertible debentures/NCD issue or allotment), `warrants` (warrant
+  issue/allotment/conversion), `preferential` (preferential
+  allotment/issue/offer, "allotted on preferential basis"/"on a preferential
+  basis"), `fpo`, else `other` (fund raising / raising of funds, incl.
+  board-meeting intimations to consider raising). Excluded: ESOP/ESPS and
+  scheme allotments, Reg-57 interest/principal certificates and NCD
+  interest/principal payment-date intimations, "no outstanding NCD"
+  compliance lines, credit-rating actions on existing debentures,
+  redemptions, anything carrying deviation/utilisation words (incl.
+  "statement on deviation or variation of funds", the slash variant
+  "utilisation/ deviation", nil-deviation, utilisation certificates),
+  monitoring agency reports, large-corporate applicability templates (all
+  spellings incl. "Non - Applicability", "Not A Large Corporate"), and
+  withdrawn issues.
+- **Capex**: capex/capital expenditure approval, capacity
+  expansion/addition/augmentation, expansion/doubling of capacity, new/
+  setting-up/inaugurated plant/factory/unit/facility, greenfield/brownfield,
+  commissioning of plant/capacity/unit/facility, commencement of
+  (commercial) production/operations at a plant/facility/unit. Excluded:
+  margin/portfolio
+  expansion, bare "manufacturing plant" mentions (e.g. a fire at a plant),
+  and surrender/cancellation of capex projects.
+- **Acquisition**: acquires/stake acquired, majority stake, merger,
+  amalgamation, takeover — SAST boilerplate ("Exchange has received the
+  disclosure under Regulation 29…") and scheme "cost of acquisition" lines
+  excluded. **Buyback**: buy-back (incl. daily buyback reports).
+  **Dividend**: dividend. **Credit rating**: credit/issuer rating
+  affirmed/revised/assigned/upgraded/downgraded; ESG-only ratings excluded.
+- **Results meeting**: board-meeting context + results consideration.
+  The announced meeting date is parsed from the text (DD/MM/YYYY,
+  DD-MM-YYYY, "12 February 2020", "February 12, 2020", DD-Mon-YYYY;
+  the date nearest a scheduled/held phrase wins).
+
+### Amounts (parse_amount_inr)
+
+First stated amount in NEWSSUB+HEADLINE, in priority order: an amount tied
+to worth/valued/aggregate/order-value/capex context with a unit; then an
+Rs/INR amount with a crore/lakh/million/billion unit (also `cr`, `crs`,
+`cr.`, `lac(s)`, `Mn`); then any `<number> <unit>`; then a bare Rs/INR figure
+at or above Rs 1 lakh (Indian comma formatting, spaces after commas, and
+decimals handled: "Rs. 1,35,00,000", "Rs 24, 19, 000", "Rs 450.5 crore",
+"Rs 1,200 million"). Guards: a number already at or above Rs 1 crore that is
+followed by a unit word is taken as rupees as-is, not multiplied again
+("Rs 7,50,00,00,000 crores" parses to 7.5e9, not 7.5e16); bare unit-less
+figures below Rs 1 lakh are rejected as truncated-unit/face-value artefacts
+(before the `Mn` unit existed, 82 of 2,444 order amounts parsed under
+Rs 1,000 this way); malformed digit groups ("28,00,0000 crores") are
+unparseable, never re-read as a sub-token worth 0; per-share/face-value
+figures ("Rs 10 each",
+"Rs 5/- per share") are skipped; foreign-currency amounts ($/USD/EUR/GBP in
+the 15 characters before the number) are not converted — a dual-stated
+"USD 14.01 million i.e. Rs 99.94 crore" parses the rupee figure. Word
+numbers and attachment-only amounts do not parse (event still counted,
+amount NaN). Parsed amounts above Rs 5 lakh crore (5e12) are flagged
+`amount_suspect` and excluded from value features (the event still counts;
+counted per class in the coverage JSON). The no-multiply guard means no
+amount is suspect in the truth_2026-12-08 run (`amount_suspect_rows: 0`);
+before the fixes, 3 fundraise amounts exceeded Rs 1e14 and the worst raw
+ratio was 368,937x — now 12.5x. Parsed amounts are stored on
+order/fundraise/capex/acquisition/buyback events only.
+
+## Point in time, dedupe, company resolution
+
+- **Cutoff**: `known_at_utc` (earliest source time in the snapshot).
+  Counts at signal date D only if `known_at_utc <= D + 10:00 UTC`
+  (= 15:30 IST on D); a 16:00 IST announcement is excluded at D and included
+  at the next signal date (unit-tested at the boundary; exactly 15:30 IST
+  counts the same day). Windows are trailing 3/6 calendar months ending at
+  the cutoff, start-exclusive.
+- **Dedupe**: by NEWSID, then by (entity, normalised headline, IST day);
+  a real published time always beats a fallback row, earliest published
+  time wins. NEWSID is unique in this snapshot; 75,882 duplicate rows
+  removed by the headline/day/company key.
+- **Fallback rows**: `known_at_precision != 'second'` or `known_at_utc`
+  NULL — 7 rows, all precision `unknown` with no usable published time,
+  flagged in coverage (`fallback_no_published_time`, NEWSIDs listed, year
+  bucket `unknown` — no year is derivable from a missing known_at) and
+  excluded from features. There is no month-shard time in bse_ann: every
+  other row carries a second-precision dissemination time.
+- **ISIN resolution**: SCRIP_CD → ISIN via `bse_code_isin` windows ASOF the
+  announcement's IST day (greatest first_date on or before it), falling back
+  to the scrip's earliest window before all windows, then `isin_entity` to
+  entity_id. This mirrors the snapshot builder's own `px_bse` mapping
+  (`build_truth_snapshot.py`): the `observed` windows only begin 2024-07-01
+  (udiff daily era) and `bse_listing` windows begin 2019-01-01, so strict
+  containment would drop 1,223,157 rows in total — 1,049,519 of 1,057,514
+  pre-2024 rows (99.2%) plus 173,638 post-2024 rows (checker recomputation;
+  the first build did exactly that and was rebuilt). ASOF + earliest
+  fallback keeps ISIN changes (splits/face-value changes open new windows,
+  e.g. scrip 532626: INE063E01046 → …01053 on 2024-10-16 → …01061 on
+  2026-07-21) landing on the ISIN the code denoted that day. Dropped rows
+  split as: 20,866 unresolved rows (70 scrips with no window at all, 1.05%
+  of volume, 0 of the 2,307 panel companies) plus 28,369 rows resolved to
+  an ISIN with no `isin_entity` row (35 ISINs) — 49,235 in total, counted in
+  coverage. Symbol is never used.
+
+## Features (per panel entity-month, all strictly known at the cutoff)
+
+Counts/values: `order_win_n_{3,6}m`, `order_value_inr_{3,6}m` (sum of parsed
+amounts; unparsed amounts contribute 0 to the sum and are counted in
+`order_value_known_n_{3,6}m`), `order_value_to_mcap_{3,6}m`,
+`days_since_last_order_win` (calendar days to the last order win at the
+cutoff, NaN if none ever). Fund raises: `fundraise_any_{3,6}m`,
+`fundraise_{qip,preferential,rights,ncd,warrants}_{3,6}m`,
+`fundraise_other_6m`, `fundraise_value_inr_6m`,
+`fundraise_value_to_mcap_6m`. Capex: `capex_flag_6m`, `capex_n_6m`.
+Extras beyond the brief list (same 6m pattern): `acquisition_flag_6m`,
+`buyback_flag_6m`, `dividend_flag_6m`, `credit_rating_flag_6m`.
+Results dates: `results_meeting_within_15d` (next announced results board
+meeting with meeting_date in [D, D+15 days], announced by the cutoff) and
+`days_to_next_results_meeting`. Adverse (6m booleans): `adverse_default_6m`,
+`adverse_fraud_6m`, `adverse_auditor_resign_6m`, `adverse_kmp_resign_6m`,
+`adverse_regulatory_6m`, `adverse_any_6m`.
+
+Every `*_to_mcap*` ratio also has a `<feature>_clip` companion winsorised to
+[-1, 1]; raw columns are kept (`order_value_to_mcap_{3,6}m`,
+`fundraise_value_to_mcap_6m` + clips). **Ratios are 0.0 (value/mcap) when
+no qualifying event falls in the window and market cap is known, and NaN
+(never 0.0) only when panel market cap is missing or non-positive;
+counts and flags stay 0/False either way.** Panel market cap is missing on
+15.25% of rows (15,146 / 99,284), which is exactly the NaN share of the
+ratio columns in this run. Worst raw ratios: `order_value_to_mcap_6m`
+12.5x, `fundraise_value_to_mcap_6m` 18.3x (clips cap both at 1.0). The
+warnings are in
+the coverage JSON (`warnings`) and the parquet metadata
+(`announcement_features_warnings` / `warnings`).
+
+## Coverage (truth_2026-12-08 run, classifier v1)
+
+1,982,423 rows loaded; 7 fallback rows excluded; 20,866 unresolved rows
+(70 scrips); 28,369 rows resolved to ISINs without an entity (35 ISINs);
+1,933,181 events before dedupe → 1,857,299 after (5,073 companies with any
+event). Series: 2020-01-01 to 2026-11-16 —
+continuous to the bse_ann end; the panel runs to 2026-11-30, so the last
+month-end sees events only to 2026-11-16.
+
+| Class | Events | Companies | With parsed amount |
+|---|---|---|---|
+| order_win | 10,103 | 1,349 | 2,305 |
+| fundraise (rights 5,111; ncd 3,677; preferential 3,526; warrants 3,524; other 3,345; qip 873; fpo 44) | 20,100 | 2,277 | 1,186 |
+| capex | 2,308 | 853 | 86 |
+| acquisition | 29,411 | 3,075 | 315 |
+| buyback | 6,320 | 237 | 26 |
+| dividend | 33,149 | 2,221 | — |
+| credit_rating | 12,975 | 1,855 | — |
+| results_meeting | 107,705 | 4,835 | — |
+| adverse_default / fraud / auditor_resign / kmp_resign / regulatory | 5,032 / 163 / 2,897 / 23,086 / 1,299 | 386 / 80 / 1,489 / 4,035 / 604 | — |
+| other | 1,602,751 | 5,057 | — |
+
+Amount-suspect rows (> Rs 5 lakh crore): 0 in every class this run (the
+no-multiply guard stops inflated parses at source; the flag and exclusion
+are unit-tested).
+
+By year (order_win / fundraise / capex): 2020: 462 / 1,242 / 124; 2021: 641 /
+1,535 / 206; 2022: 729 / 1,832 / 268; 2023: 1,198 / 2,509 / 302; 2024: 1,833 /
+4,308 / 370; 2025: 2,507 / 4,612 / 458; 2026 (to 16 Nov): 2,733 / 4,062 / 580.
+No cliff or parser break: order/fundraise classification grows with total
+filings (242k rows in 2020 → 323k in 2024), capex grows 124 → 580, and every
+class is present in every year. Share of month-ends with an order win in the
+prior 6m rises 4.9% (2020) → 9.9% (2023) → 17.5% (2026); share with any
+tracked event (order/fundraise/capex/adverse) in 6m: 34% → 54%.
+
+## Precision (hand-read sample beside the parquet)
+
+Blind sample (every k-th classified event per class starting half a step
+in, 20 each for order_win / fundraise / capex), each headline read and
+judged by the builder in
+`announcement_features_truth_2026-12-08_precision_sample.csv`:
+
+| Class | Correct | False positives (row: reason) |
+|---|---|---|
+| order_win | 19/20 | 7: RBI compounding order under FEMA (authority word not in the exclusion list) |
+| fundraise | 19/20 | 23: "not a 'large corporate'" confirmation (quoted phrase slips the exclusion) |
+| capex | 18/20 | 42: setting up a wholly owned subsidiary; 50: annexure-only headline, no capex visible |
+
+56/60 overall on this fresh blind sample.
+Amount notes in the sample (class still correct): a USD-only order value
+left NaN by design; a Rs 10,00,000 face value per debenture parsed instead
+of any aggregate on an NCD issuance. Earlier rounds: 50/60 drove the
+tax-order, amendment, redemption, Reg-57, deviation-statement,
+bare-"manufacturing plant" and surrender exclusions and the dual-currency
+guard; the independent checker's round (55/60 builder-judged) then drove
+the regulatory/judicial/tax-order exclusion (SEBI/SAT/court/Lok Adalat/
+arbitration/tribunal/refund), the utilisation-certificate,
+monitoring-agency, broadened deviation-statement and withdrawal exclusions,
+the preferential-basis / received-orders / contract-win / commencement-of-
+production catches, the bare-amount and double-count guards and the
+amount_suspect cap. All of those cases are unit tests now. The third check
+round then drove: bare tax-authority orders (`GST order received`,
+`Income Tax Order received`, state tax officer, appellate authority)
+excluded unless a commercial cue (work/purchase order, supply, contract,
+LOA) is present; the slash utilisation/deviation variant and all
+deviation/utilisation/monitoring words excluded from fundraise; large-
+corporate applicability negatives excluded in all spellings (spaced hyphen,
+"not a large corporate"); NCD interest/principal payment-date intimations
+excluded; the batch path unified onto `classify_announcement` (a keyword
+prefilter had dropped LOA/NCD rows in batch only — now one code path,
+tested identical on 228 headlines); and malformed digit-group amounts
+(`28,00,0000 crores`) parsed as unparseable rather than 0.0 (grouping
+validation plus number-boundary lookarounds). Residual known false
+positives at freeze: authority orders with the authority word outside the
+exclusion list or behind quotes/truncation (RBI compounding, quoted
+"large corporate").
+
+## Signal check (signal discovery, not a book result)
+
+Mean per-month Spearman with next 6/12-month excess return (`ret_ex_6m/12m`
+from the panel, target only), 2021–2023 (36 months) and 2024–2025 (24/21
+months). Non-boolean base features only; `_clip` companions not scored.
+
+| Feature | 2021–23 →6m | 2021–23 →12m | 2024–25 →6m | 2024–25 →12m |
+|---|---|---|---|---|
+| order_win_n_6m | +0.087 | +0.123 | +0.007 | +0.009 |
+| order_win_n_3m | +0.075 | +0.107 | +0.002 | +0.006 |
+| order_value_to_mcap_6m | +0.057 | +0.078 | +0.006 | +0.012 |
+| order_value_inr_6m | +0.056 | +0.076 | −0.004 | +0.004 |
+| days_since_last_order_win | −0.126 | −0.177 | −0.010 | −0.015 |
+| fundraise_value_to_mcap_6m | +0.001 | −0.000 | −0.008 | −0.012 |
+| capex_n_6m | +0.001 | −0.006 | +0.023 | +0.036 |
+| days_to_next_results_meeting | +0.014 | +0.014 | +0.002 | −0.035 |
+
+Honest read: order-win recency carried a real rank signal in 2021–2023
+(strongest here; consistent with the T-276 insider pattern) and faded to
+near zero in 2024–2025. Fund-raise value shows nothing; capex count is
+near-zero then mildly positive. This is signal discovery on
+truth_2026-12-08, not a book result, and per the objective it must be
+re-run on the rebuilt snapshot before acceptance.
+
+## Verification
+
+`python -m pytest -q reality_engine/tests/test_announcement_features.py`
+(73 tests, empty `REALITY_DATA_ROOT`): batch and single classification
+identical on 228 headlines incl. LOA/NCD cases; 30 hand-labelled positives (10 each
+order/fundraise/capex, incl. fund-raise types); checker-round classifier
+cases (regulatory/judicial/tax orders and fundraise compliance reports
+excluded; preferential-basis allotments, received large orders, contract
+wins and commencement-of-production caught); amount parsing (crore, lakh/
+lacs, million/Mn, billion, cr/crs/cr., commas with spaces, decimals, bare
+Indian-format rupees at/above Rs 1 lakh, dual USD/Rs, no-double-multiply,
+per-share/face-value and sub-lakh bare rejections); meeting-date parsing
+(four formats); a 16:00 IST announcement excluded at that date and included
+at the next, 15:30 IST exact included same-day; duplicates by NEWSID and by
+headline/day/company counted once; no-event ratios 0.0 with known market
+cap and NaN only with missing market cap, counts intact; amount_suspect
+excluded from values with the event still counted; `_clip` companions
+present, raw kept;
+ISIN mapping through scrip-code ISIN changes (532626 windows) and the
+pre-window ASOF fallback; fund-raise type flags/windows; results-meeting
+15-day proximity; days-since-order and capex flags. Live stores are not
+touched; the snapshot is read-only.
+
+## Not verified
+
+- Recall is unmeasured: precision was judged on classified positives only.
+  Order amounts stated only in PDF attachments (the majority) do not parse;
+  `order_value_*` sums rest on the 23% of order wins with a text amount.
+- The quarterly "disclosures of defaults" template counts as
+  adverse_default even when the attached statement is a nil return — the
+  announcement text alone cannot separate nil from real defaults.
+- Results-meeting dates parse from headline text only; meeting dates stated
+  solely in attachments are missed (the 15-day flag then stays false).
+- Pre-2024 ISIN resolution rests on the earliest-window fallback: if a
+  scrip's ISIN changed before its first observed window (2024-07-01) with no
+  `bse_listing` window recording the earlier ISIN, pre-2024 events land on
+  the later ISIN's entity. In practice ISIN changes keep the issuer prefix
+  (= panel entity_id), so entity-level features are unaffected; the stored
+  event ISIN would be wrong for such rows.
+- The precision CSV judgements are the builder's own reading (no second
+  checker yet); two capex rows were judged on visible excerpts only because
+  `headline_norm` truncates at 300 characters.
+- Adverse/regulatory and results-date classes were not hand-judged; only
+  order_win, fundraise and capex precision was measured (per the brief).
