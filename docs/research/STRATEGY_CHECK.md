@@ -213,18 +213,23 @@ python -m reality_engine.research.strategy_check check SPEC.json `
 data in the loaded snapshot) for the locked spec, after the engine's one
 blind look. It runs under exactly the same book rules as the 2021-2025
 path (costs, tax, universe, staged execution, daily index gate), starting
-with Rs 1 crore cash on the first session of the window. Signals are the
-panel dates **inside** the window: the book sits in cash until the first
-in-window panel date trades at the next session (for the live panel that
-is the first panel date on/after 2026-01-01). The daily index gate still
-uses the full index history, so the 200-session mean is available from
-earlier data, and ADV histories likewise include pre-window sessions.
-The result carries one window (`live`): after- and pre-tax CAGR on the
-window length, Sharpe, max drawdown, the strategy's total return
-(`total_return`, `total_return_pre_tax`) and the five indices'
-same-window numbers (each with `total_return`) and per-index beaten
-verdicts for that single window, plus costs, tax, trades, cash days and
-the staged-execution counts for the window.
+with Rs 1 crore cash on the first session of the window. First-signal
+rule (the engine's, and the legacy prove path's): the last panel signal
+**before** the window trades at the window's first session — for 2026
+the 2025-12-31 signal builds the book on the first 2026 session, just as
+the 2020-12-31 signal started the 2021 book — and later in-window
+month-ends rebalance as usual. The daily gate and universe tests apply
+from the first window day; their histories still come from the full
+loaded data (the 200-session gate mean and ADV deques include
+pre-window sessions). `--first-signal in_window` selects the alternative
+in-window-signals-only reading (cash until the first in-window signal
+trades at the next session) for **analysis only**; it is refused for
+`--window live`. The result carries one window (`live`): after- and
+pre-tax CAGR on the window length, Sharpe, max drawdown, the strategy's
+total return (`total_return`, `total_return_pre_tax`) and the five
+indices' same-window numbers (each with `total_return`) and per-index
+beaten verdicts for that single window, plus costs, tax, trades, cash
+days and the staged-execution counts for the window.
 
 Guards — the tool refuses with exit 2 and recomputes nothing unless all
 hold: `--window live` requires `--lock-file`; the lock record verifies
@@ -240,37 +245,26 @@ blind run must have happened first, and a second logged look also refuses
 `--window-start/--window-end` entirely before 2026-01-01 runs a
 fresh-cash research window with no lock (labelled `custom`). A window
 touching 2026 without `--window live` is refused, as are `--window live`
-combined with `--window-start/--window-end` and a lone start or end date.
-
-**Engine comparison limit (read before the blind run).** The engine
-exposes no custom window through `run_trial`; its internal
-`_run_book(window_override=...)` can start a fresh book mid-path, but it
-maps the last pre-window panel signal onto the first window session
-(the legacy prove-path mapping), whereas this tool's windowed mode uses
-only in-window signals, per the T-295 brief. The two therefore differ on
-the first trade of any window whose preceding month-end exists in the
-panel — for 2026 that is the 2025-12-31 signal (engine: first 2026
-session; this tool: the first in-window panel date). Nothing was added
-to the engine for this ticket. The orchestrator must confirm which
-first-signal rule the blind 2026 run uses before locking; the direct
-engine-vs-checker comparison for 2026 happens at that look.
+combined with `--window-start/--window-end`, a lone start or end date,
+and `--first-signal in_window` with `--window live`.
 
 Validation on a past window (no 2026 data touched), staged W3-0077 spec
 (first entry of `phase07_h.json` plus `execution {"participation": 0.02,
-"max_sessions": 10}`), window 2025-07-01..2025-12-31 from fresh cash:
-total return −3.28%, CAGR −6.44%, Sharpe −0.466, maxDD −11.52%, costs
-Rs 71,920.66, tax ≈ Rs 0, 262 trades (126 orders, 34 dropped buys),
-23 cash days, gate off 0 days, final NAV Rs 96,72,033.90, 0/5 indices
-beaten. NAV stays at Rs 1 crore through 2025-07-31 (first in-window
-signal) and first trades on 2025-08-01. The engine's internal fresh-book
-run on the same window (`_run_book` with `window_override`, in-memory
-frames, no ledger/cache writes) instead trades on 2025-07-01 from the
-2025-06-30 signal: final NAV Rs 97,24,104.05, CAGR −4.68%, Sharpe
-−0.285, maxDD −11.45%, costs Rs 79,083.21, 304 trades — the difference
-is the first-signal rule above, not a bookkeeping error (both start
-from Rs 1 crore cash on 2025-07-01; the checker's NAV is exactly
-Rs 1 crore until its first trade, the engine's already reflects the
-2025-07-01 buys).
+"max_sessions": 10}`), window 2025-07-01..2025-12-31 from fresh cash,
+default engine first-signal rule (2025-06-30 signal trades 2025-07-01):
+final NAV Rs 97,24,104.05, total return −2.37%, CAGR −4.68%, Sharpe
+−0.285, maxDD −11.45%, costs Rs 79,083.21, tax ≈ Rs 0, 304 trades
+(150 orders, 21 dropped buys), 0 cash days, gate off 0 days, 0/5 indices
+beaten. This reproduces the engine's own fresh-book run on the same
+window (internal `_run_book` with `window_override`, in-memory frames,
+no ledger/cache writes: final NAV Rs 97,24,104.05, CAGR −4.68%, Sharpe
+−0.285, maxDD −11.45%) with diff Rs 0.00 on final NAV and 0.00 points
+on CAGR (costs and trades also identical). For reference, the
+analysis-only `--first-signal in_window` reading on the same window
+(cash until the 2025-07-31 signal trades 2025-08-01) gives final NAV
+Rs 96,72,033.90, CAGR −6.44%, Sharpe −0.466, maxDD −11.52%, 262 trades —
+the two readings differ only in the first trade's timing and its
+knock-on path.
 
 ## Demo evidence (T-278, 9 Dec 2026)
 
@@ -334,12 +328,14 @@ temp snapshot/panel files, including tamper detection (rewriting the
 panel flips `verify` to FAIL, editing a recorded number fails the
 numbers hash, and editing a number plus repairing `numbers_sha256`
 still fails `verify --recompute`); T-295 windowed runs — a synthetic
-2026 window with hand-computed NAV from fresh cash (only in-window
-signals trade; pre-window decoy ignored; 20% ST tax), the live-guard
-refusals (no lock file, unverifiable lock, no `engine_signature`,
-spec mismatch, zero and two logged looks, a research window touching
-2026), a guarded `--window live` CLI success on tiny inputs, and a
-lock-free past research window. The real-data demos above reproduce the
+2026 window with hand-computed NAV from fresh cash under the engine
+first-signal rule (pre-window signal trades on the first session, the
+next signal's rebalance trim and 20% ST tax hand-derived) and under
+`--first-signal in_window`, the live-guard refusals (no lock file,
+unverifiable lock, no `engine_signature`, spec mismatch, zero and two
+logged looks, a research window touching 2026, `in_window` with
+`--window live`), a guarded `--window live` CLI success on tiny inputs,
+and a lock-free past research window. The real-data demos above reproduce the
 engine's staged and unstaged W3-0077 numbers to the rupee (costs/tax
 within Rs 0.01 of the stored figures).
 

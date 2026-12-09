@@ -55,13 +55,17 @@ Rs 1 crore cash, but only after the engine's one logged look: the lock
 must verify, carry an ``engine_signature``, match the spec on the command
 line, and ``live_looks.jsonl`` must hold exactly one entry for its
 ``lock_id``. ``--window-start/--window-end`` entirely before 2026-01-01
-runs a fresh-cash research window with no lock. In both windowed modes
-the signals used are the panel dates inside the window (the book sits in
-cash until the first in-window signal trades at the next session), the
-daily index gate still uses the full index history, and the result
-reports one window (``live`` or ``custom``) with totals and per-index
-beaten verdicts. A window touching 2026 without ``--window live`` is
-refused.
+runs a fresh-cash research window with no lock. First-signal rule: the
+engine's rule, same as the legacy prove path — the last panel signal
+before the window trades at the window's first session (for 2026, the
+2025-12-31 signal builds the book on the first 2026 session), later
+in-window signals rebalance as usual, and the daily gate/universe tests
+apply from the first window day (their histories still come from the
+full loaded data). ``--first-signal in_window`` keeps the alternative
+in-window-signals-only reading selectable for analysis; it is refused
+for ``--window live``. The result reports one window (``live`` or
+``custom``) with totals and per-index beaten verdicts. A window touching
+2026 without ``--window live`` is refused.
 
 CLI::
 
@@ -884,16 +888,27 @@ def _gate_states(vals: Sequence[float], sma_days: int, confirm_days: int) -> Lis
     return out
 
 
+FIRST_SIGNAL_MODES = ("pre_window", "in_window")
+
+
 def run_book(spec: CheckedSpec, panel: pd.DataFrame, market: Market,
-             window: Optional[Tuple[str, str]] = None) -> Dict[str, Any]:
+             window: Optional[Tuple[str, str]] = None,
+             first_signal: str = "pre_window") -> Dict[str, Any]:
     """Run the day-loop book.
 
-    ``window=None`` is the legacy prove path (2021-2025, signals before the
-    window map onto its first session, as before). A ``(lo, hi)`` window
-    starts a fresh Rs 1 crore cash book on its first session and uses only
-    panel signals dated inside the window; the gate and ADV histories still
-    come from the full market/index data loaded into ``market``.
+    ``window=None`` is the legacy prove path (2021-2025). A ``(lo, hi)``
+    window starts a fresh Rs 1 crore cash book on its first session; the
+    gate and ADV histories still come from the full market/index data
+    loaded into ``market``. First-signal rule (engine rule, the default):
+    the last panel signal before the window maps onto the window's first
+    session, exactly as the legacy path (and the engine) do — for a 2026
+    window that is the 2025-12-31 signal. ``first_signal="in_window"``
+    (analysis only, refused for live) instead uses only signals dated
+    inside the window, so the book sits in cash until the first
+    in-window signal trades at the next session.
     """
+    if first_signal not in FIRST_SIGNAL_MODES:
+        raise ValueError(f"first_signal must be one of {FIRST_SIGNAL_MODES}, got {first_signal!r}")
     ranked_by_date, veto_by_date = prepare_signals(spec, panel)
     windowed = window is not None
     if windowed:
@@ -905,7 +920,7 @@ def run_book(spec: CheckedSpec, panel: pd.DataFrame, market: Market,
         raise ValueError(f"insufficient trading days in window {lo}..{hi}: {len(days)}")
     exec_by_day: Dict[str, str] = {}
     for s_date in sorted(ranked_by_date):
-        if windowed and not (lo <= str(s_date)[:10] <= hi):
+        if windowed and first_signal == "in_window" and not (lo <= str(s_date)[:10] <= hi):
             continue
         pos = bisect.bisect_right(days, s_date)
         if pos < len(days):
@@ -1478,12 +1493,14 @@ def _total_return(navs: Sequence[float]) -> float:
 
 def compute_result(spec: CheckedSpec, panel: pd.DataFrame, market: Market,
                    window: Optional[Tuple[str, str]] = None,
-                   window_label: Optional[str] = None) -> Dict[str, Any]:
+                   window_label: Optional[str] = None,
+                   first_signal: str = "pre_window") -> Dict[str, Any]:
     """Legacy (``window=None``) learn/check/prove result, or a single
     windowed result labelled ``live``/``custom`` when ``window`` is given."""
     if window is not None:
         return _compute_windowed_result(spec, panel, market, window,
-                                        window_label or "custom")
+                                        window_label or "custom",
+                                        first_signal=first_signal)
     book = run_book(spec, panel, market)
     dates = book["dates"]
     windows: Dict[str, Any] = {}
@@ -1548,9 +1565,10 @@ def compute_result(spec: CheckedSpec, panel: pd.DataFrame, market: Market,
 
 
 def _compute_windowed_result(spec: CheckedSpec, panel: pd.DataFrame, market: Market,
-                             window: Tuple[str, str], label: str) -> Dict[str, Any]:
+                             window: Tuple[str, str], label: str,
+                             first_signal: str = "pre_window") -> Dict[str, Any]:
     lo, hi = str(window[0])[:10], str(window[1])[:10]
-    book = run_book(spec, panel, market, window=(lo, hi))
+    book = run_book(spec, panel, market, window=(lo, hi), first_signal=first_signal)
     dates = book["dates"]
     st_at = dict(slice_stats(dates, book["nav_after_tax"]))
     st_pt = dict(slice_stats(dates, book["nav_pre_tax"]))
@@ -1571,7 +1589,7 @@ def _compute_windowed_result(spec: CheckedSpec, panel: pd.DataFrame, market: Mar
     result = {
         "spec": spec.to_dict(),
         "spec_sha256": spec_sha256(spec),
-        "window": {"label": label, "start": lo, "end": hi},
+        "window": {"label": label, "start": lo, "end": hi, "first_signal": first_signal},
         "strategy": {
             "windows": {label: {"after_tax": st_at, "pre_tax": st_pt}},
             "costs_inr": book["costs_inr"],
@@ -1616,7 +1634,8 @@ def run_check(spec_raw: Mapping[str, Any], snapshot: Path, panel_path: Path,
 def run_check_windowed(spec_raw: Mapping[str, Any], snapshot: Path, panel_path: Path,
                        extra_paths: Sequence[Path] = (),
                        window: Tuple[str, Optional[str]] = (LIVE_START, None),
-                       window_label: Optional[str] = None) -> Dict[str, Any]:
+                       window_label: Optional[str] = None,
+                       first_signal: str = "pre_window") -> Dict[str, Any]:
     """Windowed recomputation. ``window[1] is None`` (live) ends the window
     on the last day present in the loaded market data."""
     spec = parse_spec(spec_raw)
@@ -1625,7 +1644,8 @@ def run_check_windowed(spec_raw: Mapping[str, Any], snapshot: Path, panel_path: 
     lo = str(window[0])[:10]
     hi = str(window[1])[:10] if window[1] else (market.days[-1] if market.days else lo)
     label = window_label or ("live" if lo == LIVE_START and not window[1] else "custom")
-    return compute_result(spec, panel, market, window=(lo, hi), window_label=label)
+    return compute_result(spec, panel, market, window=(lo, hi), window_label=label,
+                          first_signal=first_signal)
 
 
 # --------------------------------------------------------------------------- #
@@ -2138,6 +2158,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                          help="research window start YYYY-MM-DD (with --window-end; must end before 2026-01-01)")
     p_check.add_argument("--window-end", default=None,
                          help="research window end YYYY-MM-DD (with --window-start; must end before 2026-01-01)")
+    p_check.add_argument("--first-signal", choices=FIRST_SIGNAL_MODES, default="pre_window",
+                         help="windowed first-signal rule: pre_window = engine rule (last "
+                              "pre-window signal trades at the first window session; default); "
+                              "in_window = analysis only, refused for --window live")
     p_check.add_argument("--lock-file", default=None,
                          help="verified lock record required by --window live")
     p_check.add_argument("--live-looks", default=str(DEFAULT_LIVE_LOOKS),
@@ -2165,6 +2189,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if args.window == "live":
                 if args.window_start or args.window_end:
                     raise ValueError("--window live cannot be combined with --window-start/--window-end")
+                if args.first_signal == "in_window":
+                    raise ValueError(
+                        "--first-signal in_window is analysis-only and is refused for "
+                        "--window live: the live recomputation must use the engine "
+                        "(pre_window) first-signal rule")
                 if not args.lock_file:
                     raise ValueError(
                         "--window live requires --lock-file LOCK.json (a verified lock "
@@ -2172,7 +2201,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 check_live_lock(spec_raw, Path(args.lock_file), Path(args.live_looks))
                 result = run_check_windowed(
                     spec_raw, Path(args.snapshot), Path(args.panel), extras,
-                    window=(LIVE_START, None), window_label="live")
+                    window=(LIVE_START, None), window_label="live",
+                    first_signal=args.first_signal)
             elif args.window_start or args.window_end:
                 if not (args.window_start and args.window_end):
                     raise ValueError("--window-start and --window-end must be given together")
@@ -2184,7 +2214,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                         f"(research windows must end before {LIVE_START})")
                 result = run_check_windowed(
                     spec_raw, Path(args.snapshot), Path(args.panel), extras,
-                    window=(lo, hi), window_label="custom")
+                    window=(lo, hi), window_label="custom",
+                    first_signal=args.first_signal)
             else:
                 result = run_check(spec_raw, Path(args.snapshot), Path(args.panel), extras)
             result["inputs"] = {
@@ -2196,6 +2227,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if args.window == "live":
                 result["inputs"]["lock_file"] = str(Path(args.lock_file))
                 result["inputs"]["live_looks"] = str(Path(args.live_looks))
+            if args.window == "live" or args.window_start or args.window_end:
+                result["inputs"]["first_signal"] = args.first_signal
             expect_result = None
             if args.expect:
                 expect_result = compare_expect(result, _load_json(Path(args.expect)))

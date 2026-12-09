@@ -367,9 +367,11 @@ def _frames_range(start: str, end: str, double_from: str, panel_rows, declining:
     return panel, pd.DataFrame(mkt), idx
 
 
-# 2025-12-31 decoy ranks BBB first; 2026-01-30 ranks AAA first. AAA doubles
-# from 2026-02-15, BBB flat. In-window signals only: cash until the 2026-01-30
-# signal trades at the next session (2026-02-02, AAA still 100).
+# 2025-12-31 (pre-window) ranks BBB first; 2026-01-30 ranks AAA first. AAA
+# doubles from 2026-02-15, BBB flat. Engine rule (default): the 2025-12-31
+# signal trades on the first window session (2026-01-01, AAA still 100) and
+# the 2026-01-30 signal rebalances on 2026-02-02. in_window mode instead
+# sits in cash until 2026-02-02.
 _PANEL_2026 = [
     {"date": "2025-12-31", "entity_id": "AAA", "sig": 1.0, "bad": 0},
     {"date": "2025-12-31", "entity_id": "BBB", "sig": 2.0, "bad": 0},
@@ -385,26 +387,47 @@ def test_windowed_custom_hand_nav_starts_in_cash():
     res = sc.compute_result(sc.parse_spec(_spec()), panel, market,
                             window=("2026-01-01", "2026-03-31"), window_label="custom")
     p = CAP / 15.0
-    # Fresh cash book: no trade before the first in-window signal executes
-    # (2026-02-02); the 2025-12-31 decoy signal must not trade on 2026-01-01.
-    assert res["window"] == {"label": "custom", "start": "2026-01-01", "end": "2026-03-31"}
+    # Engine rule (default): fresh cash, but the last pre-window signal
+    # (2025-12-31) trades on the first window session 2026-01-01: buy p of
+    # AAA and p of BBB at 100 (buy fees 0.003p, so day-1 NAV = CAP-0.003p).
+    # The 2026-01-30 signal rebalances on 2026-02-02: open NAV there is
+    # CAP-0.003p, so each name's target is (CAP-0.003p)/15 = p-d with
+    # d = 0.0002p, and d of each name is sold at 100 (zero gain). Final
+    # liquidation 2026-03-31: AAA (p-d) at 200, BBB (p-d) at 100.
+    # Costs: buys 0.003p + Feb sells 0.003d + final 0.0045(p-d)
+    #      = 0.0075p - 0.0015d.  ST tax 20% (post-2024-07-23 fallback) on
+    # AAA's final gain (p-d) -> 0.20(p-d).
+    d = 0.0002 * p
+    assert res["window"] == {"label": "custom", "start": "2026-01-01",
+                             "end": "2026-03-31", "first_signal": "pre_window"}
     assert res["nav_path"]["dates"][0] == "2026-01-01"
-    assert res["nav_path"]["after_tax"][0] == pytest.approx(CAP, rel=1e-12)
+    assert res["nav_path"]["after_tax"][0] == pytest.approx(CAP - 0.003 * p, rel=1e-9)
     by_date = dict(zip(res["nav_path"]["dates"], res["nav_path"]["after_tax"]))
-    assert by_date["2026-01-30"] == pytest.approx(CAP, rel=1e-12)
-    # Buy p of AAA and p of BBB at 100 on 2026-02-02; AAA sells at 200 and
-    # BBB at 100 in the final liquidation on 2026-03-31.
-    # Costs 0.0075p (as the 2021 hand case); ST tax at the post-2024-07-23
-    # fallback rate 20% on AAA's gain p -> 0.20p.
-    assert res["strategy"]["costs_inr"] == pytest.approx(0.0075 * p, abs=1e-6)
-    assert res["strategy"]["taxes_inr"] == pytest.approx(0.20 * p, abs=1e-6)
-    assert res["strategy"]["trades"] == 4
-    assert res["strategy"]["final_nav_inr"] == pytest.approx(CAP + 0.7925 * p, rel=1e-9)
+    assert by_date["2026-01-30"] == pytest.approx(CAP - 0.003 * p, rel=1e-9)
+    assert res["strategy"]["costs_inr"] == pytest.approx(0.0075 * p - 0.0015 * d, abs=1e-6)
+    assert res["strategy"]["taxes_inr"] == pytest.approx(0.20 * (p - d), abs=1e-6)
+    assert res["strategy"]["trades"] == 6
+    assert res["strategy"]["final_nav_inr"] == pytest.approx(
+        CAP + 0.7925 * p - 0.7985 * d, rel=1e-9)
     assert res["strategy"]["final_nav_pre_tax_inr"] == pytest.approx(
-        CAP + 0.9925 * p, rel=1e-9)
-    assert res["strategy"]["total_return"] == pytest.approx(0.7925 / 15.0, rel=1e-9)
+        CAP + 0.9925 * p - 0.9985 * d, rel=1e-9)
+    # total_return is first-to-last NAV in the window (base = day-1 NAV
+    # CAP-0.003p after the opening buys), as in slice_stats.
+    want_total = (CAP + 0.7925 * p - 0.7985 * d) / (CAP - 0.003 * p) - 1.0
+    assert res["strategy"]["total_return"] == pytest.approx(want_total, rel=1e-9)
     st = res["strategy"]["windows"]["custom"]["after_tax"]
-    assert st["total_return"] == pytest.approx(0.7925 / 15.0, rel=1e-9)
+    assert st["total_return"] == pytest.approx(want_total, rel=1e-9)
+    # Analysis-only in_window mode on the same frames: cash until the
+    # 2026-01-30 signal trades on 2026-02-02, no rebalance trim.
+    res_iw = sc.compute_result(sc.parse_spec(_spec()), panel, market,
+                               window=("2026-01-01", "2026-03-31"), window_label="custom",
+                               first_signal="in_window")
+    assert res_iw["window"]["first_signal"] == "in_window"
+    assert res_iw["nav_path"]["after_tax"][0] == pytest.approx(CAP, rel=1e-12)
+    assert res_iw["strategy"]["costs_inr"] == pytest.approx(0.0075 * p, abs=1e-6)
+    assert res_iw["strategy"]["taxes_inr"] == pytest.approx(0.20 * p, abs=1e-6)
+    assert res_iw["strategy"]["trades"] == 4
+    assert res_iw["strategy"]["final_nav_inr"] == pytest.approx(CAP + 0.7925 * p, rel=1e-9)
     assert st["cagr"] > 0.0 and st["n"] > 3
     # Indices decline 100 -> 90 over the Dec-Mar frames; the windowed pairs
     # (2026-01-01..2026-03-31) give the index total return for the window.
@@ -531,17 +554,29 @@ def test_live_window_guard_refusals_and_success(tmp_path, capsys):
     assert rc == 2
     assert "touches 2026" in capsys.readouterr().err
 
-    # Success: verified amended lock + exactly one logged look.
+    # in_window is analysis-only: refused for the live recomputation.
+    rc = sc.main(base + ["--window", "live", "--lock-file", str(lockfile),
+                         "--live-looks", str(looks), "--first-signal", "in_window"])
+    assert rc == 2
+    assert "analysis-only" in capsys.readouterr().err
+
+    # Success: verified amended lock + exactly one logged look. Engine
+    # first-signal rule: 2025-12-31 signal builds the book on 2026-01-01,
+    # 2026-01-30 signal trims d=0.0002p per name on 2026-02-02 (hand case
+    # in test_windowed_custom_hand_nav_starts_in_cash).
     out_json = tmp_path / "live.json"
     rc = sc.main(base + ["--window", "live", "--lock-file", str(lockfile),
                          "--live-looks", str(looks), "--out", str(out_json)])
     assert rc == 0, capsys.readouterr().err
     result = json.loads(out_json.read_text(encoding="utf-8"))
     p = CAP / 15.0
-    assert result["window"] == {"label": "live", "start": "2026-01-01", "end": "2026-03-31"}
-    assert result["strategy"]["final_nav_inr"] == pytest.approx(CAP + 0.7925 * p, rel=1e-9)
-    assert result["strategy"]["taxes_inr"] == pytest.approx(0.20 * p, abs=1e-6)
-    assert result["strategy"]["trades"] == 4
+    d = 0.0002 * p
+    assert result["window"] == {"label": "live", "start": "2026-01-01",
+                                "end": "2026-03-31", "first_signal": "pre_window"}
+    assert result["strategy"]["final_nav_inr"] == pytest.approx(
+        CAP + 0.7925 * p - 0.7985 * d, rel=1e-9)
+    assert result["strategy"]["taxes_inr"] == pytest.approx(0.20 * (p - d), abs=1e-6)
+    assert result["strategy"]["trades"] == 6
     assert result["inputs"]["lock_file"] == str(lockfile)
     assert "live" in result["strategy"]["windows"]
     assert "live" in result["indices"][sc.INDEX5[0]]
@@ -559,9 +594,15 @@ def test_past_research_window_without_lock(tmp_path, capsys):
                   "--out", str(out_json)])
     assert rc == 0, capsys.readouterr().err
     result = json.loads(out_json.read_text(encoding="utf-8"))
-    assert result["window"] == {"label": "custom", "start": "2025-07-01", "end": "2025-12-31"}
-    # Only in-window panel date is 2025-12-31, which has no next session
-    # inside the window: the fresh-cash book never trades.
-    assert result["strategy"]["trades"] == 0
-    assert result["strategy"]["final_nav_inr"] == pytest.approx(CAP, rel=1e-12)
-    assert result["strategy"]["total_return"] == pytest.approx(0.0, abs=1e-12)
+    assert result["window"] == {"label": "custom", "start": "2025-07-01",
+                                "end": "2025-12-31", "first_signal": "pre_window"}
+    # Engine rule: the last pre-window signal (2020-12-31) builds the book
+    # on 2025-07-01. Both names stay at 100 through 2025, so the round trip
+    # costs 0.006p (0.003p each side) and loses nothing else.
+    p = CAP / 15.0
+    assert result["strategy"]["trades"] == 4
+    assert result["strategy"]["costs_inr"] == pytest.approx(0.006 * p, abs=1e-6)
+    assert result["strategy"]["final_nav_inr"] == pytest.approx(CAP - 0.006 * p, rel=1e-9)
+    # Base is day-1 NAV (CAP-0.003p after opening buy fees).
+    assert result["strategy"]["total_return"] == pytest.approx(
+        (CAP - 0.006 * p) / (CAP - 0.003 * p) - 1.0, rel=1e-9)
