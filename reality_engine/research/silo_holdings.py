@@ -1574,7 +1574,7 @@ def build_silo(snapshot: Path, out: Path, data_dir: Path | None = None, extra_cs
             v2b = _sqlite_frame(data_dir, "insider_trades_v2", """
                 SELECT symbol, person_name AS person_raw, person_category, transaction_type, mode AS acquisition_mode,
                        qty AS securities_qty, value_inr AS securities_value,
-                       CAST(trade_from AS DATE) AS trade_from, CAST(known_at AS TIMESTAMP) AS known_at_utc,
+                       trade_from, known_at AS known_at_utc,
                        source_key AS src_row, isin AS isin_v2
                 FROM insider_trades_v2 WHERE source='bse'""")
             if not v2b.empty:

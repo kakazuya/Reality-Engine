@@ -976,3 +976,61 @@ def test_C3_served_fallback_unaffected_by_candidate_failure_classes():
     empty = silo.match_corporate_actions(acts, anns.iloc[0:0], "run-c3served")
     assert len(empty) == 5 and (empty["known_at_source"] == "ex_date_fallback").all()
     assert empty["candidate_announcement_id"].isna().all()
+
+
+def test_C3check5_bse_sqlite_text_dates_never_1970(tmp_path):
+    # C3_check_5 blocking defect: the BSE insider_trades_v2 query is SQLite, but used
+    # DuckDB-style CAST(trade_from AS DATE) / CAST(known_at AS TIMESTAMP). In SQLite
+    # CAST('2019-01-31' AS DATE) = integer 2019, and pd.to_datetime(int) lands at 1970 —
+    # corrupting all 150,006 BSE rows and collapsing their dedup key to one 1970 date.
+    # The builder must select the raw text columns (parsed by pd.to_datetime downstream).
+    from pathlib import Path
+    src = Path(silo.__file__).read_text(encoding="utf-8")
+    block = src.split("v2b = _sqlite_frame", 1)[1].split("WHERE source='bse'", 1)[0]
+    assert "CAST(" not in block.upper(), f"BSE SQLite query must not CAST date text: {block}"
+
+    import sqlite3
+    con = sqlite3.connect(tmp_path / "equity_intelligence.db")
+    con.execute("""CREATE TABLE insider_trades_v2 (symbol TEXT, person_name TEXT, person_category TEXT,
+        transaction_type TEXT, mode TEXT, qty REAL, value_inr REAL, trade_from TEXT,
+        known_at TEXT, source_key TEXT, isin TEXT, source TEXT)""")
+    rows = [
+        # EMAMILTD shape from C3_check_5 spot-check 7: EI text 2020-03-26.
+        ("EMAMILTD", "A Shah", "Promoter", "Buy", "Market Purchase", 100.0, 1000.0,
+         "2020-03-26", None, "bse:1", "INE001A01010", "bse"),
+        # Same person/side/value on a DISTINCT trade date: must stay live (the 1970
+        # collapse superseded such rows wholesale — 121,954 of 150,006 BSE rows).
+        ("EMAMILTD", "A Shah", "Promoter", "Buy", "Market Purchase", 100.0, 1000.0,
+         "2020-03-27", None, "bse:2", "INE001A01010", "bse"),
+        # Same date+value re-filed: still superseded by dedup on the real date.
+        ("EMAMILTD", "A Shah", "Promoter", "Buy", "Market Purchase", 100.0, 1000.0,
+         "2020-03-26", None, "bse:3", "INE001A01010", "bse"),
+    ]
+    con.executemany("INSERT INTO insider_trades_v2 VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+    con.commit()
+    con.close()
+    # The builder's BSE query shape (text columns, no CASTs).
+    got = silo._sqlite_frame(tmp_path, "insider_trades_v2", """
+        SELECT symbol, person_name AS person_raw, person_category, transaction_type, mode AS acquisition_mode,
+               qty AS securities_qty, value_inr AS securities_value,
+               trade_from, known_at AS known_at_utc,
+               source_key AS src_row, isin AS isin_v2
+        FROM insider_trades_v2 WHERE source='bse'""")
+    parsed = pd.to_datetime(got["trade_from"], errors="coerce")
+    assert parsed.iloc[0] == pd.Timestamp("2020-03-26")
+    assert (parsed.dt.year != 1970).all()
+    assert set(parsed.dt.strftime("%Y-%m-%d")) == {"2020-03-26", "2020-03-27"}
+    # Dedup keys on the real dates: distinct-date row stays live, same-date refile superseded.
+    canon = got.copy()
+    canon["trade_from"] = parsed
+    canon["isin_resolved"] = canon["isin_v2"]
+    canon["securities_value_clean"] = canon["securities_value"]
+    canon["known_at_utc"] = pd.to_datetime(canon["known_at_utc"], utc=True, errors="coerce")
+    canon["known_at_utc"] = canon["known_at_utc"].fillna(
+        pd.Series(pd.to_datetime(["2020-03-28", "2020-03-29", "2020-03-30"], utc=True), index=canon.index))
+    canon["intimation_date"] = pd.NaT
+    canon["prev_app_id"] = pd.NA
+    out = silo.dedup_canonical_insider(canon).set_index("src_row")
+    assert not bool(out.loc["bse:1", "is_superseded"])  # keeper
+    assert not bool(out.loc["bse:2", "is_superseded"])  # distinct date: live
+    assert bool(out.loc["bse:3", "is_superseded"])      # same-date refile: superseded
