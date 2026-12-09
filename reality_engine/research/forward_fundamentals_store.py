@@ -107,6 +107,7 @@ PROVE_FROM = "2021-01-01"  # Prove phase: PROVE_FROM <= date < LIVE_FROM (as tra
 # v4 settings, fixed by the T-261 brief before the v4 build (pre-registered, 7 Dec 2026)
 PAT_MODEL_WEIGHT = 0.5  # est_pat_1y = recurring PAT + 0.5 x model change (equal weight with no-change)
 FWD_EY_MAX = 1.5  # |forward earnings yield| above 150%: pathological (unit or share-count trap), blanked
+TRAILING_OCF_YIELD_MAX = 3.0  # |trailing OCF yield| above 300%: same trap on the trailing side (F03)
 MCAP_STEP_MAX = 3.0  # month-on-month mcap step over total-return step outside 1/3x..3x: share count suspect
 MCAP_STEP_MAX_GAP_DAYS = 40  # compared only with the previous month-end
 SECTOR_MIN_NAMES = 5  # the sector z-score needs 5 names on the date, else the date z-score is used
@@ -645,6 +646,83 @@ def share_factor(table: dict, entity, after, upto) -> float:
     if hi <= lo:
         return 1.0
     return float(np.exp(cum[hi - 1] - (cum[lo - 1] if lo > 0 else 0.0)))
+
+
+def _as_us_naive(values: pd.Series) -> pd.Series:
+    """Timestamps as tz-naive datetime64[us] (merge_asof needs matching dtypes)."""
+    s = pd.to_datetime(values, errors="coerce")
+    if getattr(s.dtype, "tz", None) is not None:
+        s = s.dt.tz_convert("UTC").dt.tz_localize(None)
+    return s.astype("datetime64[us]")
+
+
+def sanitise_filed_shares(filed: pd.DataFrame, px_daily: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
+    """Blank (or EPS-verified power-of-ten fix) implausible filed share counts (F19).
+
+    `filed`: entity_id, known, shares, optionally pat / eps_basic (same filing).
+    `px_daily`: entity_id, date, close. The PIT close is the last close on or
+    before `known` (backward merge_asof within 30 days). A row whose
+    shares x close is above MAX_PLAUSIBLE_MCAP or below Rs 1e6 is implausible:
+    when the same filing's PAT and Basic EPS imply the share count
+    (pat / eps_basic) and the filed count is that count times a whole power of
+    ten, the filed count is divided back; otherwise shares is blanked so an
+    unverified count cannot enter clean_share_counts and be confirmed by
+    GLITCH_CONFIRM. Plausible rows and rows with no PIT close are unchanged.
+    """
+    out = filed.copy()
+    counts = {"fixed_pow10_by_eps": 0, "blanked_implausible": 0}
+    for col in ("pat", "eps_basic"):
+        if col not in out:
+            out[col] = np.nan
+    if out.empty or "shares" not in out or px_daily is None or px_daily.empty \
+            or not {"entity_id", "date", "close"} <= set(px_daily.columns):
+        return out, counts
+    px = px_daily.copy()
+    px["_ent"] = px["entity_id"].astype(str)
+    px["_px_date"] = _as_us_naive(px["date"])
+    px["close"] = pd.to_numeric(px["close"], errors="coerce")
+    px = px[(px["close"] > 0) & px["_px_date"].notna()].sort_values("_px_date", kind="mergesort")
+    if px.empty:
+        return out, counts
+    work = out.copy()
+    work["_ent"] = work["entity_id"].astype(str)
+    work["_known_ts"] = _as_us_naive(work["known"]) if "known" in work else pd.Series(
+        pd.NaT, index=work.index, dtype="datetime64[us]")
+    work["_pos"] = np.arange(len(work))
+    merged = pd.merge_asof(
+        work.sort_values("_known_ts", kind="mergesort"),
+        px[["_ent", "_px_date", "close"]].rename(columns={"close": "_px_close"}),
+        left_on="_known_ts", right_on="_px_date", by="_ent",
+        direction="backward", tolerance=pd.Timedelta("30D"),
+    ).sort_values("_pos", kind="mergesort")
+    shares = pd.to_numeric(merged["shares"], errors="coerce").to_numpy(dtype=float, copy=True)
+    pat = pd.to_numeric(merged["pat"], errors="coerce").to_numpy(dtype=float)
+    eps = pd.to_numeric(merged["eps_basic"], errors="coerce").to_numpy(dtype=float)
+    close = pd.to_numeric(merged["_px_close"], errors="coerce").to_numpy(dtype=float)
+    for i in range(len(merged)):
+        s, c = shares[i], close[i]
+        if not np.isfinite(c) or c <= 0 or not np.isfinite(s):
+            continue
+        if not (s * c > MAX_PLAUSIBLE_MCAP or s * c < 1e6):
+            continue
+        fixed = False
+        p, e = pat[i], eps[i]
+        if np.isfinite(p) and np.isfinite(e) and abs(p) >= 1e7 and abs(e) >= 0.5 and s > 0:
+            eps_s = p / e
+            if eps_s > 0 and np.isfinite(eps_s):
+                k = int(round(float(np.log10(s / eps_s))))
+                corrected = s / (10.0 ** k) if abs(k) <= 7 else np.nan
+                if k != 0 and abs(k) <= 7 and 0.90 <= corrected / eps_s <= 1.10 \
+                        and 1e6 <= corrected * c <= MAX_PLAUSIBLE_MCAP:
+                    shares[i] = corrected
+                    counts["fixed_pow10_by_eps"] += 1
+                    fixed = True
+        if not fixed:
+            shares[i] = np.nan
+            counts["blanked_implausible"] += 1
+    merged["shares"] = shares
+    return merged.drop(columns=["_ent", "_known_ts", "_pos", "_px_date", "_px_close"],
+                       errors="ignore"), counts
 
 
 def clean_share_counts(filings: pd.DataFrame, events: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
@@ -1495,7 +1573,9 @@ def mcap_step_suspect(panel: pd.DataFrame) -> pd.Series:
 def derive_forward_valuation(panel: pd.DataFrame) -> pd.DataFrame:
     """Forward valuation from est_*_1y and the same day's market cap, then the v4 guard.
 
-    fwd_valuation_guard (v4): |fwd_ey_1y| > FWD_EY_MAX, or a market-cap step the total return
+    fwd_valuation_guard (v4): |fwd_ey_1y| > FWD_EY_MAX, an extreme trailing
+    earnings/OCF yield (F03: |earnings_yield| or |earnings_yield_recurring| > FWD_EY_MAX,
+    |ocf_yield| > TRAILING_OCF_YIELD_MAX), or a market-cap step the total return
     does not explain (mcap_step_suspect). On a guarded row every FWD_VALUATION_COLS value is blanked
     and, since F03, the trailing price-scaled ratios (TRAILING_VALUATION_COLS) are blanked too:
     the same bad share count / market cap feeds both (t260_v7 did this in its parquet only).
@@ -1509,7 +1589,11 @@ def derive_forward_valuation(panel: pd.DataFrame) -> pd.DataFrame:
     out["implied_pat_growth"] = est / out["ttm_pat"].where(out["ttm_pat"] > 0) - 1.0
     out["fwd_vs_ttm_ey_spread"] = out["fwd_ey_1y"] - out["earnings_yield"]
     out = derive_v4_valuation(out)
-    guard = (out["fwd_ey_1y"].abs() > FWD_EY_MAX).fillna(False) | mcap_step_suspect(out)
+    guard = ((out["fwd_ey_1y"].abs() > FWD_EY_MAX).fillna(False)
+             | (_col(out, "earnings_yield").abs() > FWD_EY_MAX).fillna(False)
+             | (_col(out, "earnings_yield_recurring").abs() > FWD_EY_MAX).fillna(False)
+             | (_col(out, "ocf_yield").abs() > TRAILING_OCF_YIELD_MAX).fillna(False)
+             | mcap_step_suspect(out))
     out["fwd_valuation_guard"] = guard.astype(bool)
     out.loc[guard, [c for c in FWD_VALUATION_COLS if c in out]] = np.nan
     out.loc[guard, [c for c in TRAILING_VALUATION_COLS if c in out]] = np.nan  # F03
@@ -1711,6 +1795,11 @@ def load_filings(con, sessions: pd.DatetimeIndex) -> tuple[pd.DataFrame, dict]:
         "SELECT column_name FROM information_schema.columns WHERE table_name='results_key'").fetchall()}
     served = "ProfitLossRecurring" in have
     gnpa = ", PercentageOfGrossNpa AS gnpa_pct" if "PercentageOfGrossNpa" in have else ""
+    # F19: Basic EPS lets sanitise_filed_shares verify a power-of-ten share-count slip
+    # against the same filing's PAT; absent on old snapshots -> NULL column.
+    eps_basic = ("BasicEarningsLossPerShareFromContinuingAndDiscontinuedOperations AS eps_basic"
+                 if "BasicEarningsLossPerShareFromContinuingAndDiscontinuedOperations" in have
+                 else "CAST(NULL AS DOUBLE) AS eps_basic")
     if served:
         extra = ""
         for col, alias in (("RevenueFromOperations_raw", "rev_raw"),
@@ -1730,7 +1819,7 @@ def load_filings(con, sessions: pd.DatetimeIndex) -> tuple[pd.DataFrame, dict]:
                       ExceptionalItemsBeforeTax AS excbt_q,
                       ytd_RevenueFromOperations AS ytd_rev, ytd_ProfitLossForPeriod AS ytd_pat,
                       PaidUpValueOfEquityShareCapital AS pu,
-                      FaceValueOfEquityShareCapital AS fv{gnpa}
+                      FaceValueOfEquityShareCapital AS fv, {eps_basic}{gnpa}
                FROM results_key WHERE period_end >= '2016-01-01'"""
         ).df()
     else:
@@ -1751,7 +1840,7 @@ def load_filings(con, sessions: pd.DatetimeIndex) -> tuple[pd.DataFrame, dict]:
                       ExceptionalItemsBeforeTax AS excbt_q,
                       {clean('ytd_RevenueFromOperations', 'ytd_rev')}, {clean('ytd_ProfitLossForPeriod', 'ytd_pat')},
                       {clean('PaidUpValueOfEquityShareCapital', 'pu')},
-                      {clean('FaceValueOfEquityShareCapital', 'fv')}{gnpa}
+                      {clean('FaceValueOfEquityShareCapital', 'fv')}, {eps_basic}{gnpa}
                FROM results_key WHERE period_end >= '2016-01-01'"""
         ).df()
     meta = {"filings": len(raw), "known_at_precision": raw["known_at_precision"].value_counts().to_dict()}
@@ -2261,6 +2350,17 @@ def apply_truncated_returns(panel: pd.DataFrame, con, sessions: pd.DatetimeIndex
     return panel.drop(columns=["last_date", "last_tr"]), filled
 
 
+def fill_unknown_sector(panel: pd.DataFrame) -> pd.DataFrame:
+    """F25: null/blank/whitespace sectors become "unknown" (never a blank label)."""
+    out = panel.copy()
+    if "sector" not in out:
+        out["sector"] = "unknown"
+        return out
+    s = out["sector"].astype("string").str.strip()
+    out["sector"] = s.where(s.ne("")).fillna("unknown").astype(str)
+    return out
+
+
 def assemble(con, start: str, end: str, workers: int = 1) -> tuple[pd.DataFrame, dict]:
     cal = fw._init_price_tables(con, start, end)
     sessions = pd.DatetimeIndex(cal["date"])
@@ -2293,6 +2393,13 @@ def assemble(con, start: str, end: str, workers: int = 1) -> tuple[pd.DataFrame,
     filed = (filed_all.assign(_valid=filed_all["shares"].notna())
              .sort_values(["entity_id", "period_end", "_valid", "known"], kind="mergesort")
              .drop_duplicates(["entity_id", "period_end"], keep="last"))
+    # F19: an implausible filed count (shares x PIT close outside the plausible
+    # mcap band) is fixed only by same-filing PAT/BasicEPS evidence, else blanked
+    # here -- before clean_share_counts can confirm it via GLITCH_CONFIRM.
+    px_daily = con.execute(
+        "SELECT substr(isin,1,7) AS entity_id, CAST(date AS TIMESTAMP) AS date, close "
+        "FROM px_daily WHERE close > 0").df()
+    filed, meta["share_sanitise"] = sanitise_filed_shares(filed, px_daily)
     shares, meta["share_counts"] = clean_share_counts(filed[["entity_id", "period_end", "known", "shares"]], events)
     quarters = quarter_series(last, shares, sessions)
     ocf, xbrl_equity, meta["half_year"], debt = half_year_series(con, chosen, bad_files, financial)
@@ -2307,6 +2414,7 @@ def assemble(con, start: str, end: str, workers: int = 1) -> tuple[pd.DataFrame,
     panel = fw.attach_asof(panel, promoter, ["promoter_chg_1q", "promoter_chg_4q"])
     panel = panel.merge(insider, on=["date", "entity_id"], how="left")
     panel = panel.merge(sectors, on="entity_id", how="left")
+    panel = fill_unknown_sector(panel)  # F25: null/blank sector -> "unknown"
     panel["is_financial"] = panel["entity_id"].isin(financial)
     neg_rev = int((panel["ttm_rev"] < 0).sum())  # F19: negative TTM revenue is a unit artefact, never served
     panel.loc[panel["ttm_rev"] < 0, "ttm_rev"] = np.nan

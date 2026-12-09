@@ -132,7 +132,7 @@ REASONS = {
     "quarantine_log": "NEW (F09): unit-scale quarantined values audit log", "value_accept_log": "NEW (F09): accepted-after-quarantine values audit log",
     "company_industry": "F04/F25: decision-8 labels (own segment first, BSE separate), effective dates, PIT flags; 2,055 -> 3,987 rows",
     "unlabelled_entities": "NEW (F04): equity ISINs with no label, reason per row",
-    "isin_entity": "C full ISIN->entity map replaces A's priced subset and old map (same 11,064 ISINs)",
+    "isin_entity": "C full ISIN->entity map replaces A's priced subset and old map, filtered at assembly to F15 equity ISINs ('01', plus '13' lines of an issuer with a '01' row; dummy/synthetic/non-equity out)",
     "insider_trades_v2": "NEW canonical PIT insider (F05 renames, F06 scale quarantine, F10 dedup+revision supersession)",
     "insider_unresolved": "NEW (F05/R3): insider rows in no symbol window, reason per row",
     "shp_index_clean": "NEW (F13): quarterly-only shareholding, ISIN resolved, scale quarantined (old shp_index also carried)",
@@ -208,6 +208,38 @@ def duck_count(path: Path, table: str) -> int:
     con = duckdb.connect(str(path), read_only=True)
     try:
         return con.execute(f'SELECT count(*) FROM "{table}"').fetchone()[0]
+    finally:
+        con.close()
+
+
+NON_EQUITY_ISIN_TYPES = ("03", "04", "07", "08", "09", "10", "11", "20", "23", "25")
+
+
+def equity_isin_where(table_ref: str) -> str:
+    """F15 equity-only predicate over an ``isin_entity`` table reference (qualified name).
+
+    Keeps type '01' rows, plus type '13' rows whose issuer prefix (first 7 chars)
+    also has a '01' row in the same table; excludes the dummy/synthetic ISINs and
+    every non-equity type.
+    """
+    types = ",".join(f"'{t}'" for t in NON_EQUITY_ISIN_TYPES)
+    return (f"isin IS NOT NULL AND isin <> 'INE111111111' AND isin NOT LIKE 'INE_AUTO%' "
+            f"AND substr(isin, 8, 2) NOT IN ({types}) "
+            f"AND (substr(isin, 8, 2) = '01' OR (substr(isin, 8, 2) = '13' "
+            f"AND substr(isin, 1, 7) IN (SELECT substr(isin, 1, 7) FROM {table_ref} "
+            f"WHERE substr(isin, 8, 2) = '01')))")
+
+
+def duck_isin_entity_equity_count(path: Path) -> int | None:
+    """Equity-only row count of ``isin_entity`` in one DuckDB file (None if absent/unusable)."""
+    cols = [c for c, _ in duck_tables(path).get("isin_entity", [])]
+    if "isin" not in cols:
+        return duck_count(path, "isin_entity") if cols else None
+    con = duckdb.connect(str(path), read_only=True)
+    try:
+        return con.execute(
+            'SELECT count(*) FROM "isin_entity" WHERE ' + equity_isin_where('"isin_entity"')
+        ).fetchone()[0]
     finally:
         con.close()
 
@@ -309,9 +341,10 @@ def build_plan(silo_paths: dict[str, Path], old_snapshot: Path) -> list[dict]:
         silo, f, cols = owned[table]
         if table == "isin_entity":
             a_n = silo_counts["A"].get("isin_entity")
-            plan.append(_entry(table, "C", "replace", silo_file=str(f), old_n=old_counts.get(table),
-                               new_n=silo_counts["C"].get(table) if cols else None,
-                               warnings=[f"A also holds isin_entity ({a_n} rows, priced subset) -- superseded by C full map"]))
+            c_file = silo_tables["C"]["duck"]  # owned[] holds A (first claimant); C wins per MULTI_OWNER
+            plan.append(_entry(table, "C", "replace", silo_file=str(c_file), old_n=old_counts.get(table),
+                               new_n=duck_isin_entity_equity_count(c_file) if cols else None,
+                               warnings=[f"A also holds isin_entity ({a_n} rows, priced subset) -- superseded by C full map (F15 equity-filtered at assembly)"]))
             continue
         if not cols:
             plan.append(_entry(table, silo, "replace", silo_file=str(f), old_n=old_counts.get(table),
@@ -504,6 +537,13 @@ def _copy_duck_table(con, alias: str, table: str, cols: list[str]) -> None:
     con.execute(f'CREATE TABLE "{table}" AS SELECT * FROM {alias}."{table}" ORDER BY {sort_key(cols)}')
 
 
+def _copy_duck_isin_entity(con, alias: str, cols: list[str]) -> None:
+    """Copy Silo C ``isin_entity`` equity-only (F15); verbatim copy kept the non-equity ISINs."""
+    ref = f'{alias}."isin_entity"'
+    where = equity_isin_where(ref) if "isin" in cols else "TRUE"
+    con.execute(f'CREATE TABLE "isin_entity" AS SELECT * FROM {ref} WHERE {where} ORDER BY {sort_key(cols)}')
+
+
 def _copy_sqlite_table(con, path: Path, table: str) -> None:
     import pandas as pd
     src = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
@@ -588,7 +628,10 @@ def build(silo_paths: dict[str, Path], old_snapshot: Path, out: Path, plan: list
                     _ensure_pit_columns(con, table)
             else:
                 cols = [c for c, _ in duck_tables(Path(e["silo_file"]))[table]]
-                _copy_duck_table(con, f"silo_{e['source'].lower()}", table, cols)
+                if table == "isin_entity":
+                    _copy_duck_isin_entity(con, f"silo_{e['source'].lower()}", cols)
+                else:
+                    _copy_duck_table(con, f"silo_{e['source'].lower()}", table, cols)
             seconds[table] = round(time.time() - t0, 1)
             log(f"  {table}: {_fmt_n(con.execute(f'SELECT count(*) FROM \"{table}\"').fetchone()[0])} rows ({seconds[table]}s)")
         # build_run: union of silo rows (standard 14 cols; A's extra src_row is dropped -- derivable as build_run:<run_id>)
@@ -658,7 +701,11 @@ def _write_meta(con, plan, seconds, run, began, old_snapshot: Path, out: Path, l
             continue
         t = e["table"]
         n = con.execute(f'SELECT count(*) FROM "{t}"').fetchone()[0]
-        planned = e["silo_file"] and duck_count(Path(e["silo_file"]), t) if e["source"] in ("A", "B", "C") else e["new_n"]
+        if e["source"] in ("A", "B", "C") and e["silo_file"]:
+            planned = duck_isin_entity_equity_count(Path(e["silo_file"])) if t == "isin_entity" \
+                else duck_count(Path(e["silo_file"]), t)
+        else:
+            planned = e["new_n"]
         with_src, bad, lo, hi = _pit_stats(con, t)
         con.execute("INSERT INTO pit_report VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                     [t, n, e["old_n"], planned, (n == planned if planned is not None else None),

@@ -40,14 +40,18 @@ def test_F12_pick_results_causal_per_entity(snap):
             f"look-ahead affects {n} (isin,period) pairs where Standalone was public >1d before "
             f"Consolidated (audit 1029; 36164 period-filings overridden). "
             f"Make pick_results causal per entity_id; group by entity, not raw isin.")
-    df = snap.execute("""
+    rev_col = "revision_reason," if "revision_reason" in cols else "CAST(NULL AS VARCHAR) AS revision_reason,"
+    df = snap.execute(f"""
         SELECT entity_id, CAST(known_at_utc AS TIMESTAMP) AS known,
-               consolidated, CAST(period_end AS DATE) AS pe
+               {rev_col} consolidated, CAST(period_end AS DATE) AS pe
         FROM results_key WHERE entity_id IS NOT NULL AND known_at_utc IS NOT NULL AND period_end IS NOT NULL
           AND known_at_utc < TIMESTAMP '2024-01-01'
         ORDER BY entity_id, known_at_utc
     """).df()
     df["is_c"] = df["consolidated"] == "Consolidated"
+    # A value_accepted revision row is not a filing and must not count toward
+    # nc/ns/c_periods (mirrors test_F01 _recompute_causal and causal_basis_series).
+    df["acc"] = df["revision_reason"].eq("value_accepted")
     df["known"] = pd.to_datetime(df["known"], utc=True)
     want_at = {}
     for ent, g in df.groupby("entity_id", sort=False):
@@ -60,13 +64,15 @@ def test_F12_pick_results_causal_per_entity(snap):
             j = i
             while j < len(g) and knowns[j] == knowns[i]:
                 row = g.iloc[j]
-                if row["is_c"]:
-                    nc += 1
-                    c_periods[row["pe"]] = True
-                else:
-                    ns += 1
+                if not row["acc"]:
+                    if row["is_c"]:
+                        nc += 1
+                        c_periods[row["pe"]] = True
+                    else:
+                        ns += 1
                 j += 1
-            want_at[(ent, g["known"].iloc[i])] = "C" if (ns == 0 or (len(c_periods) >= 4 and nc >= ns)) else "S"
+            # basis_family stores the full words (factor_weights.basis_family).
+            want_at[(ent, g["known"].iloc[i])] = "Consolidated" if (ns == 0 or (len(c_periods) >= 4 and nc >= ns)) else "Standalone"
             i = j
     rows = snap.execute("""
         SELECT entity_id, CAST(known_at_utc AS TIMESTAMP) AS known,
@@ -81,7 +87,7 @@ def test_F12_pick_results_causal_per_entity(snap):
         f"F12: only {len(served)} served_basis rows to 2023 (minimum {MIN_SERVED}); "
         f"refusing a vacuous pass when served_basis is empty or all-false")
     per_basis = served["basis_family"].value_counts().to_dict()
-    for b in ("C", "S"):
+    for b in ("Consolidated", "Standalone"):
         assert per_basis.get(b, 0) >= MIN_SERVED_PER_BASIS, (
             f"F12: only {per_basis.get(b, 0)} served {b} rows to 2023 (minimum {MIN_SERVED_PER_BASIS} per basis); "
             f"served_basis must be true for a stated minimum of each causal basis, not vacuously true")
