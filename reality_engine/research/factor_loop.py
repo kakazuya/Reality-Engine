@@ -2877,8 +2877,55 @@ def postmortem_complete(trial_id: str, postmortem_dir: Path = DEFAULT_POSTMORTEM
 # --------------------------------------------------------------------------- #
 # 2026 guard and live-look logging
 # --------------------------------------------------------------------------- #
-def check_live_guard(spec: TrialSpec, locks_dir: Path = DEFAULT_LOCK_DIR) -> None:
-    """Refuse any window touching 2026 without a lock record on file."""
+LOCK_SIGNATURE_EXCLUDE = frozenset({"hypothesis", "expected", "phase", "lock_id", "trial_id"})
+
+
+def locked_signature(spec: TrialSpec) -> str:
+    """Hash of the economic fields of a spec (text, phase, lock id and trial id excluded).
+
+    A lock record stores it as ``engine_signature``; the 2026 guard refuses
+    any live spec whose signature differs, so the strategy that runs blind
+    is the strategy that was locked.
+    """
+    payload = spec.to_dict()
+    for k in LOCK_SIGNATURE_EXCLUDE:
+        payload.pop(k, None)
+    for k in V2_SPEC_FIELDS:
+        if payload.get(k) is None:
+            payload.pop(k, None)
+    if payload.get("execution") is None:
+        payload.pop("execution", None)
+    if not payload.get("extended_warmup"):
+        payload.pop("extended_warmup", None)
+    blob = json.dumps(payload, sort_keys=True, default=str)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
+
+
+def _live_looks_for(lock_id: str, live_looks: Path) -> int:
+    """Number of live looks already logged for ``lock_id``."""
+    p = Path(live_looks)
+    if not p.exists():
+        return 0
+    n = 0
+    for line in p.read_text(encoding="utf-8", errors="ignore").splitlines():
+        try:
+            if json.loads(line).get("lock_id") == lock_id:
+                n += 1
+        except ValueError:
+            continue
+    return n
+
+
+def check_live_guard(spec: TrialSpec, locks_dir: Path = DEFAULT_LOCK_DIR,
+                     live_looks: Path = DEFAULT_LIVE_LOOKS) -> None:
+    """Refuse any window touching 2026 unless a matching lock record allows ONE look.
+
+    Rules (Shivam: 2026 is looked at once per locked version): the lock record
+    must exist; its ``engine_signature`` must equal the live spec's
+    :func:`locked_signature` (a record without one never authorises a run);
+    and no live look may be logged for that lock id yet (a second look needs
+    a new locked version).
+    """
     lo, hi = run_window(spec)
     if hi < "2026-01-01" and spec.phase != "live":
         return
@@ -2886,8 +2933,22 @@ def check_live_guard(spec: TrialSpec, locks_dir: Path = DEFAULT_LOCK_DIR) -> Non
     if lock_id:
         locks_dir = Path(locks_dir)
         for cand in (locks_dir / f"{lock_id}.json", locks_dir / lock_id):
-            if cand.exists():
-                return
+            if not cand.exists():
+                continue
+            try:
+                rec = json.loads(cand.read_text(encoding="utf-8"))
+            except ValueError as exc:
+                raise LiveGuardError(f"lock record {cand} is not valid JSON: {exc}") from exc
+            sig = rec.get("engine_signature")
+            if not sig:
+                raise LiveGuardError(f"lock record {cand} has no engine_signature; re-lock with the engine lock command")
+            if sig != locked_signature(spec):
+                raise LiveGuardError(
+                    f"live spec differs from the locked strategy (signature {locked_signature(spec)} vs {sig})")
+            if _live_looks_for(lock_id, Path(live_looks)) > 0:
+                raise LiveGuardError(
+                    f"lock {lock_id!r} already had its one 2026 look (see {live_looks}); a second look needs a new locked version")
+            return
     raise LiveGuardError(
         f"refusing window {lo}..{hi}: 2026 needs --lock-id with a record in {locks_dir} "
         f"(got lock_id={lock_id or None!r})"
@@ -2943,7 +3004,7 @@ def run_trial(
     index_start: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Run one trial end to end; errors still get a ledger row and post-mortem."""
-    check_live_guard(spec, Path(locks_dir))
+    check_live_guard(spec, Path(locks_dir), Path(live_looks))
     t0 = time.perf_counter()
     if data is None:
         if snapshot is None or panel_path is None:
@@ -3299,6 +3360,47 @@ def run_grid_expanded(
     return results
 
 
+def lock_strategy(spec_path: Path, version: str, snapshot: Path, panel: Path,
+                  extra_features: Sequence[Path], locks_dir: Path) -> int:
+    """Write the lock record the 2026 guard needs.
+
+    The independent checker (`strategy_check lock`) writes the record with the
+    recomputed numbers and the input hashes; this adds the engine signature of
+    the spec so that only this exact strategy can run in 2026, once.
+    """
+    import subprocess
+    import sys
+
+    spec_path = Path(spec_path)
+    raw = json.loads(spec_path.read_text(encoding="utf-8"))
+    item = raw[0] if isinstance(raw, list) else raw
+    spec = TrialSpec.from_dict(dict(item))
+    locks_dir = Path(locks_dir)
+    locks_dir.mkdir(parents=True, exist_ok=True)
+    cmd = [sys.executable, "-m", "reality_engine.research.strategy_check", "lock", str(spec_path),
+           "--version", version, "--out", str(locks_dir), "--snapshot", str(snapshot),
+           "--panel", str(panel)]
+    for ef in extra_features:
+        cmd += ["--extra-feature", str(ef)]
+    res = subprocess.run(cmd, capture_output=True, text=True)
+    sys.stdout.write(res.stdout)
+    if res.returncode != 0:
+        sys.stderr.write(res.stderr)
+        return res.returncode
+    rec_path = locks_dir / f"{version}.json"
+    if not rec_path.exists():
+        print(json.dumps({"status": "error", "error": f"strategy_check wrote no {rec_path}"}))
+        return 3
+    rec = json.loads(rec_path.read_text(encoding="utf-8"))
+    rec["lock_id"] = version
+    rec["engine_signature"] = locked_signature(spec)
+    rec["engine_signature_fields_excluded"] = sorted(LOCK_SIGNATURE_EXCLUDE)
+    rec_path.write_text(json.dumps(rec, indent=1, sort_keys=True), encoding="utf-8")
+    print(json.dumps({"status": "locked", "lock_id": version, "record": str(rec_path),
+                      "engine_signature": rec["engine_signature"]}))
+    return 0
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="T-275 fast factor-loop trial engine")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -3316,7 +3418,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     run_p.add_argument("--workers", type=int, default=1)
     run_p.add_argument("--no-ledger", action="store_true")
     run_p.add_argument("--no-postmortem", action="store_true")
+    lock_p = sub.add_parser(
+        "lock", help="lock a strategy: strategy_check lock record plus the engine signature")
+    lock_p.add_argument("spec", type=Path)
+    lock_p.add_argument("--version", required=True)
+    lock_p.add_argument("--snapshot", type=Path, required=True)
+    lock_p.add_argument("--panel", type=Path, required=True)
+    lock_p.add_argument("--extra-feature", type=Path, action="append", default=[])
+    lock_p.add_argument("--locks-dir", type=Path, default=DEFAULT_LOCK_DIR)
     args = ap.parse_args(argv)
+    if args.cmd == "lock":
+        return lock_strategy(args.spec, args.version, args.snapshot, args.panel,
+                             args.extra_feature, args.locks_dir)
     raw = json.loads(Path(args.specs).read_text(encoding="utf-8"))
     items = raw["specs"] if isinstance(raw, dict) else raw
     specs: List[TrialSpec] = []

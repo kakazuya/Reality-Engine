@@ -278,8 +278,28 @@ def test_live_guard_refuses_without_lock(synth_data, tmp_path):
         fl.run_trial(spec, synth_data, ledger_dir=tmp_path / "led",
                      postmortem_dir=tmp_path / "pm", locks_dir=locks)
     assert not (tmp_path / "led" / "trials.csv").exists()  # refused: no trial row
+    # a record without an engine signature never authorises a run
     (locks / "L-TEST-1.json").write_text('{"lock_id": "L-TEST-1"}\n', encoding="utf-8")
-    fl.check_live_guard(spec, locks)  # passes with the lock record on file
+    with pytest.raises(fl.LiveGuardError, match="engine_signature"):
+        fl.check_live_guard(spec, locks, tmp_path / "looks.jsonl")
+    # a record whose signature differs from the live spec is refused
+    (locks / "L-TEST-1.json").write_text(
+        json.dumps({"lock_id": "L-TEST-1", "engine_signature": "deadbeefdeadbeef"}), encoding="utf-8")
+    with pytest.raises(fl.LiveGuardError, match="differs from the locked strategy"):
+        fl.check_live_guard(spec, locks, tmp_path / "looks.jsonl")
+    # matching signature (text, phase, lock id, trial id do not matter) passes once
+    sig = fl.locked_signature(spec)
+    assert sig == fl.locked_signature(_spec(hypothesis="other words", expected="x", phase="prove"))
+    (locks / "L-TEST-1.json").write_text(
+        json.dumps({"lock_id": "L-TEST-1", "engine_signature": sig}), encoding="utf-8")
+    looks = tmp_path / "looks.jsonl"
+    fl.check_live_guard(spec, locks, looks)
+    # a different economic field changes the signature
+    assert fl.locked_signature(_spec(n_stocks=25)) != sig
+    # one look per lock: after a logged look the guard refuses a second run
+    fl.log_live_look(spec, looks)
+    with pytest.raises(fl.LiveGuardError, match="already had its one 2026 look"):
+        fl.check_live_guard(spec, locks, looks)
 
 
 def test_ledger_append_atomic_and_counted(synth_data, tmp_path):
@@ -890,3 +910,32 @@ def test_default_off_v3_identity(synth_data):
                         write_ledger=False, write_postmortem=False)
     assert same["result"]["nav_after_tax"] == plain["result"]["nav_after_tax"]
     assert same["spec_hash"] == plain["spec_hash"]
+
+
+def test_lock_strategy_adds_engine_signature(tmp_path, monkeypatch):
+    import subprocess
+    spec = _spec()
+    spec_json = tmp_path / "spec.json"
+    spec_json.write_text(json.dumps([spec.to_dict()]), encoding="utf-8")
+    locks = tmp_path / "locks"
+
+    class _Res:
+        returncode = 0
+        stdout = '{"status": "checker-ok"}\n'
+        stderr = ""
+
+    def fake_run(cmd, capture_output=True, text=True):
+        assert cmd[3] == "lock" and "--version" in cmd
+        locks.mkdir(parents=True, exist_ok=True)
+        (locks / "vtest.json").write_text(json.dumps({"lock_version": "vtest", "spec_sha256": "x"}), encoding="utf-8")
+        return _Res()
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    rc = fl.lock_strategy(spec_json, "vtest", tmp_path / "snap.duckdb", tmp_path / "panel.parquet", [], locks)
+    assert rc == 0
+    rec = json.loads((locks / "vtest.json").read_text(encoding="utf-8"))
+    assert rec["lock_id"] == "vtest"
+    assert rec["engine_signature"] == fl.locked_signature(spec)
+    assert "hypothesis" in rec["engine_signature_fields_excluded"]
+    live = _spec(phase="live", lock_id="vtest")
+    fl.check_live_guard(live, locks, tmp_path / "none.jsonl")  # same economics: allowed once
