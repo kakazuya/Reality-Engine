@@ -49,11 +49,33 @@ score columns, unknown spec keys, and future-outcome columns anywhere a
 signal input is taken. ``phase`` learn/check/prove all run the one
 2021-2025 path and slice it, exactly as the engine does.
 
+Windowed runs (T-295): ``check ... --window live --lock-file LOCK.json``
+recomputes the 2026 window (2026-01-01 to the last day of data) from
+Rs 1 crore cash, but only after the engine's one logged look: the lock
+must verify, carry an ``engine_signature``, match the spec on the command
+line, and ``live_looks.jsonl`` must hold exactly one entry for its
+``lock_id``. ``--window-start/--window-end`` entirely before 2026-01-01
+runs a fresh-cash research window with no lock. In both windowed modes
+the signals used are the panel dates inside the window (the book sits in
+cash until the first in-window signal trades at the next session), the
+daily index gate still uses the full index history, and the result
+reports one window (``live`` or ``custom``) with totals and per-index
+beaten verdicts. A window touching 2026 without ``--window live`` is
+refused.
+
 CLI::
 
     python -m reality_engine.research.strategy_check check SPEC.json \
         --snapshot SNAP.duckdb --panel PANEL.parquet \
         [--extra-feature EXTRA.parquet ...] [--expect EXPECT.json] [--out R.json]
+    python -m reality_engine.research.strategy_check check SPEC.json \
+        --snapshot SNAP.duckdb --panel PANEL.parquet \
+        [--extra-feature EXTRA.parquet ...] --window live \
+        --lock-file LOCK.json [--live-looks LOOKS.jsonl] [--out R.json]
+    python -m reality_engine.research.strategy_check check SPEC.json \
+        --snapshot SNAP.duckdb --panel PANEL.parquet \
+        [--extra-feature EXTRA.parquet ...] \
+        --window-start YYYY-MM-DD --window-end YYYY-MM-DD [--out R.json]
     python -m reality_engine.research.strategy_check lock SPEC.json \
         --version v1 --out LOCKS_DIR --snapshot SNAP --panel PANEL \
         [--extra-feature EXTRA.parquet ...]
@@ -97,6 +119,8 @@ WINDOWS: Dict[str, Tuple[str, str]] = {
     "check": ("2024-01-01", "2025-12-31"),
     "prove": ("2021-01-01", "2025-12-31"),
 }
+LIVE_START = "2026-01-01"
+DEFAULT_LIVE_LOOKS = Path("D:/RealityEngine/objective/live_looks.jsonl")
 INDEX5: Tuple[str, ...] = (
     "NIFTY SMALLCAP 250", "BSE 250 SMALLCAP", "NIFTY MIDCAP 150",
     "BSE SENSEX", "BSE IPO",
@@ -860,14 +884,29 @@ def _gate_states(vals: Sequence[float], sma_days: int, confirm_days: int) -> Lis
     return out
 
 
-def run_book(spec: CheckedSpec, panel: pd.DataFrame, market: Market) -> Dict[str, Any]:
+def run_book(spec: CheckedSpec, panel: pd.DataFrame, market: Market,
+             window: Optional[Tuple[str, str]] = None) -> Dict[str, Any]:
+    """Run the day-loop book.
+
+    ``window=None`` is the legacy prove path (2021-2025, signals before the
+    window map onto its first session, as before). A ``(lo, hi)`` window
+    starts a fresh Rs 1 crore cash book on its first session and uses only
+    panel signals dated inside the window; the gate and ADV histories still
+    come from the full market/index data loaded into ``market``.
+    """
     ranked_by_date, veto_by_date = prepare_signals(spec, panel)
-    lo, hi = WINDOWS["prove"]
+    windowed = window is not None
+    if windowed:
+        lo, hi = str(window[0])[:10], str(window[1])[:10]
+    else:
+        lo, hi = WINDOWS["prove"]
     days = [d for d in market.days if lo <= d <= hi]
     if len(days) < 2:
         raise ValueError(f"insufficient trading days in window {lo}..{hi}: {len(days)}")
     exec_by_day: Dict[str, str] = {}
     for s_date in sorted(ranked_by_date):
+        if windowed and not (lo <= str(s_date)[:10] <= hi):
+            continue
         pos = bisect.bisect_right(days, s_date)
         if pos < len(days):
             exec_by_day[days[pos]] = s_date
@@ -1376,13 +1415,13 @@ def run_book(spec: CheckedSpec, panel: pd.DataFrame, market: Market) -> Dict[str
 # --------------------------------------------------------------------------- #
 # Windows, indices, verdict legs, and the full check result
 # --------------------------------------------------------------------------- #
-def _index_stats(market: Market, name: str, window: str) -> Dict[str, Any]:
-    lo, hi = WINDOWS[window]
+def _index_stats_range(market: Market, name: str, lo: str, hi: str) -> Dict[str, Any]:
     pairs = [(str(d)[:10], float(v)) for d, v in market.index_series.get(name, [])
              if lo <= str(d)[:10] <= hi]
     if len(pairs) < 3:
         return {"cagr": float("nan"), "sharpe_ann": float("nan"), "max_dd": float("nan"),
-                "after_tax_cagr": float("nan"), "n": len(pairs)}
+                "after_tax_cagr": float("nan"), "total_return": float("nan"),
+                "n": len(pairs)}
     st = slice_stats([p[0] for p in pairs], [p[1] for p in pairs])
     gross_mult = pairs[-1][1] / pairs[0][1] if pairs[0][1] > 0 else float("nan")
     net_mult = buy_hold_after_tax_multiple(pairs[0][0], pairs[-1][0], gross_mult,
@@ -1390,7 +1429,14 @@ def _index_stats(market: Market, name: str, window: str) -> Dict[str, Any]:
     years = float(st.get("years") or float("nan"))
     at_cagr = float(net_mult ** (1.0 / years) - 1.0) \
         if years and math.isfinite(years) and net_mult > 0 else float("nan")
-    return {**st, "after_tax_cagr": at_cagr, "gross_multiple": gross_mult}
+    return {**st, "after_tax_cagr": at_cagr, "gross_multiple": gross_mult,
+            "total_return": float(gross_mult - 1.0) if math.isfinite(gross_mult)
+            else float("nan")}
+
+
+def _index_stats(market: Market, name: str, window: str) -> Dict[str, Any]:
+    lo, hi = WINDOWS[window]
+    return _index_stats_range(market, name, lo, hi)
 
 
 def _clean(obj: Any) -> Any:
@@ -1408,7 +1454,36 @@ def _clean(obj: Any) -> Any:
     return obj
 
 
-def compute_result(spec: CheckedSpec, panel: pd.DataFrame, market: Market) -> Dict[str, Any]:
+def _beaten_legs(sst: Mapping[str, Any], ist: Mapping[str, Any]) -> Dict[str, bool]:
+    def _depth(x: Any) -> float:
+        return abs(float(x)) if x is not None and math.isfinite(float(x)) else float("nan")
+
+    def _fin(x: Any) -> bool:
+        return x is not None and math.isfinite(float(x))
+
+    return {
+        "cagr": bool(_fin(sst.get("cagr")) and _fin(ist.get("cagr"))
+                     and float(sst["cagr"]) > float(ist["cagr"])),
+        "sharpe": bool(_fin(sst.get("sharpe_ann")) and _fin(ist.get("sharpe_ann"))
+                       and float(sst["sharpe_ann"]) > float(ist["sharpe_ann"])),
+        "drawdown": bool(_depth(sst.get("max_dd")) <= _depth(ist.get("max_dd"))),
+    }
+
+
+def _total_return(navs: Sequence[float]) -> float:
+    if len(navs) < 2 or float(navs[0]) <= 0.0:
+        return float("nan")
+    return float(navs[-1]) / float(navs[0]) - 1.0
+
+
+def compute_result(spec: CheckedSpec, panel: pd.DataFrame, market: Market,
+                   window: Optional[Tuple[str, str]] = None,
+                   window_label: Optional[str] = None) -> Dict[str, Any]:
+    """Legacy (``window=None``) learn/check/prove result, or a single
+    windowed result labelled ``live``/``custom`` when ``window`` is given."""
+    if window is not None:
+        return _compute_windowed_result(spec, panel, market, window,
+                                        window_label or "custom")
     book = run_book(spec, panel, market)
     dates = book["dates"]
     windows: Dict[str, Any] = {}
@@ -1429,29 +1504,10 @@ def compute_result(spec: CheckedSpec, panel: pd.DataFrame, market: Market) -> Di
         for w in ("learn", "check", "prove"):
             ist = _index_stats(market, name, w)
             sst = strat_by_window[w]
-
-            def _depth(x: Any) -> float:
-                return abs(float(x)) if x is not None and math.isfinite(float(x)) else float("nan")
-
-            beaten = bool(
-                math.isfinite(float(sst["cagr"])) and math.isfinite(float(ist["cagr"]))
-                and float(sst["cagr"]) > float(ist["cagr"])
-                and math.isfinite(float(sst["sharpe_ann"])) and math.isfinite(float(ist["sharpe_ann"]))
-                and float(sst["sharpe_ann"]) > float(ist["sharpe_ann"])
-                and _depth(sst["max_dd"]) <= _depth(ist["max_dd"]))
+            leg = _beaten_legs(sst, ist)
+            beaten = bool(leg["cagr"] and leg["sharpe"] and leg["drawdown"])
             beat_all = beat_all and beaten
-            per[w] = {
-                "strategy": sst, "index": ist, "beaten": beaten,
-                "legs": {
-                    "cagr": bool(math.isfinite(float(sst["cagr"]))
-                                 and math.isfinite(float(ist["cagr"]))
-                                 and float(sst["cagr"]) > float(ist["cagr"])),
-                    "sharpe": bool(math.isfinite(float(sst["sharpe_ann"]))
-                                   and math.isfinite(float(ist["sharpe_ann"]))
-                                   and float(sst["sharpe_ann"]) > float(ist["sharpe_ann"])),
-                    "drawdown": bool(_depth(sst["max_dd"]) <= _depth(ist["max_dd"])),
-                },
-            }
+            per[w] = {"strategy": sst, "index": ist, "beaten": beaten, "legs": leg}
         indices[name] = per
         legs[name] = {w: {"beaten": per[w]["beaten"], "legs": per[w]["legs"]}
                       for w in per}
@@ -1491,12 +1547,85 @@ def compute_result(spec: CheckedSpec, panel: pd.DataFrame, market: Market) -> Di
     return _clean(result)
 
 
+def _compute_windowed_result(spec: CheckedSpec, panel: pd.DataFrame, market: Market,
+                             window: Tuple[str, str], label: str) -> Dict[str, Any]:
+    lo, hi = str(window[0])[:10], str(window[1])[:10]
+    book = run_book(spec, panel, market, window=(lo, hi))
+    dates = book["dates"]
+    st_at = dict(slice_stats(dates, book["nav_after_tax"]))
+    st_pt = dict(slice_stats(dates, book["nav_pre_tax"]))
+    st_at["total_return"] = _total_return(book["nav_after_tax"])
+    st_pt["total_return"] = _total_return(book["nav_pre_tax"])
+    indices: Dict[str, Any] = {}
+    legs: Dict[str, Any] = {}
+    n_beaten = 0
+    for name in INDEX5:
+        ist = _index_stats_range(market, name, lo, hi)
+        leg = _beaten_legs(st_at, ist)
+        beaten = bool(leg["cagr"] and leg["sharpe"] and leg["drawdown"])
+        indices[name] = {label: {"strategy": st_at, "index": ist,
+                                 "beaten": beaten, "legs": leg}}
+        legs[name] = {label: {"beaten": beaten, "legs": leg}}
+        if beaten:
+            n_beaten += 1
+    result = {
+        "spec": spec.to_dict(),
+        "spec_sha256": spec_sha256(spec),
+        "window": {"label": label, "start": lo, "end": hi},
+        "strategy": {
+            "windows": {label: {"after_tax": st_at, "pre_tax": st_pt}},
+            "costs_inr": book["costs_inr"],
+            "taxes_inr": book["taxes_inr"],
+            "trades": book["trades"],
+            "days_in_cash": book["days_in_cash"],
+            "days_cash_over_half": book["days_cash_over_half"],
+            "avg_cash_share": book["avg_cash_share"],
+            "daily_rule_trades": book["daily_rule_trades"],
+            "gate_off_days": book["gate_off_days"],
+            "turnover": book["turnover"],
+            "counts": book["counts"],
+            "total_return": st_at["total_return"],
+            "total_return_pre_tax": st_pt["total_return"],
+            "final_nav_inr": float(book["nav_after_tax"][-1]) if book["nav_after_tax"] else None,
+            "final_nav_pre_tax_inr": float(book["nav_pre_tax"][-1]) if book["nav_pre_tax"] else None,
+            "v3": book["v3"],
+        },
+        "indices": indices,
+        "verdict": {
+            "legs": legs,
+            "n_beaten": int(n_beaten),
+            "passes_all_five": bool(n_beaten == len(INDEX5)),
+        },
+        "nav_path": {
+            "dates": list(dates),
+            "after_tax": [float(x) for x in book["nav_after_tax"]],
+            "pre_tax": [float(x) for x in book["nav_pre_tax"]],
+        },
+    }
+    return _clean(result)
+
+
 def run_check(spec_raw: Mapping[str, Any], snapshot: Path, panel_path: Path,
               extra_paths: Sequence[Path] = ()) -> Dict[str, Any]:
     spec = parse_spec(spec_raw)
     panel = load_panel(Path(panel_path), [Path(p) for p in extra_paths or ()])
     market = load_market(Path(snapshot), panel)
     return compute_result(spec, panel, market)
+
+
+def run_check_windowed(spec_raw: Mapping[str, Any], snapshot: Path, panel_path: Path,
+                       extra_paths: Sequence[Path] = (),
+                       window: Tuple[str, Optional[str]] = (LIVE_START, None),
+                       window_label: Optional[str] = None) -> Dict[str, Any]:
+    """Windowed recomputation. ``window[1] is None`` (live) ends the window
+    on the last day present in the loaded market data."""
+    spec = parse_spec(spec_raw)
+    panel = load_panel(Path(panel_path), [Path(p) for p in extra_paths or ()])
+    market = load_market(Path(snapshot), panel)
+    lo = str(window[0])[:10]
+    hi = str(window[1])[:10] if window[1] else (market.days[-1] if market.days else lo)
+    label = window_label or ("live" if lo == LIVE_START and not window[1] else "custom")
+    return compute_result(spec, panel, market, window=(lo, hi), window_label=label)
 
 
 # --------------------------------------------------------------------------- #
@@ -1549,12 +1678,12 @@ def extract_expected(expect: Any) -> Tuple[Dict[str, float], List[str]]:
         for container_key in ("windows", "strategy"):
             cont = src.get(container_key)
             if isinstance(cont, Mapping):
-                for w in ("learn", "check", "prove"):
+                for w in ("learn", "check", "prove", "live", "custom"):
                     sub = cont.get(w)
                     if isinstance(sub, Mapping):
                         inner = sub.get("after_tax") if isinstance(sub.get("after_tax"), Mapping) else sub
                         out[w] = inner
-        for w in ("learn", "check", "prove"):
+        for w in ("learn", "check", "prove", "live", "custom"):
             sub = src.get(w)
             if isinstance(sub, Mapping):
                 inner = sub.get("after_tax") if isinstance(sub.get("after_tax"), Mapping) else sub
@@ -1572,7 +1701,7 @@ def extract_expected(expect: Any) -> Tuple[Dict[str, float], List[str]]:
                         consumed.add((w, k))
                     break
     flat = expect
-    for w in ("learn", "check", "prove"):
+    for w in ("learn", "check", "prove", "live", "custom"):
         for metric, keys in (
                 ("cagr", (f"{w}_cagr", f"cagr_{w}")),
                 ("sharpe_ann", (f"{w}_sharpe_ann", f"{w}_sharpe", f"sharpe_{w}")),
@@ -1619,6 +1748,7 @@ def extract_expected(expect: Any) -> Tuple[Dict[str, float], List[str]]:
             consumed.add(key)
     unmapped = [str(k) for k in flat if k not in consumed
                 and k not in ("windows", "strategy", "learn", "check", "prove",
+                              "live", "custom", "window",
                               "after_tax", "pre_tax", "verdict", "indices",
                               "nav_path", "spec", "spec_sha256")]
     return exp, unmapped
@@ -1881,6 +2011,84 @@ def verify_lock(lock_path: Path, recompute: bool = False) -> Dict[str, Any]:
 
 
 # --------------------------------------------------------------------------- #
+# Live-window guard (T-295): recompute only after the one logged engine look
+# --------------------------------------------------------------------------- #
+def _count_live_looks(lock_id: str, live_looks: Path) -> int:
+    """Number of live-look entries logged for ``lock_id`` (0 if file absent)."""
+    p = Path(live_looks)
+    if not p.exists():
+        return 0
+    n = 0
+    for line in p.read_text(encoding="utf-8", errors="ignore").splitlines():
+        try:
+            if json.loads(line).get("lock_id") == str(lock_id):
+                n += 1
+        except (ValueError, AttributeError):
+            continue
+    return n
+
+
+def check_live_lock(spec_raw: Mapping[str, Any], lock_path: Path,
+                    live_looks_path: Path = DEFAULT_LIVE_LOOKS) -> Dict[str, Any]:
+    """Refuse (ValueError) unless the lock verifies, carries an
+    ``engine_signature``, matches ``spec_raw``, and exactly one engine look
+    is already logged for its ``lock_id``. Returns the lock record. This
+    tool never writes a look; it only recomputes after one."""
+    lock_path = Path(lock_path)
+    if not lock_path.exists():
+        raise ValueError(f"--window live needs a readable --lock-file: {lock_path} does not exist")
+    try:
+        record = json.loads(lock_path.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise ValueError(f"lock file {lock_path} is not valid JSON: {exc}") from exc
+    if not isinstance(record, Mapping):
+        raise ValueError(f"lock file {lock_path} must hold one JSON object")
+    outcome = verify_lock(lock_path)
+    if outcome["overall"] != "PASS":
+        failing = [str(c.get("item")) for c in outcome["checks"] if not c.get("pass")]
+        raise ValueError(
+            f"lock record {lock_path} does not verify (failing: {failing}); "
+            "the locked spec or an input file changed since locking")
+    sig = record.get("engine_signature")
+    if not sig or not str(sig).strip():
+        raise ValueError(
+            f"lock record {lock_path} has no engine_signature; "
+            "re-lock with the engine lock command before any live recomputation")
+    lock_id = record.get("lock_id") or record.get("lock_version")
+    if not lock_id or not str(lock_id).strip():
+        raise ValueError(f"lock record {lock_path} has no lock_id; cannot check the logged engine look")
+    lock_id = str(lock_id)
+    cli_spec = parse_spec(spec_raw)
+    try:
+        stored_spec = parse_spec(record.get("spec") or {})
+    except ValueError as exc:
+        raise ValueError(f"lock record {lock_path} spec does not parse: {exc}") from exc
+    if spec_sha256(cli_spec) != spec_sha256(stored_spec):
+        raise ValueError(
+            f"spec does not match lock record {lock_path} "
+            f"(spec_sha256 {spec_sha256(cli_spec)} vs lock {record.get('spec_sha256')}); "
+            "--window live recomputes the locked spec only")
+    n_looks = _count_live_looks(lock_id, Path(live_looks_path))
+    if n_looks != 1:
+        raise ValueError(
+            f"--window live requires exactly one logged engine look for lock {lock_id!r} "
+            f"in {live_looks_path}; found {n_looks}. This tool never authorises a look: "
+            "the engine's blind run must have happened first")
+    return dict(record)
+
+
+def _validate_window_dates(start: str, end: str) -> Tuple[str, str]:
+    try:
+        lo = _d(start).isoformat()
+        hi = _d(end).isoformat()
+    except (ValueError, TypeError) as exc:
+        raise ValueError(f"window dates must be YYYY-MM-DD (got start={start!r}, end={end!r}): {exc}") from exc
+    if lo > hi:
+        raise ValueError(f"window start {lo} is after window end {hi}")
+    return lo, hi
+
+
+# --------------------------------------------------------------------------- #
 # CLI
 # --------------------------------------------------------------------------- #
 def _load_json(path: Path) -> Any:
@@ -1889,10 +2097,12 @@ def _load_json(path: Path) -> Any:
 
 def _summary_line(result: Mapping[str, Any]) -> str:
     strat = result.get("strategy") or {}
-    prove = (((strat.get("windows") or {}).get("prove") or {}).get("after_tax") or {})
+    win = result.get("window") or {}
+    label = str(win.get("label") or "prove")
+    prove = (((strat.get("windows") or {}).get(label) or {}).get("after_tax") or {})
     v3 = strat.get("v3") or {}
     parts = [
-        f"prove CAGR={prove.get('cagr')}",
+        f"{label} CAGR={prove.get('cagr')}",
         f"Sharpe={prove.get('sharpe_ann')}",
         f"maxDD={prove.get('max_dd')}",
         f"costs=Rs {strat.get('costs_inr')}",
@@ -1922,6 +2132,16 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_check.add_argument("--expect", default=None,
                          help="EXPECT.json to compare against (tolerances in docs)")
     p_check.add_argument("--out", default=None, help="write full JSON result here")
+    p_check.add_argument("--window", choices=("live",), default=None,
+                         help="recompute the 2026 live window (guarded; needs --lock-file)")
+    p_check.add_argument("--window-start", default=None,
+                         help="research window start YYYY-MM-DD (with --window-end; must end before 2026-01-01)")
+    p_check.add_argument("--window-end", default=None,
+                         help="research window end YYYY-MM-DD (with --window-start; must end before 2026-01-01)")
+    p_check.add_argument("--lock-file", default=None,
+                         help="verified lock record required by --window live")
+    p_check.add_argument("--live-looks", default=str(DEFAULT_LIVE_LOOKS),
+                         help="live-look log checked by --window live (default: %(default)s)")
 
     p_lock = sub.add_parser("lock", help="write a lock record (hashes + checker numbers)")
     p_lock.add_argument("spec")
@@ -1940,14 +2160,42 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.cmd == "check":
-            result = run_check(_load_json(Path(args.spec)), Path(args.snapshot),
-                               Path(args.panel), list(args.extra_feature or ()))
+            spec_raw = _load_json(Path(args.spec))
+            extras = list(args.extra_feature or ())
+            if args.window == "live":
+                if args.window_start or args.window_end:
+                    raise ValueError("--window live cannot be combined with --window-start/--window-end")
+                if not args.lock_file:
+                    raise ValueError(
+                        "--window live requires --lock-file LOCK.json (a verified lock "
+                        "record with an engine_signature and exactly one logged engine look)")
+                check_live_lock(spec_raw, Path(args.lock_file), Path(args.live_looks))
+                result = run_check_windowed(
+                    spec_raw, Path(args.snapshot), Path(args.panel), extras,
+                    window=(LIVE_START, None), window_label="live")
+            elif args.window_start or args.window_end:
+                if not (args.window_start and args.window_end):
+                    raise ValueError("--window-start and --window-end must be given together")
+                lo, hi = _validate_window_dates(str(args.window_start), str(args.window_end))
+                if hi >= LIVE_START:
+                    raise ValueError(
+                        f"refusing research window {lo}..{hi}: it touches 2026; "
+                        f"use --window live --lock-file LOCK.json after the logged engine look "
+                        f"(research windows must end before {LIVE_START})")
+                result = run_check_windowed(
+                    spec_raw, Path(args.snapshot), Path(args.panel), extras,
+                    window=(lo, hi), window_label="custom")
+            else:
+                result = run_check(spec_raw, Path(args.snapshot), Path(args.panel), extras)
             result["inputs"] = {
                 "spec": str(Path(args.spec)),
                 "snapshot": str(Path(args.snapshot)),
                 "panel": str(Path(args.panel)),
                 "extra_features": [str(p) for p in args.extra_feature or ()],
             }
+            if args.window == "live":
+                result["inputs"]["lock_file"] = str(Path(args.lock_file))
+                result["inputs"]["live_looks"] = str(Path(args.live_looks))
             expect_result = None
             if args.expect:
                 expect_result = compare_expect(result, _load_json(Path(args.expect)))

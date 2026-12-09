@@ -195,6 +195,83 @@ by their hash rather than re-derived. A lock written before
 `numbers_sha256` existed fails verification (missing numbers hash) and
 must be re-locked.
 
+## Live window (T-295)
+
+```powershell
+python -m reality_engine.research.strategy_check check SPEC.json `
+  --snapshot SNAP.duckdb --panel PANEL.parquet `
+  [--extra-feature EXTRA.parquet ...] `
+  --window live --lock-file LOCK.json [--live-looks LOOKS.jsonl] `
+  [--expect EXPECT.json] [--out RESULT.json]
+python -m reality_engine.research.strategy_check check SPEC.json `
+  --snapshot SNAP.duckdb --panel PANEL.parquet `
+  [--extra-feature EXTRA.parquet ...] `
+  --window-start 2025-07-01 --window-end 2025-12-31 [--out RESULT.json]
+```
+
+`--window live` recomputes the 2026 window (2026-01-01 to the last day of
+data in the loaded snapshot) for the locked spec, after the engine's one
+blind look. It runs under exactly the same book rules as the 2021-2025
+path (costs, tax, universe, staged execution, daily index gate), starting
+with Rs 1 crore cash on the first session of the window. Signals are the
+panel dates **inside** the window: the book sits in cash until the first
+in-window panel date trades at the next session (for the live panel that
+is the first panel date on/after 2026-01-01). The daily index gate still
+uses the full index history, so the 200-session mean is available from
+earlier data, and ADV histories likewise include pre-window sessions.
+The result carries one window (`live`): after- and pre-tax CAGR on the
+window length, Sharpe, max drawdown, the strategy's total return
+(`total_return`, `total_return_pre_tax`) and the five indices'
+same-window numbers (each with `total_return`) and per-index beaten
+verdicts for that single window, plus costs, tax, trades, cash days and
+the staged-execution counts for the window.
+
+Guards — the tool refuses with exit 2 and recomputes nothing unless all
+hold: `--window live` requires `--lock-file`; the lock record verifies
+(spec hash, input file hashes/sizes, numbers hash — the same checks as
+`verify`); it carries an `engine_signature`; the spec on the command line
+matches the locked spec; and the live-look log
+(`D:/RealityEngine/objective/live_looks.jsonl`, overridable with
+`--live-looks` for tests) already contains **exactly one** entry for the
+lock's `lock_id`. This tool never authorises or logs a look: the engine's
+blind run must have happened first, and a second logged look also refuses
+(it would mean the lock was already used).
+
+`--window-start/--window-end` entirely before 2026-01-01 runs a
+fresh-cash research window with no lock (labelled `custom`). A window
+touching 2026 without `--window live` is refused, as are `--window live`
+combined with `--window-start/--window-end` and a lone start or end date.
+
+**Engine comparison limit (read before the blind run).** The engine
+exposes no custom window through `run_trial`; its internal
+`_run_book(window_override=...)` can start a fresh book mid-path, but it
+maps the last pre-window panel signal onto the first window session
+(the legacy prove-path mapping), whereas this tool's windowed mode uses
+only in-window signals, per the T-295 brief. The two therefore differ on
+the first trade of any window whose preceding month-end exists in the
+panel — for 2026 that is the 2025-12-31 signal (engine: first 2026
+session; this tool: the first in-window panel date). Nothing was added
+to the engine for this ticket. The orchestrator must confirm which
+first-signal rule the blind 2026 run uses before locking; the direct
+engine-vs-checker comparison for 2026 happens at that look.
+
+Validation on a past window (no 2026 data touched), staged W3-0077 spec
+(first entry of `phase07_h.json` plus `execution {"participation": 0.02,
+"max_sessions": 10}`), window 2025-07-01..2025-12-31 from fresh cash:
+total return −3.28%, CAGR −6.44%, Sharpe −0.466, maxDD −11.52%, costs
+Rs 71,920.66, tax ≈ Rs 0, 262 trades (126 orders, 34 dropped buys),
+23 cash days, gate off 0 days, final NAV Rs 96,72,033.90, 0/5 indices
+beaten. NAV stays at Rs 1 crore through 2025-07-31 (first in-window
+signal) and first trades on 2025-08-01. The engine's internal fresh-book
+run on the same window (`_run_book` with `window_override`, in-memory
+frames, no ledger/cache writes) instead trades on 2025-07-01 from the
+2025-06-30 signal: final NAV Rs 97,24,104.05, CAGR −4.68%, Sharpe
+−0.285, maxDD −11.45%, costs Rs 79,083.21, 304 trades — the difference
+is the first-signal rule above, not a bookkeeping error (both start
+from Rs 1 crore cash on 2025-07-01; the checker's NAV is exactly
+Rs 1 crore until its first trade, the engine's already reflects the
+2025-07-01 buys).
+
 ## Demo evidence (T-278, 9 Dec 2026)
 
 Spec: first entry of `D:/RealityEngine/w3/specs/phase07_h.json`
@@ -244,7 +321,7 @@ Runtime 236 s including hashing the 10.9 GB snapshot.
 ## Verification
 
 `python -m pytest -q reality_engine/tests/test_strategy_check.py`
-(empty `REALITY_DATA_ROOT`, 13 tests): AST independence (no engine
+(empty `REALITY_DATA_ROOT`, 16 tests): AST independence (no engine
 imports); a synthetic two-stock panel with hand-computed NAV, cost and
 tax (AAA doubles: final Rs 1,05,61,666.67 after tax on Rs 1 crore,
 costs Rs 5,000, tax Rs 1,00,000, 4 trades); veto backfill to the second
@@ -256,7 +333,13 @@ spec's staged participation; CLI check + lock + verify on tiny
 temp snapshot/panel files, including tamper detection (rewriting the
 panel flips `verify` to FAIL, editing a recorded number fails the
 numbers hash, and editing a number plus repairing `numbers_sha256`
-still fails `verify --recompute`). The real-data demos above reproduce the
+still fails `verify --recompute`); T-295 windowed runs — a synthetic
+2026 window with hand-computed NAV from fresh cash (only in-window
+signals trade; pre-window decoy ignored; 20% ST tax), the live-guard
+refusals (no lock file, unverifiable lock, no `engine_signature`,
+spec mismatch, zero and two logged looks, a research window touching
+2026), a guarded `--window live` CLI success on tiny inputs, and a
+lock-free past research window. The real-data demos above reproduce the
 engine's staged and unstaged W3-0077 numbers to the rupee (costs/tax
 within Rs 0.01 of the stored figures).
 
