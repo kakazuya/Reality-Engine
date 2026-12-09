@@ -257,8 +257,8 @@ _MONTHS = {"JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6,
 def _bhavcopy_date(df: pd.DataFrame, path: Path) -> str | None:
     """Session date (ISO) of one bhavcopy file. The filename wins (sec_bhavdata_full_DDMMYYYY
     and cmDDMONYYYY forms; the held _manifest.csv maps each file to its filename date). The
-    DATE1 column of real full files is the PREVIOUS session (file 10112026 carries DATE1
-    09-Nov-2026), so it is only a fallback when the filename has no date."""
+    DATE1 column is only a fallback when the filename has no date; when it disagrees with the
+    filename the file is a stale duplicate and `load_missing_nse_bhavcopy` rejects it."""
     name = path.name.upper()
     m = re.search(r"(\d{2})(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)(\d{4})", name)
     if m:
@@ -272,6 +272,17 @@ def _bhavcopy_date(df: pd.DataFrame, path: Path) -> str | None:
                 return pd.Timestamp(str(df[c].iloc[0]).strip()).strftime("%Y-%m-%d")
             except (TypeError, ValueError):
                 pass
+    return None
+
+
+def _content_date(df: pd.DataFrame) -> str | None:
+    """Session date named by the file's own DATE1 column (None when absent or unparsable)."""
+    for c in df.columns:
+        if str(c).strip().upper() == "DATE1" and len(df):
+            try:
+                return pd.Timestamp(str(df[c].iloc[0]).strip()).strftime("%Y-%m-%d")
+            except (TypeError, ValueError):
+                return None
     return None
 
 
@@ -316,6 +327,15 @@ def load_missing_nse_bhavcopy(con, raw: Path | None = None) -> list[str]:
                 still_missing.append((iso0, f, "held_unreadable", "bhavcopy file held but unreadable"))
             continue
         iso = _bhavcopy_date(raw_frame, path)
+        # A file whose own DATE1 column names another session is a stale duplicate of that session
+        # (held 2026-11-10 and 2026-11-24 are byte copies of the previous day): never load it under
+        # the filename date (A_check_2 defect 1).
+        content_iso = _content_date(raw_frame)
+        if iso and content_iso and content_iso != iso:
+            if iso not in have:
+                still_missing.append((iso, f, "held_unreadable",
+                                      f"stale duplicate: filename date {iso} but file DATE1 is {content_iso}"))
+            continue
         if not iso or iso in have:
             continue
         try:

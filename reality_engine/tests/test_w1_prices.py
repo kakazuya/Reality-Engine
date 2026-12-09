@@ -300,3 +300,25 @@ def test_truncated_returns_fill_only_exited_entities():
     assert row["known_6m"] == sessions[50]
     assert pd.isna(out[out["entity_id"] == "STAY"].iloc[0]["ret_ex_6m"])
     assert filled == {"6m": 1, "12m": 1}  # no ret_ex_24m column in this panel
+
+
+def test_bhavcopy_loader_rejects_stale_duplicate_file(tmp_path):
+    """A_check_2 defect 1: a file named for 10 Nov whose DATE1 says 09 Nov is a stale duplicate and is not loaded."""
+    raw = tmp_path / "raw"
+    (raw / "nse_full").mkdir(parents=True)
+    hdr = ("SYMBOL, SERIES, DATE1, PREV_CLOSE, OPEN_PRICE, HIGH_PRICE, LOW_PRICE, LAST_PRICE, "
+           "CLOSE_PRICE, AVG_PRICE, TTL_TRD_QNTY, TURNOVER_LACS, NO_OF_TRADES, DELIV_QTY, DELIV_PER\n")
+    (raw / "nse_full" / "sec_bhavdata_full_10112026.csv").write_text(
+        hdr + "AAA, EQ, 09-Nov-2026, 121, 120, 125, 118, 122, 123, 121.5, 1000, 12.3, 10, 400, 40.0\n")
+    (raw / "nse_full" / "sec_bhavdata_full_11112026.csv").write_text(
+        hdr + "AAA, EQ, 11-Nov-2026, 123, 124, 126, 120, 125, 125, 124.5, 900, 11.0, 9, 300, 33.3\n")
+    con = duckdb.connect(":memory:")
+    con.execute("CREATE TABLE px_nse (date DATE, symbol VARCHAR, series VARCHAR, isin VARCHAR, open DOUBLE, "
+                "high DOUBLE, low DOUBLE, close DOUBLE, prev_close DOUBLE, volume DOUBLE, value_inr DOUBLE, "
+                "num_trades DOUBLE, deliverable_qty DOUBLE, delivery_pct DOUBLE, src VARCHAR)")
+    con.execute("CREATE TABLE nse_symbol_isin (symbol VARCHAR, isin VARCHAR, first_date DATE, last_date DATE, src VARCHAR)")
+    con.execute("INSERT INTO nse_symbol_isin VALUES ('AAA', 'INE900A01001', DATE '2019-01-01', DATE '2026-12-31', 'observed')")
+    assert bts.load_missing_nse_bhavcopy(con, raw) == ["2026-11-11"]
+    held = con.execute("SELECT date, status, reason FROM missing_nse_sessions WHERE status='held_unreadable'").fetchall()
+    assert len(held) == 1 and str(held[0][0])[:10] == "2026-11-10" and "stale duplicate" in held[0][2]
+    con.close()
