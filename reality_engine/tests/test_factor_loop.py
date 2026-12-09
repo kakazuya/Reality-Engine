@@ -856,6 +856,38 @@ def test_stress_window_dates_and_verdict():
     assert raised is not None and "EARLY_MARKET_START" in raised
 
 
+def test_holdout_window_dates_and_verdict():
+    # T-304: holdout window 2016-07-29..2020-12-31, verdict restricted to
+    # BSE Sensex / BSE IPO (the indices existing for the whole window);
+    # BSE 250 SmallCap is information only.
+    data = _v2_data(start="2015-06-01", end="2021-03-31",
+                    price_fn=lambda e, d, i: 100.0,
+                    extra_signals=[("2016-06-30", lambda e, k: 100.0 - k),
+                                   ("2016-07-29", lambda e, k: 100.0 - k)])
+    spec = _spec(phase="holdout")
+    assert fl.run_window(spec) == ("2016-07-29", "2020-12-31")
+    assert fl.spec_needs_extended_warmup(spec)
+    assert fl._warmup_starts([spec]) == (fl.HOLDOUT_MARKET_START, fl.HOLDOUT_INDEX_START)
+    out = fl.run_trial(spec, data, write_ledger=False, write_postmortem=False)
+    assert out["status"] == "ok", out["error"]
+    res = out["result"]
+    assert res["dates"][0] >= "2016-07-29" and res["dates"][0] <= "2016-08-02"
+    assert res["dates"][-1] <= "2020-12-31"
+    verdict = out["verdict"]
+    assert verdict["windows"] == ["holdout"]
+    assert set(verdict["indices"]) == {"BSE SENSEX", "BSE IPO"}
+    assert verdict["n_indices"] == 2
+    assert "BSE 250 SMALLCAP" in verdict["info_indices"]
+    assert verdict["passes_all_five"] is False  # only 2 indices assessed
+    # Legacy-built data (starts after the holdout window) is refused loudly.
+    try:
+        fl._run_book(spec, _v2_data(), *fl._prepare_signals(spec, _v2_data())[:2])
+        raised = None
+    except ValueError as exc:
+        raised = str(exc)
+    assert raised is not None and "HOLDOUT_MARKET_START" in raised
+
+
 def test_extended_warmup_legacy_truncation_reproduces_old_gate():
     # Early ctx from 2019-01-01. Index drops to 50 on 2021-01-08 (below any
     # 200-day mean). Extended warm-up counts the full 200-session window and

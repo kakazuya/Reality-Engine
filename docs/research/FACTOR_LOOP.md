@@ -543,12 +543,184 @@ sits between insider-only (+30.3%) and forecaster-only (+39.9%) and
 drawdown between theirs (−14.4% / −18.1%) — diversification is partial,
 not a free lunch.
 
+## Holdout 2016-2020 (T-304)
+
+The locked v1 candidate (conviction insider buying
+`buy_to_prior_holding_3m`, top 20 equal weight, daily NIFTY 500 / 200-day
+gate to cash, staged fills at 2% of the previous session's traded value,
+at most 10 sessions — the stored W3-0115 staged spec) was chosen on
+2021-2025. This section tests the same economic book on 2016-07..2020-12,
+a window it was not selected on. These runs are descriptive evidence, not
+new selection; they ran into a **temp ledger only** (real
+`D:/RealityEngine/backtest_ledger/` untouched; the orchestrator writes
+the real rows later), `placebo_draws=0`.
+
+### Minimal panel and insider features on the extended grid
+
+`reality_engine/research/minimal_panel.py` builds a month-end panel for
+2015-12-31..2020-12-31 from `px_daily` alone (snapshot
+`truth_2026-12-08`, read-only): the last trading session of each month,
+one row per entity with a valid close that day, columns exactly
+`entity_id` (ISIN prefix, as in the main panel), `isin`, `date`, `close`,
+`adv_20d` (mean `value_inr` of the last 20 valid sessions to that date —
+the engine's own causal ADV rule). 175,997 rows, 61 month-ends, 4,649
+entities (2016: 33,893 rows; 2017: 35,148; 2018: 35,138; 2019: 34,239;
+2020: 34,654; Dec 2015: 2,925). No market cap: `px_daily` has no shares
+outstanding, and the conviction feature does not need it —
+`buy_to_prior_holding_3m` is a sum of `qty / before_shares` over market
+buys in `insider_features.build_monthly_features`, proven by unit test
+(`test_conviction_feature_needs_no_mcap`); the `*_to_mcap` ratio features
+are NaN on this grid (share known 0.0 every year, below).
+
+Insider features were built on this grid with the existing
+`insider_features` rules (known_at cutoff 15:30 IST, dedupe preferring a
+published row over a BSE shard row, ISIN resolution via symbol windows),
+twice: **with** all sources (368,013 deduped events in the snapshot;
+`nse_insider` known_at from 2015-11-19, `bse_insider` shards
+2017-02..2022-06, the XBRL source only from 2026) and **without**
+BSE-shard-only rows (48,419 deduped `bse_insider` rows dropped; a
+published duplicate always won in dedupe, so these are rows whose only
+source is a BSE shard).
+
+| Year | Events (with BSE) | Companies | Share of month-end rows with event in 6m | Share with `buy_to_prior_holding_3m > 0` | Same share without BSE-only rows |
+|---|---|---|---|---|---|
+| 2016 | 39,769 | 759 | 18.1% | 4.7% | 4.7% (no BSE rows yet) |
+| 2017 | 62,135 | 1,434 | 30.7% | 8.8% | 5.0% |
+| 2018 | 64,309 | 1,388 | 34.5% | 11.7% | 7.4% |
+| 2019 | 43,007 | 1,320 | 33.6% | 11.3% | 7.8% |
+| 2020 | 35,125 | 1,257 | 30.0% | 11.4% | 8.0% |
+
+Events are by `known_at` year (deduped); shares are over panel rows.
+Without BSE-only rows the event counts are 39,769 / 52,706 / 54,675 /
+35,127 / 27,762 and companies 759 / 892 / 923 / 937 / 896. The earliest
+month-end where `buy_to_prior_holding_3m` is meaningful is **2016-03-31**
+(the 3-month window reaches back to before the first known event,
+2015-11-19, at Dec 2015 (2.8% positive) and Jan-Feb 2016; holdout signals
+start 2016-07-29 in any case). BSE-only rows change the feature on 9,240
+panel rows and replace on average about 11 of the top-20 conviction
+names each month from 2017 (mean top-20 overlap 9.3 of 20 over the 54
+holdout signal dates) — the with/without-BSE pair below is therefore a
+real sensitivity, not a footnote.
+
+Files (written once): panel
+`D:/RealityEngine/w3/features/minimal_panel_2015_2020.parquet`, features
+`insider_features_holdout_2015_2020.parquet` and
+`..._no_bse.parquet` (coverage JSON beside them), random scores
+`random_scores_holdout_2015_2020.parquet` (column `rand_seed20261209`,
+`default_rng(20261209)` over the panel sorted by date/entity).
+
+### Engine changes (`phase="holdout"`)
+
+`WINDOWS["holdout"] = ("2016-07-29", "2020-12-31")`; signals trade from
+the next session exactly as in prove/stress. Holdout specs imply extended
+warm-up and, when the runner builds data itself, market/index starts of
+2014-01-01 (`HOLDOUT_MARKET_START`/`HOLDOUT_INDEX_START` — one new cache
+`px_truth_2026-12-08_2014-01-01.parquet` in `D:/RealityEngine/w3/cache/`),
+so the Sensex 200-day mean and ADV20 are full by 2016-07-29. The verdict
+uses the same beaten logic restricted to the two indices that exist for
+the whole window, `BSE SENSEX` and `BSE IPO` (`n_indices=2`;
+`passes_all_five` keeps its literal meaning, so a holdout book can at
+most beat 2 and never passes all five). `BSE 250 SMALLCAP` (from
+2017-12-01) is reported under `info_indices` over 2017-12-01..2020-12-31
+and never counted. Identity: the stored specs reconstruct to their exact
+stored hashes (W3-0013 `e4e7ec0bd718`, W3-0077 `edbcaa2c1ad6`, W3-0115
+`3f109b818db6` — post-mortem texts) and, re-run on legacy data into the
+temp ledger, reproduce the stored prove rows to the rupee (W3-0013:
++33.0% / 1.40 / −28.4%, costs Rs 15,47,191, tax Rs 63,55,783, final NAV
+Rs 4,20,07,442; W3-0077: +30.3% / 1.70 / −14.4%, Rs 20,11,042 / Rs
+57,87,181, Rs 3,78,88,455; staged W3-0115-style: +30.2% / 1.70 / −14.2%,
+Rs 18,82,124 / Rs 57,59,908, Rs 3,76,98,275).
+
+### Results (after cost and tax; temp ledger trials W3-0006..W3-0014)
+
+All rows: every `TrialSpec` field at its default unless listed —
+`weighting="equal"`, `cash_rule="none"`, `rank_buffer=0`, no stop, no
+filters/vetoes, `regime_bear_scale=0.50`, `regime_sma_window=200`,
+`extended_warmup=False` (holdout implies extended warm-up by phase).
+
+| Run | Non-default parameters | Window CAGR | Sharpe | MaxDD | Beaten | Costs (Rs) | Tax (Rs) | Final NAV (Rs) |
+|---|---|---|---|---|---|---|---|---|
+| H1 v1, Sensex gate, staged, **with BSE** | `score=buy_to_prior_holding_3m`, `index_gate` BSE Sensex/200 `all_cash` confirm 1, `execution={0.02, 10}`, `phase="holdout"` | −3.4% | −0.12 | −60.6% | 0/2 | 9,91,076 | 9,78,234 | 85,93,507 |
+| H2 v1, Sensex gate, staged, **no BSE-only rows** | as H1, features without `bse_insider` shard-only rows | +8.6% | 0.58 | −52.2% | 0/2 | 11,89,538 | 20,34,706 | 1,44,51,083 |
+| H3 random, Sensex gate, staged | `score=rand_seed20261209` (seed 20261209 on the extended grid), gate/execution as H1, `phase="holdout"` | −11.1% | −0.59 | −59.0% | 0/2 | 13,24,997 | 5,29,520 | 58,88,573 |
+| H4 liquid (`adv_20d`), Sensex gate, staged | `score=adv_20d`, gate/execution as H1, `phase="holdout"` | −3.9% | −0.17 | −47.4% | 0/2 | 8,37,564 | 3,58,796 | 83,27,591 |
+| H5 v1, **no gate**, staged | `score=buy_to_prior_holding_3m`, `index_gate=None`, `execution={0.02, 10}`, `phase="holdout"` | +3.8% | 0.29 | −68.4% | 0/2 | 7,53,484 | 13,31,567 | 1,18,37,361 |
+| PB v1, Sensex gate, staged, prove (comparison) | as H1 but `phase="prove"`, main panel + existing insider features, legacy warm-up | +32.0% | 1.74 | −15.8% | 4/5 | 20,19,637 | 62,87,094 | 4,02,79,203 |
+
+Holdout indices over 2016-07-29..2020-12-31: BSE Sensex +13.9% CAGR,
+Sharpe 0.81, maxDD −38.0%; BSE IPO +21.0%, 1.03, −45.0%; BSE 250 SmallCap
+(info, from 2017-12-01) −1.9%, 0.02, −59.2%. **No holdout variant beats
+either assessed index.** Calendar years (strategy after tax vs Sensex /
+IPO, total return; 2016 is 2016-07-29..year-end):
+
+| Year | H1 with BSE | H2 no BSE | BSE Sensex | BSE IPO | BSE 250 SmallCap |
+|---|---|---|---|---|---|
+| 2016 (from 29 Jul) | +1.0% | +1.0% | −4.6% | −3.2% | n/a |
+| 2017 | +48.4% | +64.1% | +29.2% | +45.1% | n/a |
+| 2018 | −36.5% | −28.6% | +6.9% | −9.6% | −23.9% |
+| 2019 | −26.2% | −20.3% | +15.5% | +42.7% | −8.7% |
+| 2020 | +22.2% | +53.3% | +16.8% | +28.0% | +27.8% |
+
+March 2020 crash (2020-02-27 close to 2020-03-31): H1 −4.7% (worst
+in-window drawdown −5.1%), H2 −6.5%, against Sensex −26.1%, BSE IPO
+−40.9%, BSE 250 SmallCap −36.2% — the Sensex gate did its crash job; the
+books then lagged the rebound and lost heavily in 2018-2019 while the
+gate was mostly on (H1: 15 days with no holdings; H2: 127). Staged
+execution dropped 217 (H1) / 128 (H2) buy orders at `max_sessions=10`
+(cash drag Rs 34,14,069 / Rs 53,58,397 at drop prices).
+
+Caveats, plainly:
+
+- **Survivorship.** Checked: `px_daily` keeps names after they stop —
+  1,251 of 7,044 entities end before 2024, and 528 entities present in
+  2015-2020 have their last `px_daily` row before 2021-01-01; in the
+  minimal panel 1,403 entities have their last month-end before
+  2020-12-31 (459 before 2019-01-01). The panel is point-in-time listed
+  (a name appears only at month-ends where it has a close), so delisted
+  names are in the 2016-2020 signals while listed. Residual risk: a name
+  suspended for months has no close and drops out silently, and fills on
+  names that vanish mid-hold rely on the engine's stale-close handling —
+  same conventions as prove, not new ones.
+- **BSE shard timing.** BSE rows carry no published time; their
+  `known_at` is the shard month-end 23:59 IST, which is **not** a
+  guaranteed upper bound on true publication (a row can become known to
+  the feature before it was actually published). H1 includes that risk;
+  H2 removes every BSE-shard-only row and is the timing-clean variant —
+  and it does materially better (+8.6% vs −3.4%). The difference is
+  therefore partly a data-timing artefact, not only signal strength.
+  Either way both lose to both indices over the window.
+- **Sensex gate, not NIFTY 500.** NIFTY 500 TRI starts 2019-01-01, so
+  the holdout gate is BSE Sensex 200-day (the PB row above is the same
+  Sensex gate on prove: +32.0%, 4/5 — it fails only the Sensex drawdown
+  leg in check, −15.8% vs −14.6%). Gate-index and warm-up (extended for
+  holdout, legacy for PB) both differ from the stored v1 row; they are
+  stated per row above.
+- Insider coverage in 2016 is thin (759 companies ever in the year,
+  4.7% of month-end rows with a positive conviction feature), and the
+  2016 signal months are the first with a full trailing window. The
+  2018-2019 losses occur with full coverage, so thin 2016 coverage does
+  not explain the holdout result.
+
+Reading: on pre-2021 data the v1 book does not replicate — it beats
+neither Sensex nor BSE IPO in either BSE variant, and the random and
+liquid baselines under the same gate are worse, so the gate alone does
+not explain the prove-window result either. This is descriptive
+evidence against the signal generalising unchanged to 2016-2020; it is
+not a new selection (nothing here was tuned on the holdout).
+
 ## Verification
 
 `python -m pytest -q reality_engine/tests/test_factor_loop.py
 reality_engine/tests/test_strategy_runner.py
-reality_engine/tests/test_forward_backtest.py` (84 tests, empty
+reality_engine/tests/test_forward_backtest.py
+reality_engine/tests/test_minimal_panel.py` (89 tests, empty
 `REALITY_DATA_ROOT`): brief index numbers reproduce on `index_tri`;
+holdout (T-304) window dates, Sensex/IPO-only verdict with BSE 250
+information-only, 2014 warm-up starts and loud refusal on legacy-built
+data; minimal-panel hand case (month-end grid, hand-computed ADV20,
+NSE-duplicate preference, listed-at-date membership), point-in-time
+(future rows change no earlier month-end) and the no-mcap conviction
+hand case;
 engine v3 hand checks — a Rs 5 lakh order at Rs 1 lakh/session fills in
 exactly 5 sessions with hand-computed NAV/cost/tax, unfilled buys drop
 at `max_sessions` (Rs 45 lakh cash drag on the synthetic), sells
@@ -577,6 +749,7 @@ trials still get a row. Live stores under `reality_engine/data/*.db`
 are not touched; the snapshot is read-only.
 
 ## Fix log
+- 10 Dec 2026 (T-304, holdout): `phase="holdout"` (2016-07-29..2020-12-31, 2014-01-01 warm-up starts, verdict restricted to BSE Sensex/BSE IPO with BSE 250 SmallCap information-only) and `reality_engine/research/minimal_panel.py` (2015-2020 month-end grid from `px_daily` alone, own ADV20, no-mcap conviction proof) with insider features built on that grid with and without BSE-shard-only rows. Stored prove hashes/numbers unchanged (identity re-runs to the rupee). See "Holdout 2016-2020" above.
 - 9 Dec 2026 (T-292, engine v4): sleeves (per-sleeve score/filters/vetoes/names, capital split, overlap summed, under-15 fill from the largest sleeve, over-30 trim, combined ADV cap, per-sleeve P&L/overlap/drawdown attribution in result and post-mortem; default off, stored hashes unchanged) and the `target_rev_*`/`target_pat_*` future-column blocklist (`score_*`/`pred_*`/`naive_*` allowed). See "Engine v4" above.
 - 9 Dec 2026 (T-291, engine v3): staged execution at 2% of previous-session traded value with `max_sessions` drop/force-sell, stress phase 2019-07-31..2020-12-31 with opt-in extended warm-up (legacy default reproduces stored trials), `run_rolling` descriptive windows and `expand_variants`/`run_grid_expanded` grid helper. See "Engine v3" above.
 - 9 Dec 2026 (T-275): extra-feature joins sort both sides on the time key only (`merge_asof` rejected the earlier entity-then-date order with many entities) and now normalise `known_at` and the signal date to `datetime64[ns]` before `merge_asof` (a parquet written at microsecond precision raised a merge-key dtype error on the first batch run); test `test_extra_feature_join_accepts_mixed_datetime_precision`. Also: the future-outcome blocklist is case-insensitive, and an engine built without the ADV sessions matrix fails closed (no name tradable).
