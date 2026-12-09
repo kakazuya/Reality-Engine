@@ -77,3 +77,35 @@ Not a flaw in the approach: two signals beat the whole index set on the return a
 
 ### Next
 T-291 (staged execution, 2019-2020 stress window, rolling starts), T-292 (sleeves), independent checker T-278 for the lock candidate, a forecaster leak audit, W1 rebuilt snapshot re-run.
+
+## Synthesis 3: trials W3-0115 to W3-0137 (9 Dec 2026, 23:30 IST)
+
+Specs: `D:/RealityEngine/w3/specs/v1_candidate.json`, `phase10_k.json` (provisional T-277), `phase11_l.json` (v2 staged sleeves, breadth gates, remaining Phase 1 isolated signals). All staged runs enforce 2% of previous-session traded value per session (max 10 sessions).
+
+### Results
+
+| Batch | Trials | What was tried | Result |
+|---|---|---|---|
+| v1 | 0115 | W3-0077 + staged 2% execution | **5/5** all legs: learn +38.9% (2.09/-14.2%), check +18.2% (1.11/-11.9%), prove +30.2% (1.70/-14.2%), positive all 5 years |
+| K (provisional) | 0116-0123 | T-277 BSE event features (order wins, capex, QIP, preferential, adverse veto) under NIFTY 500/200 gate | Order-win count 6m +35.0%/1.61/-19.9% (4/5), order value/mcap +35.9% (3/5), recency +30.8%/-17.3% (4/5); fails Sensex DD; parked pending T-277 classifier fix round 4 |
+| L (v2 sleeves) | 0124-0128 | D3 (60/40 insider + `score_rev_4q` 10+10) and D2 (50/50 20+20) under staged 2% execution | **4 of 5 pass 5/5 all legs**: W3-0124 (D3) **+34.9% / 1.80 / -16.1%** (check +22.6%, placebo p=0.048); W3-0126 (D3 100d gate) +28.7% / 1.63 / -12.7%; W3-0127 (D3 inv_vol) +29.2% / 1.64 / -15.2%; W3-0128 (D3 sector_cap=4) +32.6% / 1.73 / -16.1% (avg build 1.99d). D2 (0125) +36.4% / 1.87 / -15.9% (4/5, misses Sensex check DD) |
+| L (gates) | 0129-0133 | Standalone `breadth_gate` (200d/100d) and `NIFTY SMALLCAP 250 / 200d` | Standalone breadth gates (0129-0131, 0133) sit scaled <1 for 291-417 days and fail 2025 (-5.8..-10.6%, 0-2/5). Smallcap 250/200d (0132) gets -12.6% DD / +25.5% prove (4/5, misses Midcap check CAGR by 0.6pp) |
+| L (Phase 1 / perm) | 0134-0137 | `score_rev_4q` 25 inv_vol (0134), `delivery_3m` (0135), `promoter_chg_1q` (0136), `fwd_ey_1y_secz` (0137) under NIFTY 500/200 staged | `score_rev_4q` 25 inv_vol: +36.1% / 1.83 / -17.6% (check +32.1%, 4/5). `delivery_3m`: +30.1% / -27.3% (2022 -17.3%, 1/5). `promoter_chg_1q`: +11.1% (446 cash days, 0/5). `fwd_ey_1y_secz`: +15.5% / -21.7% (identical to random gated book) |
+
+### Recurring strengths
+1. **Orthogonal sleeves beat score-blending.** `buy_to_prior_holding_3m` and `score_rev_4q` overlap on only 0.4% of names (0.1/rebalance) and split P&L roughly equally in `W3-0124` (Rs 19.55M vs Rs 16.25M) with additive drawdown (+8.8% and +7.1%), lifting prove CAGR +4.7pp over v1 (+34.9% vs +30.2%) and check CAGR +4.4pp (+22.6% vs +18.2%) while clearing 5/5 under realistic 2% staged execution.
+2. **Staged 2% execution is non-destructive.** Cost is ~0.1pp CAGR on v1 (30.3% -> 30.2%) and ~0.1pp on D3 (35.0% -> 34.9%); `sector_cap=4` (`W3-0128`) trims build time to 1.99 sessions and cash drag by 45% (Rs 32.0L vs Rs 57.9L).
+3. **Forecaster PIT audit passed (`T-294`)** and 13-source W2 retrain (`T-306`) is in progress.
+
+### Recurring mistakes and open gaps
+1. **Standalone universe `breadth_gate` is not an adequate replacement for index SMA gates**: it stayed scaled <1 for 291-417 days (vs 199 for NIFTY 500/200) and lost -6% to -11% in 2025.
+2. **Regime / pre-2021 generalisation (T-304 adverse finding, check pending)**: on 2016-2020 with a Sensex 200d gate, v1 lost -3.4% with BSE-shard rows and made +8.6% without (DD -52%..-60%, vs Sensex +13.9% / IPO +21.0%) because Sensex missed the 2018-19 small-cap bear. `NIFTY SMALLCAP 250 / 200d` (`W3-0132`, DD -12.6%) is the cleanest small-cap-aware gate on 2021-2025; `BSE 250 SmallCap` starts Dec 2017 and remains untested on 2018-2020.
+3. **Decisive-information 2% break (`decisive_trigger_study.py`)**: tested as a family across forecast jumps, insider extremes, order wins, and profit acceleration; none yielded consistent positive 5-20d excess over the eligible universe in both halves, so the 2% default remains.
+
+### Statistical position
+Per `docs/research/MULTIPLE_TESTING.md` (10 families, family-wise BH and strict all-trial control): neither v1 (`W3-0115`: NW p=0.197, global BH q=1.0, DSR 0.05) nor any family clears statistical multiple-testing on 5 years alone (best family Sidak p=0.345, q=1.00). Confirmation depends on 2019-2020 stress, 2016-2020 holdout (for v2), and the single blind 2026 look after lock. 137 W3 trials counted (m_total ~711).
+
+### Next
+1. Finish T-304 check and merge holdout infrastructure; test `D3` staged with `NIFTY SMALLCAP 250 / 200d` and test small-cap/mid-cap-aware gates (e.g. `BSE 250 SmallCap` / `BSE IPO` / composite) on 2018-2020 + 2019-2020 stress + rolling 24m/36m.
+2. Test W2 13-source `predictions.parquet` (`T-306`, once W2 checks PASS) inside `D3` and `score_rev_4q` sleeves.
+3. Finish T-277 classifier fix round 4 + check; re-run v1 (`W3-0115`) and v2 (`W3-0124`) on the W1 rebuilt snapshot when announced, then lock v1 and run its single blind 2026 look.
