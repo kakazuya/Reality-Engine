@@ -103,7 +103,6 @@ One row per line, kept in its section.
 - T-261 | OPEN Claude | P1 | T-260 v4 PIT store: fix negative fwd_pe_1y IC (-0.0833) and PAT/one-off miss errors plus Price ratios | accept: python -m pytest -q reality_engine/tests/test_forward_fundamentals_store.py | from: Shivam 2026-12-06 alignment | opened 2026-12-07
 - T-262 | OPEN Antigravity | P1 | Clear T-258 Prove <=8% DD and B5 hurdle using T-257 flow vetoes, T-259 PEAD, and Price momentum | accept: python -m pytest -q reality_engine/tests/test_forward_backtest.py reality_engine/tests/test_strategy_runner.py | from: Shivam 2026-12-06 alignment | opened 2026-12-07
 - T-277 | OPEN W3W5 orchestrator | P1 | W3-events: order-win, fund-raise, capex and results-date event features from bse_ann (rule-based, point in time) | accept: python -c "import pathlib,sys;sys.exit(0 if pathlib.Path('reality_engine/research/announcement_features.py').exists() and pathlib.Path('reality_engine/tests/test_announcement_features.py').exists() else 1)" | from: OBJECTIVE W3 | opened 2026-12-09
-- T-296 | OPEN W3W5 orchestrator | P1 | W5-cleanroom-live: clean-room tool recomputes a 2026 window after the one logged look | accept: python -c "import pathlib,sys;t=pathlib.Path('docs/research/STRATEGY_CLEANROOM.md').read_text(encoding='utf-8');sys.exit(0 if 'live window' in t.lower() else 1)" | from: manual | opened 2026-12-09
 
 ## Machines
 
