@@ -590,11 +590,15 @@ def test_R6_corp_matching_kmew_record_date_wins_over_earlier_outcome():
                   "Record Date for sub-division fixing a later date", ann_id="after-ex"),
     ])
     got = silo.match_corporate_actions(acts, anns, "run-k")
-    assert len(got) == 1 and got["known_at_source"].iloc[0] == "bse_announcement"
-    assert got["matched_announcement_id"].iloc[0] == "recdate"
-    known_ist = pd.Timestamp(got["known_at_utc"].iloc[0], tz="UTC").tz_convert("Asia/Kolkata")
-    assert str(known_ist)[:19] == "2026-10-12 17:36:51"
-    assert got["known_at_parse"].iloc[0] == "bse_announcement" and got["src_row"].iloc[0] == "corporate_actions:999"
+    # C3_check_3 decision: SERVED known_at is always the ex-date fallback; the matcher is
+    # informational candidate_* only (unverified, not for backtests).
+    assert len(got) == 1 and got["known_at_source"].iloc[0] == "ex_date_fallback"
+    assert str(got["known_at_utc"].iloc[0]) == "2026-11-05 18:30:00"  # ex 00:00 IST as UTC
+    assert got["candidate_announcement_id"].iloc[0] == "recdate"
+    assert got["candidate_match_tier"].iloc[0] == "tier1"
+    cand_ist = pd.Timestamp(got["candidate_known_at_utc"].iloc[0], tz="UTC").tz_convert("Asia/Kolkata")
+    assert str(cand_ist)[:19] == "2026-10-12 17:36:51"
+    assert got["known_at_parse"].iloc[0] == "ex_date_fallback" and got["src_row"].iloc[0] == "corporate_actions:999"
 
 
 def test_R6_corp_matching_no_stated_date_fallback_and_window_edges():
@@ -617,10 +621,12 @@ def test_R6_corp_matching_no_stated_date_fallback_and_window_edges():
     assert got.loc[1, "known_at_source"] == "ex_date_fallback" and pd.isna(got.loc[1, "matched_announcement_id"])
     assert got.loc[2, "known_at_source"] == "ex_date_fallback" and pd.isna(got.loc[2, "matched_announcement_id"])
     assert str(got.loc[2, "known_at_utc"]) == "2026-11-05 18:30:00"  # ex 00:00 IST as UTC
-    assert 3 not in got.index  # AGM out of scope: no row
-    # degenerate: no announcements at all -> every in-scope row falls back, none after ex
+    # C3_check_3: EVERY action gets a served row (35,654 in full build); AGM candidate empty.
+    assert 3 in got.index and got.loc[3, "known_at_source"] == "ex_date_fallback"
+    assert pd.isna(got.loc[3, "candidate_announcement_id"])
+    # degenerate: no announcements at all -> every row falls back, none after ex
     fb = silo.match_corporate_actions(acts, anns.iloc[0:0], "run-d")
-    assert len(fb) == 2 and (fb["known_at_source"] == "ex_date_fallback").all()
+    assert len(fb) == 3 and (fb["known_at_source"] == "ex_date_fallback").all()
     empty = silo.match_corporate_actions(acts.iloc[0:0], anns, "run-d")
     assert len(empty) == 0 and list(empty.columns) == silo.CORP_ACTION_KNOWN_AT_COLS
 
@@ -697,7 +703,7 @@ def test_R6_F21_blanked_known_at_source_fails():
     con.execute("""CREATE TABLE corporate_action_known_at (id BIGINT, known_at_utc TIMESTAMP,
         known_at_source VARCHAR, known_at_parse VARCHAR, matched_announcement_id VARCHAR, ex_date DATE)""")
     con.execute("""INSERT INTO corporate_action_known_at SELECT i, TIMESTAMP '2024-05-01', NULL, NULL, NULL,
-        DATE '2024-06-01' FROM range(25000) AS t(i)""")
+        DATE '2024-06-01' FROM range(36000) AS t(i)""")
     con.execute("CREATE TABLE bse_insider_known_at (known_at_utc TIMESTAMP)")
     with pytest.raises(AssertionError, match="known_at_source"):
         mod.test_F21_known_at_and_bse_history(con)
@@ -739,8 +745,8 @@ def test_B1_wrong_cycle_stated_date_rejected_correct_cycle_wins():
     only_wrong = silo.match_corporate_actions(acts, pd.DataFrame([wrong]), "run-b1")
     assert only_wrong["known_at_source"].iloc[0] == "ex_date_fallback"  # never the wrong cycle
     both = silo.match_corporate_actions(acts, pd.DataFrame([wrong, right]), "run-b1")
-    assert both["matched_announcement_id"].iloc[0] == "right-cycle"
-    assert both["known_at_source"].iloc[0] == "bse_announcement"
+    assert both["candidate_announcement_id"].iloc[0] == "right-cycle"
+    assert both["known_at_source"].iloc[0] == "ex_date_fallback"  # served is always fallback
 
 
 def test_B2_predecision_intimation_excluded_even_with_matching_date():
@@ -771,8 +777,9 @@ def test_B2_predecision_intimation_excluded_even_with_matching_date():
                   "Board Meeting Outcome | Interim Dividend of Rs 5 per share recommended and approved; record date is 01-Jun-2026", ann_id="outcome"),
     ])
     got = silo.match_corporate_actions(acts, anns, "run-b2")
-    assert got["matched_announcement_id"].iloc[0] == "outcome"  # earliest VALID known_at
-    assert str(pd.Timestamp(got["known_at_utc"].iloc[0]))[:10] == "2026-05-20"
+    assert got["candidate_announcement_id"].iloc[0] == "outcome"  # earliest valid CANDIDATE
+    assert str(pd.Timestamp(got["candidate_known_at_utc"].iloc[0]))[:10] == "2026-05-20"
+    assert got["known_at_source"].iloc[0] == "ex_date_fallback"
 
 
 def test_B1_tier2_removed_no_stated_date_never_matches():
@@ -803,13 +810,14 @@ def test_C3_T12b_T12c_parser_bypasses_rejected():
                  "Board Outcome | declared dividend, record date is February 12,2024"):
         got = silo.match_corporate_actions(
             acts, pd.DataFrame([_corp_ann("INE001A", "2024-02-05 05:00:00", text, ann_id="ok")]), "run-c3")
-        assert got["known_at_source"].iloc[0] == "bse_announcement", text
+        assert got["known_at_source"].iloc[0] == "ex_date_fallback", text
+        assert got["candidate_match_tier"].iloc[0] == "tier1", text
     # Closest-date rule (ablation documented in matcher docstring): a matching stated
     # record date matches even if the text also mentions an earlier cycle's date.
     mixed = _corp_ann("INE001A", "2024-02-05 05:00:00",
                       "Board Outcome | declared dividend; record date is 12-02-2024, earlier cycle record date 31-10-2023 was paid", ann_id="mixed")
     got = silo.match_corporate_actions(acts, pd.DataFrame([mixed]), "run-c3")
-    assert got["matched_announcement_id"].iloc[0] == "mixed"
+    assert got["candidate_announcement_id"].iloc[0] == "mixed"
     # unparseable stated date: rejected, never accepted
     bad = _corp_ann("INE001A", "2024-02-05 05:00:00",
                     "Board Outcome | declared dividend, record date is 31-February-2024", ann_id="bad-date")
@@ -839,7 +847,7 @@ def test_C3_dividend_amount_guard_polyplex_shape():
                    "fixed August 26, 2020 as record date", ann_id="paise")
     acts2 = acts.assign(subject="Interim Dividend - Rs 0.55 Per Share", ex_date="2020-08-25")
     got2 = silo.match_corporate_actions(acts2, pd.DataFrame([ok]), "run-c3amt")
-    assert got2["matched_announcement_id"].iloc[0] == "paise"
+    assert got2["candidate_announcement_id"].iloc[0] == "paise"
 
 
 def test_C3_iepf_family_and_draft_loo_real_texts_excluded():
@@ -897,5 +905,49 @@ def test_B3_matched_window_and_full_text_hash():
     anns = pd.DataFrame([_corp_ann("INE0CJD", "2026-10-12 12:06:51", long_text, ann_id="long1")])
     got = silo.match_corporate_actions(acts, anns, "run-b3")
     assert got["matched_text_hash"].iloc[0] == hashlib.sha256(long_text.encode()).hexdigest()
-    window = got["matched_text"].iloc[0]
+    assert got["candidate_matched_text_hash"].iloc[0] == hashlib.sha256(long_text.encode()).hexdigest()
+    window = got["candidate_matched_text"].iloc[0]
     assert len(window) <= 600 and "Record Date" in window and "06-Nov-2026" in window
+    assert got["known_at_source"].iloc[0] == "ex_date_fallback"  # served never from candidate
+
+
+def test_C3_served_fallback_unaffected_by_candidate_failure_classes():
+    # C3_check_3 residual classes (46 board-conditional, 20 pre-revision, 8 duplicate-dividend):
+    # whatever the candidate matcher does, the SERVED known_at stays the ex-date fallback.
+    acts = pd.DataFrame([
+        # 46-family: board-conditional record intimation stating a matching date
+        {"id": 21, "isin": "INE001A01010", "entity_id": "INE001A", "symbol": "COND",
+         "subject": "Interim Dividend - Rs 2 Per Share", "action_type": "DIVIDEND", "ex_date": "2026-06-01"},
+        # 20-family: first record announcement later revised (corrigendum) before ex
+        {"id": 22, "isin": "INE002B01011", "entity_id": "INE002B", "symbol": "REV",
+         "subject": "Dividend - Rs 3 Per Share", "action_type": "DIVIDEND", "ex_date": "2026-06-05"},
+        # 8-family: same-ex interim (Rs2) and final (Rs4.50) duplicate dividend actions
+        {"id": 23, "isin": "INE003C01012", "entity_id": "INE003C", "symbol": "DUP",
+         "subject": "Interim Dividend - Rs 2 Per Share", "action_type": "DIVIDEND", "ex_date": "2026-06-01"},
+        {"id": 24, "isin": "INE003C01012", "entity_id": "INE003C", "symbol": "DUP",
+         "subject": "Dividend - Rs 4.50 Per Share", "action_type": "DIVIDEND", "ex_date": "2026-06-01"},
+        # out-of-scope kind still gets a served row, candidate always empty
+        {"id": 25, "isin": "INE004D01013", "entity_id": "INE004D", "symbol": "AGM",
+         "subject": "Annual General Meeting", "action_type": "AGM", "ex_date": "2026-06-01"},
+    ])
+    anns = pd.DataFrame([
+        _corp_ann("INE001A", "2026-05-10 05:00:00",
+                  "Board Outcome | record date is 01-Jun-2026 subject to declaration of interim dividend", ann_id="cond46"),
+        _corp_ann("INE002B", "2026-05-20 05:00:00",
+                  "Board Outcome | declared dividend Rs 3 per share; record date is 03-Jun-2026", ann_id="rev1"),
+        _corp_ann("INE002B", "2026-05-27 05:00:00",
+                  "Board Outcome corrigendum | revised record date is 06-Jun-2026 for dividend Rs 3 per share declared", ann_id="rev2"),
+        _corp_ann("INE003C", "2026-05-15 05:00:00",
+                  "Board Outcome | declared final dividend of Rs 4.50/- per share; record date is 01-Jun-2026", ann_id="final45"),
+    ])
+    got = silo.match_corporate_actions(acts, anns, "run-c3served").set_index("action_id")
+    assert len(got) == 5  # every action gets a served row, incl. out-of-scope AGM
+    assert (got["known_at_source"] == "ex_date_fallback").all()
+    assert (pd.to_datetime(got["known_at_utc"]) == got["ex_date"].map(silo.ex_date_fallback_utc)).all()
+    # candidates may fire or not per class — served column is unaffected either way
+    assert pd.isna(got.loc[25, "candidate_announcement_id"])
+    assert got.loc[24, "candidate_announcement_id"] == "final45"
+    assert pd.isna(got.loc[23, "candidate_announcement_id"])  # amount guard: Rs2 vs Rs4.50
+    empty = silo.match_corporate_actions(acts, anns.iloc[0:0], "run-c3served")
+    assert len(empty) == 5 and (empty["known_at_source"] == "ex_date_fallback").all()
+    assert empty["candidate_announcement_id"].isna().all()

@@ -1164,37 +1164,47 @@ def _dividend_amount_conflict(text: str, subject) -> bool:
 CORP_ACTION_KNOWN_AT_COLS = ["action_id", "isin", "entity_id", "symbol", "action_type", "action_kind",
                              "subject", "ex_date", "known_at_utc", "known_at_source", "known_at_parse",
                              "matched_announcement_id", "matched_src_row", "matched_text",
-                             "matched_text_hash", "run_id", "src_row"]
+                             "matched_text_hash", "candidate_announcement_id", "candidate_known_at_utc",
+                             "candidate_match_tier", "candidate_matched_text", "candidate_matched_text_hash",
+                             "run_id", "src_row"]
 
 
 def match_corporate_actions(actions: pd.DataFrame, announcements: pd.DataFrame, run_id: str) -> pd.DataFrame:
-    """R6/F21 (C3_check_2): tier-1 ONLY. Tier 2 removed; when in doubt, fall back.
+    """R6/F21 (C3_check_3 orchestrator decision): served known_at is ALWAYS the ex-date
+    fallback; the tier-1 matcher below is INFORMATIONAL only (candidate_* columns,
+    'unverified candidate, not for backtests'). Consumers must read known_at_utc only.
 
-    A known_at earlier than the true public date is look-ahead, so only this matches:
+    Three checker rounds found residual look-ahead classes in announcement-derived dates
+    (~73/2,682 even after tier-1-only: board-conditional intimations, pre-revision picks,
+    same-ex interim/final confusions), so announcement timestamps are no longer served:
+    corporate-action price adjustment uses the ex-date anyway, and the announcement feeds
+    carry their own timestamps for event studies. known_at_utc = ex_date 00:00 IST for
+    every action (source ex_date_fallback; public by then; never after the ex-date).
+
+    The candidate matcher (unchanged tier-1 rules):
     same entity + action-kind keywords + outcome/declaration language + announcement
     stated record/ex/entitlement/book-closure date within +-5 days of ex_date
     (every held separator/format variant parsed; meeting dates excluded from 'stated').
     An announcement whose stated record date is a different cycle's, or with an
     unparseable stated date, is rejected. (Closest-date rule: multi-date announcements
     such as book-closure ranges match on their record-relevant date; ablation on held
-    data — literal ANY-date rejection yields 2,313 sourced, below the 2,500 floor in the
-    brief, while closest-date yields 2,686 with every demonstrated wrong-cycle case
+    data — literal ANY-date rejection yields 2,310 candidates, below the 2,500 floor in
+    the brief, while closest-date yields 2,682 with every demonstrated wrong-cycle case
     still rejected because its only stated date is outside +-5d.)
     IEPF/unclaimed/reminder/campaign, draft-letter-of-offer and
     'intimation of record date for the purpose of' notices are excluded from every tier,
-    as are pre-decision intimations (before tiering). Everything else -> ex_date 00:00 IST
-    fallback (labelled). Earliest tier-1 match in [ex_date-120d, ex_date] (IST dates) wins;
-    known_at is never after the ex_date.
-    matched_text is a 600-char window centred on the keyword/date; matched_text_hash is the
-    sha256 of the full announcement text (B3).
+    as are pre-decision intimations (before tiering). Earliest tier-1 candidate in
+    [ex_date-120d, ex_date] (IST dates) is recorded in candidate_* only.
+    candidate_matched_text is a 600-char window centred on the keyword/date;
+    candidate_matched_text_hash is the sha256 of the full announcement text (B3).
+    Legacy matched_* columns mirror candidate_* for backward compatibility (unverified).
     ``announcements`` needs entity_id, known_at_utc, text, source_feed, ann_id, src_row.
-    Actions outside the six kinds are dropped. Empty inputs -> empty frame with the columns.
+    Every action gets a row (candidate only for the six kinds); empty -> empty frame.
     """
     if actions is None or actions.empty:
         return pd.DataFrame(columns=CORP_ACTION_KNOWN_AT_COLS)
     acts = actions.copy()
     acts["action_kind"] = [canonical_action_kind(t, s) for t, s in zip(acts.get("action_type", ""), acts.get("subject", ""))]
-    acts = acts[acts["action_kind"].notna()].copy()
     if acts.empty:
         return pd.DataFrame(columns=CORP_ACTION_KNOWN_AT_COLS)
     by_ent: dict[str, dict] = {}
@@ -1223,10 +1233,15 @@ def match_corporate_actions(actions: pd.DataFrame, announcements: pd.DataFrame, 
         ent = str(rec.get("entity_id") or isin[:7])
         ex_raw = rec.get("ex_date")
         ex_ts = pd.Timestamp(ex_raw) if pd.notna(ex_raw) else pd.NaT
-        kind = str(rec["action_kind"])
-        known, source, ann_id, ann_src, ann_text, ann_hash = (
-            ex_date_fallback_utc(ex_ts), "ex_date_fallback", "", "", "", "")
-        if pd.notna(ex_ts) and ent in by_ent:
+        kind_raw = rec.get("action_kind")
+        kind = str(kind_raw) if kind_raw is not None and pd.notna(kind_raw) else ""
+        # SERVED known_at: always the ex-date fallback (C3_check_3 decision). The tier-1
+        # matcher below fills candidate_* only; it never moves the served column.
+        known = ex_date_fallback_utc(ex_ts)
+        source = "ex_date_fallback"
+        ann_id = ann_src = ann_text = ann_hash = ""
+        cand_known, cand_tier = pd.NaT, ""
+        if kind in CORPORATE_ACTION_PATTERNS and pd.notna(ex_ts) and ent in by_ent:
             exd = ex_ts.date()
             lo_date = exd - pd.Timedelta(days=120)
             bundle = by_ent[ent]
@@ -1251,18 +1266,22 @@ def match_corporate_actions(actions: pd.DataFrame, announcements: pd.DataFrame, 
                 tier1_hits.append(j)
             pick = tier1_hits[0] if tier1_hits else None
             if pick is not None:
-                known = pd.Timestamp(bundle["known"][pick])
-                source = bundle["feed"][pick]
+                cand_known = pd.Timestamp(bundle["known"][pick])
+                cand_tier = "tier1"
                 ann_id, ann_src = bundle["ann_id"][pick], bundle["src"][pick]
                 ann_text, ann_hash = matched_text_window(bundle["texts"][pick], kind, exd)
         rows.append({
             "action_id": rec.get("id"), "isin": isin, "entity_id": ent,
             "symbol": str(rec.get("symbol") or ""), "action_type": str(rec.get("action_type") or ""),
-            "action_kind": kind, "subject": str(rec.get("subject") or ""),
+            "action_kind": kind or None, "subject": str(rec.get("subject") or ""),
             "ex_date": ex_ts.normalize() if pd.notna(ex_ts) else pd.NaT,
             "known_at_utc": known, "known_at_source": source, "known_at_parse": source,
             "matched_announcement_id": ann_id or None, "matched_src_row": ann_src or None,
-            "matched_text": ann_text or None, "matched_text_hash": ann_hash or None, "run_id": run_id,
+            "matched_text": ann_text or None, "matched_text_hash": ann_hash or None,
+            "candidate_announcement_id": ann_id or None, "candidate_known_at_utc": cand_known,
+            "candidate_match_tier": cand_tier or None,
+            "candidate_matched_text": ann_text or None, "candidate_matched_text_hash": ann_hash or None,
+            "run_id": run_id,
             "src_row": f"corporate_actions:{rec.get('id')}",
         })
     return pd.DataFrame(rows, columns=CORP_ACTION_KNOWN_AT_COLS)
@@ -1686,15 +1705,15 @@ def build_silo(snapshot: Path, out: Path, data_dir: Path | None = None, extra_cs
         con.execute("CREATE TABLE symbol_isin_history AS SELECT * FROM _hist")
         counts["symbol_isin_history"] = len(hist)
 
-        # --- F21 (R6): corporate_action_known_at derived by joining announcements ---
-        # Held broadcast_date is 100% NULL (fetch worker: NSE caBroadcastDate NULL everywhere,
-        # BSE feeds carry no announcement date), so known_at comes from the announcement feeds:
-        # snapshot bse_ann (built from bse_announcements.db ann, same 1,982,423 rows) + NSE JSON.
+        # --- F21 (C3_check_3 decision): SERVED known_at = ex-date fallback for EVERY action;
+        # the announcement matcher is informational only (candidate_* columns, unverified).
+        # Held broadcast_date is 100% NULL and announcement-derived dates still carried
+        # residual look-ahead after three checker rounds, so they are never served.
         ca_all = src.execute("""SELECT id, isin, symbol, subject, action_type, ex_date, broadcast_date
                                  FROM corporate_actions""").df()
         ca_all["entity_id"] = ca_all["isin"].astype(str).str[:7]
         ca_all["action_kind"] = [canonical_action_kind(t, s) for t, s in zip(ca_all["action_type"], ca_all["subject"])]
-        ca_scope = ca_all[ca_all["action_kind"].notna() & ca_all["ex_date"].notna()].copy()
+        ca_scope = ca_all.copy()
         if ents is not None:
             ca_scope = ca_scope[ca_scope["entity_id"].isin(ents)]
         # BSE announcements with any action keyword (bounded load; scrip -> entity via masters).
@@ -1746,10 +1765,12 @@ def build_silo(snapshot: Path, out: Path, data_dir: Path | None = None, extra_cs
         con.register("_ca", ca_known)
         con.execute("CREATE TABLE corporate_action_known_at AS SELECT * FROM _ca")
         counts["corporate_action_known_at"] = len(ca_known)
-        counts["corporate_actions_in_scope"] = len(ca_scope)
+        counts["corporate_actions_in_scope"] = int(ca_all["action_kind"].notna().sum())
         if not ca_known.empty:
             for src_name, n_src in ca_known["known_at_source"].value_counts().items():
                 counts[f"corporate_action_known_at_{src_name}"] = int(n_src)
+            counts["corporate_action_candidate_tier1"] = int(
+                ca_known["candidate_match_tier"].eq("tier1").sum()) if "candidate_match_tier" in ca_known else 0
         counts["corporate_actions_broadcast_date_nonnull"] = int(ca_all["broadcast_date"].notna().sum())
         # bse_insider depository parse: EVERY row (slice filters by entity, never skipped).
         bi = src.execute("SELECT file, line_no, isin, raw_json FROM bse_insider").df()
