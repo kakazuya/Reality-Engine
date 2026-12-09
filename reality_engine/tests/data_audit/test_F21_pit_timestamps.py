@@ -17,13 +17,15 @@ def test_F21_known_at_and_bse_history(snap):
         assert n_ca >= 20000, f"F21: corporate_action_known_at has only {n_ca} rows (blanked output must fail; in-scope actions = 22,967)"
         cols = {r[0] for r in snap.execute(
             "SELECT column_name FROM information_schema.columns WHERE table_name='corporate_action_known_at'").fetchall()}
-        # R6+B1-B3 contract (G_C3_check_1 fix): tier-1 requires a stated record/ex date
-        # within +-5d of ex_date; tier-2 (no stated date) only when exactly one candidate
-        # lies in the window; pre-decision intimations excluded before tiering; when in
+        # R6+B1-B3+C3 contract: tier-1 ONLY (tier 2 removed, C3_check_2): stated record/ex
+        # date within +-5d of ex_date in an outcome/declaration announcement; every held
+        # date format parsed; IEPF/draft-LoO/pre-decision excluded before tiering; when in
         # doubt fall back to ex_date. Measured on truth_2026-12-08 + fetched feeds:
-        # bse_announcement 4,905 (21.4%), nse_announcement 206 (0.9%), ex_date_fallback
-        # 17,856 (77.8%) of 22,967 in-scope actions; broadcast_date is 100% NULL.
-        # Hand-read sample60 (seed 11): 0/30 clear false matches, 0 missed fallback candidates.
+        # bse_announcement 2,495 (10.9%), nse_announcement 187 (0.8%), ex_date_fallback
+        # 20,285 (88.3%) of 22,967 in-scope actions; broadcast_date is 100% NULL.
+        # Full-population hunt (all 2,682 tier-1 matches): 0 excluded-family/pre-decision/
+        # unparseable/wrong-cycle-only matches; 409 multi-date matches eyeball-clean
+        # (book-closure ends/payment/AGM dates beside a +1/+2d record date).
         if "known_at_source" not in cols:
             raise AssertionError(
                 f"F21/R6: corporate_action_known_at lacks known_at_source/matched_announcement_id {sorted(cols)}; "
@@ -44,9 +46,11 @@ def test_F21_known_at_and_bse_history(snap):
                    count(*) FILTER (WHERE known_at_source='nse_announcement'),
                    count(*) FILTER (WHERE known_at_source='ex_date_fallback')
             FROM corporate_action_known_at""").fetchone()
-        assert n_bse_src >= 4000, f"F21/R6: only {n_bse_src} bse_announcement matches (measured 4,905 under B1-B3; announcement join must actually run)"
-        assert n_nse_src >= 100, f"F21/R6: only {n_nse_src} nse_announcement matches (measured 206; NSE feed must be joined too)"
-        assert n_fb >= 10000, f"F21/R6: only {n_fb} ex_date_fallback rows (measured 17,856; conservative fallback must absorb ambiguous/wrong-cycle/pre-decision candidates, never dropped)"
+        assert n_bse_src >= 2000, f"F21/R6: only {n_bse_src} bse_announcement matches (measured 2,495 tier-1-only; announcement join must actually run)"
+        assert n_nse_src >= 100, f"F21/R6: only {n_nse_src} nse_announcement matches (measured 187; NSE feed must be joined too)"
+        assert n_bse_src + n_nse_src >= 2500, \
+            f"F21/C3: only {n_bse_src + n_nse_src} announcement-sourced rows (measured 2,682 tier-1-only; blanked/all-fallback output must fail)"
+        assert n_fb >= 15000, f"F21/R6: only {n_fb} ex_date_fallback rows (measured 20,285; conservative fallback must absorb ambiguous/wrong-cycle/pre-decision candidates, never dropped)"
         mismatch = snap.execute("""
             SELECT count(*) FROM corporate_action_known_at
             WHERE (known_at_source IN ('bse_announcement','nse_announcement')

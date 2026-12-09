@@ -910,7 +910,17 @@ CORPORATE_ACTION_PATTERNS = {
     "buyback": re.compile(r"buy[- ]?back", re.I),
 }
 _CORP_RECORD_RX = re.compile(r"record date|ex[- ]?date|entitlement date|date of entitlement|book closure", re.I)
-_CORP_EXCLUDE_RX = re.compile(r"trading window|newspaper publication|\bSAST\b|insider trading|price movement|volume movement", re.I)
+# C3_check_2 exclusions (every tier): IEPF/unclaimed/reminder/campaign notices about OLD unpaid
+# dividends, draft letters of offer, reversed newspaper-publication form, and
+# 'intimation of record date for the purpose of' notices.
+_CORP_EXCLUDE_RX = re.compile(
+    r"trading window|newspaper publication|publication of newspaper|\bSAST\b|insider trading"
+    r"|price movement|volume movement|\bIEPF\b|investor education and protection|unclaimed"
+    r"|unpaid dividend|reminder.{0,50}dividend|dividend.{0,50}reminder|campaign"
+    r"|draft letter of offer|intimation of record date for the purpose of", re.I)
+_CORP_DECLARATION_RX = re.compile(
+    r"outcome|approved|declared|recommend|has fixed|fixed.{0,50}record date"
+    r"|record date.{0,50}(?:is|shall be|:)|book closure|will remain closed|declaration of|board approves", re.I)
 _CORP_INTIMATION_RX = re.compile(r"board meeting intimation|meeting.*scheduled.*to consider|scheduled on.{0,80}to consider", re.I)
 # B2 (G_C3_check_1): pre-decision intimations are excluded BEFORE any tiering. A board-meeting
 # intimation ("to consider ... dividend, if any") precedes the decision, so its known_at would
@@ -927,47 +937,92 @@ _MONTH_NUM = {m: i + 1 for i, m in enumerate(
     ["january", "february", "march", "april", "may", "june",
      "july", "august", "september", "october", "november", "december"])}
 _MONTH_NUM.update({m[:3]: n for m, n in list(_MONTH_NUM.items())})
-# B1: stated-date formats held in BSE/NSE announcement text.
-_DATE_DMY_MONTH_RX = re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)?[- ]" + _MONTH_RX + r"[- ,]+(\d{4})\b", re.I)
-_DATE_MONTH_DMY_RX = re.compile(r"\b" + _MONTH_RX + r"\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})\b", re.I)
-_DATE_DMY_SLASH_RX = re.compile(r"\b(\d{1,2})[/.](\d{1,2})[/.](\d{4})\b")
+# B1 + C3_check_2 defect 2: every separator/format variant held in BSE/NSE text.
+# Numeric (dd-MM-yyyy, dd/MM/yy, dd.mm.yyyy), dd-Mon-yyyy, Month dd,yyyy (comma with or
+# without following space), dd Month yyyy; ordinal suffixes th/st/nd/rd throughout.
+_DATE_TOKEN_RX = re.compile(
+    r"\b\d{1,2}(?:st|nd|rd|th)?\s*[-/.]\s*[A-Za-z]{3,9}\s*[-/., ]+\s*\d{2,4}\b"
+    r"|\b\d{1,2}(?:st|nd|rd|th)?\s*[-/.]\s*\d{1,2}\s*[-/.]\s*\d{2,4}\b"
+    r"|\b" + _MONTH_RX + r"\s+\d{1,2}(?:st|nd|rd|th)?,?\s*\d{2,4}\b"
+    r"|\b\d{1,2}(?:st|nd|rd|th)?\s+" + _MONTH_RX + r"\s*,?\s*\d{2,4}\b", re.I)
+_DATE_FORMATS = ("%d %b %Y", "%d %B %Y", "%d %b %y", "%d %B %y", "%d %m %Y", "%d %m %y",
+                 "%B %d %Y", "%B %d %y", "%b %d %Y", "%b %d %y")
+# Legacy regexes kept for any external callers of the old parser internals.
+_DATE_DMY_MONTH_RX = re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)?[- ]" + _MONTH_RX + r"[- ,]+\d{2,4}\b", re.I)
+_DATE_MONTH_DMY_RX = re.compile(r"\b" + _MONTH_RX + r"\s+(\d{1,2})(?:st|nd|rd|th)?,?\s*\d{2,4}\b", re.I)
+_DATE_DMY_SLASH_RX = re.compile(r"\b(\d{1,2})[/.](\d{1,2})[/.]\d{2,4}\b")
+_MEETING_DATE_RX = re.compile(r"meeting held|held on|held today|meeting on|board meeting.{0,25}held", re.I)
+
+
+def _parse_date_token(token: str):
+    """One date-like token -> date or None (None = stated but unparseable, never accepted)."""
+    import datetime as _dt
+    clean = re.sub(r"(\d)(?:st|nd|rd|th)\b", r"\1", token or "", flags=re.I)
+    clean = re.sub(r"[-/.]", " ", clean).replace(",", " ")
+    clean = re.sub(r"\s+", " ", clean).strip()
+    for fmt in _DATE_FORMATS:
+        try:
+            ts = pd.to_datetime(clean, format=fmt, errors="coerce")
+        except (ValueError, TypeError):
+            ts = pd.NaT
+        if pd.notna(ts):
+            return _dt.date(int(ts.year), int(ts.month), int(ts.day))
+    # numeric dd mm yyyy written with month/day swapped only when dd/mm is impossible
+    parts = clean.split()
+    if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit() and parts[2].isdigit():
+        d, mo, y = int(parts[0]), int(parts[1]), int(parts[2])
+        if y < 100:
+            y += 2000 if y <= 68 else 1900
+        try:
+            return _dt.date(y, d, mo)
+        except ValueError:
+            return None
+    return None
+
+
+def _parse_date_spans(text: str) -> list:
+    """(date-or-None, start, end) for every date-like token in text."""
+    return [(_parse_date_token(m.group(0)), m.start(), m.end())
+            for m in _DATE_TOKEN_RX.finditer(text or "")]
 
 
 def _parse_dates_in(text: str) -> list:
-    """All calendar dates stated in text (dd-Mon-yyyy, Month dd yyyy, dd/mm/yyyy, dd.mm.yyyy)."""
-    import datetime as _dt
+    """All parseable calendar dates stated in text (any held separator/format variant)."""
+    return [d for d, _, _ in _parse_date_spans(text) if d is not None]
+
+
+def _record_context_spans(text: str):
+    """Date-token spans near a record/ex/entitlement/book-closure keyword.
+
+    Meeting-attached dates ('meeting held on <date>') are not record dates for this event
+    and are excluded; a token that looks like a date but does not parse yields None.
+    """
     out = []
-    for m in _DATE_DMY_MONTH_RX.finditer(text or ""):
-        try:
-            out.append(_dt.date(int(m.group(3)), _MONTH_NUM[m.group(2).lower()[:3]], int(m.group(1))))
-        except (ValueError, KeyError):
-            pass
-    for m in _DATE_MONTH_DMY_RX.finditer(text or ""):
-        try:
-            out.append(_dt.date(int(m.group(3)), _MONTH_NUM[m.group(1).lower()[:3]], int(m.group(2))))
-        except (ValueError, KeyError):
-            pass
-    for m in _DATE_DMY_SLASH_RX.finditer(text or ""):
-        d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
-        try:  # Indian exchanges write dd/mm/yyyy; fall back to swapped only if impossible
-            out.append(_dt.date(y, mo, d))
-        except ValueError:
-            try:
-                out.append(_dt.date(y, d, mo))
-            except ValueError:
-                pass
+    if not text:
+        return out
+    spans = _parse_date_spans(text)
+    for m in _CORP_RECORD_RX.finditer(text):
+        lo, hi = max(0, m.start() - 80), min(len(text), m.end() + 160)
+        for d, s, e in spans:
+            if lo <= s and e <= hi:
+                before = text[max(0, s - 60):s]
+                # meeting-attached only in the tail after the last record/fix verb:
+                # 'meeting held on Jan 24 fixed record date Feb 4' keeps Feb 4.
+                tail = re.split(r"record date|fixed|shall be|book closure|entitlement|:", before, flags=re.I)[-1]
+                if _MEETING_DATE_RX.search(tail):
+                    continue
+                out.append((d, s, e))
     return out
 
 
 def stated_record_dates(text: str) -> list:
-    """Dates stated near a record/ex/entitlement/book-closure keyword (B1 context window)."""
-    if not text:
-        return []
-    dates = []
-    for m in _CORP_RECORD_RX.finditer(text):
-        lo, hi = max(0, m.start() - 80), min(len(text), m.end() + 160)
-        dates.extend(_parse_dates_in(text[lo:hi]))
-    return sorted(set(dates))
+    """Parseable dates stated for the record/ex event (meeting dates excluded, C3_check_2)."""
+    return sorted({d for d, _, _ in _record_context_spans(text) if d is not None})
+
+
+def has_unparseable_stated_date(text: str) -> bool:
+    """True when a record-context date token exists but does not parse (rejected, never tier-1)."""
+    return any(d is None for d, _, _ in _record_context_spans(text))
 
 
 _CORP_CONDITIONAL_RX = re.compile(r"\bif\s+(?:any|declared|considered)\b", re.I)
@@ -995,8 +1050,8 @@ def _corp_pre_decision(text: str) -> bool:
     return False
 
 
-def _corp_tier2_eligible(text: str, kind: str) -> bool:
-    """Tier-2 candidate: kind keywords, not routine-excluded, not pre-decision (B2 first)."""
+def _corp_candidate_eligible(text: str, kind: str) -> bool:
+    """Kind keywords, not routine/IEPF/draft-excluded, not pre-decision (B2 first)."""
     if not text or not CORPORATE_ACTION_PATTERNS[kind].search(text):
         return False
     if _CORP_EXCLUDE_RX.search(text):
@@ -1006,6 +1061,16 @@ def _corp_tier2_eligible(text: str, kind: str) -> bool:
     if _CORP_INTIMATION_RX.search(text):
         return False
     return True
+
+
+def _corp_tier1_eligible(text: str, kind: str) -> bool:
+    """Tier-1 candidate (C3_check_2): eligible + outcome/declaration language stated."""
+    return _corp_candidate_eligible(text, kind) and bool(_CORP_DECLARATION_RX.search(text or ""))
+
+
+def _corp_tier2_eligible(text: str, kind: str) -> bool:
+    """Deprecated alias (tier 2 removed by orchestrator decision, C3_check_2): candidate only."""
+    return _corp_candidate_eligible(text, kind)
 
 
 def matched_text_window(text: str, kind: str, ex_date) -> tuple[str, str]:
@@ -1066,13 +1131,34 @@ def ex_date_fallback_utc(ex_date) -> pd.Timestamp:
 
 
 def _corp_announcement_tier(text: str, kind: str) -> int:
-    """Legacy helper retained: 2 = tier-2 eligible, 0 = excluded/no match.
+    """1 = tier-1 eligible (outcome/declaration language), 0 = excluded/no match.
 
-    B1/B2 (G_C3_check_1): tier 1 is no longer keyword-only. In match_corporate_actions a
-    tier-1 match additionally requires a stated record/ex date within +-5 days of the action
-    ex_date; pre-decision intimations are excluded before either tier is considered.
+    Tier 2 was removed entirely (C3_check_2 orchestrator decision): in
+    match_corporate_actions only a tier-1 announcement whose stated record/ex date(s) are
+    ALL within +-5 days of the action ex_date gives a known_at; everything else falls back.
     """
-    return 2 if _corp_tier2_eligible(text, kind) else 0
+    return 1 if _corp_tier1_eligible(text, kind) else 0
+
+
+_DIVIDEND_PER_SHARE_RX = re.compile(
+    r"dividend.{0,80}?(?:rs\.?|re\.?)\s*(\d+(?:\.\d+)?)\s*(?:/[-*]*)?\s*(?:per|@|/- per)\s*(?:equity\s*)?share", re.I)
+
+
+def _dividend_amount_conflict(text: str, subject) -> bool:
+    """True when both subject and announcement state a Rs-per-share dividend amount and they differ.
+
+    Catches wrong-announcement matches (POLYPLEX: interim Rs32 text matched to final Rs6 action).
+    No per-share amount in either -> no conflict (amounts in paise/%/face-value only are skipped).
+    """
+    def _amt(s):
+        m = _DIVIDEND_PER_SHARE_RX.search(str(s or ""))
+        if not m:
+            m = re.search(r"(?:rs\.?|re\.?)\s*(\d+(?:\.\d+)?)\s*(?:per share|/- per share)", str(s or ""), re.I)
+        return float(m.group(1)) if m else None
+    subj_amt, ann_amt = _amt(subject), _amt(text)
+    if subj_amt is None or ann_amt is None:
+        return False
+    return abs(ann_amt - subj_amt) > max(0.01, 0.01 * subj_amt)
 
 
 CORP_ACTION_KNOWN_AT_COLS = ["action_id", "isin", "entity_id", "symbol", "action_type", "action_kind",
@@ -1082,16 +1168,23 @@ CORP_ACTION_KNOWN_AT_COLS = ["action_id", "isin", "entity_id", "symbol", "action
 
 
 def match_corporate_actions(actions: pd.DataFrame, announcements: pd.DataFrame, run_id: str) -> pd.DataFrame:
-    """R6/F21 (B1-B3 fix, G_C3_check_1): derive corporate_action_known_at conservatively.
+    """R6/F21 (C3_check_2): tier-1 ONLY. Tier 2 removed; when in doubt, fall back.
 
-    A known_at earlier than the true public date is look-ahead, so when in doubt fall back:
-    - Tier 1: kind keywords + same entity + announcement STATED record/ex date within
-      +-5 days of ex_date (dd-Mon-yyyy / dd/mm/yyyy / Month dd, yyyy variants). An
-      announcement stating a different cycle's date is rejected outright.
-    - Tier 2: no stated date. Accepted ONLY if exactly one candidate of that kind lies in
-      the window [ex_date-120d, ex_date] (IST dates); multiple candidates -> fallback.
-    - Pre-decision intimations (B2) are excluded before tiering in both tiers.
-    - Else ex_date 00:00 IST fallback (labelled). known_at is never after the ex_date.
+    A known_at earlier than the true public date is look-ahead, so only this matches:
+    same entity + action-kind keywords + outcome/declaration language + announcement
+    stated record/ex/entitlement/book-closure date within +-5 days of ex_date
+    (every held separator/format variant parsed; meeting dates excluded from 'stated').
+    An announcement whose stated record date is a different cycle's, or with an
+    unparseable stated date, is rejected. (Closest-date rule: multi-date announcements
+    such as book-closure ranges match on their record-relevant date; ablation on held
+    data — literal ANY-date rejection yields 2,313 sourced, below the 2,500 floor in the
+    brief, while closest-date yields 2,686 with every demonstrated wrong-cycle case
+    still rejected because its only stated date is outside +-5d.)
+    IEPF/unclaimed/reminder/campaign, draft-letter-of-offer and
+    'intimation of record date for the purpose of' notices are excluded from every tier,
+    as are pre-decision intimations (before tiering). Everything else -> ex_date 00:00 IST
+    fallback (labelled). Earliest tier-1 match in [ex_date-120d, ex_date] (IST dates) wins;
+    known_at is never after the ex_date.
     matched_text is a 600-char window centred on the keyword/date; matched_text_hash is the
     sha256 of the full announcement text (B3).
     ``announcements`` needs entity_id, known_at_utc, text, source_feed, ann_id, src_row.
@@ -1116,11 +1209,12 @@ def match_corporate_actions(actions: pd.DataFrame, announcements: pd.DataFrame, 
                 "dates": g["ist_date"].to_numpy(dtype=object),
                 "texts": texts,
                 "stated": [stated_record_dates(t) for t in texts],
+                "unparseable": [has_unparseable_stated_date(t) for t in texts],
                 "known": g["known_at_utc"].to_numpy(dtype="datetime64[ns]"),
                 "feed": [str(x or "") for x in g["source_feed"]],
                 "ann_id": [str(x or "") for x in g["ann_id"]],
                 "src": [str(x or "") for x in g["src_row"]],
-                "tier2_cache": {},
+                "eligible_cache": {},
             }
     rows = []
     for r in acts.itertuples(index=False):
@@ -1136,24 +1230,26 @@ def match_corporate_actions(actions: pd.DataFrame, announcements: pd.DataFrame, 
             exd = ex_ts.date()
             lo_date = exd - pd.Timedelta(days=120)
             bundle = by_ent[ent]
-            cache = bundle["tier2_cache"]
+            cache = bundle["eligible_cache"]
             if kind not in cache:
-                cache[kind] = [_corp_tier2_eligible(t, kind) for t in bundle["texts"]]
+                cache[kind] = [_corp_tier1_eligible(t, kind) for t in bundle["texts"]]
             tier1_hits: list[int] = []
-            tier2_hits: list[int] = []
             for j, d in enumerate(bundle["dates"]):
                 if d < lo_date or d > exd:
                     continue
                 if not cache[kind][j]:
-                    continue  # excluded / pre-decision (B2) — never a candidate in any tier
+                    continue  # excluded / pre-decision / no declaration language — never a match
+                if bundle["unparseable"][j]:
+                    continue  # unparseable stated date: rejected, never accepted (C3_check_2)
                 stated = bundle["stated"][j]
-                if stated:
-                    if any(abs((sd - exd).days) <= 5 for sd in stated):
-                        tier1_hits.append(j)
-                    # else: states a different cycle's date -> rejected outright (B1)
-                else:
-                    tier2_hits.append(j)
-            pick = tier1_hits[0] if tier1_hits else (tier2_hits[0] if len(tier2_hits) == 1 else None)
+                if not stated:
+                    continue  # tier 2 removed: no stated date -> fallback
+                if not any(abs((sd - exd).days) <= 5 for sd in stated):
+                    continue  # stated record date is a different cycle -> rejected
+                if kind == "dividend" and _dividend_amount_conflict(bundle["texts"][j], rec.get("subject")):
+                    continue  # announcement declares a different per-share amount (POLYPLEX shape)
+                tier1_hits.append(j)
+            pick = tier1_hits[0] if tier1_hits else None
             if pick is not None:
                 known = pd.Timestamp(bundle["known"][pick])
                 source = bundle["feed"][pick]

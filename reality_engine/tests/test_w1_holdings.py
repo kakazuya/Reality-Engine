@@ -597,7 +597,7 @@ def test_R6_corp_matching_kmew_record_date_wins_over_earlier_outcome():
     assert got["known_at_parse"].iloc[0] == "bse_announcement" and got["src_row"].iloc[0] == "corporate_actions:999"
 
 
-def test_R6_corp_matching_tier2_dividend_fallback_and_window_edges():
+def test_R6_corp_matching_no_stated_date_fallback_and_window_edges():
     acts = pd.DataFrame([
         {"id": 1, "isin": "INE001A01010", "entity_id": "INE001A", "symbol": "AAA", "subject": "Dividend - Rs 5 Per Share",
          "action_type": "DIVIDEND", "ex_date": "2026-06-01"},
@@ -613,7 +613,8 @@ def test_R6_corp_matching_tier2_dividend_fallback_and_window_edges():
         _corp_ann("INE002B", "2026-06-01 05:00:00", "Record Date for bonus issue", ann_id="too-old"),
     ])
     got = silo.match_corporate_actions(acts, anns, "run-d").set_index("action_id")
-    assert got.loc[1, "known_at_source"] == "bse_announcement" and got.loc[1, "matched_announcement_id"] == "div1"
+    # C3_check_2: tier 2 removed — an outcome with NO stated record date falls back.
+    assert got.loc[1, "known_at_source"] == "ex_date_fallback" and pd.isna(got.loc[1, "matched_announcement_id"])
     assert got.loc[2, "known_at_source"] == "ex_date_fallback" and pd.isna(got.loc[2, "matched_announcement_id"])
     assert str(got.loc[2, "known_at_utc"]) == "2026-11-05 18:30:00"  # ex 00:00 IST as UTC
     assert 3 not in got.index  # AGM out of scope: no row
@@ -714,6 +715,16 @@ def test_B1_stated_date_variants_parse():
     assert [str(d) for d in silo.stated_record_dates("Record date on 8 June 2026 entitlement")] == ["2026-06-08"]
     assert silo.stated_record_dates("Board outcome recommending a dividend of Rs 5") == []  # no stated date
     assert silo.stated_record_dates("") == []
+    # C3_check_2 defect 2 variants: dash-numeric, no-space comma, 2-digit years, ordinals.
+    assert [str(d) for d in silo.stated_record_dates("record date 12-02-2024")] == ["2024-02-12"]
+    assert [str(d) for d in silo.stated_record_dates("record date June 05,2024")] == ["2024-06-05"]
+    assert [str(d) for d in silo.stated_record_dates("record date 05/06/24")] == ["2024-06-05"]
+    assert [str(d) for d in silo.stated_record_dates("record date 05-Jun-24")] == ["2024-06-05"]
+    assert [str(d) for d in silo.stated_record_dates("record date 8th June 2026")] == ["2026-06-08"]
+    assert [str(d) for d in silo.stated_record_dates("record date June 8th,2026")] == ["2026-06-08"]
+    # meeting-attached dates are not record dates for this event
+    assert [str(d) for d in silo.stated_record_dates(
+        "Board meeting held on January 24, 2022 fixed record date February 4, 2022 for dividend")] == ["2022-02-04"]
 
 
 def test_B1_wrong_cycle_stated_date_rejected_correct_cycle_wins():
@@ -724,7 +735,7 @@ def test_B1_wrong_cycle_stated_date_rejected_correct_cycle_wins():
     wrong = _corp_ann("INE001A", "2023-10-20 05:00:00",
                       "Record Date for dividend is 31-Oct-2023", ann_id="wrong-cycle")
     right = _corp_ann("INE001A", "2024-02-05 05:00:00",
-                      "Intimation of Record Date - February 12, 2024 for dividend", ann_id="right-cycle")
+                      "Board Outcome | Board declared dividend, record date is February 12, 2024", ann_id="right-cycle")
     only_wrong = silo.match_corporate_actions(acts, pd.DataFrame([wrong]), "run-b1")
     assert only_wrong["known_at_source"].iloc[0] == "ex_date_fallback"  # never the wrong cycle
     both = silo.match_corporate_actions(acts, pd.DataFrame([wrong, right]), "run-b1")
@@ -757,23 +768,125 @@ def test_B2_predecision_intimation_excluded_even_with_matching_date():
     anns = pd.DataFrame([
         _corp_ann("INE001A", "2026-05-10 05:00:00", intim, ann_id="intimation"),
         _corp_ann("INE001A", "2026-05-20 05:00:00",
-                  "Board Meeting Outcome | Interim Dividend of Rs 5 per share recommended and approved", ann_id="outcome"),
+                  "Board Meeting Outcome | Interim Dividend of Rs 5 per share recommended and approved; record date is 01-Jun-2026", ann_id="outcome"),
     ])
     got = silo.match_corporate_actions(acts, anns, "run-b2")
     assert got["matched_announcement_id"].iloc[0] == "outcome"  # earliest VALID known_at
     assert str(pd.Timestamp(got["known_at_utc"].iloc[0]))[:10] == "2026-05-20"
 
 
-def test_B1_tier2_requires_exactly_one_candidate():
+def test_B1_tier2_removed_no_stated_date_never_matches():
+    # C3_check_2 orchestrator decision: tier 2 removed completely. Single or multiple
+    # no-date outcome candidates alike fall back to the ex-date (safety over coverage).
     acts = pd.DataFrame([{"id": 9, "isin": "INE001A01010", "entity_id": "INE001A", "symbol": "AAA",
                           "subject": "Dividend - Rs 5 Per Share", "action_type": "DIVIDEND",
                           "ex_date": "2026-06-01"}])
     a1 = _corp_ann("INE001A", "2026-05-10 05:00:00", "Outcome | dividend of Rs 5 recommended", ann_id="d1")
     a2 = _corp_ann("INE001A", "2026-05-15 05:00:00", "Outcome | dividend of Rs 5 approved by shareholders", ann_id="d2")
-    ambig = silo.match_corporate_actions(acts, pd.DataFrame([a1, a2]), "run-b1b")
-    assert ambig["known_at_source"].iloc[0] == "ex_date_fallback"  # two tier-2 candidates: guess nothing
-    uniq = silo.match_corporate_actions(acts, pd.DataFrame([a1]), "run-b1b")
-    assert uniq["matched_announcement_id"].iloc[0] == "d1"
+    for anns in (pd.DataFrame([a1]), pd.DataFrame([a1, a2])):
+        got = silo.match_corporate_actions(acts, anns, "run-b1b")
+        assert got["known_at_source"].iloc[0] == "ex_date_fallback"
+
+
+def test_C3_T12b_T12c_parser_bypasses_rejected():
+    # T12b dd-MM-yyyy wrong-cycle and T12c 'Month dd,yyyy' (no space) wrong-cycle must be
+    # parsed as stated dates and rejected, never slip through as no-date candidates.
+    acts = pd.DataFrame([{"id": 11, "isin": "INE001A01010", "entity_id": "INE001A", "symbol": "AAA",
+                          "subject": "Dividend - Rs 6 Per Share", "action_type": "DIVIDEND",
+                          "ex_date": "2024-02-12"}])
+    for text, known in (("Board Outcome | declared dividend, record date is 31-10-2023", "2023-10-20 05:00:00"),
+                        ("Board Outcome | declared dividend, record date is October 31,2023", "2023-10-20 05:00:00")):
+        got = silo.match_corporate_actions(acts, pd.DataFrame([_corp_ann("INE001A", known, text, ann_id="wc")]), "run-c3")
+        assert got["known_at_source"].iloc[0] == "ex_date_fallback", text
+    # correct-cycle in those formats matches tier-1
+    for text in ("Board Outcome | declared dividend, record date is 12-02-2024",
+                 "Board Outcome | declared dividend, record date is February 12,2024"):
+        got = silo.match_corporate_actions(
+            acts, pd.DataFrame([_corp_ann("INE001A", "2024-02-05 05:00:00", text, ann_id="ok")]), "run-c3")
+        assert got["known_at_source"].iloc[0] == "bse_announcement", text
+    # Closest-date rule (ablation documented in matcher docstring): a matching stated
+    # record date matches even if the text also mentions an earlier cycle's date.
+    mixed = _corp_ann("INE001A", "2024-02-05 05:00:00",
+                      "Board Outcome | declared dividend; record date is 12-02-2024, earlier cycle record date 31-10-2023 was paid", ann_id="mixed")
+    got = silo.match_corporate_actions(acts, pd.DataFrame([mixed]), "run-c3")
+    assert got["matched_announcement_id"].iloc[0] == "mixed"
+    # unparseable stated date: rejected, never accepted
+    bad = _corp_ann("INE001A", "2024-02-05 05:00:00",
+                    "Board Outcome | declared dividend, record date is 31-February-2024", ann_id="bad-date")
+    assert silo.has_unparseable_stated_date(bad["text"])
+    got = silo.match_corporate_actions(acts, pd.DataFrame([bad]), "run-c3")
+    assert got["known_at_source"].iloc[0] == "ex_date_fallback"
+
+
+def test_C3_dividend_amount_guard_polyplex_shape():
+    # POLYPLEX hunt flag: interim Rs32 announcement (record 26-Aug-2020) matched to the
+    # final Rs6 action (ex 2020-08-25). Amount conflict rejects it despite the +-5d date.
+    acts = pd.DataFrame([{"id": 12, "isin": "INE001A01010", "entity_id": "INE001A", "symbol": "POLYPLEX",
+                          "subject": "Annual General Meeting/Dividend - Rs 6 Per Share",
+                          "action_type": "DIVIDEND", "ex_date": "2020-08-25"}])
+    ann = _corp_ann("INE001A", "2020-08-20 05:00:00",
+                    "Board Outcome | Board declared payment of Interim Dividend @ Rs. 32/- Per Share; "
+                    "Record Date for payment of Interim Dividend has been fixed as August 26, 2020", ann_id="interim32")
+    assert silo._dividend_amount_conflict(ann["text"], acts["subject"].iloc[0])
+    got = silo.match_corporate_actions(acts, pd.DataFrame([ann]), "run-c3amt")
+    assert got["known_at_source"].iloc[0] == "ex_date_fallback"
+    # KOTYARK hunt shape: 'Rs. 5.00/-* Per Equity Share' vs subject Re 0.4545 -> conflict
+    assert silo._dividend_amount_conflict(
+        "Final Dividend Of Rs. 5.00/-* Per Equity Share Of Face Value Of Rs. 10/-", "Dividend - Re 0.4545 Per Share")
+    # same amount stated in paise words / % only: no Rs-per-share conflict, still matches
+    ok = _corp_ann("INE001A", "2020-08-20 05:00:00",
+                   "Outcome | Declared interim dividend of 55 Paise per equity share of Rs.2 each; "
+                   "fixed August 26, 2020 as record date", ann_id="paise")
+    acts2 = acts.assign(subject="Interim Dividend - Rs 0.55 Per Share", ex_date="2020-08-25")
+    got2 = silo.match_corporate_actions(acts2, pd.DataFrame([ok]), "run-c3amt")
+    assert got2["matched_announcement_id"].iloc[0] == "paise"
+
+
+def test_C3_iepf_family_and_draft_loo_real_texts_excluded():
+    # Real announcement texts (snapshot bse_ann) behind the 8 false tier-2 matches +
+    # SRPL/VINNY draft LoO (C3_check_2 defect 1/3). Synthetic actions, real text shapes.
+    cases = [
+        ("IMPAL", "2026-07-14", "dividend",
+         "Intimation of publication of newspaper advertisement for transfer of Unpaid / Unclaimed Dividends and Equity Shares to Investor Education and Protection Fund(IEPF) | India Motor Parts has informed BSE regarding Intimation of publication of newspaper advertisement"),
+        ("SYNGENE", "2025-06-27", "dividend",
+         "Reminder Letter To The Shareholders For Claiming Unclaimed Dividends And Updation Of KYC Information."),
+        ("BLISSGVS", "2023-07-12", "dividend",
+         "Notice To Shareholders W.R.T. Transfer Of Unclaimed Final Dividend 2018-2019 And Its Corresponding Shares To Investor Education And Protection Fund (IEPF) Authority"),
+        ("JAYBARMARU", "2026-08-19", "dividend",
+         "Reminder Letter Sent To Shareholders For Claiming Dividend/ Informing Transfer Of Shares To Investor Education And Protection Fund (IEPF) Authority"),
+        ("DEVIT", "2024-09-23", "dividend",
+         "Reminder Letter Sent To Shareholders Regarding Transfer Of Unclaimed Dividend To The Investor Education And Protection Fund (IEPF) Authority | Compulsory transfer of unclaimed dividend"),
+        ("SOMANYCERA", "2026-08-05", "dividend",
+         "Reminder Letter To Shareholders To Claim The Unclaimed Dividends | Reminder to claim your unclaimed dividend on the Equity Shares"),
+        ("DDEVPLSTIK", "2025-09-15", "dividend",
+         "Launch Of Saksham Niveshak Campaign | company urges shareholders whose dividend(s) remain unpaid/unclaimed to update their records under IEPF direction"),
+        ("PTC", "2025-08-01", "dividend",
+         "Board Outcome | Board declared interim dividend of Rs 5 per share; record date is 08-May-2025"),
+        ("SRPL", "2023-07-06", "rights",
+         "Updates | Shree Ram Proteins Limited has informed the Exchange regarding Intimation of Draft Letter of Offer for Proposed Rights issue of Equity shares"),
+        ("VINNY", "2024-08-14", "rights",
+         "Intimation of Draft Letter of Offer for Rights Issue | Board outcome regarding proposed rights issue, draft letter of offer filed"),
+    ]
+    for sym, ex, kind, text in cases:
+        if sym == "PTC":
+            # legit interim announcement — rejected for the Aug final action by its stated
+            # record date (08-May-2025, 85d from ex), not by eligibility
+            assert silo._corp_tier1_eligible(text, kind), sym
+        else:
+            assert not silo._corp_tier1_eligible(text, kind), sym
+        acts = pd.DataFrame([{"id": 1, "isin": "INE001A01010", "entity_id": "INE001A", "symbol": sym,
+                              "subject": "Dividend - Rs 5 Per Share" if kind == "dividend" else "Rights 1:1",
+                              "action_type": "DIVIDEND" if kind == "dividend" else "RIGHTS", "ex_date": ex}])
+        known = {"IMPAL": "2026-04-04 05:00:00", "PTC": "2025-04-26 05:00:00",
+                 "SRPL": "2023-06-21 05:00:00", "VINNY": "2024-05-02 05:00:00",
+                 "SYNGENE": "2025-03-28 05:00:00", "DDEVPLSTIK": "2025-08-29 05:00:00"}.get(
+                     sym, "2024-06-03 05:00:00" if ex.startswith("2024") else (
+                         "2026-05-19 05:00:00" if sym == "JAYBARMARU" else
+                         "2023-05-11 05:00:00" if sym == "BLISSGVS" else
+                         "2026-07-01 05:00:00" if sym == "SOMANYCERA" else "2025-01-15 05:00:00"))
+        got = silo.match_corporate_actions(
+            acts, pd.DataFrame([_corp_ann("INE001A", known, text, ann_id="false1")]), "run-c3f")
+        assert got["known_at_source"].iloc[0] == "ex_date_fallback", sym
 
 
 def test_B3_matched_window_and_full_text_hash():
