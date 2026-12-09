@@ -1,7 +1,7 @@
 # BSE announcement event features, point in time (T-277, W3)
 
 Code: `reality_engine/research/announcement_features.py`. Tests:
-`reality_engine/tests/test_announcement_features.py` (73 passed).
+`reality_engine/tests/test_announcement_features.py` (74 passed).
 
 ```bash
 PYTHONPATH=. python -m reality_engine.research.announcement_features \
@@ -88,7 +88,26 @@ acquisition > buyback > dividend > credit_rating > other.
   direction) are excluded unless a commercial cue (work/purchase order,
   supply, contract, LOA/letter) is present; amendment agreements without a
   new order are excluded. "Securities Contract Regulations" is a statute
-  name, not a contract.
+  name, not a contract. Round 4 added a document-level exclusion for
+  tax-authority / tribunal tokens that sit beyond the 60-char window in
+  real headlines (CGST/SGST/IGST/UGST/UPGST/TNGST/MGST forms and orders,
+  `DRC-<n>` notices, commercial-taxes departments, service tax, income-tax
+  assessments/`assessment order|year`, ITAT/tribunal orders, arbitration/
+  arbitral awards, goods-and-services-tax orders; bare `GST` only with tax
+  context nearby, so an "inclusive of GST" order price survives, plus a
+  tight 30-char bare-GST/order proximity for "GST order received"). The
+  document-level rule yields only to a strong commercial cue (work/purchase
+  order, supply contract/order, contract won/awarded/worth, LOA/letter of
+  award, bagged/won order wording). Round-4 precision guards in the same
+  branch: CESTAT, municipal-tax and excise-and-taxation settlements,
+  compounding orders, NCLT and central/state-tax demand-and-penalty orders
+  join the document-level tokens; order-book value/position disclosures
+  without a new-order cue, litigation-suit and bid-submission updates,
+  L1-bidder declarations and patent grants carried only by the
+  Award_of_Order subject are suppressed (strong commercial or win/receipt
+  cues rescue); annexure-only/generic headlines ("please find enclosed
+  announcement", "announcement under regulation 30" alone) with no order
+  cue in headline or informative subject are suppressed.
 - **Fund raise** by type (instrument beats route): `qip` (QIP, qualified
   institutional placement/buyers), `rights` (rights/right issue), `ncd`
   (non-convertible debentures/NCD issue or allotment), `warrants` (warrant
@@ -99,12 +118,31 @@ acquisition > buyback > dividend > credit_rating > other.
   scheme allotments, Reg-57 interest/principal certificates and NCD
   interest/principal payment-date intimations, "no outstanding NCD"
   compliance lines, credit-rating actions on existing debentures,
-  redemptions, anything carrying deviation/utilisation words (incl.
+  redemptions, explicit no-raise replies ("not planning to raise funds"), anything
+  carrying deviation/utilisation words (incl.
   "statement on deviation or variation of funds", the slash variant
   "utilisation/ deviation", nil-deviation, utilisation certificates),
   monitoring agency reports, large-corporate applicability templates (all
   spellings incl. "Non - Applicability", "Not A Large Corporate"), and
-  withdrawn issues.
+  withdrawn issues. Round 4 widened the compliance exclusions: monitoring-
+  agency wording both ways ("report of the monitoring agency",
+  "monitoring agency's report/statement", appointment/termination/
+  resignation of the agency — an allotment-of-shares reference inside the
+  report no longer rescues it); large-corporate confirmations under the
+  SEBI DDHS circular 2018/144 (initial/annual disclosure, identified /
+  not-being / does-not-fall-under-the-category phrasings) unless a
+  concrete raise cue (QIP/rights/preferential/warrants/allotment/issue of
+  shares or debentures) is present; and NCD servicing in full — Reg-57
+  certificates/intimations in all spellings, interest/premium/coupon
+  payment and record-date notices, interest-rate revisions, payment-term
+  rescheduling and term modification, refinancing/takeover of existing
+  debt, pre-payment (hyphenated too), repayment and redemption. Historical
+  "issued on private placement" / "allotment of ..." mentions no longer
+  rescue servicing rows; only an allotment announcement voice (partly-paid
+  balance-payment allotments, allotment with record dates, allotment of
+  NCDs and record date for first interest) rescues the hard servicing
+  triggers, and only a fresh-issue cue (allotment/issue of NEW debentures,
+  refinance by a new issue) rescues redemption/repayment rows.
 - **Capex**: capex/capital expenditure approval, capacity
   expansion/addition/augmentation, expansion/doubling of capacity, new/
   setting-up/inaugurated plant/factory/unit/facility, greenfield/brownfield,
@@ -112,7 +150,10 @@ acquisition > buyback > dividend > credit_rating > other.
   (commercial) production/operations at a plant/facility/unit. Excluded:
   margin/portfolio
   expansion, bare "manufacturing plant" mentions (e.g. a fire at a plant),
-  and surrender/cancellation of capex projects.
+  surrender/cancellation of capex projects, and re-commencements/restarts
+  of existing facilities (post-lockdown or post-strike resumption without
+  a new plant/capacity cue); the commencement patterns require a
+  word-boundary `unit` so "Unity Small Finance Bank" is not a plant.
 - **Acquisition**: acquires/stake acquired, majority stake, merger,
   amalgamation, takeover — SAST boilerplate ("Exchange has received the
   disclosure under Regulation 29…") and scheme "cost of acquisition" lines
@@ -229,11 +270,11 @@ month-end sees events only to 2026-11-16.
 
 | Class | Events | Companies | With parsed amount |
 |---|---|---|---|
-| order_win | 10,103 | 1,349 | 2,305 |
-| fundraise (rights 5,111; ncd 3,677; preferential 3,526; warrants 3,524; other 3,345; qip 873; fpo 44) | 20,100 | 2,277 | 1,186 |
-| capex | 2,308 | 853 | 86 |
-| acquisition | 29,411 | 3,075 | 315 |
-| buyback | 6,320 | 237 | 26 |
+| order_win | 9,520 | 1,227 | 2,345 |
+| fundraise (rights 5,134; ncd 3,402; preferential 3,523; warrants 3,520; other 2,850; qip 879; fpo 44) | 19,352 | 2,131 | 1,129 |
+| capex | 2,298 | 849 | 86 |
+| acquisition | 29,437 | 3,076 | 315 |
+| buyback | 6,338 | 238 | 41 |
 | dividend | 33,149 | 2,221 | — |
 | credit_rating | 12,975 | 1,855 | — |
 | results_meeting | 107,705 | 4,835 | — |
@@ -244,14 +285,27 @@ Amount-suspect rows (> Rs 5 lakh crore): 0 in every class this run (the
 no-multiply guard stops inflated parses at source; the flag and exclusion
 are unit-tested).
 
-By year (order_win / fundraise / capex): 2020: 462 / 1,242 / 124; 2021: 641 /
-1,535 / 206; 2022: 729 / 1,832 / 268; 2023: 1,198 / 2,509 / 302; 2024: 1,833 /
-4,308 / 370; 2025: 2,507 / 4,612 / 458; 2026 (to 16 Nov): 2,733 / 4,062 / 580.
+By year (order_win / fundraise / capex): 2020: 455 / 1,093 / 115; 2021: 618 /
+1,391 / 206; 2022: 732 / 1,658 / 268; 2023: 1,162 / 2,412 / 302; 2024: 1,688 /
+4,228 / 371; 2025: 2,307 / 4,553 / 458; 2026 (to 16 Nov): 2,558 / 4,017 / 578.
+Round 4 vs the round-3 freeze above: order_win 10,103 → 9,520 (−583),
+fundraise 20,100 → 19,352 (−748: ncd −275, other −495, preferential −3,
+warrants −4, rights +23, qip +6), capex 2,308 → 2,298 (−10 net; suppressed
+orders fall through to capex/acquisition/buyback/other or `other`). On raw
+`bse_ann` candidates classified by the current code, the four checker
+buckets went: CGST-family/commercial-tax/DRC/arbitration in order_win
+100 → 0; large-corporate in fundraise 331 → 0; monitoring-agency in
+fundraise 11 → 0; NCD-payment candidates in fundraise 289 → 29, every one
+eyeballed a genuine allotment/issue (partly-paid balance-payment allotments,
+allotment with record dates, principal-protected/private-placement
+allotments, fresh issuance, in-principle approvals, board fund-raising
+intimations, one registrar-appointment row) — servicing intimations at
+zero by inspection of the residuals.
 No cliff or parser break: order/fundraise classification grows with total
 filings (242k rows in 2020 → 323k in 2024), capex grows 124 → 580, and every
 class is present in every year. Share of month-ends with an order win in the
-prior 6m rises 4.9% (2020) → 9.9% (2023) → 17.5% (2026); share with any
-tracked event (order/fundraise/capex/adverse) in 6m: 34% → 54%.
+prior 6m rises 4.9% (2020) → 9.7% (2023) → 15.5% (2026); share with any
+tracked event (order/fundraise/capex/adverse) in 6m: 33% → 53%.
 
 ## Precision (hand-read sample beside the parquet)
 
@@ -262,11 +316,18 @@ judged by the builder in
 
 | Class | Correct | False positives (row: reason) |
 |---|---|---|
-| order_win | 19/20 | 7: RBI compounding order under FEMA (authority word not in the exclusion list) |
-| fundraise | 19/20 | 23: "not a 'large corporate'" confirmation (quoted phrase slips the exclusion) |
-| capex | 18/20 | 42: setting up a wholly owned subsidiary; 50: annexure-only headline, no capex visible |
+| order_win | 14/20 | 1: norm excerpt ends at regulation preamble, no order visible; 6: declared lowest bidder, no award stated; 7: annexure-only headline ("as per enclosed file"); 8: headline restates boilerplate subject only; 11: certified copy of amalgamation-approval order; 16: withdrawal of LOI acceptance |
+| fundraise | 20/20 | — |
+| capex | 20/20 | — |
 
-56/60 overall on this fresh blind sample.
+54/60 overall on this fresh blind sample (builder-judged on the 300-char
+`headline_norm` excerpts in the sample CSV; full DB headlines carry more
+text for the preamble-truncated rows). Round 4 intermediate builder
+samples scored 55/60, 54/60 and 56/60 and drove the additional guards
+listed under Classifier below; the tally oscillates because each rebuild
+redraws the deterministic sample. Against the ≥95% (57/60) bar the builder
+tally is short by three rows, all in order_win; fundraise and capex are
+clean on this sample. The independent checker sample decides acceptance.
 Amount notes in the sample (class still correct): a USD-only order value
 left NaN by design; a Rs 10,00,000 face value per debenture parsed instead
 of any aggregate on an NCD issuance. Earlier rounds: 50/60 drove the
@@ -293,7 +354,27 @@ tested identical on 228 headlines); and malformed digit-group amounts
 validation plus number-boundary lookarounds). Residual known false
 positives at freeze: authority orders with the authority word outside the
 exclusion list or behind quotes/truncation (RBI compounding, quoted
-"large corporate").
+"large corporate"). Round 4 (checker defects + four builder samples,
+all unit-tested in `test_round4_leak_guards`): document-level
+CGST-family/commercial-tax/DRC/arbitration exclusion (order bucket
+100 → 0 raw); large-corporate DDHS-circular confirmations excluded
+unless a concrete raise cue is present (331 → 0); monitoring-agency
+wording both ways plus appointment/termination/resignation (11 → 0);
+NCD servicing in full with allotment-voice/fresh-issue rescues only
+(289 raw candidates → 29 genuine). Precision-sample classes then fixed:
+CESTAT and municipal-tax/excise-and-taxation settlements, compounding
+orders, NCLT and central/state-tax demand-and-penalty orders,
+order-book value disclosures without a new order, litigation-suit and
+bid-submission updates and patent grants carried by the
+Award_of_Order subject, annexure-only/generic headlines whose only cue
+is that boilerplate subject, "not planning to raise funds" replies,
+facility re-commencements and strike restarts, and the "Unity"-contains-
+`unit` word-boundary bug in the commencement patterns. Residual known
+false positives at this freeze (final sample above): lowest-bidder
+declarations phrased without `L1`, "as per enclosed file" headlines,
+boilerplate-restating headlines, amalgamation-approval orders whose
+text never says NCLT/court/tribunal, LOI-acceptance withdrawals, and
+preamble-truncated excerpts whose full headline does state the order.
 
 ## Signal check (signal discovery, not a book result)
 
@@ -303,13 +384,13 @@ months). Non-boolean base features only; `_clip` companions not scored.
 
 | Feature | 2021–23 →6m | 2021–23 →12m | 2024–25 →6m | 2024–25 →12m |
 |---|---|---|---|---|
-| order_win_n_6m | +0.087 | +0.123 | +0.007 | +0.009 |
-| order_win_n_3m | +0.075 | +0.107 | +0.002 | +0.006 |
-| order_value_to_mcap_6m | +0.057 | +0.078 | +0.006 | +0.012 |
-| order_value_inr_6m | +0.056 | +0.076 | −0.004 | +0.004 |
-| days_since_last_order_win | −0.126 | −0.177 | −0.010 | −0.015 |
-| fundraise_value_to_mcap_6m | +0.001 | −0.000 | −0.008 | −0.012 |
-| capex_n_6m | +0.001 | −0.006 | +0.023 | +0.036 |
+| order_win_n_6m | +0.089 | +0.125 | +0.003 | +0.005 |
+| order_win_n_3m | +0.079 | +0.109 | 0.000 | +0.001 |
+| order_value_to_mcap_6m | +0.059 | +0.079 | +0.007 | +0.013 |
+| order_value_inr_6m | +0.058 | +0.077 | −0.002 | +0.005 |
+| days_since_last_order_win | −0.126 | −0.177 | −0.005 | −0.007 |
+| fundraise_value_to_mcap_6m | −0.004 | −0.003 | −0.008 | −0.014 |
+| capex_n_6m | +0.002 | −0.006 | +0.023 | +0.037 |
 | days_to_next_results_meeting | +0.014 | +0.014 | +0.002 | −0.035 |
 
 Honest read: order-win recency carried a real rank signal in 2021–2023
@@ -322,12 +403,16 @@ re-run on the rebuilt snapshot before acceptance.
 ## Verification
 
 `python -m pytest -q reality_engine/tests/test_announcement_features.py`
-(73 tests, empty `REALITY_DATA_ROOT`): batch and single classification
-identical on 228 headlines incl. LOA/NCD cases; 30 hand-labelled positives (10 each
+(74 tests, empty `REALITY_DATA_ROOT`): batch and single classification
+identical on 246 headlines incl. LOA/NCD cases; 30 hand-labelled positives (10 each
 order/fundraise/capex, incl. fund-raise types); checker-round classifier
 cases (regulatory/judicial/tax orders and fundraise compliance reports
 excluded; preferential-basis allotments, received large orders, contract
-wins and commencement-of-production caught); amount parsing (crore, lakh/
+wins and commencement-of-production caught); round-4 leak-guard cases
+(CGST-family/DRC/commercial-tax/arbitration orders, large-corporate
+confirmations, reversed monitoring-agency wording, NCD servicing — each
+excluded, with genuine allotment/issue/work-order controls kept);
+amount parsing (crore, lakh/
 lacs, million/Mn, billion, cr/crs/cr., commas with spaces, decimals, bare
 Indian-format rupees at/above Rs 1 lakh, dual USD/Rs, no-double-multiply,
 per-share/face-value and sub-lakh bare rejections); meeting-date parsing
@@ -359,7 +444,12 @@ touched; the snapshot is read-only.
   (= panel entity_id), so entity-level features are unaffected; the stored
   event ISIN would be wrong for such rows.
 - The precision CSV judgements are the builder's own reading (no second
-  checker yet); two capex rows were judged on visible excerpts only because
-  `headline_norm` truncates at 300 characters.
+  checker yet); rows were judged on visible excerpts only because
+  `headline_norm` truncates at 300 characters (preamble-truncated order
+  rows may state the order in the full headline).
+- Annexure-only order headlines (generic enclosed/attached wording with
+  no cue outside the Award_of_Order category subject) classify as
+  `other` even when the PDF attachment contains a real order — visible
+  text only; informative subjects still carry such rows.
 - Adverse/regulatory and results-date classes were not hand-judged; only
   order_win, fundraise and capex precision was measured (per the brief).

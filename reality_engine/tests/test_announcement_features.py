@@ -152,6 +152,248 @@ def test_classifier_negatives_and_adverse():
            "The Exchange has received the disclosure under Regulation 29(2) for LIC")[0] != "acquisition"
 
 
+def test_round4_leak_guards():
+    # checker round 4: CGST-family / commercial-tax / DRC / arbitration
+    # orders are not order wins (document-level tokens, beyond the
+    # 60-char proximity window; the Award_of_Order subject alone leaks)
+    assert classify_announcement(
+        "Announcement Under Regulation 30 (LODR)- Demand Order Received By The Company",
+        "Order received by the Company with a demand of service tax from Assistant Commissioner of Central Tax CGST.")[0] != "order_win"
+    assert classify_announcement(
+        "Disclosure Under Regulation 30 Of SEBI (Listing Obligations And Disclosure Requirements) Regulations, 2015- Receipt Of Demand Order U/S 74 Of CGST/TNGST",
+        "Please be informed that the Company has received a demand order under CGST/TNGST Act pursuant to which a total demand of 281472 has been raised.")[0] != "order_win"
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Award_of_Order_Receipt_of_Order",
+        "Intimation of original order dated 26.12.2025 issued by Superintendent, Range-IV, Division-IV, CGST Goa.")[0] != "order_win"
+    assert classify_announcement(
+        "Intimation Under Regulation 30 Of The SEBI (Listing Obligations And Disclosure Requirements) Regulations, 2015",
+        "We wish to inform you that the company has received an Order (Form DRC-07) under Section 74 of the Tamil Nadu Good and Services Act, 2017 from the office of the Assistant Commissioner")[0] != "order_win"
+    assert classify_announcement(
+        "Intimation Pursuant To Regulation 30 Of SEBI (Listing Obligations And Disclosure Requirements) Regulations, 2015",
+        "Pursuant to Reg.30 of SEBI LODR Regulations, 2015 we wish to inform you that Company has received an Order from Department of Commercial Tax Karnataka.")[0] != "order_win"
+    assert classify_announcement(
+        "Receipt Of Assessment Order From Punjab Commercial Tax Office",
+        "Please find attached details of assessment order received from Punjab Commercial Tax Office for the year 2016-17")[0] != "order_win"
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Award_of_Order_Receipt_of_Order",
+        "Intimation regarding demand under Section 73 of the CGST Act 2017, as per the details mentioned in the list attached.")[0] != "order_win"
+    assert classify_announcement("Orders Received Under CGST Act",
+           "Orders received under CGST Act")[0] != "order_win"
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Award_of_Order_Receipt_of_Order",
+        "Intimation of receipt of Arbitration Award")[0] != "order_win"
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Award_of_Order_Receipt_of_Order",
+        "In continuation with previous communication dated 6th October 2023, intimating about two arbitration awards in respect of Bharat Heavy Electricals Limited (BHEL) Vs Jaiprakash Power Ventures")[0] != "order_win"
+    assert classify_announcement(
+        "", "This is to inform you that the Company had, on September 21, 2023, received an assessment order under Section 143(3) read with Sections 144C(3) and 144B of the Income Tax Act, 1961")[0] != "order_win"
+    assert classify_announcement(
+        "", "The company has on August 25, 2025 received an order giving effect to Hon'ble ITAT Order for the Assessment Year 2006-07.")[0] != "order_win"
+    assert classify_announcement(
+        "", "The Company has received a demand order, pursuant to which a total demand of 16,96,501 comprising of GST 9,06,074, Interest 6,89,907 and a penalty of Rs 100520.")[0] != "order_win"
+    assert classify_announcement(
+        "", "This is to inform you that the Company has received a demand order under UPGST Act for an amount of 6,61,766.")[0] != "order_win"
+    assert classify_announcement(
+        "", "Dalmia Bharat Sugar and Industries Limited has received an order from Superintendent (Range - 1) office of the Central Goods and Service Tax and Central Excise")[0] != "order_win"
+    # round 4 positive controls: strong commercial cues survive, and a
+    # bare-GST order price (no tax context) is not a tax order
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Award_of_Order_Receipt_of_Order",
+        "Pursuant to Regulation 30 of SEBI(LODR) Regulation, 2015, we hereby inform that BEML Limited has bagged order from MOD for supply of High Mobility vehicles")[0] == "order_win"
+    assert classify_announcement(
+        "", "Received order worth Rs 500 crore inclusive of GST from the municipal corporation")[0] == "order_win"
+    assert classify_announcement(
+        "", "Work order received from the GST department for supply of turbines worth Rs 60 crore")[0] == "order_win"
+    # checker round 4: large-corporate confirmations are not fund raises
+    assert classify_announcement(
+        "Compliances-Initial Disclosure by Entity identified as large corporate",
+        "With reference to SEBI Circular SEBI/HO/DDHS/CIR/P/2018/144 dated 26th November, 2018 on Fund raising by issuance of Debt Securities by Large Entities, we wish to inform that Exide Industries")[0] != "fundraise"
+    assert classify_announcement(
+        "Annual Disclosure Of Not Being A Large Corporate",
+        "This is with reference to the SEBI Circular, for fund raising by issuance of Debt Securities by Large Corporate (LC)")[0] != "fundraise"
+    assert classify_announcement(
+        "Format of the Annual Disclosure to be made by an entity identified as a Large Corporate",
+        "This refers to circular issued by SEBI dated November 26, 2018 regarding fund raising by issuance of Debt Securities by large entities")[0] != "fundraise"
+    assert classify_announcement(
+        "Confirmation Regarding Not Falling Under Large Corporate Criteria",
+        "With Reference to SEBI Circular No. SEBI/HO/DDHS/CIR/P/2018/144 dated November 26, 2018 in respect of raising of funds by issuance of debt securities by Large Corporate")[0] != "fundraise"
+    assert classify_announcement(
+        "SEBI Circular SEBI/HO/DDHS/CIR/P/2018/144 Dated November 26, 2018 -fund Raising By Issuance Of Debt Securities By Large Entities",
+        "WE HEREBY DECLARE THAT OUR COMPANY IS NOT FALLING UNDER LARGE CORPORATE CATEGORY.")[0] != "fundraise"
+    # checker round 4: reversed monitoring-agency wording (incl. the
+    # allotment-rescue regression) is not a fund raise
+    assert classify_announcement(
+        "Submission Of Copy Of Report Of Monitoring Agency For Right Issue",
+        "Submission of copy of Report of monitoring Agency for Right Issue")[0] != "fundraise"
+    assert classify_announcement(
+        "Report Of The Monitoring Agency For Funds Raised Through QIP - Regulation 32(6)",
+        "Report of the Monitoring Agency_QIP_September Qrtr 2024")[0] != "fundraise"
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Monitoring Agency Report",
+        "Monitoring Agency Report for the quarter ended June 30, 2023 in relation to preferential allotment of equity shares")[0] != "fundraise"
+    assert classify_announcement(
+        "Board Meeting Outcome for Appointment Of Monitoring Agency For Preferential Allotment",
+        "1. Appointment of Infomerics valuation and rating limited as monitoring agency for Preferential Issue of 1,17,03,500 Convertible Equity Shares")[0] != "fundraise"
+    assert classify_announcement(
+        "Update On Rights Issue",
+        "Pursuant to a resignation letter dated November 17, 2021, IndusInd Bank Limited ('Erstwhile Monitoring Agency'), has resigned as monitoring agency of our Company for the Issue")[0] != "fundraise"
+    # checker round 4: NCD payment/servicing intimations (historical
+    # "issued on private placement" / allotment mentions do not rescue)
+    assert classify_announcement(
+        "Compliances-Reg. 57 (1) - Certificate of interest payment/Principal in case of NCD ",
+        "Certificate regarding payment of interest due in respect of Unsecured Non-Convertible Debentures of Rs. 250 Crores (NCDs) issued by the Company on private placement basis.")[0] != "fundraise"
+    assert classify_announcement(
+        "Intimation Of Payment Of Interest/Premium And Redemption Of The Principal Amount In Respect Of The Series C Listed Unsecured Redeemable Non-Convertible Debentures",
+        "Intimation of payment of interest/premium and redemption of the principal amount in respect of the Series C Listed Unsecured Redeemable Non-Convertible Debentures issued by Bajaj Electricals")[0] != "fundraise"
+    assert classify_announcement(
+        "Record Date For Payment Of Interest For Listed, Unsecured, Rated, Taxable, Redeemable, Non-Convertible Debenture -MFPC-6.64%-14-04-2023-PVT",
+        "It is hereby notified that as per the term sheet of the Listed, Unsecured, Rated, Taxable, Redeemable, Non-Convertible Debenture issued by Mangalore Refinery")[0] != "fundraise"
+    assert classify_announcement(
+        "Intimation Of Early Partial Redemption Of Non-Convertible Debentures Issued By The Company",
+        "The Company has made the payment towards the early partial redemption of 900 NCDs (out of 35,000 NCDs)")[0] != "fundraise"
+    assert classify_announcement(
+        "Redemption Of 100 Unlisted Unsecured Non-Convertible Debentures (Ncds).",
+        "This is in reference to our earlier disclosure dated December 29, 2021 with respect to the allotment of 200 Unlisted Unsecured Redeemable Non-Convertible Debentures")[0] != "fundraise"
+    assert classify_announcement(
+        "", "Intimation For Part Pre-Payment Of 210 Non-Convertible Debentures Of Rs.10 Lakhs Each")[0] != "fundraise"
+    assert classify_announcement(
+        "Intimation About Repayment Of Non - Convertible Debentures (NCD) Issued By The Company",
+        "Intimation about repayment of Non-Convertible Debentures (NCD) issued by the Company.")[0] != "fundraise"
+    assert classify_announcement(
+        "Intimation For Interest Payment On Non-Convertible Debenture(S)",
+        "Please find attached intimation.")[0] != "fundraise"
+    assert classify_announcement(
+        "Announcement Under Regulation 30(LODR)- Revision In Interest Rate Of Ncds",
+        "Announcement under Regulation 30")[0] != "fundraise"
+    assert classify_announcement(
+        "Announcement Under Regulation 30 (LODR)-Rescheduling The Payment Terms Of Existing Non-Convertible Debentures On Account Of COVID-19",
+        "Please find enclosed intimation regarding rescheduling of Payment terms of Existing Non-Convertible Debentures")[0] != "fundraise"
+    assert classify_announcement(
+        "Delay In Payment Of Semi-Annual Interest On NCD",
+        "Delay in payment of semi-annual interest to the debenture holder of NCDs due on 28/12/2020")[0] != "fundraise"
+    assert classify_announcement(
+        "Intimation Under Regulation 30 Of The SEBI Regulations- Refinancing / Takeover Of Existing Loans / NCDs",
+        "Refinancing / Takeover of Existing Loans / NCDs at Significantly Reduced Interest Rates")[0] != "fundraise"
+    # round 4 positive controls: genuine allotments/issues survive the
+    # servicing guard (allotment voice, fresh-issue redemption refinance,
+    # concrete raise cue beside a large-corporate mention)
+    assert classify_announcement(
+        "", "Allotment of Non-Convertible Debentures and record dates") == ("fundraise", "ncd")
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Issue of Securities",
+        "Sub: Allotment of Non-convertible Debentures by Larsen & Toubro Limited pursuant to receipt of First Balance Payment on Partly Paid NCDs") == ("fundraise", "ncd")
+    assert classify_announcement(
+        "", "Intimation of allotment of NCDs and record date for payment of first interest.") == ("fundraise", "ncd")
+    assert classify_announcement(
+        "", "Issue of secured, listed, redeemable Non-Convertible Debentures and availing long-term borrowings") == ("fundraise", "ncd")
+    assert classify_announcement(
+        "", "Allotment of Principal Protected-Senior, Secured, Rated, Listed, Market Linked Redeemable Non-Convertible Debentures on Private Placement Basis") == ("fundraise", "ncd")
+    assert classify_announcement(
+        "Supreme Infrastructure India Ltd - Updates Regarding The Redemption Of Existing Ncds And Allotment Of New Ncds At Reduced Coupon Rates",
+        "Please find attached letter.")[0] == "fundraise"
+    assert classify_announcement(
+        "", "Large corporate company proposes to issue non-convertible debentures worth Rs 500 crore on private placement") == ("fundraise", "ncd")
+    assert classify_announcement(
+        "", "Company identified as large corporate announces QIP issue opening") == ("fundraise", "qip")
+    assert classify_announcement(
+        ": Intimation Regarding Receipt Of In-Principal Approval For Preferential Issue Of Compulsorily Convertible Debentures (Ccds)",
+        "Intimation Regarding receipt of In-Principal Approval")[0] == "fundraise"
+    # round-4 precision-sample classes: CESTAT/municipal-tax settlements
+    # under the Award_of_Order subject, order-book disclosures without a
+    # new order, no-raise replies, and facility restarts
+    assert classify_announcement(
+        "Receipt Of Final Order From The CESTAT",
+        "attached details of an order received from the cestat department")[0] != "order_win"
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Award_of_Order_Receipt_of_Order",
+        "full and final settlement of municipal tax pertaining to the year of 2000 2025")[0] != "order_win"
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Award_of_Order_Receipt_of_Order",
+        "discloure of total order book value")[0] != "order_win"
+    assert classify_announcement(
+        "Announcement Under Regulation 30 (LODR) Updates (Reply To Email-Reg 28(1) Of SEBI (LODR) Does Not Arise)",
+        "we wish to inform that we are not planning to raise funds pursuant to preferential issue of shares")[0] != "fundraise"
+    assert classify_announcement(
+        "Revised Intimation Under Regulation 30 Of SEBI (LODR) Regulations, 2015 - Commencement Of Operations At Akkalkot",
+        "the company has re commenced manufacturing operations in its facility located at akkalkot road solapur maharashtra")[0] != "capex"
+    # controls: municipal corporation as customer, order-book growth on
+    # new wins, and genuine commencement still classify as before
+    assert classify_announcement(
+        "", "Received order worth Rs 500 crore inclusive of GST from the municipal corporation")[0] == "order_win"
+    assert classify_announcement(
+        "", "Order book grows as company bags new orders worth Rs 800 crore")[0] == "order_win"
+    assert classify_announcement(
+        "", "Commencement of commercial production at new plant")[0] == "capex"
+    # round-4 second sample: compounding orders, litigation updates and
+    # bid submissions under the Award_of_Order subject, annexure-only
+    # headlines, and "Unity" tripping the unit word-boundary
+    assert classify_announcement(
+        "Disclosure Under Regulation 30 Of SEBI (Listing Obligations And Disclosure Requirements) Regulations, 2015",
+        "enclosed please find the intimation regarding the compounding order received by the company under legal metrology act 2009")[0] != "order_win"
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Award_of_Order_Receipt_of_Order",
+        "in continuation of our communication dated 29th june 2016 regarding intimation on suit filed by mr k manickam seeking injunction for restraining the company")[0] != "order_win"
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Award_of_Order_Receipt_of_Order",
+        "ashoka buildcon limited informs that the company had submitted bid for the following project")[0] != "order_win"
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Award_of_Order_Receipt_of_Order",
+        "please find the enclosed announcement")[0] != "order_win"
+    assert classify_announcement(
+        "Commencement Of Operations Of 'Unity Small Finance Bank Limited'",
+        "wholly owned subsidiaries have effected transfer of their respective businesses")[0] != "capex"
+    # controls: informative subject carries the order past a generic
+    # headline; genuine unit commencement stays capex
+    assert classify_announcement(
+        "Intimation Of Work Order Received By NBCC In Normal Course Of Business, Amounting Rs. 50.54 Crore",
+        "as per attached information")[0] == "order_win"
+    assert classify_announcement(
+        "", "Commencement of operations at the unit")[0] == "capex"
+    # round-4 third sample: NCLT scheme-sanction orders, central-taxes
+    # demand/penalty orders, generic-only headlines, strike restarts
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Scheme of Arrangement",
+        "intimation of receipt of order of nclt sanctioning the scheme of arrangement")[0] != "order_win"
+    assert classify_announcement(
+        "Disclosure Under Regulation 30 - Receipt Of Certified True Copy Of Order Approving Scheme Of Amalgamation",
+        "enclosed certified true copy of order regarding approval of the scheme of amalgamation")[0] != "order_win"
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Award_of_Order_Receipt_of_Order",
+        "disclosure regarding receipt of an order of demand and penalty from the superintendent of central taxes bengaluru")[0] != "order_win"
+    assert classify_announcement(
+        "Praxis Home Retail Ltd - Announcement under Regulation 30 (LODR)-Award_of_Order_Receipt_of_Order",
+        "announcement under regulation 30 lodr")[0] != "order_win"
+    assert classify_announcement(
+        "Commencement Of Operations At The Kharsundi Plant From July 01, 2020",
+        "in furtherance to earlier intimation concerning illegal strike by the workers at the kharsundi processing plant")[0] != "capex"
+    # control: regulation-preamble headline with a commercial order in
+    # the text (supply cue) survives both boilerplate proximity and the
+    # generic-headline guard
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Award_of_Order_Receipt_of_Order",
+        "announcement under regulation 30 of sebi lodr we are pleased to inform that the company has received an order worth rs 120 crore for supply of turbines")[0] == "order_win"
+    # round-4 fourth sample: as-attached headlines, L1-bidder declarations
+    # (no award yet), patent grants, excise-and-taxation settlements
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Award_of_Order_Receipt_of_Order",
+        "as attached")[0] != "order_win"
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Award_of_Order_Receipt_of_Order",
+        "prostarm info systems limited has been declared as l 1 bidder by karnataka power transmission corporation limited")[0] != "order_win"
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Award_of_Order_Receipt_of_Order",
+        "it is hereby announced that a patent has been granted to earkart limited for an invention named smart sound treatment system")[0] != "order_win"
+    assert classify_announcement(
+        "HP Cotton Textile Mills Ltd - Settlement Order Received From The Excise And Taxation Office",
+        "please find attached intimation under regulation 30 of sebi listing obligations")[0] != "order_win"
+    # controls: L1 declaration accompanied by the award itself, and a
+    # work order mentioning a patent, survive
+    assert classify_announcement(
+        "", "Declared l1 bidder and received letter of award for order worth rs 90 crore")[0] == "order_win"
+    assert classify_announcement(
+        "", "Work order received for supply of patentable turbine components worth rs 40 crore")[0] == "order_win"
+
+
 def test_batch_matches_single_on_200_headlines():
     # checker round 3: batch and single paths must share one code path
     # (a keyword prefilter once dropped LOA/NCD rows in batch only)
@@ -163,6 +405,11 @@ def test_batch_matches_single_on_200_headlines():
         ("", "Intimation of receipt of LOA from the municipal corporation"),
         ("", "Board approved issuance of non-convertible debentures on private placement"),
         ("", "GST order received"),
+        ("", "Receipt of Order under CGST Act, 2017"),
+        ("Compliances-Initial Disclosure by Entity identified as large corporate",
+         "Fund raising by issuance of Debt Securities by Large Entities, SEBI/HO/DDHS/CIR/P/2018/144"),
+        ("Compliances-Reg. 57 (1) - Certificate of interest payment/Principal in case of NCD",
+         "Certificate regarding payment of interest due in respect of Non-Convertible Debentures issued on private placement basis"),
         ("", "Statement Of Utilisation/ Deviation Of Funds Of Preferential Issue"),
         ("", "Commencement of Production at Plant"),
         ("Closure of Trading Window", "Closure of trading window"),
