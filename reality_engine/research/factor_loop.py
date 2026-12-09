@@ -638,16 +638,17 @@ def pit_join_features(
     ex = ex.sort_values(["entity_id", "_known"], kind="mergesort")
     # Last row wins when an entity has two values at the same known_at.
     ex = ex.drop_duplicates(["entity_id", "_known"], keep="last")
+    ex = ex.sort_values("_known", kind="mergesort")  # merge_asof needs the on-key sorted
     left = panel.copy()
     left["_signal"] = pd.to_datetime(left["date"]).astype("datetime64[ns]")
-    left = left.sort_values(["entity_id", "_signal"], kind="mergesort")
+    left = left.sort_values("_signal", kind="mergesort")
     merged = pd.merge_asof(
         left, ex[["entity_id", "_known", *value_cols]],
         left_on="_signal", right_on="_known", by="entity_id",
         direction="backward", allow_exact_matches=True,
     )
     merged = merged.drop(columns=["_signal", "_known"], errors="ignore")
-    return merged  # rows now sorted by (entity_id, signal date); callers group by date
+    return merged  # rows now sorted by signal date; callers group by date
 
 
 # --------------------------------------------------------------------------- #

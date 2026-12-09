@@ -404,3 +404,20 @@ def test_extra_feature_join_accepts_mixed_datetime_precision():
     out = fn(panel, ex)
     out = out.sort_values("date")
     assert out["feat"].isna().iloc[0] and out["feat"].iloc[1] == 2.0
+
+
+def test_extra_feature_join_many_entities_unsorted_input():
+    import pandas as pd
+    from reality_engine.research import factor_loop as fl
+    panel = pd.DataFrame({
+        "entity_id": ["B", "A", "B", "A"],
+        "date": ["2021-02-26", "2021-02-26", "2021-01-29", "2021-01-29"],
+        "isin": ["I2", "I1", "I2", "I1"]})
+    ex = pd.DataFrame({
+        "entity_id": ["B", "A", "A"],
+        "known_at": pd.to_datetime(["2021-02-10", "2021-02-05", "2021-01-10"]),
+        "feat": [5.0, 2.0, 1.0]})
+    out = fl.pit_join_features(panel, ex)
+    got = {(r.entity_id, r.date): r.feat for r in out.itertuples()}
+    assert got[("A", "2021-01-29")] == 1.0 and got[("A", "2021-02-26")] == 2.0
+    assert got[("B", "2021-02-26")] == 5.0 and pd.isna(got[("B", "2021-01-29")])
