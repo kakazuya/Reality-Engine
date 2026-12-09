@@ -15,7 +15,7 @@ History `docs/state_history/` (previous: `STATE_2026-12-06_1554.md`); method `do
 2. Factor studies first (5 Dec): map `.scratch/promotable-trading-strategy/`; later T-239, T-229. Ticket 01 merged/pushed: `truth_2026-12-08` + `t260_v5/` (12-05 frozen); WF-08 `mcp:3a43092e` running Prove only; data audit (40 findings) -> W1 rebuild approved; `5741ec2b` -> 12-08. Open: T-264 BSE div, 2 `INE477B` (`T-260_v2_upstream_fixes.md`).
 3. T-255: `conftest.py` blocks SQLite writes to live stores; full-suite "no file changed" check not run, stays open. T-248 SSD: 67 legacy findings.
 4. 9 Dec: Muse Ember free until 15 Dec. Objective (`tasks/OBJECTIVE.md`): W1 silos (A+C+D merged; B running), W2 (`T-279..282`, `T-305` W4, `T-306` 13-source retrain merged; `D:/RealityEngine/forecaster/`, re-run on W1 snapshot pending), W3 (`factor_loop.py`, `strategy_check.py`, `strategy_cleanroom.py`, `insider_features.py`; `TRIAL_SYNTHESIS.md`), W4 (T-283..288 & 2010-20 T-299..303 done, 1.87 GB/13 DBs), W5, W7 (`T-296` graph + `T-297` quantities merged; `T-298` next).
-5. Heartbeat (8 Dec) assigns, verifies, merges+pushes first-pass PASS; Claude first until 11 Dec 23:30 IST: `docs/HEARTBEAT_MANAGER.md`. WF-08 books: `t3/wf-08-candidate-books`.
+5. Heartbeat restarts orchestrators on paid lanes by `harness_quota` budget, hand-over <15% 5h (10 Dec); `usage_report.py` for Shivam's 11 Dec Ember-orchestration review: `docs/HEARTBEAT_MANAGER.md`.
 
 ## Standing pointers
 Telegram T-214/218: `tasks/handoff/T-214_TG_BUILD_PLAN.md`. Run map `tasks/handoff/T-239_T-229_T-228_runmap_2026-12-05.md`.
