@@ -1,6 +1,6 @@
 ---
 name: model-ladder
-description: Which model gets a job (Shivam's 26 Nov reasoning ladder, routed through T3 Code since 5 Dec) - free OpenCode Go models for errands, DeepSeek through OpenCode off-peak / Hydrogen through Antigravity in peak, Hydrogen on repeated fails, Opus medium for hard review; Neon medium when Hydrogen high does not finish the job. Use before starting any worker, grader or model call.
+description: Which model gets a job (9-15 Dec 2026: Muse Ember 1.1 free for most work, no DeepSeek; otherwise Shivam's 26 Nov reasoning ladder, routed through T3 Code since 5 Dec) - free OpenCode Go models for errands, DeepSeek through OpenCode off-peak / Hydrogen through Antigravity in peak, Hydrogen on repeated fails, Opus medium for hard review; Neon medium when Hydrogen high does not finish the job. Use before starting any worker, grader or model call.
 ---
 
 # Reasoning ladder (Shivam 26 Nov 2026; his words in `docs/rulings/RULINGS_VERBATIM.md`)
@@ -9,6 +9,17 @@ Route (Shivam 5 Dec 2026): every agent worker starts through T3 Code's `delegate
 worker, gemini-worker or a raw CLI call. The dsh-worker, agy-worker and gemini-worker MCP servers are retired;
 Gemma is being retired. Call `orchestrator_capabilities` once per thread first: it lists the providers and models the
 current sign-ins really have. Settings (model, effort) go in `target.options`.
+
+## Free week: 9-15 Dec 2026 (Shivam 9 Dec) - overrides rungs 1-3 below until 15 Dec ends
+- Most work (errands, code to a brief, extraction, grading, reading) goes to **Muse Ember 1.1, free**:
+  `opencode` / `kilo/meta/muse-ember-1.1:free` (pick the `:free` id, never `kilo/meta/muse-ember-1.1` or the
+  openrouter / tokenharbor ids, which may bill), `variant` up to `max`. Also the Muse Code CLI (T3 provider `muse`;
+  it was disabled in T3 Settings on 9 Dec, so it cannot run child tasks until Shivam enables it).
+- **No DeepSeek** until after 15 Dec. No peak/off-peak split this week.
+- **Orchestrator / reviewer**: Opus 5.5 medium (Claude), or `gemini-4-hydrogen` at extra high through
+  `antigravity_neo` or `antigravity` (SV).
+- RAM is free and usage unlimited this week: run independent workers in parallel instead of in sequence.
+- From 16 Dec the table below applies again.
 
 | Rung | Job | `delegate_task` provider / model |
 |---|---|---|

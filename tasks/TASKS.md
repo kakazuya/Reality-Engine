@@ -21,6 +21,7 @@ One row per line, kept in its section.
 - T-244 | OPEN | P2 | dsh launcher: heartbeat control channel fails to bind at start (exit 126) | accept: python -m pytest plugins/dsh-worker/tests -q -k control_bind | from: manual | opened 2026-11-26
 - T-255 | OPEN | P1 | Test suite writes test rows into the live stores; make tests unable to touch reality_engine/data | accept: python -c "import pathlib;assert chr(82)+\"EALITY_DATA_ROOT\" in pathlib.Path(\"reality_engine/tests/conftest.py\").read_text()" | from: manual | opened 2026-12-05
 - T-263 | OPEN Claude | P1 | Realign AGENTS.md, STATE.md, and active docs using .ua knowledge graph and Archify HEAD findings | accept: python reality_engine/scripts/doc_gate.py --sweep | from: Shivam 2026-12-06 alignment | opened 2026-12-07
+- T-265 | OPEN | P2 | Gate for ruling: Until 15 Dec (9 Dec): most work on Muse Ember 1.1 free (OpenCode `kilo/meta/muse-ember-1.1:free`; Muse Code CLI); no Dee | accept: Shivam: standing_rules.xlsx shows a code gate for it | from: ruling intake | opened 2026-12-09
 
 ## Data
 

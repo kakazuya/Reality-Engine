@@ -12,8 +12,8 @@
 - Unpublished data (9 Nov): the answer says 'data not found' with what was searched, plus the nearest supporting point labelled as such; graded right when the search holds up.
 
 ## Models and keys
-- DeepSeek via OpenCode in T3 at max effort, off-peak only (peak Mon-Fri 06:30-09:30, 11:30-15:30 IST; read the clock); start when needed; peak work: Antigravity in T3 (5 Dec). Row-precision extraction: DeepSeek. Free models only while free [check: free_model_check]. No headless Opus unless asked. Go key (5 Dec): whichever answers now (keys rotate monthly).
-- Reasoning ladder (5 Dec): errands -> free Go models; harder -> DeepSeek off-peak, agy Hydrogen in peak; weak/failing -> Hydrogen high, then Neon medium (`antigravity_neo`: generous limits); review -> Opus medium. Reading (5 Dec): Kilo free models that passed the test, same model+gateway+harness. Go HY4 Flash not free (3 Dec).
+- Ladder after 15 Dec (5 Dec): errands -> free Go; harder -> DeepSeek (OpenCode, max effort) off-peak (peak Mon-Fri 06:30-09:30, 11:30-15:30 IST) / agy Hydrogen peak; failing -> Hydrogen high, then Neon medium; review -> Opus medium. Free only while free [check: free_model_check]. No headless Opus unless asked. Reading: Kilo free models that passed the test.
+- Until 15 Dec (9 Dec): most work on Muse Ember 1.1 free (OpenCode `kilo/meta/muse-ember-1.1:free`; Muse Code CLI); no DeepSeek; orchestrator Opus medium or Hydrogen xhigh (agy Neo/SV); RAM and usage free, parallelise.
 
 ## How we work
 - Claude reviews, workers build; Opus writes ~20-25% (design, tests, review, one working example). Briefs per `worker-brief-merge` (evidence, steps, limits, stop rule); unknown method -> Opus prototypes first. Check a finished worker on Opus's own tests and sample, log, merge [check: worker_review] [check: merge_tests]. No pilot bank reasoning to workers. Page-reading subagents: batches of 8 pages, under 100k context, Haiku medium.
