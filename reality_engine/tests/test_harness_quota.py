@@ -92,7 +92,8 @@ def test_ember_chains_until_15_dec(tmp_path):
     assert hq.choose(tmp_path, after, claude_first_until=None)["maker"]["instanceId"] == "antigravity"
 
 
-def test_new_threads_on_claude_until_reset(tmp_path):
+def test_new_threads_on_claude_until_reset(tmp_path, monkeypatch):
+    monkeypatch.setattr(hq, "CLAUDE_NEW_THREADS_ON", True)  # superseded 10 Dec; logic kept for reuse
     until = dt.datetime(2026, 12, 11, 18, 0, tzinfo=dt.timezone.utc)
     _cache(tmp_path, "opencode", [])
     _cache(tmp_path, "muse", [])
@@ -107,3 +108,38 @@ def test_new_threads_on_claude_until_reset(tmp_path):
     after = dt.datetime(2026, 12, 11, 18, 1, tzinfo=dt.timezone.utc)
     _cache(tmp_path, "claudeAgent", [_w("five_hour", 10, reset="2026-12-12T00:00:00Z")], checked="2026-12-11T18:00:00Z")
     assert hq.choose(tmp_path, after, claude_first_until=until)["new_thread"]["instanceId"] == "muse"
+
+
+def test_orchestrator_budget_spreads_weekly_and_hands_over(tmp_path):
+    now = dt.datetime(2026, 12, 9, 21, 40, tzinfo=dt.timezone.utc)  # 10 Dec 03:10 IST
+    _cache(tmp_path, "claudeAgent", [_w("five_hour", 4, "2026-12-10T01:50:00Z"),
+                                      _w("seven_day", 42, "2026-12-11T18:00:00Z")])
+    _cache(tmp_path, "antigravity", [_w("gemini-5h", 100, "2026-12-09T22:11:00Z"),
+                                     _w("gemini-weekly", 60, "2026-12-13T13:34:00Z")])
+    _cache(tmp_path, "antigravity_neo", [_w("gemini-5h", 84, "2026-12-09T22:11:00Z"),
+                                         _w("gemini-weekly", 84, "2026-12-12T21:52:00Z"),
+                                         {"id": "3p-5h", "usedPercent": 0, "resetsAt": None},
+                                         {"id": "3p-weekly", "usedPercent": 0, "resetsAt": None}])
+    out = hq.orchestrator_budget(tmp_path, now)
+    lanes = {l["lane"]: l for l in out["lanes"]}
+    assert set(lanes) == {"claude", "sv_hydrogen", "neo_hydrogen", "neo_claude"}
+    assert lanes["sv_hydrogen"]["handover"] and lanes["sv_hydrogen"]["allowance"] == 0
+    assert 45 < lanes["claude"]["allowed_pct"] < 56  # 58% over ~8.9 windows at 12.7%/window
+    assert lanes["neo_hydrogen"]["allowance"] < 15  # 16% weekly left: kept in reserve
+    assert out["orchestrator"]["lane"] == "claude" and out["orchestrator"]["options"] == {"effort": "high"}
+    assert lanes["neo_claude"]["options"] == {"thought_level": "high"}
+    # after the Gemini 5h reset SV gets its even share back
+    later = now + dt.timedelta(minutes=40)
+    sv = {l["lane"]: l for l in hq.orchestrator_budget(tmp_path, later)["lanes"]}["sv_hydrogen"]
+    assert not sv["handover"] and 15 <= sv["allowance"] <= 20
+
+
+def test_weekly_per_window_is_measured_from_the_log(tmp_path):
+    rows = [{"lane": "claude", "checkedAt": f"2026-12-09T2{i}:00:00Z", "five_used": 20.0 * i,
+             "five_reset": "x", "week_used": 30.0 + 2.0 * i, "week_reset": "y"} for i in range(4)]
+    assert hq.weekly_per_window(rows, "claude") == 10.0
+    assert hq.weekly_per_window(rows[:1], "claude") == hq.DEFAULT_WEEKLY_PER_WINDOW
+    log = tmp_path / "q.jsonl"
+    hq.append_log(log, [{**rows[0], "model": "m"}], [])
+    hq.append_log(log, [{**rows[0], "model": "m"}], hq._read_log(log))
+    assert len(hq._read_log(log)) == 1
