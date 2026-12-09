@@ -56,6 +56,68 @@ def test_R1_bse_kw_known_at_uses_sector_matching_filings():
     assert silo.segment_sector_of("Miscellaneous") is None
 
 
+def test_R2_segment_uses_earlier_years_and_earliest_same_sector_known():
+    seg = pd.DataFrame({
+        "isin": ["INE001A01010"] * 4 + ["INE002B01011"] * 3,
+        "fiscal_year": ["2020-03-31", "2020-03-31", "2025-03-31", "2025-03-31",
+                        "2019-03-31", "2026-03-31", "2026-03-31"],
+        "item": ["Software segment revenue", "Other segment revenue",
+                 "Software segment revenue", "Other segment revenue",
+                 "Steel segment revenue", "Miscellaneous segment revenue", "Other segment revenue"],
+        "value": [80.0, 20.0, 90.0, 10.0, 50.0, 30.0, 70.0],
+        "known_at_utc": pd.to_datetime(["2020-06-01", "2020-06-01", "2025-06-01", "2025-06-01",
+                                        "2019-07-01", "2026-06-01", "2026-09-01"])})
+    got = silo._segment_label_frame(seg).set_index("isin")
+    # latest mapped FY is 2025, but the same sector was evidenced in 2020 -> known_at 2020
+    assert got.loc["INE001A01010", "sector_ours_seg"] == "Information Technology"
+    assert str(got.loc["INE001A01010", "segment_known_at"])[:10] == "2020-06-01"
+    # latest FY unmapped (Other) -> falls back to earlier mapped FY (2019 steel)
+    assert got.loc["INE002B01011", "sector_ours_seg"] == "Metals & Mining"
+    assert str(got.loc["INE002B01011", "segment_known_at"])[:10] == "2019-07-01"
+
+
+def test_R2_bse_master_and_precedence_tiny_build(tmp_path):
+    con = duckdb.connect(":memory:")
+    con.execute("""CREATE TABLE company_industry (isin VARCHAR, symbol VARCHAR, series VARCHAR, macro VARCHAR,
+        sector VARCHAR, industry VARCHAR, basic_industry VARCHAR, index_list VARCHAR, listing_date VARCHAR, fetched_at VARCHAR)""")
+    con.execute("INSERT INTO company_industry VALUES ('INE002B01011','BBB','EQ',NULL,'Capital Goods','Machinery','','','2020-01-01','2026-01-01')")
+    con.execute("""CREATE TABLE isin_entity (isin VARCHAR, entity_id VARCHAR)""")
+    con.execute("INSERT INTO isin_entity VALUES ('INE001A01010','INE001A'),('INE002B01011','INE002B'),('INE003C01012','INE003C')")
+    con.execute("""CREATE TABLE board_meetings (isin VARCHAR, industry VARCHAR, known_at_utc TIMESTAMP)""")
+    con.execute("INSERT INTO board_meetings VALUES ('INE002B01011','Computers - Software','2020-01-01')")
+    con.execute("""CREATE TABLE corporate_actions (isin VARCHAR, industry VARCHAR)""")
+    con.execute("""CREATE TABLE results_key (trading_isin VARCHAR, taxonomy VARCHAR, known_at_utc TIMESTAMP)""")
+    con.execute("""CREATE TABLE ar_facts (isin VARCHAR, fiscal_year VARCHAR, item VARCHAR, value DOUBLE, known_at_utc TIMESTAMP)""")
+    con.execute("INSERT INTO ar_facts VALUES ('INE001A01010','2020-03-31','Software segment revenue',80,'2020-06-01'),"
+                "('INE001A01010','2025-03-31','Software segment revenue',90,'2025-06-01')")
+    con.execute("""CREATE TABLE security_master (isin VARCHAR, nse_listing_date VARCHAR, first_trade VARCHAR, last_trade VARCHAR, bse_code VARCHAR, nse_symbol VARCHAR)""")
+    con.execute("INSERT INTO security_master VALUES ('INE001A01010','2019-01-01','2019-01-01','2026-01-01',NULL,'AAA'),"
+                "('INE002B01011','2019-01-01','2019-01-01','2026-01-01',NULL,'BBB'),"
+                "('INE003C01012','2019-01-01','2019-01-01','2026-01-01','500001','CCC')")
+    con.execute("""CREATE TABLE bse_code_isin (sc_code VARCHAR, isin VARCHAR, first_date VARCHAR, last_date VARCHAR)""")
+    con.execute("INSERT INTO bse_code_isin VALUES ('500001','INE003C01012','2019-01-01','2026-01-01')")
+    con.execute("""CREATE TABLE symbol_isin_history (isin VARCHAR, first_date VARCHAR, last_date VARCHAR)""")
+    master = tmp_path / "bse_master.csv"
+    master.write_text("scrip_code,industry,sector,group,as_of_date\n"
+                      "500001,Textile Products,,Textiles,2026-01-15\n"
+                      ",,Power,,2026-01-15\n")  # second row: no ISIN/scrip -> dropped
+    labelled, unlab = silo._build_company_industry(con, tmp_path, None, None, master)
+    con.close()
+    by_isin = labelled.set_index("isin")
+    assert by_isin.loc["INE001A01010", "sector"] == "Information Technology"
+    assert by_isin.loc["INE001A01010", "label_source"] == "segment_revenue"
+    assert by_isin.loc["INE001A01010", "label_pit"] == 1
+    assert str(by_isin.loc["INE001A01010", "known_at"])[:10] == "2020-06-01"  # earliest same-sector FY
+    # dated BSE keyword now beats the undated NSE label (was masked, 374 ISINs)
+    assert by_isin.loc["INE002B01011", "label_source"] == "bse_industry_keyword"
+    assert by_isin.loc["INE002B01011", "label_pit"] == 1
+    # scrip-code master row fills the rest as pit=0 bse_master
+    assert by_isin.loc["INE003C01012", "label_source"] == "bse_master"
+    assert by_isin.loc["INE003C01012", "label_pit"] == 0
+    assert by_isin.loc["INE003C01012", "sector"] == "Textiles"
+    assert len(unlab) == 0
+
+
 def test_F05_resolve_renames_and_reused_symbols():
     ins = pd.DataFrame({
         "symbol": ["LTM", "LTM", "CREATIVE", "CREATIVE", "NOPE", "CREATIVE"],

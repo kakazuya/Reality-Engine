@@ -465,34 +465,126 @@ def _windows_from(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
         first_date=("first_date", "min"), last_date=("last_date", "max"))
 
 
-def _segment_labels(src: duckdb.DuckDBPyConnection, isins: set[str] | None) -> pd.DataFrame:
-    """Decision-8 own label input: top AR segment-revenue item per isin (latest fiscal year).
+def _segment_label_frame(seg: pd.DataFrame) -> pd.DataFrame:
+    """R2(a): per-FY top segment -> sector, using every held fiscal year.
 
-    Also returns ``segment_known_at`` = earliest ar_facts known_at_utc among that FY's
-    segment items for the isin (the filing-date bound the label becomes known, D1).
+    For each ISIN the chosen sector is the mapped sector of the LATEST fiscal year whose
+    top segment maps to a sector (was: latest FY only, so an unmapped latest FY discarded
+    earlier mapped years). ``segment_known_at`` is the earliest filing date among FYs whose
+    top segment maps to that same chosen sector — so pit=1 dates back to the first FY that
+    actually evidenced this sector (median earliest segment filing is ~4y before the latest
+    FY), never before evidence for the sector existed.
+    Frame needs isin, fiscal_year, item, value, known_at_utc.
+    Returns isin, top_segment, top_segment_share, segment_fiscal_year, segment_known_at,
+    sector_ours_seg (NaN when no FY maps).
     """
+    cols = ["isin", "top_segment", "top_segment_share", "segment_fiscal_year",
+            "segment_known_at", "sector_ours_seg"]
+    if seg is None or seg.empty:
+        return pd.DataFrame(columns=cols)
+    s = seg.copy()
+    s["value"] = pd.to_numeric(s["value"], errors="coerce")
+    s = s.dropna(subset=["value"])
+    s = s[s["value"] > 0]
+    if s.empty:
+        return pd.DataFrame(columns=cols)
+    s["known_at_utc"] = pd.to_datetime(s["known_at_utc"], errors="coerce")
+    tot = s.groupby(["isin", "fiscal_year"])["value"].transform("sum")
+    s["share"] = s["value"] / tot.where(tot > 0)
+    known_fy = s.groupby(["isin", "fiscal_year"], as_index=False)["known_at_utc"].min().rename(
+        columns={"known_at_utc": "known_fy"})
+    top = s.loc[s.groupby(["isin", "fiscal_year"])["share"].idxmax(),
+                ["isin", "fiscal_year", "item", "share"]].copy()
+    top = top.merge(known_fy, on=["isin", "fiscal_year"], how="left")
+    top["sector_seg"] = top["item"].map(segment_sector_of)
+    rows = []
+    for isin, g in top.groupby("isin", sort=False):
+        mapped = g[g["sector_seg"].notna()]
+        pool = mapped if not mapped.empty else g
+        chosen = pool.loc[pool["known_fy"].idxmax()]  # latest mapped FY (or latest FY if none maps)
+        sector = chosen["sector_seg"] if pd.notna(chosen["sector_seg"]) else None
+        if sector is not None:
+            same = g[(g["sector_seg"] == sector) & (g["known_fy"] <= chosen["known_fy"])]
+            known_at = same["known_fy"].min()
+        else:
+            known_at = chosen["known_fy"]
+        rows.append({"isin": isin, "top_segment": chosen["item"], "top_segment_share": chosen["share"],
+                     "segment_fiscal_year": chosen["fiscal_year"], "segment_known_at": known_at,
+                     "sector_ours_seg": sector})
+    return pd.DataFrame(rows, columns=cols)
+
+
+def _segment_labels(src: duckdb.DuckDBPyConnection, isins: set[str] | None) -> pd.DataFrame:
+    """Decision-8 own label input: top AR segment-revenue item per isin across all FYs (R2a)."""
     seg = src.execute("""
         SELECT isin, fiscal_year, item, value, known_at_utc FROM ar_facts
         WHERE lower(item) LIKE '%segment revenue%' AND value IS NOT NULL""").df()
     if seg.empty:
-        return pd.DataFrame(columns=["isin", "top_segment", "top_segment_share", "segment_fiscal_year", "segment_known_at"])
+        return pd.DataFrame(columns=["isin", "top_segment", "top_segment_share",
+                                     "segment_fiscal_year", "segment_known_at", "sector_ours_seg"])
     if isins is not None:
         seg = seg[seg["isin"].isin(isins)]
-    seg["value"] = pd.to_numeric(seg["value"], errors="coerce")
-    seg = seg.dropna(subset=["value"])
-    seg["fy"] = seg.groupby("isin")["fiscal_year"].transform("max")
-    seg = seg[seg["fiscal_year"] == seg["fy"]]
-    seg = seg[seg["value"] > 0]
-    tot = seg.groupby("isin")["value"].transform("sum")
-    seg["share"] = seg["value"] / tot.where(tot > 0)
-    known = seg.groupby("isin")["known_at_utc"].min().rename("segment_known_at")
-    top = seg.loc[seg.groupby("isin")["share"].idxmax()]
-    out = pd.DataFrame({"isin": top["isin"].values, "top_segment": top["item"].values,
-                        "top_segment_share": top["share"].values, "segment_fiscal_year": top["fiscal_year"].values})
-    return out.merge(known, on="isin", how="left")
+    return _segment_label_frame(seg)
 
 
-def _build_company_industry(src, data_dir: Path, ents: set | None, extra_csv: Path | None) -> pd.DataFrame:
+def load_bse_industry_master(path, scrip_to_isin: dict) -> pd.DataFrame:
+    """R2(b): optional BSE industry master CSV -> per-ISIN pit=0 static sector.
+
+    Expected format (one row per security, header required)::
+
+        ISIN,industry,sector,group,as_of_date        (ISIN may be omitted if scrip code given)
+        INE001A01010,Finance - Housing,,Finance,2026-12-09
+        533022,Computers - Software,Information Technology,,2026-12-09
+
+    Columns are matched case-insensitively; scrip aliases: scrip_code, sc_code, bse_code,
+    code. Sector resolution: canonical ``sector`` first, else keyword mapping of
+    ``industry`` then ``group``. ``as_of_date`` becomes known_at (label_pit stays 0: a
+    current master is static evidence, never PIT history). Rows with no resolvable ISIN
+    or no sector are dropped. Returns isin, sector_bse_master, bse_master_known_at.
+    """
+    cols = ["isin", "sector_bse_master", "bse_master_known_at"]
+    if path is None:
+        return pd.DataFrame(columns=cols)
+    raw = pd.read_csv(path, dtype=str)
+    raw.columns = [str(c).strip().lower() for c in raw.columns]
+    def col(*names):
+        for n in names:
+            if n in raw.columns:
+                return raw[n].astype(str).str.strip()
+        return pd.Series([None] * len(raw), index=raw.index)
+    isin_c = col("isin", "isin_number")
+    scrip_c = col("scrip_code", "sc_code", "bse_code", "code", "scrip")
+    sector_c = col("sector")
+    industry_c = col("industry")
+    group_c = col("group", "group_name")
+    asof_c = col("as_of_date", "as_of", "date")
+    def norm_scrip(v):
+        if v is None or (isinstance(v, float) and np.isnan(v)):
+            return ""
+        s = str(v).strip()
+        if s.endswith(".0"):
+            s = s[:-2]
+        return s.lstrip("0") or s
+    records = []
+    for i in range(len(raw)):
+        isin = str(isin_c.iloc[i]).strip().upper() if pd.notna(isin_c.iloc[i]) else ""
+        if not isin or isin.lower() == "nan":
+            isin = scrip_to_isin.get(norm_scrip(scrip_c.iloc[i]), "") if i < len(scrip_c) else ""
+        if not isin or len(isin) != 12:
+            continue
+        sector = canonical_sector(sector_c.iloc[i]) if i < len(sector_c) else None
+        if sector is None:
+            sector = segment_sector_of(industry_c.iloc[i]) or segment_sector_of(group_c.iloc[i])
+        if sector is None:
+            continue
+        records.append({"isin": isin, "sector_bse_master": sector,
+                        "bse_master_known_at": pd.to_datetime(asof_c.iloc[i], errors="coerce") if i < len(asof_c) else pd.NaT})
+    out = pd.DataFrame(records, columns=cols)
+    return out.drop_duplicates("isin", keep="last") if not out.empty else out
+
+
+def _build_company_industry(src, data_dir: Path, ents: set | None, extra_csv: Path | None,
+                            bse_master_csv: Path | None = None) -> pd.DataFrame:
     ci = src.execute("SELECT * FROM company_industry").df()
     frames = [ci]
     if extra_csv and Path(extra_csv).is_file():
@@ -521,17 +613,15 @@ def _build_company_industry(src, data_dir: Path, ents: set | None, extra_csv: Pa
     # Our own label from segment revenue (decision 8 #1).
     seg = _segment_labels(src, set(out["isin"].astype(str)))
     out = out.merge(seg, on="isin", how="left")
-    ours = []
-    for _, r in out.iterrows():
-        s = None
-        top = r.get("top_segment")
-        if pd.notna(top):
-            for pat, sector in SEGMENT_SECTOR:
-                if re.search(pat, str(top), re.I):
-                    s = sector
-                    break
-        ours.append(s)
-    out["sector_ours"] = ours
+    # R2(a): sector_ours from _segment_label_frame (latest mapped FY, earliest same-sector
+    # FY known_at); keyword loop kept only as a fallback for rows the frame did not map.
+    if "sector_ours_seg" in out.columns:
+        out["sector_ours"] = out["sector_ours_seg"]
+    else:
+        out["sector_ours"] = out.get("top_segment", pd.Series([None] * len(out))).map(segment_sector_of)
+    fb = out["sector_ours"].isna() & out.get("top_segment", pd.Series([None] * len(out))).notna()
+    if fb.any():
+        out.loc[fb, "sector_ours"] = out.loc[fb, "top_segment"].map(segment_sector_of)
     # Fallbacks for delisted names absent from current scrapes (F25): BSE industry text
     # keyword (e.g. 'Finance - Housing', 'Computers - Software') and XBRL filing taxonomy
     # (BANKING/NBFC -> Financial Services; HDFC Ltd files NBFC).
@@ -559,27 +649,53 @@ def _build_company_industry(src, data_dir: Path, ents: set | None, extra_csv: Pa
     out = out.merge(bm_known, on="isin", how="left")
     out["sector_taxonomy"] = np.where(out.get("taxonomy", "").astype(str).str.upper().isin(
         ["BANKING", "NBFC", "INSURANCE", "HOUSING FINANCE"]), "Financial Services", None)
-    # D1 point-in-time contract. Precedence for `sector`: ours > nse > bse_kw > taxonomy > macro.
+    # D1 point-in-time contract. Precedence for `sector`: ours > bse_kw > nse > taxonomy > macro > bse_master (R2).
     # label_pit=1 only for dated-evidence sources (segment filing, BSE industry evidence,
     # XBRL taxonomy first filing): known_at is that evidence date and effective_from=known_at.
     # label_pit=0 for static scrapes (nse_label/bse_macro, known only at fetched_at): the label
     # is a static fallback applied to all dates but flagged; consumers must not treat it as PIT.
     # sector_static always carries the static fallback label for dates before known_at.
+    # R2(b): optional BSE industry master fills only ISINs no dated/NSE source labelled.
+    out["sector_bse_master"] = None
+    out["bse_master_known_at"] = pd.NaT
+    if bse_master_csv is not None and Path(bse_master_csv).is_file():
+        def _norm_scrip(v):
+            s = str(v).strip()
+            return s[:-2] if s.endswith(".0") else (s.lstrip("0") or s)
+        scrip_to_isin: dict[str, str] = {}
+        for q in ("SELECT CAST(sc_code AS VARCHAR) sc, isin FROM bse_code_isin WHERE isin IS NOT NULL",
+                  "SELECT CAST(bse_code AS VARCHAR) sc, isin FROM security_master WHERE bse_code IS NOT NULL AND isin IS NOT NULL"):
+            try:
+                for sc_v, is_v in src.execute(q).fetchall():
+                    if sc_v is not None and is_v:
+                        scrip_to_isin[_norm_scrip(sc_v)] = str(is_v)
+                        scrip_to_isin[str(sc_v).strip()] = str(is_v)
+            except duckdb.Error:
+                pass
+        bmst = load_bse_industry_master(bse_master_csv, scrip_to_isin)
+        if not bmst.empty:
+            out = out.drop(columns=["sector_bse_master", "bse_master_known_at"]).merge(
+                bmst, on="isin", how="left")
     out["sector_static"] = (out["sector_nse"].fillna(out["sector_taxonomy"])
-                            .fillna(out["bse_sector"].map(canonical_sector)))
+                            .fillna(out["bse_sector"].map(canonical_sector))
+                            .fillna(out.get("sector_bse_master")))
     nse_known = pd.to_datetime(out.get("fetched_at"), errors="coerce")
+    # R2 precedence: segment (dated) > BSE keyword (dated; 374 ISINs were masked by the
+    # undated NSE label) > NSE static > taxonomy (dated) > BSE macro > BSE master (static fill).
     picks = []
     for i, r in out.iterrows():
         if pd.notna(r.get("sector_ours")):
             picks.append((r["sector_ours"], "segment_revenue", 1, r.get("segment_known_at")))
-        elif pd.notna(r.get("sector_nse")):
-            picks.append((r["sector_nse"], "nse_label", 0, nse_known.loc[i] if i in nse_known.index else pd.NaT))
         elif pd.notna(r.get("sector_bse_kw")):
             picks.append((r["sector_bse_kw"], "bse_industry_keyword", 1, r.get("bse_kw_known_at")))
+        elif pd.notna(r.get("sector_nse")):
+            picks.append((r["sector_nse"], "nse_label", 0, nse_known.loc[i] if i in nse_known.index else pd.NaT))
         elif pd.notna(r.get("sector_taxonomy")):
             picks.append((r["sector_taxonomy"], "xbrl_taxonomy", 1, r.get("taxonomy_known_at")))
         elif pd.notna(r.get("bse_sector")) and canonical_sector(r.get("bse_sector")) is not None:
             picks.append((canonical_sector(r.get("bse_sector")), "bse_macro", 0, nse_known.loc[i] if i in nse_known.index else pd.NaT))
+        elif pd.notna(r.get("sector_bse_master")):
+            picks.append((r["sector_bse_master"], "bse_master", 0, r.get("bse_master_known_at")))
         else:
             picks.append((None, "none", 0, pd.NaT))
     out["sector"] = [p[0] for p in picks]
@@ -687,7 +803,8 @@ def _xbrl_insider(src) -> pd.DataFrame:
 
 
 def build_silo(snapshot: Path, out: Path, data_dir: Path | None = None, extra_csv: Path | None = None,
-               limit_entities: int | None = None, reason: str = "W1 silo C holdings/insider/labels (T-271)") -> dict:
+               limit_entities: int | None = None, reason: str = "W1 silo C holdings/insider/labels (T-271)",
+               bse_industry_master: Path | None = None) -> dict:
     snapshot, out = Path(snapshot), Path(out)
     data_dir = Path(data_dir) if data_dir else snapshot.parent.parent
     if extra_csv is None:
@@ -710,12 +827,13 @@ def build_silo(snapshot: Path, out: Path, data_dir: Path | None = None, extra_cs
         windows = _windows_from(src)
 
         # --- company_industry (canonical labels, dated, by ISIN) ---
-        ci, unlab = _build_company_industry(src, data_dir, ents, extra_csv)
+        ci, unlab = _build_company_industry(src, data_dir, ents, extra_csv, bse_industry_master)
         ci["run_id"] = run.run_id
         ci["src_row"] = ("company_industry:" + ci["isin"].astype(str))
         con.register("_ci", ci)
         con.execute("CREATE TABLE company_industry AS SELECT * FROM _ci")
         counts["company_industry"] = len(ci)
+        counts["bse_master_labelled"] = int(ci["label_source"].eq("bse_master").sum()) if "label_source" in ci else 0
         unlab["run_id"] = run.run_id
         con.register("_unlab", unlab)
         con.execute("CREATE TABLE unlabelled_entities AS SELECT * FROM _unlab")
@@ -988,8 +1106,11 @@ def main() -> None:
     ap.add_argument("--data-dir", type=Path, default=Path("C:/Users/warri/Downloads/Info_Diffusion_Model/reality_engine/data"))
     ap.add_argument("--extra-csv", type=Path, default=Path("D:/RealityEngine/t260_v7/company_industry_extra.csv"))
     ap.add_argument("--limit-entities", type=int, default=None, help="phase-1 slice: first N entities")
+    ap.add_argument("--bse-industry-master", type=Path, default=None,
+                    help="CSV: ISIN (or scrip code),industry,sector,group,as_of_date — fills unlabelled ISINs as label_source='bse_master', label_pit=0 (R2b)")
     a = ap.parse_args()
-    print(build_silo(a.snapshot, a.out, data_dir=a.data_dir, extra_csv=a.extra_csv, limit_entities=a.limit_entities))
+    print(build_silo(a.snapshot, a.out, data_dir=a.data_dir, extra_csv=a.extra_csv, limit_entities=a.limit_entities,
+                     bse_industry_master=a.bse_industry_master))
 
 
 if __name__ == "__main__":
