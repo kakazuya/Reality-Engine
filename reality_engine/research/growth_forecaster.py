@@ -264,7 +264,7 @@ def fit_predict_expanding(
     work = df.reset_index(drop=True).copy()
     work["date"] = pd.to_datetime(work["date"]).dt.normalize()
     work["entity_id"] = work["entity_id"].astype(str)
-    cutoff = pd.Timestamp(fit_cutoff)
+    cutoff = min(pd.Timestamp(fit_cutoff), pd.Timestamp(FIT_CUTOFF))
     start = pd.Timestamp(start_date)
     X, _names = prepare_feature_matrix(work, exclude_sources=exclude_sources)
     dates = work["date"].to_numpy(dtype="datetime64[ns]")
