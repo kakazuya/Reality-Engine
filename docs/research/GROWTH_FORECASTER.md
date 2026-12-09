@@ -1,6 +1,6 @@
 # W2 Growth Forecaster (`GROWTH_FORECASTER.md`)
 
-**Status:** Stage 2 (`T-281` `growth_forecaster.py` merged, scored table written to `D:/RealityEngine/forecaster/predictions.parquet`; `T-282` attribution & sector × size weights next).
+**Status:** Stage 3 complete (`T-279`..`T-282` merged; `predictions.parquet`, `attribution_loo.csv`, and `source_weights_sector_size.csv` built on `truth_2026-12-08` + `t260_v5`); pending final re-score once W1 announces the rebuilt snapshot.
 
 ## Architecture
 
@@ -57,4 +57,92 @@
 | 2026 (live) | `pat_2q` | 7 | **0.494** (49.51) | 0.115 | +0.379 | **79.2%** | 59.7% | **79.8%** | 50.6% |
 | 2026 (live) | `pat_4q` | 1 | **0.310** (-) | -0.046 | +0.356 | **71.8%** | 55.7% | **64.1%** | 40.5% |
 
-*(LOO attribution & sector × size weights `T-282` will be appended upon merge; scores must be re-run on the rebuilt W1 snapshot before final acceptance.)*
+<!-- T-282:LOO_ATTRIBUTION:START -->
+## LOO Source Attribution & Sector × Size Weights (`T-282`)
+
+Leave-one-source-out over all 9 sources (quarterly refit, `known_date < 2026-01-01`). Positive Δ means removing the source hurt the forecast, i.e. the source helps. Weights are positive-clipped normalized marginal Rank-IC lifts (mean over the 6 targets), summing to 100% per cell.
+
+### Overall LOO Attribution (mean Δ across rev/pat 2Q/4Q/8Q)
+
+| Source | ΔIC 2021–2023 | ΔIC 2024–2025 | ΔIC 2021–2025 | ΔQ5 hit 2021–2025 | ΔQ1 hit 2021–2025 | ΔSpread 2021–2025 |
+|---|---|---|---|---|---|---|
+| results_history_surprises | +0.083 | +0.080 | +0.082 | +4.0pp | +4.8pp | +0.174 |
+| price_momentum | +0.057 | +0.047 | +0.052 | +3.4pp | +4.0pp | +0.092 |
+| insider_buying | +0.002 | +0.000 | +0.002 | -0.1pp | +0.1pp | -0.004 |
+| fund_raises | +0.001 | +0.001 | +0.001 | +0.2pp | +0.1pp | -0.001 |
+| guidance_calls | +0.001 | +0.000 | +0.001 | +0.1pp | +0.1pp | -0.003 |
+| promoter_selling | -0.002 | +0.000 | -0.001 | -0.2pp | -0.0pp | -0.002 |
+| order_wins | -0.003 | +0.000 | -0.002 | -0.1pp | -0.3pp | -0.008 |
+| holdings_flows | -0.003 | -0.001 | -0.003 | -0.0pp | -0.2pp | -0.011 |
+| policy | -0.005 | -0.003 | -0.004 | -0.6pp | -0.2pp | -0.027 |
+
+### Source Weights by Size Bucket (%)
+
+| Size | insider_buying | promoter_selling | order_wins | fund_raises | guidance_calls | holdings_flows | price_momentum | policy | results_history_surprises |
+|---|---|---|---|---|---|---|---|---|---|
+| Large | 1.6 | 3.3 | 0.0 | 1.2 | 0.7 | 0.0 | 35.5 | 0.0 | 57.6 |
+| Mid | 2.4 | 0.0 | 0.0 | 0.7 | 4.2 | 0.0 | 29.9 | 0.0 | 62.7 |
+| Small | 1.7 | 0.3 | 0.0 | 0.7 | 0.2 | 0.0 | 41.6 | 0.0 | 55.6 |
+| Micro | 1.3 | 0.0 | 0.0 | 0.8 | 1.1 | 0.0 | 45.6 | 0.0 | 51.2 |
+
+### Source Weights by Sector (%)
+
+| Sector | insider_buying | promoter_selling | order_wins | fund_raises | guidance_calls | holdings_flows | price_momentum | policy | results_history_surprises |
+|---|---|---|---|---|---|---|---|---|---|
+| Capital Goods | 0.0 | 0.0 | 0.0 | 0.4 | 2.3 | 0.0 | 43.0 | 0.0 | 54.3 |
+| Financial Services | 1.5 | 2.1 | 0.3 | 0.9 | 0.0 | 0.0 | 28.0 | 0.0 | 67.2 |
+| Chemicals | 0.2 | 0.0 | 0.3 | 3.2 | 1.4 | 0.0 | 30.9 | 4.2 | 59.9 |
+| Healthcare | 2.6 | 2.2 | 0.0 | 0.1 | 3.7 | 2.8 | 50.5 | 0.0 | 38.1 |
+| Fast Moving Consumer Goods | 5.3 | 0.0 | 0.0 | 2.8 | 2.1 | 3.8 | 43.9 | 0.0 | 42.1 |
+| Automobile and Auto Components | 2.2 | 3.0 | 0.0 | 1.7 | 4.5 | 2.2 | 24.2 | 0.0 | 62.1 |
+| Consumer Durables | 0.0 | 0.4 | 0.1 | 3.8 | 3.5 | 0.0 | 64.7 | 0.0 | 27.5 |
+| Information Technology | 0.0 | 0.0 | 0.6 | 0.6 | 4.2 | 0.0 | 60.4 | 0.0 | 34.3 |
+| Consumer Services | 0.0 | 0.0 | 0.0 | 0.0 | 2.5 | 0.0 | 48.9 | 0.0 | 48.5 |
+| Services | 2.5 | 0.0 | 1.6 | 0.0 | 0.0 | 0.0 | 39.2 | 0.0 | 56.8 |
+| Unknown | 3.3 | 0.9 | 0.0 | 0.0 | 0.1 | 0.0 | 50.2 | 2.0 | 43.5 |
+| Textiles | 1.2 | 0.0 | 3.2 | 0.0 | 3.3 | 0.0 | 41.0 | 0.0 | 51.4 |
+| Construction | 4.0 | 2.1 | 0.0 | 2.7 | 0.0 | 2.7 | 1.8 | 2.1 | 84.7 |
+| Realty | 0.0 | 0.0 | 0.0 | 0.0 | 4.7 | 5.3 | 47.3 | 0.0 | 42.7 |
+| Metals & Mining | 1.4 | 0.0 | 0.0 | 0.5 | 0.0 | 0.0 | 23.9 | 2.5 | 71.7 |
+| Oil Gas & Consumable Fuels | 0.0 | 0.0 | 0.0 | 0.0 | 0.2 | 0.0 | 0.0 | 0.0 | 99.8 |
+| Construction Materials | 0.0 | 0.0 | 0.0 | 4.4 | 2.4 | 11.5 | 0.7 | 0.0 | 81.0 |
+| Power | 2.4 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 97.6 |
+| Media Entertainment & Publication | 3.2 | 4.4 | 2.1 | 0.0 | 6.7 | 0.0 | 41.3 | 0.0 | 42.2 |
+| Telecommunication | 4.1 | 0.0 | 0.0 | 2.8 | 0.0 | 3.0 | 28.2 | 1.4 | 60.5 |
+| Forest Materials | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 18.2 | 0.0 | 81.8 |
+| Utilities | 20.1 | 3.4 | 5.2 | 31.8 | 7.5 | 0.0 | 19.3 | 2.4 | 10.3 |
+| Diversified | 3.0 | 7.5 | 12.8 | 15.7 | 0.4 | 12.1 | 42.1 | 6.2 | 0.0 |
+
+### Source Weights by Sector × Size (%)
+
+Top 25 populated cells shown; full table in `D:\RealityEngine\forecaster\source_weights_sector_size.csv`.
+
+| Sector — Size | insider_buying | promoter_selling | order_wins | fund_raises | guidance_calls | holdings_flows | price_momentum | policy | results_history_surprises |
+|---|---|---|---|---|---|---|---|---|---|
+| Capital Goods — Micro | 0.4 | 0.0 | 0.0 | 0.6 | 0.0 | 0.0 | 55.7 | 0.1 | 43.1 |
+| Chemicals — Micro | 1.9 | 0.0 | 1.8 | 3.2 | 0.0 | 0.0 | 28.6 | 5.3 | 59.2 |
+| Financial Services — Micro | 3.3 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 33.2 | 0.0 | 63.5 |
+| Fast Moving Consumer Goods — Micro | 4.5 | 4.6 | 0.0 | 0.3 | 2.8 | 6.2 | 60.6 | 0.8 | 20.3 |
+| Healthcare — Micro | 4.7 | 8.4 | 0.2 | 0.7 | 3.8 | 0.0 | 36.3 | 0.1 | 45.8 |
+| Capital Goods — Small | 0.0 | 0.0 | 0.0 | 0.9 | 3.9 | 0.0 | 34.1 | 0.0 | 61.2 |
+| Consumer Durables — Micro | 1.6 | 0.0 | 0.0 | 3.3 | 0.8 | 9.3 | 46.1 | 0.0 | 38.9 |
+| Information Technology — Micro | 0.0 | 0.0 | 0.0 | 0.8 | 4.2 | 1.2 | 60.9 | 0.0 | 32.9 |
+| Automobile and Auto Components — Micro | 0.0 | 5.4 | 2.7 | 1.4 | 6.2 | 1.9 | 8.2 | 0.0 | 74.2 |
+| Unknown — Micro | 4.3 | 1.2 | 0.0 | 0.0 | 3.0 | 0.0 | 49.2 | 0.0 | 42.4 |
+| Textiles — Micro | 0.0 | 0.0 | 4.0 | 0.0 | 3.6 | 0.0 | 48.5 | 0.0 | 43.9 |
+| Financial Services — Mid | 4.4 | 0.0 | 0.0 | 0.0 | 0.0 | 1.6 | 15.8 | 0.3 | 77.9 |
+| Services — Micro | 0.4 | 0.0 | 1.7 | 3.8 | 0.0 | 0.0 | 36.7 | 0.0 | 57.5 |
+| Financial Services — Small | 0.0 | 2.7 | 0.0 | 0.0 | 6.3 | 0.7 | 35.4 | 0.0 | 54.9 |
+| Consumer Services — Micro | 4.8 | 3.4 | 0.0 | 2.6 | 10.4 | 0.0 | 31.2 | 0.0 | 47.6 |
+| Construction — Micro | 1.1 | 2.8 | 0.0 | 1.6 | 0.0 | 0.0 | 15.4 | 0.0 | 79.0 |
+| Chemicals — Small | 0.0 | 0.0 | 0.0 | 0.0 | 2.5 | 0.0 | 26.4 | 2.2 | 68.9 |
+| Healthcare — Small | 0.0 | 2.5 | 0.0 | 0.4 | 7.0 | 8.4 | 75.9 | 0.0 | 5.7 |
+| Realty — Micro | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 18.9 | 0.0 | 81.1 |
+| Financial Services — Large | 1.1 | 21.4 | 1.8 | 20.6 | 0.0 | 4.0 | 14.9 | 0.0 | 36.2 |
+| Capital Goods — Mid | 2.5 | 0.0 | 4.0 | 0.8 | 7.3 | 10.1 | 14.3 | 2.8 | 58.2 |
+| Consumer Durables — Small | 3.3 | 8.5 | 0.0 | 5.0 | 3.6 | 0.0 | 74.1 | 5.5 | 0.0 |
+| Media Entertainment & Publication — Micro | 0.0 | 7.6 | 0.0 | 0.0 | 5.1 | 0.0 | 48.6 | 0.0 | 38.6 |
+| Healthcare — Mid | 1.5 | 0.0 | 0.0 | 2.7 | 6.6 | 5.8 | 37.4 | 0.0 | 46.0 |
+| Fast Moving Consumer Goods — Small | 5.8 | 2.7 | 0.0 | 2.0 | 0.0 | 0.0 | 34.0 | 0.0 | 55.5 |
+
+<!-- T-282:LOO_ATTRIBUTION:END -->
