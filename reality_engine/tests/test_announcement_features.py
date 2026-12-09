@@ -392,6 +392,33 @@ def test_round4_leak_guards():
         "", "Declared l1 bidder and received letter of award for order worth rs 90 crore")[0] == "order_win"
     assert classify_announcement(
         "", "Work order received for supply of patentable turbine components worth rs 40 crore")[0] == "order_win"
+    # round-4 fifth sample: lowest-bidder synonym, as-per-enclosed-file,
+    # boilerplate-only headlines, amalgamation orders without the NCLT
+    # word, and LOI-acceptance withdrawals
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Award_of_Order_Receipt_of_Order",
+        "m s brahmaputra has recently been declared the lowest bidder of an total amount rs 69 97 crores in multiple projects")[0] != "order_win"
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Award_of_Order_Receipt_of_Order",
+        "as per enclosed file")[0] != "order_win"
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Award_of_Order_Receipt_of_Order",
+        "announcement under regulation 30 lodr award of order receipt of order")[0] != "order_win"
+    assert classify_announcement(
+        "Disclosure Under Regulation 30 - Receipt Of Certified True Copy Of Order Approving Scheme Of Amalgamation",
+        "enclosed herewith certified true copy of order received by the company regarding approval of the scheme of amalgamation of global copper")[0] != "order_win"
+    assert classify_announcement(
+        "Withdrawal Of BHEL's Acceptance To Letter Of Intent From MB Power (Madhya Pradesh) Limited",
+        "withdrawal of bhel acceptance of letter of intent from mb power madhya pradesh limited")[0] != "order_win"
+    # controls: lowest-bidder declaration accompanied by the award, a
+    # boilerplate headline carrying the amount, and scheme-advisory work
+    assert classify_announcement(
+        "", "Declared lowest bidder and received letter of award for order worth rs 70 crore")[0] == "order_win"
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Award_of_Order_Receipt_of_Order",
+        "announcement under regulation 30 lodr award of order receipt of order worth rs 5 crore")[0] == "order_win"
+    assert classify_announcement(
+        "", "Work order received for scheme of amalgamation advisory services worth rs 30 crore")[0] == "order_win"
 
 
 def test_batch_matches_single_on_200_headlines():

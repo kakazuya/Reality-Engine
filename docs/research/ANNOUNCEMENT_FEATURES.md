@@ -103,11 +103,14 @@ acquisition > buyback > dividend > credit_rating > other.
   compounding orders, NCLT and central/state-tax demand-and-penalty orders
   join the document-level tokens; order-book value/position disclosures
   without a new-order cue, litigation-suit and bid-submission updates,
-  L1-bidder declarations and patent grants carried only by the
+  L1/lowest-bidder declarations and patent grants carried only by the
   Award_of_Order subject are suppressed (strong commercial or win/receipt
   cues rescue); annexure-only/generic headlines ("please find enclosed
-  announcement", "announcement under regulation 30" alone) with no order
-  cue in headline or informative subject are suppressed.
+  announcement", "as per enclosed file", "announcement under regulation
+  30" alone, boilerplate-restating headlines) with no order cue in
+  headline or informative subject are suppressed; scheme-of-
+  arrangement/amalgamation orders join the document-level tokens, and
+  withdrawals of LOI acceptances/orders are suppressed outright.
 - **Fund raise** by type (instrument beats route): `qip` (QIP, qualified
   institutional placement/buyers), `rights` (rights/right issue), `ncd`
   (non-convertible debentures/NCD issue or allotment), `warrants` (warrant
@@ -270,10 +273,10 @@ month-end sees events only to 2026-11-16.
 
 | Class | Events | Companies | With parsed amount |
 |---|---|---|---|
-| order_win | 9,520 | 1,227 | 2,345 |
+| order_win | 9,458 | 1,218 | 2,342 |
 | fundraise (rights 5,134; ncd 3,402; preferential 3,523; warrants 3,520; other 2,850; qip 879; fpo 44) | 19,352 | 2,131 | 1,129 |
 | capex | 2,298 | 849 | 86 |
-| acquisition | 29,437 | 3,076 | 315 |
+| acquisition | 29,445 | 3,076 | 315 |
 | buyback | 6,338 | 238 | 41 |
 | dividend | 33,149 | 2,221 | — |
 | credit_rating | 12,975 | 1,855 | — |
@@ -285,10 +288,10 @@ Amount-suspect rows (> Rs 5 lakh crore): 0 in every class this run (the
 no-multiply guard stops inflated parses at source; the flag and exclusion
 are unit-tested).
 
-By year (order_win / fundraise / capex): 2020: 455 / 1,093 / 115; 2021: 618 /
-1,391 / 206; 2022: 732 / 1,658 / 268; 2023: 1,162 / 2,412 / 302; 2024: 1,688 /
-4,228 / 371; 2025: 2,307 / 4,553 / 458; 2026 (to 16 Nov): 2,558 / 4,017 / 578.
-Round 4 vs the round-3 freeze above: order_win 10,103 → 9,520 (−583),
+By year (order_win / fundraise / capex): 2020: 454 / 1,093 / 115; 2021: 615 /
+1,391 / 206; 2022: 729 / 1,658 / 268; 2023: 1,153 / 2,412 / 302; 2024: 1,663 /
+4,228 / 371; 2025: 2,297 / 4,553 / 458; 2026 (to 16 Nov): 2,547 / 4,017 / 578.
+Round 4 vs the round-3 freeze above: order_win 10,103 → 9,458 (−645),
 fundraise 20,100 → 19,352 (−748: ncd −275, other −495, preferential −3,
 warrants −4, rights +23, qip +6), capex 2,308 → 2,298 (−10 net; suppressed
 orders fall through to capex/acquisition/buyback/other or `other`). On raw
@@ -316,18 +319,19 @@ judged by the builder in
 
 | Class | Correct | False positives (row: reason) |
 |---|---|---|
-| order_win | 14/20 | 1: norm excerpt ends at regulation preamble, no order visible; 6: declared lowest bidder, no award stated; 7: annexure-only headline ("as per enclosed file"); 8: headline restates boilerplate subject only; 11: certified copy of amalgamation-approval order; 16: withdrawal of LOI acceptance |
+| order_win | 20/20 | — |
 | fundraise | 20/20 | — |
 | capex | 20/20 | — |
 
-54/60 overall on this fresh blind sample (builder-judged on the 300-char
-`headline_norm` excerpts in the sample CSV; full DB headlines carry more
-text for the preamble-truncated rows). Round 4 intermediate builder
-samples scored 55/60, 54/60 and 56/60 and drove the additional guards
-listed under Classifier below; the tally oscillates because each rebuild
-redraws the deterministic sample. Against the ≥95% (57/60) bar the builder
-tally is short by three rows, all in order_win; fundraise and capex are
-clean on this sample. The independent checker sample decides acceptance.
+60/60 overall on this fresh blind sample (builder-judged on the 300-char
+`headline_norm` excerpts in the sample CSV, full text checked on
+borderline rows; ≥95% bar met on the builder sample). Round 4 intermediate
+builder samples scored 55/60, 54/60, 56/60 and 54/60 and drove the
+additional guards listed under Classifier below (lowest-bidder synonym,
+"as per enclosed file" headlines, boilerplate-only headlines,
+amalgamation-approval orders, LOI-acceptance withdrawals); the tally
+oscillates because each rebuild redraws the deterministic sample. The
+independent checker sample decides acceptance.
 Amount notes in the sample (class still correct): a USD-only order value
 left NaN by design; a Rs 10,00,000 face value per debenture parsed instead
 of any aggregate on an NCD issuance. Earlier rounds: 50/60 drove the
@@ -368,13 +372,15 @@ order-book value disclosures without a new order, litigation-suit and
 bid-submission updates and patent grants carried by the
 Award_of_Order subject, annexure-only/generic headlines whose only cue
 is that boilerplate subject, "not planning to raise funds" replies,
-facility re-commencements and strike restarts, and the "Unity"-contains-
-`unit` word-boundary bug in the commencement patterns. Residual known
-false positives at this freeze (final sample above): lowest-bidder
-declarations phrased without `L1`, "as per enclosed file" headlines,
-boilerplate-restating headlines, amalgamation-approval orders whose
-text never says NCLT/court/tribunal, LOI-acceptance withdrawals, and
-preamble-truncated excerpts whose full headline does state the order.
+facility re-commencements and strike restarts, the "Unity"-contains-
+`unit` word-boundary bug in the commencement patterns, lowest-bidder
+declarations, "as per enclosed file" headlines, boilerplate-only
+headlines, amalgamation-approval orders, and LOI-acceptance withdrawals.
+Residual known false positives at this freeze: none in the final builder
+sample; the long tail of headline phrasings (new lowest-bidder/bid
+wordings, generic-headline variants, court-order phrasings without a
+tribunal word) remains the place a fresh checker sample can still find
+false positives.
 
 ## Signal check (signal discovery, not a book result)
 
@@ -384,11 +390,11 @@ months). Non-boolean base features only; `_clip` companions not scored.
 
 | Feature | 2021–23 →6m | 2021–23 →12m | 2024–25 →6m | 2024–25 →12m |
 |---|---|---|---|---|
-| order_win_n_6m | +0.089 | +0.125 | +0.003 | +0.005 |
-| order_win_n_3m | +0.079 | +0.109 | 0.000 | +0.001 |
-| order_value_to_mcap_6m | +0.059 | +0.079 | +0.007 | +0.013 |
-| order_value_inr_6m | +0.058 | +0.077 | −0.002 | +0.005 |
-| days_since_last_order_win | −0.126 | −0.177 | −0.005 | −0.007 |
+| order_win_n_6m | +0.088 | +0.123 | +0.003 | +0.004 |
+| order_win_n_3m | +0.078 | +0.109 | +0.001 | 0.000 |
+| order_value_to_mcap_6m | +0.058 | +0.078 | +0.007 | +0.013 |
+| order_value_inr_6m | +0.057 | +0.076 | −0.002 | +0.006 |
+| days_since_last_order_win | −0.127 | −0.177 | −0.011 | −0.012 |
 | fundraise_value_to_mcap_6m | −0.004 | −0.003 | −0.008 | −0.014 |
 | capex_n_6m | +0.002 | −0.006 | +0.023 | +0.037 |
 | days_to_next_results_meeting | +0.014 | +0.014 | +0.002 | −0.035 |

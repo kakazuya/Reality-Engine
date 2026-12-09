@@ -478,6 +478,7 @@ def _classify_lowered(t: str, hl_low: str = "") -> tuple[str, str]:
                         r"|central\s+excise|drc[-\s]?\d|form\s+gst\b"
                         r"|goods?\s+and\s+services?\s+tax|arbitrat\w+|tax\s+authorit\w+"
                         r"|assessment\s+(order|year)|\bitat\b|\btribunal\b|\bcestat\b|municipal\s+tax|excise\s+and\s+taxation|taxation\s+(office|department)"
+                        r"|scheme\s+of\s+(arrangement|amalgamation)|approv\w+\s+the\s+scheme"
                         r"|compound\w*\s+orders?\b|orders?\b.{0,30}compound\w*"
                         r"|\bgst\b.{0,60}(act\b|department|dept\b|authority|authorities|officer|commissioner|demand|notice|proceedings|assessment)"
                         r"|(act\b|department|dept\b|authority|officer|commissioner|demand|notice|proceedings|assessment).{0,60}\bgst\b)", t_order)
@@ -496,24 +497,30 @@ def _classify_lowered(t: str, hl_low: str = "") -> tuple[str, str]:
         # whose only order cue is that boilerplate subject itself.
         _litig_bid = (_has(r"\bsuit\s+(filed|against)\b|seeking\s+injunction|injunction\s+(for|against)"
                            r"|submitted\s+(a\s+|the\s+)?bid\b|bid\s+(was\s+)?submitted|submission\s+of\s+(a\s+)?bid\b"
-                           r"|\bl\s*1\s+bidder\b|\bpatent\b.{0,50}\b(granted|allowed|sealed)\b", t_order)
+                           r"|\bl\s*1\s+bidder\b|lowest\s+bidder\b|\bpatent\b.{0,50}\b(granted|allowed|sealed)\b", t_order)
                       and not _has(_ORDER_COMMERCIAL_STRONG_RE, t_order)
                       and not _has(r"\b(won|win\w*|bag\w*|receiv\w+|awarded|secur\w+)\b.{0,60}orders?\b|orders?\s+(worth|received|bagged|won)", t_order))
+        # Withdrawal of an LOI acceptance/order cancels the win even
+        # though the withdrawn instrument itself is a strong cue.
+        _withdrawn = _has(r"withdraw\w*.{0,60}(acceptance|letter\s+of\s+intent\b|\bloa\b|orders?\b)", t_order) \
+            and not _has(r"new\s+orders?\b|received\s+(a\s+)?(?:new\s+)?orders?\b|bag\w*.{0,40}orders?\b|work\s+orders?\b.{0,40}(received|awarded)", t_order)
         _stripped = t_order.replace("award_of_order_receipt_of_order", " ").replace(
             "award of order receipt of order", " ")
+        _hl_stripped = hl_low.replace("award_of_order_receipt_of_order", " ").replace(
+            "award of order receipt of order", " ")
         _enclosed_only = bool(hl_low) and _has(
-            r"(please\s+find|please\s+refer|as\s+per\s+attached|attached\s+herewith|enclosed\s+please\s+find|announcement\s+under\s+regulation\s*30|as\s+attached|refer\s+attached)", hl_low) \
-            and not _has(r"orders?\b|contracts?\b|letters?\s+of\s+(award|intent)|\bloa\b", hl_low) \
+            r"(please\s+find|please\s+refer|as\s+per\s+attached|as\s+per\s+enclosed|attached\s+herewith|enclosed\s+please\s+find|announcement\s+under\s+regulation\s*30|as\s+attached|refer\s+attached)", hl_low) \
+            and not _has(r"orders?\b|contracts?\b|letters?\s+of\s+(award|intent)|\bloa\b|rs\.?\s*\d.{0,30}(crores?|lakhs?|millions?)", _hl_stripped) \
             and not _has(r"work\s+orders?|purchase\s+orders?|letters?\s+of\s+(award|intent)|\bloa\b"
                          r"|contracts?\s+(will\s+be\s+)?(worth|awarded|won|wins)|new\s+orders?\b|orders?\s+(worth|received|bagged|won)", _stripped)
-        if tax_order or amendment or _tax_doc or _orderbook or _litig_bid or _enclosed_only:
+        if tax_order or amendment or _tax_doc or _orderbook or _litig_bid or _withdrawn or _enclosed_only:
             t_order = re.sub(r"order", "ordxr", t_order)
         # "Securities Contract (Regulation) Rules" is a statute name, not a contract
         t_order = t_order.replace("securities contract regulation", "securities contractx regulation")
         if _has(_ORDER_STRONG_RE, t_order):
             court_only = _has(_COURT_ORDER_RE, t_order) and not _has(
                 r"(award|win|won|bag|secur|receiv|contract|worth|inflow|booking)", t_order)
-            if not court_only:
+            if not court_only and not _withdrawn:
                 return "order_win", ""
     if any(k in t for k in ("capex", "capacity", "plant", "factory", "unit",
                              "facility", "manufactur", "greenfield", "brownfield",
