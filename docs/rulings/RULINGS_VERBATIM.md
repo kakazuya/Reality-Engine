@@ -117,3 +117,7 @@ Wolf's recommendation he answered: "grade every 5th checkpoint for transcripts a
 ## 2026-12-09 | Models and keys
 Rule: Until 15 Dec (9 Dec): most work on Muse Ember 1.1 free (OpenCode `kilo/meta/muse-ember-1.1:free`; Muse Code CLI); no DeepSeek; orchestrator Opus medium or Hydrogen xhigh (agy Neo/SV); RAM and usage free, parallelise.
 > So there is a new model, Muse Ember 1.1, that is free on Open Code and if we use Muse Code CLI, it is free on there as well. So my plan is to use it on both Open Code and Muse Code. For the week, it is free till December 15th. Let's use the most of it. And any orchestration has to go, we can use it, but majority of the tasks are going to go through Muse Ember 1.1. DeepSeek we will not use, we will keep it for later December 15th case. So yeah, the standing rules have changed on the model hierarchy I have told you. Orchestrator will be Opus 5.5 or Gemini 4 Hydrogen at extra high, either through anti-gravity Neo or anti-gravity SV. Opus 5.5 will be running at medium. And let's go baby, let's go. Use the make of most of it now. We have full RAM free, we have unlimited model usage as well for the rest of the week. This is basically a game changer for us.
+
+## 2026-12-09 | How we work
+Rule: Full authority (9 Dec): Claude merges and pushes main on its own judgement after tests, docs and push_scan pass.
+> Also, I am giving you full authority over the project now, so you can merge and push on your own accord as well.

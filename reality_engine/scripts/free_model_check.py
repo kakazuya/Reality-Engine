@@ -30,12 +30,12 @@ FLAG = REPO / "tasks" / "flags" / "free_models.json"
 SOURCE = "https://opencode.ai/docs/zen/"
 MAX_AGE_HOURS = 30
 # model id -> the display name the pricing table prints
-WATCHED = {"beam-free": "Beam Free"}
+WATCHED = {"beam-free": "Beam Free", "muse-ember-1.1-free": "Muse Ember 1.1 Free"}  # Muse: Shivam 9 Dec, free until 15 Dec
 # T-249 (4 Dec 2026): beam-free left the lists; Beam Contributor is free on OpenCode Go (Shivam 4 Dec: training on
 # our prompts is fine).  The Zen table no longer prints Beam, so Go ids are checked against the Go model list's own
 # cost block (every price 0 = free), fetched with the Go key in use (T-253).
 GO_MODELS_URL = "https://opencode.ai/zen/go/v1/models"
-GO_WATCHED = {"beam-contributor"}
+GO_WATCHED = {"beam-contributor", "muse-ember-1.1-free"}
 
 
 def go_cost_free(entry: dict) -> tuple[bool, str] | None:

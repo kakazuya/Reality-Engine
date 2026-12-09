@@ -12,8 +12,9 @@ current sign-ins really have. Settings (model, effort) go in `target.options`.
 
 ## Free week: 9-15 Dec 2026 (Shivam 9 Dec) - overrides rungs 1-3 below until 15 Dec ends
 - Most work (errands, code to a brief, extraction, grading, reading) goes to **Muse Ember 1.1, free**:
-  `opencode` / `kilo/meta/muse-ember-1.1:free` (pick the `:free` id, never `kilo/meta/muse-ember-1.1` or the
-  openrouter / tokenharbor ids, which may bill), `variant` up to `max`. Also the Muse Code CLI (T3 provider `muse`;
+  `opencode` / `opencode/muse-ember-1.1-free` (Zen), second choice `opencode-go/muse-ember-1.1-free` when Zen
+  rate-limits. Both answered at cost 0 on 9 Dec and pass `free_model_check`. The Kilo ids fail (Kilo sign-in 401);
+  never the openrouter / tokenharbor / non-free ids. `variant` up to `max`. Also the Muse Code CLI (T3 provider `muse`;
   it was disabled in T3 Settings on 9 Dec, so it cannot run child tasks until Shivam enables it).
 - **No DeepSeek** until after 15 Dec. No peak/off-peak split this week.
 - **Orchestrator / reviewer**: Opus 5.5 medium (Claude), or `gemini-4-hydrogen` at extra high through

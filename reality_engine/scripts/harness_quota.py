@@ -38,7 +38,7 @@ FLOOR_PCT = 15.0
 STALE_MINUTES = 180
 GONE_PCT = 2.0
 CLAUDE_FIRST_UNTIL = dt.datetime(2026, 12, 11, 18, 0, tzinfo=dt.timezone.utc)  # 11 Dec 23:30 IST, weekly reset
-MUSE_FREE = ("opencode", {"model": "kilo/meta/muse-ember-1.1:free", "options": {"variant": "max"}})
+MUSE_FREE = ("opencode", {"model": "opencode/muse-ember-1.1-free", "options": {"variant": "max"}})
 MUSE_FREE_UNTIL = dt.datetime(2026, 12, 15, 18, 30, tzinfo=dt.timezone.utc)  # 16 Dec 00:00 IST
 
 
