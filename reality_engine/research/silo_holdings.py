@@ -352,7 +352,8 @@ def dedup_canonical_insider(df: pd.DataFrame) -> pd.DataFrame:
         "isin": out["isin_resolved"].astype(str), "person": out["person_norm"].astype(str),
         "side": out["transaction_type"].astype(str), "day": dkey.dt.normalize().astype(str),
         "val": pd.to_numeric(out["securities_value_clean"], errors="coerce").round(2).astype(str),
-        "mode": out.get("acquisition_mode", "").astype(str).str.upper(),
+        # R4 residual: acquisition_mode is NOT in the dedup key — the same trade re-filed
+        # with a corrected mode is still the same trade (audit_02 key: person+side+date+value).
     })
     order = out.sort_values("known_at_utc", kind="mergesort").index
     key_sorted = key.loc[order]
@@ -367,11 +368,17 @@ def dedup_canonical_insider(df: pd.DataFrame) -> pd.DataFrame:
         sup_idx = order[dup_mask.to_numpy()]
         out.loc[sup_idx, "is_superseded"] = True
         out.loc[sup_idx, "superseded_by"] = [str(keeper_of[tuple(key.loc[i].tolist())]) for i in sup_idx]
-    # Revision supersession (D4): XBRL rows carry app_id; a filing whose prev_app_id
-    # names an earlier app_id supersedes it. Held prev_app_ids are legacy NSE ids that do
-    # not join to current app_ids (0/15 today, checked 2026-12-09), so also: a
-    # submission_type='Revision' row supersedes the earliest-known earlier row with the
-    # same started key (entity, person, side, trade_from) — the audit_02 revision rule.
+    # Revision supersession (D4/R4): XBRL rows carry app_id; a filing whose prev_app_id
+    # names an earlier app_id supersedes it. PROVEN INERT ON HELD DATA (2026-12-09): both
+    # held app_id and prev_app_id are plain VARCHAR digits (no type/format mismatch to
+    # fix), but held app_id values are ingest enumerations 1..4970 (snapshot and EI
+    # mkt_nse_pit_filings alike), while the 14 distinct prev_app_ids (23520..87968) are
+    # genuine NSE application ids of original filings that are not held — e.g. MBEL:
+    # app_id='1106', prev_app_id='23520', submission_type='Revision'. Join prev∩app = 0
+    # in snapshot and EI; PIT_<id> tokens in xml_url filenames (349 distinct) are also
+    # disjoint from every prev id. So the prev path is kept (correct when the original
+    # filing is held) and the Revision-key fallback below does the held work (104
+    # supersessions in the checker's XBRL reconstruction, C_check_2).
     if "app_id" in out.columns:
         by_app = {str(a): i for i, a in zip(out.index, out["app_id"].astype(str)) if pd.notna(a)}
         for pos, idx in enumerate(out.index):
@@ -392,9 +399,15 @@ def dedup_canonical_insider(df: pd.DataFrame) -> pd.DataFrame:
                 k = tuple(skey.loc[idx].tolist())
                 if bool(rev.loc[idx]):
                     old = first_by_key.get(k)
-                    if old is not None and old != idx and not out.at[old, "is_superseded"]:
-                        out.loc[old, "is_superseded"] = True
-                        out.loc[old, "superseded_by"] = str(idx)
+                    if old is not None and old != idx:
+                        if not out.at[old, "is_superseded"]:
+                            out.loc[old, "is_superseded"] = True
+                            out.loc[old, "superseded_by"] = str(idx)
+                        # R4 chain: a 2nd revision supersedes the 1st revision, not the
+                        # long-superseded original — latest revision becomes the keeper.
+                        first_by_key[k] = idx
+                    else:
+                        first_by_key.setdefault(k, idx)
                 else:
                     first_by_key.setdefault(k, idx)
     return out

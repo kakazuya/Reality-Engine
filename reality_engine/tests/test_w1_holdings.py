@@ -163,6 +163,40 @@ def test_R3_split_unresolved_insider_moves_null_isin_with_reason():
         "symbol_not_in_any_window", "reused_symbol_outside_all_windows"]
 
 
+def test_R4_prev_app_id_inert_on_held_shape_revision_key_chains():
+    # Realistic held shape (R4 proof): app_id is an ingest enumeration ('1106'),
+    # prev_app_id is a genuine NSE id ('23520') whose original filing is not held.
+    # The prev path cannot join; the Revision-key path supersedes, and chains.
+    df = pd.DataFrame({
+        "isin_resolved": ["INE001A01010"] * 3, "person_raw": ["A Shah"] * 3,
+        "person_norm": ["A SHAH"] * 3, "transaction_type": ["Buy"] * 3,
+        "acquisition_mode": ["Market Purchase"] * 3,
+        "securities_value_clean": [1000.0, 1200.0, 1100.0],
+        "trade_from": pd.to_datetime(["2024-01-05"] * 3), "intimation_date": pd.to_datetime(["2024-01-06"] * 3),
+        "known_at_utc": pd.to_datetime(["2024-01-06T10:00Z", "2024-01-08T10:00Z", "2024-01-10T10:00Z"], utc=True),
+        "app_id": ["1106", "1107", "1108"], "prev_app_id": [pd.NA, "23520", "23520"],
+        "submission_type": ["Original", "Revision", "Revision"],
+        "src_row": ["mbel_orig", "mbel_rev1", "mbel_rev2"]})
+    out = silo.dedup_canonical_insider(df).set_index("src_row")
+    # superseded_by carries the keeper's row index (src_row kept alongside)
+    assert bool(out.loc["mbel_orig", "is_superseded"]) and out.loc["mbel_orig", "superseded_by"] == "1"
+    assert bool(out.loc["mbel_rev1", "is_superseded"]) and out.loc["mbel_rev1", "superseded_by"] == "2"
+    assert not bool(out.loc["mbel_rev2", "is_superseded"])
+
+
+def test_R4_dedup_key_ignores_mode():
+    df = pd.DataFrame({
+        "isin_resolved": ["INE001A01010"] * 2, "person_raw": ["A Shah"] * 2,
+        "person_norm": ["A SHAH"] * 2, "transaction_type": ["Buy"] * 2,
+        "acquisition_mode": ["Market Purchase", "Market purchase "],
+        "securities_value_clean": [1000.0, 1000.0],
+        "trade_from": pd.to_datetime(["2024-01-05"] * 2), "intimation_date": pd.to_datetime(["2024-01-06"] * 2),
+        "known_at_utc": pd.to_datetime(["2024-01-06T10:00Z", "2024-01-07T10:00Z"], utc=True),
+        "prev_app_id": [pd.NA, pd.NA], "src_row": ["m1", "m2"]})
+    out = silo.dedup_canonical_insider(df)
+    assert out[out["is_superseded"]]["src_row"].tolist() == ["m2"]
+
+
 def test_F06_value_validation_quarantine_and_replace():
     df = pd.DataFrame({
         "securities_qty": [100.0, 100.0, 100.0, 100.0],
