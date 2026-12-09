@@ -121,3 +121,7 @@ Rule: Until 15 Dec (9 Dec): most work on Muse Ember 1.1 free (OpenCode `kilo/met
 ## 2026-12-09 | How we work
 Rule: Full authority (9 Dec): Claude merges and pushes main on its own judgement after tests, docs and push_scan pass.
 > Also, I am giving you full authority over the project now, so you can merge and push on your own accord as well.
+
+## 2026-12-09 | Models and keys
+Rule: Until 15 Dec the orchestrator is Gemini 4 Hydrogen high (Antigravity Neo or SV) or Sonnet 5.5 high; no Opus and no Neon as orchestrator (corrects the same day's Opus medium / Hydrogen xhigh wording).
+> Also, the orchestrator models are Gemini for hydrogen at high and Sonnet 5.5 PD at high. No Opus or Neon as orchestrator till Dec 15

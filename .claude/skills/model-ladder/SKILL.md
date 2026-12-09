@@ -17,8 +17,8 @@ current sign-ins really have. Settings (model, effort) go in `target.options`.
   never the openrouter / tokenharbor / non-free ids. `variant` up to `max`. Also the Muse Code CLI (T3 provider `muse`;
   it was disabled in T3 Settings on 9 Dec, so it cannot run child tasks until Shivam enables it).
 - **No DeepSeek** until after 15 Dec. No peak/off-peak split this week.
-- **Orchestrator / reviewer**: Opus 5.5 medium (Claude), or `gemini-4-hydrogen` at extra high through
-  `antigravity_neo` or `antigravity` (SV).
+- **Orchestrator / reviewer** (Shivam 9 Dec correction): `gemini-4-hydrogen` at high through `antigravity_neo` or
+  `antigravity` (SV), or `claudeAgent` `claude-sonnet-5-5` at high. No Opus and no Neon as orchestrator until 15 Dec.
 - RAM is free and usage unlimited this week: run independent workers in parallel instead of in sequence.
 - From 16 Dec the table below applies again.
 
