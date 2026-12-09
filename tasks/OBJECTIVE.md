@@ -88,3 +88,24 @@ Everything else (merges, pushes, tickets, rebuilds within W1, deleting backed-up
 
 - **Laptop (main):** use it fully (CPU, RAM, NPU, SSD). It holds the stores and does the builds. Do not rewrite data without a reason.
 - **PC (helper):** offload to it when the laptop is near 100%. Full CPU, GPU and VRAM; **at most 5 GB of RAM**; no large database builds on its SSD (91% worn); daily writes within the limit computed in W6. On any Bitdefender block, stop and report.
+
+## 7. Shivam's answers to the orchestrators' questions (9 Dec, afternoon)
+
+1. **Index tax:** compare against the index before tax (stricter); show the after-tax index beside it.
+2. **2% of a day's volume is a default, not a hard stop.** When the information is decisive enough (a policy change, a company pivot, a large new order: the kind of trigger that made API makers like Divi's Labs and Laurus Labs run for 6 months to 2 years during COVID), the engine may buy the whole position at once. The engine sets the criterion itself, statistically (for example, the size of the forecast change against its historical error, and how such triggers paid off before), and logs every time it breaks the default and why.
+3. **Drawdown limit:** the worst Sensex fall over the same period (−16.4% in 2021-2025); 8% is a reported target.
+4. **X:** a read-only login from Shivam (in progress).
+5. **Overfitting test:** apply BH per information family (about 11), with variants nested inside each; confirm with blind 2026 plus a 2019-2020 stress window; keep reporting the strict all-trials test beside it.
+   - **More history is allowed and wanted** if 5 years is not enough: prices are held from 2010. Fetch older quarterly financials, annual reports, insider trades, NSDL data, price-volume-delivery data, and old RSS/news archives to extend the tests back.
+   - **Size limit:** the final combined store that will be queried stays **at most 300 GB**. Training and backtest working files may be larger.
+
+## 8. W7. Economy ontology (Shivam, 9 Dec: "where the real edge will come")
+
+Model how sectors, companies, supply, demand and logistics interact, so that demand and supply can be computed rather than guessed. His framing: the Soviet planners failed because they could not account for what was needed, why and how much; we aim for exact demand and supply computation.
+
+The work:
+- a graph of companies, sectors, products, inputs, customers and logistics links, each link with its source document and date;
+- quantities where filings or official data state them (capacity, volumes, prices, order books, imports and exports);
+- tests showing that a shock travelling along these links (for example a policy change, an input price change or a demand surge) predicts the growth forecaster's errors or price moves on 2021-2025.
+
+**Acceptance:** the graph covers the companies in the strategy universe. Every link is traceable to its source. At least one propagation test beats the forecaster without the graph on both halves of the Prove period.
