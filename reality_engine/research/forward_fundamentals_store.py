@@ -1504,6 +1504,62 @@ def attach_facts(
     return panel, stale
 
 
+def apply_truncated_returns(panel: pd.DataFrame, con, sessions: pd.DatetimeIndex) -> tuple[pd.DataFrame, dict]:
+    """F11 (W1 silo A): horizon returns for entities that stop trading before the horizon date.
+
+    ``fw._price_panel_for_entities`` inner-joins the exact horizon session, so an entity that
+    exits (delisted, merged, long suspension) weeks before its 6m/12m date gets NULL even
+    though its exit return is fully known. Here those rows get the excess return to the
+    entity's last traded session instead: tr_close(last)/tr_close(panel date) minus the
+    benchmark TRI over the same span, and known_<h> = that last session. Rows still trading
+    at the horizon (return missing for another reason) and rows whose last trade is the
+    panel date itself stay NULL. Returns (panel, {label: rows filled}).
+    """
+    filled: dict[str, int] = {}
+    if panel.empty or not {"tr_close", "entity_id", "date"} <= set(panel.columns):
+        return panel, filled
+    last = con.execute(
+        "SELECT entity_id, max(date) last_date, arg_max(tr_close, date) last_tr "
+        "FROM px_daily WHERE tr_close > 0 GROUP BY 1"
+    ).df()
+    last["last_date"] = pd.to_datetime(last["last_date"])
+    tri = con.execute(
+        f"SELECT CAST(date AS DATE) date, tri FROM index_tri WHERE index_name = '{fw.BENCHMARK}' "
+        "AND tri IS NOT NULL ORDER BY 1"
+    ).df()
+    if last.empty or tri.empty:
+        return panel, filled
+    tri = tri.assign(date=pd.to_datetime(tri["date"])).set_index("date")["tri"].sort_index()
+    tri = tri[~tri.index.duplicated(keep="last")]
+    panel = panel.merge(last, on="entity_id", how="left")
+    position = pd.Series(np.arange(len(sessions)), index=sessions)
+    at = position.reindex(panel["date"]).to_numpy(dtype=float)
+    tri_at = tri.reindex(panel["date"]).ffill().to_numpy(dtype=float)
+    tri_last = tri.reindex(panel["last_date"]).ffill().to_numpy(dtype=float)
+    have_exit = (panel["last_date"] > panel["date"]).to_numpy() & np.isfinite(last_tr := panel["last_tr"].to_numpy(dtype=float)) \
+        & (last_tr > 0) & np.isfinite(tri_at) & np.isfinite(tri_last) & (tri_at > 0) & (tri_last > 0)
+    stock_ret = last_tr / panel["tr_close"].to_numpy(dtype=float) - 1.0
+    bm_ret = tri_last / tri_at - 1.0
+    truncated = stock_ret - bm_ret
+    for label, h in fw.HORIZONS.items():
+        col = f"ret_ex_{label}"
+        if col not in panel.columns:
+            continue
+        horizon_date = sessions[np.minimum(np.nan_to_num(at, nan=len(sessions) - 1).astype(int) + h, len(sessions) - 1)].to_numpy()
+        # Only when the horizon session exists in the calendar and the entity's last trade is
+        # strictly before it: a horizon past the snapshot end stays NULL (unknown, not
+        # truncated), and an entity alive at the horizon but missing that session stays NULL.
+        take = (have_exit & panel[col].isna().to_numpy() & (at + h < len(sessions))
+                & (panel["last_date"].to_numpy() < horizon_date))
+        if take.any():
+            panel.loc[take, col] = truncated[take]
+            known_col = f"known_{label}"
+            if known_col in panel.columns:
+                panel.loc[take, known_col] = panel.loc[take, "last_date"]
+        filled[label] = int(take.sum())
+    return panel.drop(columns=["last_date", "last_tr"]), filled
+
+
 def assemble(con, start: str, end: str, workers: int = 1) -> tuple[pd.DataFrame, dict]:
     cal = fw._init_price_tables(con, start, end)
     sessions = pd.DatetimeIndex(cal["date"])
@@ -1539,6 +1595,8 @@ def assemble(con, start: str, end: str, workers: int = 1) -> tuple[pd.DataFrame,
         panel[f"ret_ex_{label}"] = panel[f"excess_{h}"]
         known = pd.Series(days[np.minimum(at + h, len(days) - 1)], index=panel.index)
         panel[f"known_{label}"] = known.where((at + h < len(days)) & panel[f"excess_{h}"].notna())
+    # F11: entities that exited before their horizon date keep the return to exit, not NULL.
+    panel, meta["truncated_returns"] = apply_truncated_returns(panel, con, sessions)
 
     panel = adjust_shares_to_date(panel, events)
     meta["split_bonus_between_period_and_date_rows"] = int(panel["split_between_filing_and_date"].sum())
