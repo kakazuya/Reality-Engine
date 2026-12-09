@@ -219,24 +219,82 @@ def sector_z(panel: pd.DataFrame, cols: list[str], min_names: int = 5) -> pd.Dat
 # --------------------------------------------------------------------------- #
 # Facts: one basis series per company, quarters, TTM with its availability date
 # --------------------------------------------------------------------------- #
-def pick_basis(fin: pd.DataFrame) -> pd.DataFrame:
-    """Keep exactly one reporting basis family per company (never mix).
+CONSOLIDATED = "Consolidated"
+STANDALONE = "Standalone"
+CAUSAL_CONSOLIDATED_MIN_PERIODS = 4  # distinct Consolidated periods public before Consolidated is served (F01)
 
-    Consolidated when the company files it at least as often as standalone
-    (Standalone and Non-Consolidated are the same family), else standalone.
-    """
-    fam = pd.Series(
-        np.where(fin["consolidated"].astype("string").eq("Consolidated"), "Consolidated", "Standalone"),
+
+def basis_family(fin: pd.DataFrame) -> pd.Series:
+    """'Consolidated' / 'Standalone' per row (Standalone and Non-Consolidated are one family)."""
+    return pd.Series(
+        np.where(fin["consolidated"].astype("string").eq(CONSOLIDATED), CONSOLIDATED, STANDALONE),
         index=fin.index,
     )
-    work = fin.assign(basis=fam)
-    counts = work.groupby(["entity_id", "basis"]).size().unstack(fill_value=0)
-    if counts.empty:
+
+
+def causal_basis_series(fin: pd.DataFrame) -> pd.Series:
+    """Causal reporting basis per row (F01): the basis served at that row's known_at.
+
+    Consolidated once at least CAUSAL_CONSOLIDATED_MIN_PERIODS distinct Consolidated
+    periods are public and Consolidated filings known by then number at least the
+    Standalone ones; Standalone while a Standalone series exists and that test fails;
+    Consolidated when only Consolidated filings are public. Uses only filings with
+    known_at_utc <= the row's own timestamp, so no future filing can decide the basis
+    served on an earlier date (the pre-F01 full-history count did).
+    """
+    fam = basis_family(fin)
+    out = pd.Series(pd.NA, index=fin.index, dtype="string")
+    known = pd.to_datetime(fin["known_at_utc"], utc=True, errors="coerce")
+    work = pd.DataFrame({"entity_id": fin["entity_id"].to_numpy(), "known": known.to_numpy(),
+                         "period_end": pd.to_datetime(fin["period_end"], errors="coerce").to_numpy(),
+                         "fam": fam.to_numpy(), "idx": np.arange(len(fin))})
+    work = work[work["known"].notna()].sort_values(["entity_id", "known"], kind="mergesort")
+    vals = np.full(len(fin), None, dtype=object)
+    for _, g in work.groupby("entity_id", sort=False):
+        knowns = g["known"].to_numpy()
+        is_c = (g["fam"] == CONSOLIDATED).to_numpy()
+        periods = g["period_end"].to_numpy()
+        idxs = g["idx"].to_numpy()
+        nc = ns = 0
+        c_periods: set = set()
+        i = 0
+        while i < len(g):
+            j = i
+            while j < len(g) and knowns[j] == knowns[i]:
+                if is_c[j]:
+                    nc += 1
+                    c_periods.add(periods[j])
+                else:
+                    ns += 1
+                j += 1
+            served = CONSOLIDATED if (ns == 0 or (len(c_periods) >= CAUSAL_CONSOLIDATED_MIN_PERIODS and nc >= ns)) else STANDALONE
+            for k in range(i, j):
+                vals[idxs[k]] = served
+            i = j
+    out[:] = vals
+    return out
+
+
+def annotate_causal_basis(fin: pd.DataFrame) -> pd.DataFrame:
+    """Rows plus basis, causal_basis_at_known and served_basis (basis == causal then)."""
+    work = fin.copy()
+    work["basis"] = basis_family(work)
+    work["causal_basis_at_known"] = causal_basis_series(work)
+    work["served_basis"] = work["basis"].eq(work["causal_basis_at_known"])
+    return work
+
+
+def pick_basis(fin: pd.DataFrame) -> pd.DataFrame:
+    """Filings on the basis causal at their known_at (F01; supersedes the full-history pick).
+
+    Compatibility shape: the served rows only, with a ``basis`` column. Panel builders
+    that need parallel causal series should pass :func:`annotate_causal_basis` output
+    to :func:`quarter_facts` instead of this filtered frame.
+    """
+    if fin.empty:
         raise ValueError("results_key has no usable consolidated/standalone flag")
-    cons = counts.get("Consolidated", pd.Series(0, index=counts.index))
-    stand = counts.get("Standalone", pd.Series(0, index=counts.index))
-    prefer = pd.Series(np.where(cons >= stand, "Consolidated", "Standalone"), index=counts.index)
-    return work[work["basis"].eq(work["entity_id"].map(prefer))].copy()
+    work = annotate_causal_basis(fin)
+    return work[work["served_basis"]].copy()
 
 
 def fiscal_key(period_end: pd.Series, fy_start: pd.Series) -> pd.Series:
@@ -247,92 +305,164 @@ def fiscal_key(period_end: pd.Series, fy_start: pd.Series) -> pd.Series:
     return fy_start.astype("string").fillna(pd.Series(derived, index=period_end.index).astype("string"))
 
 
+QUARTER_KEEP = [
+    "entity_id", "period_end", "avail_date", "ttm_rev", "ttm_rev_prev", "ttm_rev_yoy",
+    "ttm_pat", "ttm_pat_prev", "ttm_pat_yoy", "q_pat_yoy", "pat_accel", "ttm_op",
+    "ttm_op_prev", "ttm_fin", "shares",
+]
+
+
+def _quarter_facts_bitemporal(d: pd.DataFrame, sessions: pd.DatetimeIndex | None) -> pd.DataFrame:
+    """Single-basis TTM emissions with restatements kept (F08).
+
+    One emission per filing trigger: its own period, plus a refresh of the newest
+    period public at that moment (a late revision of an old quarter changes the
+    newest TTM). Each emission's inputs are, per window period, the latest filing
+    with known_at <= the trigger, so an as-of join at date t never sees a revision
+    filed after t and never loses the original filing in the gap before its revision.
+    """
+    d = d.copy()
+    d["period_end"] = pd.to_datetime(d["period_end"])
+    d["known_at_utc"] = pd.to_datetime(d["known_at_utc"], utc=True)
+    d = d.sort_values(["entity_id", "period_end", "known_at_utc"], kind="mergesort").reset_index(drop=True)
+    d["seq"] = d.groupby("entity_id", sort=False)["period_end"].rank(method="dense").astype(int)
+    d["fy"] = fiscal_key(d["period_end"], d["fy_start"].astype("string"))
+    seq_period = d.drop_duplicates(["entity_id", "seq"])[["entity_id", "seq", "period_end"]]
+
+    by_known = d.sort_values(["entity_id", "known_at_utc"], kind="mergesort")
+    smax = by_known.groupby("entity_id", sort=False)["seq"].cummax()
+    d["smax"] = smax.reindex(d.index)
+
+    em = pd.concat([
+        d[["entity_id", "seq", "known_at_utc"]].rename(columns={"seq": "target_seq"}),
+        d[["entity_id", "smax", "known_at_utc"]].rename(columns={"smax": "target_seq"}),
+    ], ignore_index=True).drop_duplicates(["entity_id", "target_seq", "known_at_utc"])
+    em = em.merge(seq_period.rename(columns={"seq": "target_seq", "period_end": "period_end_t"}),
+                  on=["entity_id", "target_seq"], how="left")
+    em = em.sort_values(["known_at_utc", "entity_id", "target_seq"], kind="mergesort").reset_index(drop=True)
+    em["_em"] = np.arange(len(em))
+
+    cols = ["rev", "pat", "ytd_rev", "ytd_pat", "expense", "fin_cost", "dep", "pu", "fv", "fy"]
+    base = d[["entity_id", "seq", "known_at_utc", *cols]].sort_values("known_at_utc", kind="mergesort")
+    lags: dict[int, pd.DataFrame] = {}
+    for j in range(9):
+        left = em.assign(_tseq=em["target_seq"] - j).sort_values("known_at_utc", kind="mergesort")
+        right = base.rename(columns={"seq": "_tseq"})
+        got = pd.merge_asof(left, right, left_on="known_at_utc", right_on="known_at_utc",
+                            by=["entity_id", "_tseq"], direction="backward", allow_exact_matches=True)
+        lags[j] = got.sort_values("_em", kind="mergesort").set_index("_em").loc[em["_em"]].reset_index(drop=True)
+
+    def col(j, name):
+        s = lags[j][name] if name in lags[j] else pd.Series(np.nan, index=em.index)
+        return pd.Series(pd.to_numeric(s, errors="coerce").to_numpy(), index=em.index) if name != "fy" else s.reset_index(drop=True)
+
+    fy = {j: lags[j]["fy"].astype("string").fillna("") for j in range(9)}
+    rev_q, pat_q, op_q, fin_q = {}, {}, {}, {}
+    for j in range(8):
+        same_fy = fy[j].eq(fy[j + 1])
+        rq = col(j, "rev").fillna((col(j, "ytd_rev") - col(j + 1, "ytd_rev")).where(same_fy))
+        rq = rq.fillna(col(j, "ytd_rev").where(~same_fy))
+        pq = col(j, "pat").fillna((col(j, "ytd_pat") - col(j + 1, "ytd_pat")).where(same_fy))
+        pq = pq.fillna(col(j, "ytd_pat").where(~same_fy))
+        fc = col(j, "fin_cost").fillna(0.0)
+        rev_q[j], pat_q[j] = rq, pq
+        fin_q[j] = fc
+        op_q[j] = (rq - (col(j, "expense") - fc - col(j, "dep").fillna(0.0))).where(col(j, "expense").notna())
+
+    def ttm(qs, lo, hi):
+        out = qs[lo]
+        for j in range(lo + 1, hi + 1):
+            out = out + qs[j]
+        return out
+
+    pe = {j: lags[j]["period_end"] if "period_end" in lags[j] else pd.Series(pd.NaT, index=em.index) for j in range(9)}
+    # period_end per lag target comes from the seq_period map, not the filing row.
+    pe_map = {(e, s): p for e, s, p in zip(seq_period["entity_id"], seq_period["seq"], seq_period["period_end"])}
+    for j in range(9):
+        pe[j] = pd.Series([pe_map.get((e, t - j)) for e, t in zip(em["entity_id"], em["target_seq"])],
+                          index=em.index, dtype="datetime64[ns]")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)
+        span4 = (pe[0] - pe[3]).dt.days
+        span8 = (pe[0] - pe[7]).dt.days
+        span4_prev = (pe[1] - pe[4]).dt.days
+    ok4 = span4.between(250, 290)
+    ok8 = span8.between(620, 660)
+    ok4_prev = span4_prev.between(250, 290)
+
+    ttm_rev, ttm_pat, ttm_op, ttm_fin = ttm(rev_q, 0, 3), ttm(pat_q, 0, 3), ttm(op_q, 0, 3), ttm(fin_q, 0, 3)
+    prev_rev, prev_pat, prev_op = ttm(rev_q, 4, 7), ttm(pat_q, 4, 7), ttm(op_q, 4, 7)
+
+    out = pd.DataFrame({
+        "entity_id": em["entity_id"].to_numpy(),
+        "period_end": em["period_end_t"].to_numpy(),
+        "_known_ns": utc_ns(em["known_at_utc"]).to_numpy(),
+        "ttm_rev": ttm_rev.where(ok4).to_numpy(),
+        "ttm_rev_prev": prev_rev.where(ok4 & ok8).to_numpy(),
+        "ttm_pat": ttm_pat.where(ok4).to_numpy(),
+        "ttm_pat_prev": prev_pat.where(ok4 & ok8).to_numpy(),
+        "ttm_op": ttm_op.where(ok4).to_numpy(),
+        "ttm_op_prev": prev_op.where(ok4 & ok8).to_numpy(),
+        "ttm_fin": ttm_fin.where(ok4).to_numpy(),
+    })
+    pat_yoy = (pat_q[0] / pat_q[4] - 1.0).where(pat_q[0] > 0)
+    pat_yoy_prev = (pat_q[1] / pat_q[5] - 1.0).where(pat_q[1] > 0)
+    out["q_pat_yoy"] = pat_yoy.where(ok4).to_numpy()
+    out["pat_accel"] = (pat_yoy - pat_yoy_prev.where(ok4_prev)).where(ok4).to_numpy()
+    out["ttm_rev_yoy"] = (ttm_rev / prev_rev - 1.0).where(ok4 & ok8 & (prev_rev > 0)).to_numpy()
+    out["ttm_pat_yoy"] = (ttm_pat / prev_pat - 1.0).where(ok4 & ok8 & (prev_pat > 0)).to_numpy()
+    fv0 = col(0, "fv").where(col(0, "fv") > 0)
+    out["shares"] = (col(0, "pu") / fv0).to_numpy()
+    out["avail_date"] = ns_to_avail_date(pd.Series(out["_known_ns"].to_numpy()), sessions).to_numpy()
+    return out.dropna(subset=["avail_date"]).reset_index(drop=True)
+
+
 def quarter_facts(fin: pd.DataFrame, sessions: pd.DatetimeIndex | None = None) -> pd.DataFrame:
-    """Quarter series -> TTM facts, each carrying the date its inputs were public.
+    """Quarter series -> bitemporal TTM facts on parallel causal basis series (F01+F08).
 
     A quarter's value is the reported quarter figure, else the YTD delta
     (ytd_p - ytd_{p-1} inside one fiscal year), else the first-quarter YTD.
     A TTM needs four consecutive quarters (span 250-290 days) and the YoY
-    columns need eight (620-660 days). Availability = the session the latest known_at of
-    the inputs was usable from (``ns_to_avail_date``: a filing after 15:30 IST counts from
-    the next day, or the next session when ``sessions`` is given).
+    columns need eight (620-660 days).
+
+    Each basis family is computed separately, revisions kept: at any date t the
+    inputs are the latest filings per period with known_at <= t. When both bases
+    are present only emissions whose basis is the entity's causal basis at the
+    trigger filing (see :func:`causal_basis_series`) are served, so no TTM ever
+    mixes bases and no future filing decides an earlier basis. Availability is
+    the session the trigger (latest input) was usable from (``ns_to_avail_date``).
     """
     need = ["entity_id", "period_end", "fy_start", "known_at_utc"]
     d = fin.dropna(subset=need).copy()
-    d["period_end"] = pd.to_datetime(d["period_end"])
-    d["known_at_utc"] = pd.to_datetime(d["known_at_utc"], utc=True)
-    d = d.sort_values(["entity_id", "period_end", "known_at_utc"]).drop_duplicates(
-        ["entity_id", "period_end"], keep="last"
-    )
-    d = d.sort_values(["entity_id", "period_end"]).reset_index(drop=True)
-    d["fy"] = fiscal_key(d["period_end"], d["fy_start"])
-    ent = d["entity_id"]
-
-    def prev(col, k=1):
-        return d.groupby("entity_id", sort=False)[col].shift(k)
-
-    def roll(col, window, how):
-        return d.groupby("entity_id", sort=False)[col].transform(
-            lambda x: getattr(x.rolling(window, min_periods=window), how)()
-        )
-
-    same_fy = prev("fy").astype("string").eq(d["fy"].astype("string"))
-    rev_q = d["rev"].fillna((d["ytd_rev"] - prev("ytd_rev")).where(same_fy))
-    rev_q = rev_q.fillna(d["ytd_rev"].where(~same_fy))
-    pat_q = d["pat"].fillna((d["ytd_pat"] - prev("ytd_pat")).where(same_fy))
-    pat_q = pat_q.fillna(d["ytd_pat"].where(~same_fy))
-
-    fin_cost = d["fin_cost"].fillna(0.0)
-    dep = d["dep"].fillna(0.0)
-    d["rev_q"] = rev_q
-    d["pat_q"] = pat_q
-    d["op_q"] = (rev_q - (d["expense"] - fin_cost - dep)).where(d["expense"].notna())
-
-    ttm_rev = roll("rev_q", 4, "sum")
-    ttm_pat = roll("pat_q", 4, "sum")
-    ttm_op = roll("op_q", 4, "sum")
-    ttm_fin = roll("fin_cost", 4, "sum")
-    ttm_rev_prev = ttm_rev.groupby(ent, sort=False).shift(4)
-    ttm_pat_prev = ttm_pat.groupby(ent, sort=False).shift(4)
-    ttm_op_prev = ttm_op.groupby(ent, sort=False).shift(4)
-
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", RuntimeWarning)  # NaT differences in short histories
-        span4 = (d["period_end"] - prev("period_end", 3)).dt.days
-        span8 = (d["period_end"] - prev("period_end", 7)).dt.days
-    ok4 = span4.between(250, 290)
-    ok8 = span8.between(620, 660)
-
-    known_ns = utc_ns(d["known_at_utc"])
-    d["known_ns"] = known_ns
-    avail4 = roll("known_ns", 4, "max")
-    avail8 = roll("known_ns", 8, "max")
-    avail = avail8.where(ok8, avail4)
-
-    d["ttm_rev"] = ttm_rev.where(ok4)
-    d["ttm_rev_prev"] = ttm_rev_prev.where(ok4 & ok8)
-    d["ttm_pat"] = ttm_pat.where(ok4)
-    d["ttm_pat_prev"] = ttm_pat_prev.where(ok4 & ok8)
-    d["ttm_op"] = ttm_op.where(ok4)
-    d["ttm_op_prev"] = ttm_op_prev.where(ok4 & ok8)
-    d["ttm_fin"] = ttm_fin.where(ok4)
-
-    pat_yoy = (pat_q / prev("pat_q", 4) - 1.0).where(pat_q > 0)
-    d["q_pat_yoy"] = pat_yoy.where(ok4)
-    d["pat_accel"] = pat_yoy - pat_yoy.groupby(ent, sort=False).shift(1)
-    d["ttm_rev_yoy"] = (ttm_rev / ttm_rev_prev - 1.0).where(ok4 & ok8 & (ttm_rev_prev > 0))
-    d["ttm_pat_yoy"] = (ttm_pat / ttm_pat_prev - 1.0).where(ok4 & ok8 & (ttm_pat_prev > 0))
-
-    fv = d["fv"].where(d["fv"] > 0)
-    d["shares"] = d["pu"] / fv
-    d["avail_date"] = ns_to_avail_date(avail, sessions)
-
-    keep = [
-        "entity_id", "period_end", "avail_date", "ttm_rev", "ttm_rev_prev", "ttm_rev_yoy",
-        "ttm_pat", "ttm_pat_prev", "ttm_pat_yoy", "q_pat_yoy", "pat_accel", "ttm_op",
-        "ttm_op_prev", "ttm_fin", "shares",
-    ]
-    return d[keep].dropna(subset=["avail_date"]).reset_index(drop=True)
+    if d.empty:
+        return pd.DataFrame(columns=QUARTER_KEEP + ["basis"])
+    if "consolidated" in d:
+        fam = basis_family(d)
+        parts = []
+        for name, sub in d.groupby(fam, sort=False):
+            part = _quarter_facts_bitemporal(sub, sessions)
+            part["basis"] = name
+            parts.append(part)
+        if len(parts) == 1:
+            out = parts[0].drop(columns=["_known_ns"])
+            return out[QUARTER_KEEP + ["basis"]].sort_values(
+                ["entity_id", "avail_date", "period_end"], kind="mergesort").reset_index(drop=True)
+        em = pd.concat(parts, ignore_index=True)
+        steps = d.assign(_c=causal_basis_series(d),
+                         _k=pd.to_datetime(d["known_at_utc"], utc=True).astype("datetime64[ns, UTC]"))
+        steps = (steps.dropna(subset=["_c", "_k"]).sort_values(["entity_id", "_k"], kind="mergesort")
+                 .groupby(["entity_id", "_k"], as_index=False)["_c"].first()
+                 .sort_values("_k", kind="mergesort"))  # merge_asof needs the on-key globally sorted
+        em["_k"] = pd.to_datetime(em["_known_ns"], unit="ns", utc=True)
+        em = em.sort_values("_k", kind="mergesort")
+        merged = pd.merge_asof(em, steps, on="_k", by="entity_id", direction="backward", allow_exact_matches=True)
+        served = merged[merged["basis"].eq(merged["_c"])]
+        return served[QUARTER_KEEP + ["basis"]].sort_values(
+            ["entity_id", "avail_date", "period_end"], kind="mergesort").reset_index(drop=True)
+    part = _quarter_facts_bitemporal(d.assign(consolidated=STANDALONE), sessions)
+    part["basis"] = STANDALONE
+    return part.drop(columns=["_known_ns"])[QUARTER_KEEP + ["basis"]].sort_values(
+        ["entity_id", "avail_date", "period_end"], kind="mergesort").reset_index(drop=True)
 
 
 def promoter_history(shp: pd.DataFrame, sessions: pd.DatetimeIndex | None = None) -> pd.DataFrame:
@@ -556,11 +686,11 @@ def build_facts(con: duckdb.DuckDBPyConnection, cal: pd.DataFrame) -> tuple[pd.D
     raw["rev"] = raw["rev"].fillna(raw["interest"])  # a bank reports interest earned, not revenue
     raw["avail_date"] = pit_sessions(raw["known_at_utc"], pd.DatetimeIndex(cal["date"])).to_numpy()
     raw["fy_start"] = raw["fy_start"].astype(str)
-    chosen = pick_basis(raw)
-    return quarter_facts(chosen, pd.DatetimeIndex(cal["date"])), {
+    annotated = annotate_causal_basis(raw)  # F01: parallel causal series inside quarter_facts
+    return quarter_facts(annotated, pd.DatetimeIndex(cal["date"])), {
         "filings": int(len(raw)),
         "unmapped_isin": unmapped,
-        "chosen_basis_rows": int(len(chosen)),
+        "chosen_basis_rows": int(annotated["served_basis"].sum()),
     }
 
 

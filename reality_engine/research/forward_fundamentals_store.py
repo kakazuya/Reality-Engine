@@ -64,6 +64,7 @@ MATCH_TOLERANCE_DAYS = 7  # prior FY / prior H1 period_end match
 FWD_GAP_DAYS = (330, 400)
 MAX_QUARTER_AGE_DAYS = 270  # an older TTM is stale: not served
 MAX_HALF_YEAR_AGE_DAYS = 300  # OCF and equity are filed half-yearly
+MAX_AR_EQUITY_AGE_DAYS = 420  # F07: annual-report equity bridges the Mar-to-Mar gap (XBRL equity stays 300d)
 
 MIN_TRAIN_ROWS = 500
 RIDGE_ALPHA = 10.0  # v1 reference estimator only
@@ -84,6 +85,8 @@ GLITCH_WINDOW = 4  # reference = median of the last 4 accepted values
 GLITCH_CONFIRM = 2  # a new level is accepted when 2 consecutive flagged values agree
 SHARE_STEP = (1 / 1.5, 3.0)  # filed share count vs the last accepted one, after splits / bonuses
 SHARE_AGREE = (0.8, 1.25)
+MAX_SHARE_FALLBACK_DAYS = 400  # B_check defect 5: last-verified share-count fallback serves at most
+# 400 days past its basis date (about 4 missing quarters); older serves NaN, never a years-stale count
 MAX_OCF_TO_YTD_REV = 10.0  # non-financial: |year-to-date OCF| above 10x year-to-date revenue is a unit error
 MAX_REV_TO_MCAP = 300.0  # row guards against the market cap of the same day
 MAX_ABS_PAT_TO_MCAP = 10.0
@@ -146,6 +149,9 @@ BOOL_COLUMNS = ["is_exceptional_heavy", "is_financial", "split_between_filing_an
                 "fwd_valuation_guard"]
 FWD_VALUATION_COLS = ["fwd_pe_1y", "fwd_ey_1y", "fwd_ocf_yield_1y", "implied_pat_growth", "fwd_vs_ttm_ey_spread",
                       "fwd_p_sales_1y", "fwd_ev_ebitda_1y", "fwd_ebitda_ev_1y"]
+# F03: trailing price-scaled ratios blanked on a guarded row too (folded in from the
+# t260_v7 panel patch, which blanked them in its parquet but never in this code).
+TRAILING_VALUATION_COLS = ["earnings_yield", "earnings_yield_recurring", "ocf_yield", "pe_ratio", "ps_ratio"]
 QUARTER_VALUE_COLS = ["rev", "pat", "pat_rec", "interest", "expense", "fin_cost", "dep",
                       "ytd_rev", "ytd_pat", "ytd_pat_rec"]
 
@@ -247,16 +253,25 @@ def quarantine_scale_glitches(last: pd.DataFrame) -> tuple[pd.DataFrame, set, di
     of quarantined files (their cash flow and equity facts are dropped too) and counts.
     """
     d = last.sort_values(["entity_id", "period_end"]).reset_index(drop=True)
+    # F01: with parallel basis series the glitch history is per (entity, basis).
+    series_key = d["entity_id"].astype(str) + "|" + d["basis"].astype(str) if "basis" in d else d["entity_id"]
     qrev = _quarter_equivalent(d, "rev", "ytd_rev")
     qpat = _quarter_equivalent(d, "pat", "ytd_pat")
-    rev_flag = decade_glitch_flags(d["entity_id"], qrev)
-    ref_rev = qrev.abs().groupby(d["entity_id"]).transform(lambda s: s.shift(1).rolling(4, min_periods=1).median())
+    rev_flag = decade_glitch_flags(series_key, qrev)
+    ref_rev = qrev.abs().groupby(series_key).transform(lambda s: s.shift(1).rolling(4, min_periods=1).median())
     pat_big = qpat.abs() > 2.0 * np.fmax(qrev.abs().fillna(0), ref_rev.fillna(0))
-    pat_flag = decade_glitch_flags(d["entity_id"], qpat, min_ref=1e6) & pat_big.to_numpy()
+    pat_flag = decade_glitch_flags(series_key, qpat, min_ref=1e6) & pat_big.to_numpy()
     bad = rev_flag | pat_flag
     d.loc[bad, [c for c in QUARTER_VALUE_COLS if c in d] + ["pu", "fv"]] = np.nan
+    # F09: swapped/invalid face values (a share count pasted into FaceValue, or <=0)
+    # blank only pu/fv; clean_share_counts then falls back to the last verified count.
+    fv = pd.to_numeric(d["fv"], errors="coerce") if "fv" in d else pd.Series(np.nan, index=d.index)
+    fv_bad = (fv > 1000) | (fv <= 0) | ((fv > 0) & (fv < 0.5))
+    pu_bad = pd.to_numeric(d["pu"], errors="coerce").le(0) if "pu" in d else pd.Series(False, index=d.index)
+    d.loc[fv_bad | pu_bad.fillna(False), ["pu", "fv"]] = np.nan
     meta = {"filings_checked": int(len(d)), "revenue_unit_slips": int(rev_flag.sum()),
-            "pat_unit_slips": int((pat_flag & ~rev_flag).sum()), "filings_quarantined": int(bad.sum())}
+            "pat_unit_slips": int((pat_flag & ~rev_flag).sum()), "filings_quarantined": int(bad.sum()),
+            "face_value_quarantined": int(fv_bad.sum()), "paidup_nonpos_quarantined": int(pu_bad.fillna(False).sum())}
     return d, set(d.loc[bad, "file"]), meta
 
 
@@ -295,6 +310,11 @@ def clean_share_counts(filings: pd.DataFrame, events: pd.DataFrame) -> tuple[pd.
       accepted count's date (the stale face value case);
     - anything else is a glitch: the last accepted count is served instead, until
       GLITCH_CONFIRM consecutive flagged counts agree (a real new level).
+    Fallback rows (missing or glitch share count) serve the last verified count
+    adjusted by the splits / bonuses between its basis date and this period_end,
+    and only within MAX_SHARE_FALLBACK_DAYS of that basis date; beyond the bound
+    the served count is NaN (B_check defect 5: the fallback was age-unbounded and
+    unadjusted, so a stale pre-split count could serve for years).
     Point in time: each decision uses only earlier filings and the corporate action
     calendar up to that filing.
     """
@@ -306,13 +326,30 @@ def clean_share_counts(filings: pd.DataFrame, events: pd.DataFrame) -> tuple[pd.
     raw = pd.to_numeric(d["shares"], errors="coerce").to_numpy(dtype=float)
     out = np.full(len(d), np.nan)
     basis = np.full(len(d), np.datetime64("NaT", "ns"), dtype="datetime64[ns]")
-    counts = {"accepted": 0, "post_event_count": 0, "pre_event_count": 0, "glitch_replaced": 0, "new_level": 0}
+    counts = {"accepted": 0, "post_event_count": 0, "pre_event_count": 0, "glitch_replaced": 0, "new_level": 0,
+              "last_verified_fallback": 0, "fallback_expired": 0}
     prev_s, prev_b, pending, previous = np.nan, None, [], object()
+
+    def serve_fallback(i, ps, pb) -> bool:
+        """Serve the last verified count, CA-adjusted to this period_end, within the age bound."""
+        age_days = (pe[i] - pb) / np.timedelta64(1, "D")
+        if age_days > MAX_SHARE_FALLBACK_DAYS:
+            counts["fallback_expired"] += 1
+            return False
+        out[i] = ps * share_factor(table, ent[i], pb, pe[i])
+        basis[i] = pe[i]
+        return True
+
     for i in range(len(d)):
         if ent[i] != previous:
             prev_s, prev_b, pending, previous = np.nan, None, [], ent[i]
         s = raw[i]
         if not np.isfinite(s) or s <= 0:
+            # F19: pu/fv failed (missing or quarantined): serve the last verified count
+            # (shp_index carries no share-count column to fall back to), bounded and
+            # corporate-action adjusted (B_check defect 5).
+            if prev_b is not None and serve_fallback(i, prev_s, prev_b):
+                counts["last_verified_fallback"] += 1
             continue
         if prev_b is None:
             prev_s, prev_b = s, pe[i]
@@ -340,9 +377,10 @@ def clean_share_counts(filings: pd.DataFrame, events: pd.DataFrame) -> tuple[pd.
             )
             if agree:
                 kind, b = "new_level", pe[i]
-            else:
-                out[i], basis[i] = prev_s, prev_b
+            elif serve_fallback(i, prev_s, prev_b):
                 counts["glitch_replaced"] += 1
+                continue
+            else:
                 continue
         prev_s, prev_b, pending = s, b, []
         out[i], basis[i] = s, b
@@ -416,32 +454,54 @@ def cash_flow_span(rows: pd.DataFrame) -> pd.Series:
 
 
 def ttm_ocf_series(rows: pd.DataFrame) -> pd.DataFrame:
-    """TTM OCF per half-year end from cumulative (year-to-date) cash flow rows.
+    """Bitemporal TTM OCF per half-year end from cumulative (year-to-date) rows (F08).
 
-    `rows`: entity_id, period_end, fy_start, ocf, known (the PIT session date), one
-    basis and one row per (entity_id, period_end); optional reporting_quarter. FY rows
-    are the TTM; H1 rows give H1_t + FY_{t-1} - H1_{t-1}. The result is public when
-    its last input is.
+    `rows`: entity_id, period_end, fy_start, ocf, known (the PIT session date); may
+    hold several revisions per period; optional reporting_quarter. FY rows are the
+    TTM; H1 rows give H1_t + FY_{t-1} - H1_{t-1}. Every filing emits a state for its
+    own period and a refresh of the newest period public then, using the latest
+    revision per period known by then; avail_date is the trigger's known date.
     """
     d = rows.dropna(subset=["entity_id", "period_end", "fy_start", "ocf", "known"]).copy()
     for col in ("period_end", "fy_start", "known"):
         d[col] = pd.to_datetime(d[col]).astype("datetime64[ns]")
-    span = cash_flow_span(d)
-    fy = d[span.eq("FY")].reset_index(drop=True)
-    h1 = d[span.eq("H1")].reset_index(drop=True)
+    d["span"] = cash_flow_span(d)
+    d = d.sort_values(["entity_id", "known", "period_end"], kind="mergesort").reset_index(drop=True)
+    out = []
 
-    parts = [fy.assign(ttm_ocf=fy["ocf"], avail_date=fy["known"])]
-    if len(h1) and len(fy):
-        m = _match_period(h1, fy, h1["fy_start"] - pd.Timedelta(days=1), "fy")
-        m = _match_period(m, h1, m["period_end"] - pd.DateOffset(years=1), "h1p")
-        m = m.dropna(subset=["fy_ocf", "h1p_ocf"])
-        m = m.assign(
-            ttm_ocf=m["ocf"] + m["fy_ocf"] - m["h1p_ocf"],
-            avail_date=m[["known", "fy_known", "h1p_known"]].max(axis=1),
-        )
-        parts.append(m)
-    out = pd.concat(parts, ignore_index=True)[["entity_id", "period_end", "ttm_ocf", "avail_date"]]
-    return out.sort_values(["entity_id", "period_end"]).reset_index(drop=True)
+    def near(norm: dict, target):
+        best = None
+        for pe in norm:
+            if abs((pe - target).days) <= MATCH_TOLERANCE_DAYS and (best is None or abs((pe - target).days) < abs((best - target).days)):
+                best = pe
+        return best
+
+    for entity, g in d.groupby("entity_id", sort=False):
+        norm: dict = {}   # period_end -> (ocf, known) latest revision public so far
+        spans: dict = {}
+        fys: dict = {}
+        for row in g.itertuples(index=False):
+            pe, known = row.period_end, row.known
+            norm[pe] = (row.ocf, known)
+            spans[pe] = row.span
+            fys[pe] = row.fy_start
+            targets = {pe, max(norm)}
+            for target in sorted(targets):
+                if spans.get(target) == "FY":
+                    val, kn = norm[target]
+                    out.append((entity, target, val, known if target == pe else kn))
+                elif spans.get(target) == "H1":
+                    fy_pe = near({p: 1 for p in norm if spans.get(p) == "FY"}, fys[target] - pd.Timedelta(days=1))
+                    h1p_pe = near({p: 1 for p in norm if spans.get(p) == "H1"}, target - pd.DateOffset(years=1))
+                    if fy_pe is not None and h1p_pe is not None:
+                        cur, fyv, h1pv = norm[target], norm[fy_pe], norm[h1p_pe]
+                        avail = known if target == pe else max(cur[1], fyv[1], h1pv[1])
+                        out.append((entity, target, cur[0] + fyv[0] - h1pv[0], avail))
+    res = pd.DataFrame(out, columns=["entity_id", "period_end", "ttm_ocf", "avail_date"])
+    if res.empty:
+        return res
+    return (res.drop_duplicates(["entity_id", "period_end", "avail_date"])
+            .sort_values(["entity_id", "avail_date", "period_end"], kind="mergesort").reset_index(drop=True))
 
 
 def coalesce_equity(wide: pd.DataFrame) -> pd.Series:
@@ -501,7 +561,11 @@ def ar_equity_points(
     """Annual-report equity per (entity, March FY end), gated for unit, period, basis and magnitude.
 
     `ar`: entity_id, fiscal_year, item, value, unit, period, basis, value_check, avail_date.
-    `basis`: entity_id -> 'Consolidated' / 'Standalone' (the company's XBRL basis).
+    `basis`: either entity_id -> 'Consolidated' / 'Standalone' (static, legacy) or a causal
+    timeline DataFrame (entity_id, avail_date, basis) giving the basis public at each date
+    (B_check defect 5: the last basis over the full history decided past AR rows). With a
+    timeline, each AR row's wanted basis is the last one with avail_date <= the row's own
+    avail_date; rows before any timeline entry default to Standalone.
     `reference`: XBRL equity points (entity_id, equity, avail_date); `paid_up`: entity_id,
     pu, avail_date. The magnitude gate compares with the last equity (XBRL or an AR point
     already accepted) public before the AR, else with the filed paid-up capital.
@@ -516,9 +580,40 @@ def ar_equity_points(
     meta["rows_equity_item_march_fy"] = int(len(d))
     d = d[d["mult"].notna() & d["year"].eq(d["fy_end"].dt.year)]
     meta["rows_unit_and_current_period_parsed"] = int(len(d))
-    want = d["entity_id"].map(basis).fillna("Standalone").str.lower()
-    stated = d["basis"].fillna("-").str.strip().str.lower().replace({"-": "standalone", "": "standalone"})
-    d = d[stated.eq(want)]
+    if isinstance(basis, pd.DataFrame):
+        tl = (basis.assign(avail_date=pd.to_datetime(basis["avail_date"]),
+                           basis=basis["basis"].astype("string").str.lower())
+              .dropna(subset=["entity_id", "avail_date", "basis"])
+              .sort_values("avail_date", kind="mergesort"))
+        timelines = {str(k): (g["avail_date"].to_numpy(dtype="datetime64[ns]"), g["basis"].to_numpy())
+                     for k, g in tl.groupby("entity_id", sort=False)}
+        avail_ns = pd.to_datetime(d["avail_date"]).to_numpy(dtype="datetime64[ns]")
+
+        def _causal_want(entity, avail) -> str:
+            dates_vals = timelines.get(str(entity))
+            if dates_vals is None:
+                return "standalone"
+            dates, vals = dates_vals
+            k = int(np.searchsorted(dates, avail, side="right"))
+            return str(vals[k - 1]) if k > 0 else "standalone"
+
+        want = pd.Series([_causal_want(e, a) for e, a in zip(d["entity_id"], avail_ns)], index=d.index)
+    else:
+        want = d["entity_id"].map(basis).fillna("Standalone").str.lower()
+
+    def _stated(s):
+        s = str(s or "-").strip().lower()
+        if s.startswith("consolida"):
+            return "consolidated"
+        if s.startswith("standalone") or s in ("-", ""):
+            return "standalone"
+        return s
+
+    stated = d["basis"].map(_stated)
+    # F07: a standalone AR's equity is the parent company's equity for either XBRL
+    # basis (the magnitude gate below still applies); consolidated ARs only count for
+    # Consolidated-basis entities. Truncated 'standalone|consolida...' labels map by prefix.
+    d = d[stated.eq(want) | stated.eq("standalone")]
     meta["rows_basis_matched"] = int(len(d))
     d["value_inr"] = d["value"] * d["mult"]
     d = d.dropna(subset=["value_inr", "avail_date"])
@@ -999,6 +1094,19 @@ def guard_vs_mcap(panel: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     return out, counts
 
 
+def op_margin_series(panel: pd.DataFrame) -> tuple[pd.Series, pd.Series]:
+    """(op_margin, op_margin_chg); both blank unless revenue >= MIN_SCALE_REV (F19).
+
+    A near-zero (or negative, unit-slip) TTM revenue otherwise prints margins like
+    -364 on rows that carry no economic meaning.
+    """
+    rev = panel["ttm_rev"].where(panel["ttm_rev"] >= MIN_SCALE_REV)
+    prev = panel["ttm_rev_prev"].where(panel["ttm_rev_prev"] >= MIN_SCALE_REV)
+    margin = panel["ttm_op"] / rev
+    chg = margin - panel["ttm_op_prev"] / prev
+    return margin, chg.where(rev.notna() & prev.notna())
+
+
 def derive_ratios(panel: pd.DataFrame) -> pd.DataFrame:
     """Trailing and forward valuation; NaN wherever a sign or a denominator makes it meaningless."""
     out = panel.copy()
@@ -1039,8 +1147,9 @@ def derive_forward_valuation(panel: pd.DataFrame) -> pd.DataFrame:
     """Forward valuation from est_*_1y and the same day's market cap, then the v4 guard.
 
     fwd_valuation_guard (v4): |fwd_ey_1y| > FWD_EY_MAX, or a market-cap step the total return
-    does not explain (mcap_step_suspect). On a guarded row every FWD_VALUATION_COLS value is blanked;
-    trailing ratios are left as they are.
+    does not explain (mcap_step_suspect). On a guarded row every FWD_VALUATION_COLS value is blanked
+    and, since F03, the trailing price-scaled ratios (TRAILING_VALUATION_COLS) are blanked too:
+    the same bad share count / market cap feeds both (t260_v7 did this in its parquet only).
     """
     out = panel.copy()
     mcap = out["mcap"].where(out["mcap"] > 0)
@@ -1054,6 +1163,7 @@ def derive_forward_valuation(panel: pd.DataFrame) -> pd.DataFrame:
     guard = (out["fwd_ey_1y"].abs() > FWD_EY_MAX).fillna(False) | mcap_step_suspect(out)
     out["fwd_valuation_guard"] = guard.astype(bool)
     out.loc[guard, [c for c in FWD_VALUATION_COLS if c in out]] = np.nan
+    out.loc[guard, [c for c in TRAILING_VALUATION_COLS if c in out]] = np.nan  # F03
     return derive_v4_ranks(out)
 
 
@@ -1196,16 +1306,34 @@ def recurring_pat(raw: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
+def clean_expr(col: str, alias: str, have: set) -> str:
+    """SQL fragment for one concept: the silo ``<Concept>_clean`` column, when present, is
+    authoritative -- a quarantined (NULL clean) value stays NULL and never falls back to the
+    as-filed raw value (B_check defect 1: coalesce(clean, raw) restored the unit slip)."""
+    return f"{col}_clean AS {alias}" if f"{col}_clean" in have else f"{col} AS {alias}"
+
+
 def load_filings(con, sessions: pd.DatetimeIndex) -> tuple[pd.DataFrame, dict]:
-    """One row per (company, period) on the company's single reporting basis."""
+    """All result filings annotated with the causal basis at known_at (F01/F09).
+
+    When the snapshot carries silo ``<Concept>_clean`` columns (unit-quarantined
+    series), the cleaned value is taken as authoritative (NULL stays NULL). Both
+    bases are kept; quarter_facts serves parallel causal series from them.
+    """
+    have = {r[0] for r in con.execute(
+        "SELECT column_name FROM information_schema.columns WHERE table_name='results_key'").fetchall()}
+    clean = lambda col, alias: clean_expr(col, alias, have)  # noqa: E731
+    gnpa = ", PercentageOfGrossNpa AS gnpa_pct" if "PercentageOfGrossNpa" in have else ""
     raw = con.execute(
-        """SELECT file, trading_isin, taxonomy, consolidated, period_end, fy_start, known_at_utc, known_at_precision,
-                  RevenueFromOperations AS rev, ProfitLossForPeriod AS pat, InterestEarned AS interest,
+        f"""SELECT file, trading_isin, taxonomy, consolidated, period_end, fy_start, known_at_utc, known_at_precision,
+                  {clean('RevenueFromOperations', 'rev')}, {clean('ProfitLossForPeriod', 'pat')},
+                  InterestEarned AS interest,
                   Expenses AS expense, FinanceCosts AS fin_cost,
                   DepreciationDepletionAndAmortisationExpense AS dep,
                   ExceptionalItemsBeforeTax AS excbt_q,
-                  ytd_RevenueFromOperations AS ytd_rev, ytd_ProfitLossForPeriod AS ytd_pat,
-                  PaidUpValueOfEquityShareCapital AS pu, FaceValueOfEquityShareCapital AS fv
+                  {clean('ytd_RevenueFromOperations', 'ytd_rev')}, {clean('ytd_ProfitLossForPeriod', 'ytd_pat')},
+                  {clean('PaidUpValueOfEquityShareCapital', 'pu')},
+                  {clean('FaceValueOfEquityShareCapital', 'fv')}{gnpa}
            FROM results_key WHERE period_end >= '2016-01-01'"""
     ).df()
     meta = {"filings": len(raw), "known_at_precision": raw["known_at_precision"].value_counts().to_dict()}
@@ -1225,24 +1353,26 @@ def load_filings(con, sessions: pd.DatetimeIndex) -> tuple[pd.DataFrame, dict]:
     raw = raw.merge(fw._isin_entity(con), left_on="trading_isin", right_on="isin", how="left")
     meta["unmapped_isin"] = int(raw["entity_id"].isna().sum())
     raw = raw.dropna(subset=["entity_id", "period_end", "known_at_utc"])
+    raw["rev_from_interest"] = raw["rev"].isna() & raw["interest"].notna()  # F17: financials by concept
     raw["rev"] = raw["rev"].fillna(raw["interest"])  # a bank reports interest earned, not revenue
     raw["period_end"] = pd.to_datetime(raw["period_end"], errors="coerce")
     raw = recurring_pat(raw)
     meta["filings_with_nonrecurring_items"] = int((raw["pat"] - raw["pat_rec"]).abs().gt(0).sum())
-    chosen = fw.pick_basis(raw.dropna(subset=["period_end"]))
-    meta["chosen_basis_rows"] = len(chosen)
+    chosen = fw.annotate_causal_basis(raw.dropna(subset=["period_end"]))
+    meta["chosen_basis_rows"] = int(chosen["served_basis"].sum())
     chosen["session_utc"] = session_known(chosen["known_at_utc"], sessions)
     return chosen, meta
 
 
 def quarter_series(last: pd.DataFrame, shares: pd.DataFrame) -> pd.DataFrame:
-    """Reported and recurring TTM series from one filing per period, with clean share counts."""
+    """Reported and recurring bitemporal TTM series (parallel causal bases), with clean share counts."""
     last = last.assign(known_at_utc=last["session_utc"], fy_start=last["fy_start"].astype("string"))
     reported = fw.quarter_facts(last)
     recurring = fw.quarter_facts(last.assign(pat=last["pat_rec"], ytd_pat=last["ytd_pat_rec"]))
-    recurring = recurring[["entity_id", "period_end", "ttm_pat", "ttm_pat_prev"]].rename(
+    keys = ["entity_id", "period_end", "avail_date"] + (["basis"] if "basis" in recurring else [])
+    recurring = recurring[keys + ["ttm_pat", "ttm_pat_prev"]].rename(
         columns={"ttm_pat": "ttm_pat_recurring", "ttm_pat_prev": "ttm_pat_recurring_prev"})
-    out = reported.merge(recurring, on=["entity_id", "period_end"], how="left")
+    out = reported.merge(recurring, on=keys, how="left")
     out = out.merge(shares.assign(period_end=pd.to_datetime(shares["period_end"])),
                     on=["entity_id", "period_end"], how="left")
     out["shares"] = out["shares_clean"]
@@ -1264,7 +1394,8 @@ def half_year_series(
     quarter = con.execute("SELECT file, any_value(reporting_quarter) AS reporting_quarter "
                           "FROM results_filings GROUP BY file").df()
     wide = facts.pivot(index="file", columns="concept", values="value").reset_index()
-    rows = chosen[["file", "entity_id", "period_end", "fy_start", "known_at_utc", "session_utc",
+    served = chosen[chosen["served_basis"]] if "served_basis" in chosen else chosen  # F01 served stream
+    rows = served[["file", "entity_id", "period_end", "fy_start", "known_at_utc", "session_utc",
                    "rev", "ytd_rev"]].merge(wide, on="file", how="inner")
     rows = rows.merge(quarter, on="file", how="left")
     meta = {"files_dropped_as_unit_slips": int(rows["file"].isin(bad_files).sum())}
@@ -1288,15 +1419,15 @@ def half_year_series(
         meta["equity_rows_from_parent_or_shareholders_funds"] = int(alt.sum())
 
     keys = ["entity_id", "period_end"]
-    ocf = ttm_ocf_series(latest_filing(rows.dropna(subset=["ocf", "known"]), keys))
-    eq = latest_filing(rows.dropna(subset=["equity", "known"]), keys).sort_values(keys).reset_index(drop=True)
+    ocf = ttm_ocf_series(rows.dropna(subset=["ocf", "known"]))  # F08: revisions kept, bitemporal
+    eq = rows.dropna(subset=["equity", "known"]).sort_values([*keys, "known"]).reset_index(drop=True)
     flags = decade_glitch_flags(eq["entity_id"], eq["equity"])
     meta["equity_unit_slips"] = int(flags.sum())
     eq = eq[~flags]
     eq = eq[["entity_id", "period_end", "equity"]].assign(avail_date=eq["known"])
     rows["net_debt"] = net_debt_from_balance_sheet(rows)
     debt_rows = rows[~rows["entity_id"].isin(financial)].dropna(subset=["net_debt", "known"])
-    debt = latest_filing(debt_rows, keys).sort_values(keys).reset_index(drop=True)
+    debt = debt_rows.sort_values([*keys, "known"]).reset_index(drop=True)
     debt = debt[["entity_id", "period_end", "net_debt"]].assign(avail_date=debt["known"])
     meta["net_debt_points"] = int(len(debt))
     return ocf, eq.reset_index(drop=True), meta, debt.reset_index(drop=True)
@@ -1334,7 +1465,21 @@ def load_ar_equity(con, sessions: pd.DatetimeIndex, chosen: pd.DataFrame, xbrl_e
     ).df()
     ar = ar.merge(fw._isin_entity(con), on="isin", how="inner")
     ar["avail_date"] = fw.pit_sessions(ar["known_at_utc"], sessions)
-    basis = chosen.groupby("entity_id")["basis"].first()
+    # B_check defect 5: causal basis timeline -- the basis public at each session
+    # (causal_basis_at_known at the filing's session), never the last basis over
+    # the full history deciding earlier AR rows.
+    if "causal_basis_at_known" in chosen and "basis" in chosen and "session_utc" in chosen:
+        basis = (chosen.dropna(subset=["entity_id", "causal_basis_at_known"])
+                 .assign(avail_date=lambda f: pd.to_datetime(f["session_utc"]).dt.tz_localize(None).dt.normalize(),
+                         basis=lambda f: f["causal_basis_at_known"].astype("string"))
+                 [["entity_id", "avail_date", "basis"]]
+                 .sort_values(["entity_id", "avail_date"], kind="mergesort")
+                 .drop_duplicates(["entity_id", "avail_date"], keep="last"))
+    elif "basis" in chosen:
+        basis = (chosen.sort_values("known_at_utc", kind="mergesort")
+                 .groupby("entity_id", sort=False)["basis"].last())
+    else:
+        basis = chosen.groupby("entity_id")["consolidated"].first()
     paid_up = chosen.assign(avail_date=chosen["session_utc"].dt.tz_localize(None).dt.normalize())[
         ["entity_id", "pu", "avail_date"]]
     points, meta = ar_equity_points(ar, basis, xbrl_equity, paid_up)
@@ -1449,10 +1594,20 @@ def load_price_panel(con, start: str, end: str, batch: int = 400) -> pd.DataFram
 
 
 def financial_entities(chosen: pd.DataFrame, sectors: pd.DataFrame) -> set:
-    """Banks, NBFCs and other financials: sector label, else the XBRL taxonomy they file in."""
+    """Banks, NBFCs and other financials: sector label, XBRL taxonomy, or filing concepts (F17).
+
+    NSE's INTEGRATED taxonomy does not distinguish BANKING/NBFC, so an INTEGRATED
+    filer whose revenue is InterestEarned (rev_from_interest) or which reports a
+    gross-NPA percentage is a financial even with no sector label.
+    """
     by_sector = set(sectors.loc[sectors["sector"].isin(FINANCIAL_SECTORS), "entity_id"])
     by_taxonomy = set(chosen.loc[chosen["taxonomy"].isin(FINANCIAL_TAXONOMIES), "entity_id"])
-    return by_sector | by_taxonomy
+    by_concept = set()
+    if "rev_from_interest" in chosen:
+        by_concept |= set(chosen.loc[chosen["rev_from_interest"].fillna(False), "entity_id"])
+    if "gnpa_pct" in chosen:
+        by_concept |= set(chosen.loc[chosen["gnpa_pct"].notna(), "entity_id"])
+    return by_sector | by_taxonomy | by_concept
 
 
 # --------------------------------------------------------------------------- #
@@ -1492,10 +1647,16 @@ def attach_facts(
 
     stale = {}
     for period, cols, limit in limits:
-        old = (panel["date"] - pd.to_datetime(panel[period])).dt.days > limit
-        stale[period] = int(old.sum())
-        panel.loc[old, cols] = np.nan
-        panel.loc[old, period] = pd.NaT
+        days_old = (panel["date"] - pd.to_datetime(panel[period])).dt.days
+        if period == "equity_period_end" and "equity_from_ar" in panel:
+            # F07: AR-sourced equity may be served to 420d; XBRL equity only to 300d.
+            from_ar = panel["equity_from_ar"].fillna(False).astype(bool)
+            old = (days_old > limit) & ~from_ar | (days_old > MAX_AR_EQUITY_AGE_DAYS)
+        else:
+            old = days_old > limit
+        stale[period] = int(old.fillna(False).sum())
+        panel.loc[old.fillna(False), cols] = np.nan
+        panel.loc[old.fillna(False), period] = pd.NaT
     if "equity_from_ar" in panel:
         panel["equity_from_ar"] = panel["equity_from_ar"].fillna(False).astype(bool)
     known = pd.to_datetime(panel.pop("pat_avail")) <= panel["date"]
@@ -1512,10 +1673,15 @@ def assemble(con, start: str, end: str, workers: int = 1) -> tuple[pd.DataFrame,
     financial = financial_entities(chosen, sectors)
     events = con.execute("SELECT entity_id, ex_date, kind, price_factor FROM adj_factor").df()
 
-    last = latest_filing(chosen, ["entity_id", "period_end"])
+    last = latest_filing(chosen, ["entity_id", "period_end", "basis"] if "basis" in chosen
+                         else ["entity_id", "period_end"])
     last, bad_files, meta["unit_slip_quarantine"] = quarantine_scale_glitches(last)
-    filed = last.assign(known=last["session_utc"].dt.tz_localize(None).dt.normalize(),
-                        shares=last["pu"] / last["fv"].where(last["fv"] > 0))
+    filed_all = last.assign(known=last["session_utc"].dt.tz_localize(None).dt.normalize(),
+                            shares=last["pu"] / last["fv"].where(last["fv"] > 0))
+    # One share-count row per period: prefer a valid pu/fv (either basis), else latest.
+    filed = (filed_all.assign(_valid=filed_all["shares"].notna())
+             .sort_values(["entity_id", "period_end", "_valid", "known"], kind="mergesort")
+             .drop_duplicates(["entity_id", "period_end"], keep="last"))
     shares, meta["share_counts"] = clean_share_counts(filed[["entity_id", "period_end", "known", "shares"]], events)
     quarters = quarter_series(last, shares)
     ocf, xbrl_equity, meta["half_year"], debt = half_year_series(con, chosen, bad_files, financial)
@@ -1531,6 +1697,10 @@ def assemble(con, start: str, end: str, workers: int = 1) -> tuple[pd.DataFrame,
     panel = panel.merge(insider, on=["date", "entity_id"], how="left")
     panel = panel.merge(sectors, on="entity_id", how="left")
     panel["is_financial"] = panel["entity_id"].isin(financial)
+    neg_rev = int((panel["ttm_rev"] < 0).sum())  # F19: negative TTM revenue is a unit artefact, never served
+    panel.loc[panel["ttm_rev"] < 0, "ttm_rev"] = np.nan
+    panel.loc[panel["ttm_rev_prev"] < 0, "ttm_rev_prev"] = np.nan
+    meta["negative_ttm_rev_blanked"] = neg_rev
 
     position = pd.Series(np.arange(len(sessions)), index=sessions)
     at = position.reindex(panel["date"]).to_numpy(dtype=int)
@@ -1546,10 +1716,7 @@ def assemble(con, start: str, end: str, workers: int = 1) -> tuple[pd.DataFrame,
     panel, meta["implausible_mcap_rows_blanked"] = guard_mcap(panel)
     panel, meta["implausible_vs_mcap_blanked"] = guard_vs_mcap(panel)
     panel["insider_net_to_mcap"] = panel["insider_net_3m"] / panel["mcap"]
-    panel["op_margin"] = panel["ttm_op"] / panel["ttm_rev"].where(panel["ttm_rev"] > 0)
-    panel["op_margin_chg"] = panel["op_margin"] - panel["ttm_op_prev"] / panel["ttm_rev_prev"].where(
-        panel["ttm_rev_prev"] > 0
-    )
+    panel["op_margin"], panel["op_margin_chg"] = op_margin_series(panel)  # F19: MIN_SCALE_REV gate
     panel.loc[panel["is_financial"], ["op_margin", "op_margin_chg"]] = np.nan  # a bank's expenses are not COGS
     panel["is_exceptional_heavy"] = exceptional_flags(panel)
     panel = derive_ratios(panel)
