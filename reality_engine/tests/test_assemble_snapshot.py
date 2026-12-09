@@ -128,6 +128,10 @@ def world(tmp_path: Path, *, omit=(), unlisted=False) -> dict:
     c_tables["isin_entity"] = (["isin VARCHAR", "entity_id VARCHAR", "run_id VARCHAR", "src_row VARCHAR"],
                                [("INE0001A01001", "INE0001", "run-c", "isin:INE0001A01001"),
                                 ("INE0002B01001", "INE0002", "run-c", "isin:INE0002B01001")])
+    c_tables["bse_insider_known_at"] = (
+        ["isin VARCHAR", "entity_id VARCHAR", "known_at_utc TIMESTAMP", "run_id VARCHAR", "src_row VARCHAR"],
+        [("INE0001A01001", "INE0001", "2022-06-28 18:29:59", "run-c", "bi:1")],
+    )
     silo_c = tmp_path / "c" / "silo.duckdb"
     silo_c.parent.mkdir(parents=True, exist_ok=True)
     _duck(silo_c, {k: v for k, v in c_tables.items() if k not in omit})

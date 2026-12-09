@@ -636,12 +636,16 @@ def build(silo_paths: dict[str, Path], old_snapshot: Path, out: Path, plan: list
 
 
 def _pit_stats(con, table: str):
-    cols = [r[0] for r in con.execute(f"DESCRIBE \"{table}\"").fetchall()]
+    cols = [r[0] for r in con.execute(f'DESCRIBE "{table}"').fetchall()]
     if "known_at_utc" not in cols:
         return None, None, None, None
-    with_src, bad, lo, hi = con.execute(
-        f"SELECT count(known_at_src), count(*) FILTER (WHERE known_at_src IS NOT NULL "
-        f"AND known_at_utc IS NULL), min(known_at_utc), max(known_at_utc) FROM \"{table}\"").fetchone()
+    if "known_at_src" in cols:
+        with_src, bad, lo, hi = con.execute(
+            f'SELECT count(known_at_src), count(*) FILTER (WHERE known_at_src IS NOT NULL '
+            f'AND known_at_utc IS NULL), min(known_at_utc), max(known_at_utc) FROM "{table}"').fetchone()
+    else:
+        with_src, bad = None, 0
+        lo, hi = con.execute(f'SELECT min(known_at_utc), max(known_at_utc) FROM "{table}"').fetchone()
     return with_src, bad, (str(lo) if lo else None), (str(hi) if hi else None)
 
 

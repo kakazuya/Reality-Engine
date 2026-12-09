@@ -195,4 +195,5 @@ Silent-change counts measured by the A_check_2 checker (9 Dec): inferred-jump na
 
 
 - 10 Dec 03:57 IST: A_check_1 fix: `assemble_snapshot.py:_stamp_events` gives the rebuilt `events` table `run_id` and `src_row` (7 tests pass).
+- 10 Dec 04:33 IST: `assemble_snapshot.py:_pit_stats` now handles tables that carry `known_at_utc` without `known_at_src` (e.g. `bse_insider_known_at`, discovered on the first full assembly run); fixture updated in `test_assemble_snapshot.py` (7 tests pass).
 
