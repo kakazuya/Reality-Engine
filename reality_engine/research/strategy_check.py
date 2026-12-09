@@ -84,6 +84,12 @@ CLI::
         --version v1 --out LOCKS_DIR --snapshot SNAP --panel PANEL \
         [--extra-feature EXTRA.parquet ...]
     python -m reality_engine.research.strategy_check verify LOCK.json
+    python -m reality_engine.research.strategy_check seal LOCK.json
+
+``seal`` recomputes and stores ``record_sha256`` (over lock_id,
+engine_signature, spec_sha256 and the input file hashes) in a lock
+record; ``factor_loop lock`` calls it after adding ``lock_id`` and
+``engine_signature`` to the record this tool writes.
 
 Run tests with an empty ``REALITY_DATA_ROOT`` and ``PYTHONPATH=.``.
 """
@@ -1491,13 +1497,32 @@ def _total_return(navs: Sequence[float]) -> float:
     return float(navs[-1]) / float(navs[0]) - 1.0
 
 
+def _refuse_2026_window(lo: str, hi: str, label: Optional[str],
+                        live_authorized: bool) -> None:
+    """Function-level live guard: a window touching 2026 (hi >= 2026-01-01,
+    or labelled live) computes only through the guarded live path, which
+    sets ``live_authorized`` after :func:`check_live_lock` passes."""
+    if live_authorized:
+        return
+    if hi >= LIVE_START or label == "live":
+        raise ValueError(
+            f"refusing window {lo}..{hi}: it touches 2026; a 2026 window runs only "
+            "through the guarded live path (verified lock with engine_signature, "
+            "matching loaded files, exactly one logged engine look) — "
+            "use `check --window live --lock-file LOCK.json`")
+
+
 def compute_result(spec: CheckedSpec, panel: pd.DataFrame, market: Market,
                    window: Optional[Tuple[str, str]] = None,
                    window_label: Optional[str] = None,
-                   first_signal: str = "pre_window") -> Dict[str, Any]:
+                   first_signal: str = "pre_window",
+                   live_authorized: bool = False) -> Dict[str, Any]:
     """Legacy (``window=None``) learn/check/prove result, or a single
-    windowed result labelled ``live``/``custom`` when ``window`` is given."""
+    windowed result labelled ``live``/``custom`` when ``window`` is given.
+    ``live_authorized`` is internal: only the verified live path sets it."""
     if window is not None:
+        _refuse_2026_window(str(window[0])[:10], str(window[1])[:10],
+                            window_label, live_authorized)
         return _compute_windowed_result(spec, panel, market, window,
                                         window_label or "custom",
                                         first_signal=first_signal)
@@ -1635,17 +1660,40 @@ def run_check_windowed(spec_raw: Mapping[str, Any], snapshot: Path, panel_path: 
                        extra_paths: Sequence[Path] = (),
                        window: Tuple[str, Optional[str]] = (LIVE_START, None),
                        window_label: Optional[str] = None,
-                       first_signal: str = "pre_window") -> Dict[str, Any]:
+                       first_signal: str = "pre_window",
+                       live_authorized: bool = False) -> Dict[str, Any]:
     """Windowed recomputation. ``window[1] is None`` (live) ends the window
-    on the last day present in the loaded market data."""
+    on the last day present in the loaded market data. A window touching
+    2026 is refused here (before any file is read) unless
+    ``live_authorized`` — set only by :func:`run_live_check` after the
+    full live guard passes."""
+    lo0 = str(window[0])[:10]
+    hi0 = str(window[1])[:10] if window[1] else None
+    if not live_authorized and (lo0 >= LIVE_START or (hi0 is not None and hi0 >= LIVE_START)):
+        _refuse_2026_window(lo0, hi0 or lo0, window_label, live_authorized)
     spec = parse_spec(spec_raw)
     panel = load_panel(Path(panel_path), [Path(p) for p in extra_paths or ()])
     market = load_market(Path(snapshot), panel)
-    lo = str(window[0])[:10]
-    hi = str(window[1])[:10] if window[1] else (market.days[-1] if market.days else lo)
+    lo = lo0
+    hi = hi0 if hi0 else (market.days[-1] if market.days else lo)
     label = window_label or ("live" if lo == LIVE_START and not window[1] else "custom")
     return compute_result(spec, panel, market, window=(lo, hi), window_label=label,
-                          first_signal=first_signal)
+                          first_signal=first_signal, live_authorized=live_authorized)
+
+
+def run_live_check(spec_raw: Mapping[str, Any], snapshot: Path, panel_path: Path,
+                   extra_paths: Sequence[Path] = (), *,
+                   lock_path: Path,
+                   live_looks_path: Path = DEFAULT_LIVE_LOOKS) -> Dict[str, Any]:
+    """The guarded live path — the only caller allowed to set
+    ``live_authorized``: verify the lock, bind the files actually loaded
+    to it, require exactly one logged engine look, then recompute 2026."""
+    check_live_lock(spec_raw, Path(lock_path), Path(live_looks_path),
+                    snapshot_path=Path(snapshot), panel_path=Path(panel_path),
+                    extra_paths=[Path(p) for p in extra_paths or ()])
+    return run_check_windowed(
+        spec_raw, Path(snapshot), Path(panel_path), list(extra_paths or ()),
+        window=(LIVE_START, None), window_label="live", live_authorized=True)
 
 
 # --------------------------------------------------------------------------- #
@@ -1914,6 +1962,49 @@ def _diff_paths(a: Any, b: Any, prefix: str = "", limit: int = 10) -> List[str]:
     return [] if a == b else [prefix or "$"]
 
 
+def _record_payload(record: Mapping[str, Any]) -> Dict[str, Any]:
+    """Identity fields sealed by ``record_sha256``: who the lock is
+    (lock_id, engine signature), which spec, and which input files."""
+    return {
+        "lock_id": record.get("lock_id") or record.get("lock_version"),
+        "engine_signature": record.get("engine_signature"),
+        "spec_sha256": record.get("spec_sha256"),
+        "snapshot_sha256": (record.get("snapshot") or {}).get("sha256")
+        if isinstance(record.get("snapshot"), Mapping) else None,
+        "panel_sha256": (record.get("panel") or {}).get("sha256")
+        if isinstance(record.get("panel"), Mapping) else None,
+        "extra_feature_sha256s": [
+            (f or {}).get("sha256") if isinstance(f, Mapping) else None
+            for f in record.get("extra_features") or []],
+    }
+
+
+def _record_sha256(record: Mapping[str, Any]) -> str:
+    return hashlib.sha256(canonical_json(_record_payload(record)).encode("utf-8")).hexdigest()
+
+
+def seal_record(record: Mapping[str, Any]) -> Dict[str, Any]:
+    """Return a copy of a lock record with ``record_sha256`` (re)computed
+    over its identity fields. This detects accidental or casual edits;
+    it is not a signature — anyone can recompute it."""
+    out = dict(record)
+    out["record_sha256"] = _record_sha256(out)
+    return out
+
+
+def seal_lock(lock_path: Path) -> Dict[str, Any]:
+    """Recompute and store ``record_sha256`` in the lock file at
+    ``lock_path``; returns the updated record. ``factor_loop lock``
+    calls this after adding ``lock_id``/``engine_signature``."""
+    lock_path = Path(lock_path)
+    record = json.loads(lock_path.read_text(encoding="utf-8"))
+    if not isinstance(record, Mapping):
+        raise ValueError(f"lock file {lock_path} must hold one JSON object")
+    sealed = seal_record(record)
+    lock_path.write_text(json.dumps(sealed, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    return sealed
+
+
 def write_lock(spec_raw: Mapping[str, Any], version: str, out: Path,
                snapshot: Path, panel_path: Path,
                extra_paths: Sequence[Path] = ()) -> Tuple[Path, Dict[str, Any]]:
@@ -1938,6 +2029,10 @@ def write_lock(spec_raw: Mapping[str, Any], version: str, out: Path,
         "numbers_sha256": _numbers_sha256(
             _numbers_payload(checker_block, indices_metrics)),
     }
+    # Sealed here over lock_version-as-lock_id with no engine_signature
+    # yet; `factor_loop lock` adds lock_id/engine_signature and re-seals
+    # (seal_lock), and `verify` checks this hash on every record.
+    record["record_sha256"] = _record_sha256(record)
     out_path = Path(out)
     if out_path.suffix == ".json":
         target = out_path
@@ -2008,6 +2103,27 @@ def verify_lock(lock_path: Path, recompute: bool = False) -> Dict[str, Any]:
                        "actual_sha256": actual_numbers,
                        "pass": bool(actual_numbers == record.get("numbers_sha256"))})
 
+    # Identity: the record's lock_id must equal the file's stem (a record
+    # copied/renamed under another name is refused), and record_sha256
+    # must seal lock_id/engine_signature/spec_sha256/file hashes.
+    lock_id_val = record.get("lock_id") or record.get("lock_version")
+    stem_ok = bool(lock_id_val) and str(lock_id_val) == Path(lock_path).stem
+    checks.append({"item": "lock_id_stem", "path": None,
+                   "expected": Path(lock_path).stem,
+                   "actual": str(lock_id_val) if lock_id_val else None,
+                   "pass": bool(stem_ok),
+                   "note": None if stem_ok else
+                   "lock_id in the record does not equal the lock file stem"})
+    if not record.get("record_sha256"):
+        checks.append({"item": "record_sha256", "path": None, "pass": False,
+                       "note": "lock lacks record_sha256; seal or re-lock it"})
+    else:
+        actual_record = _record_sha256(record)
+        checks.append({"item": "record_sha256", "path": None,
+                       "expected_sha256": record.get("record_sha256"),
+                       "actual_sha256": actual_record,
+                       "pass": bool(actual_record == record.get("record_sha256"))})
+
     if recompute:
         try:
             snap_path = Path(str((record.get("snapshot") or {})["path"]))
@@ -2034,26 +2150,57 @@ def verify_lock(lock_path: Path, recompute: bool = False) -> Dict[str, Any]:
 # Live-window guard (T-295): recompute only after the one logged engine look
 # --------------------------------------------------------------------------- #
 def _count_live_looks(lock_id: str, live_looks: Path) -> int:
-    """Number of live-look entries logged for ``lock_id`` (0 if file absent)."""
+    """Number of live-look entries logged for ``lock_id`` (0 if file absent).
+
+    Fail closed: a malformed line (not a JSON object with a string
+    ``lock_id``) raises ValueError instead of being skipped, and lock ids
+    are compared exactly (no stripping, no coercion)."""
     p = Path(live_looks)
     if not p.exists():
         return 0
     n = 0
-    for line in p.read_text(encoding="utf-8", errors="ignore").splitlines():
+    for i, line in enumerate(p.read_text(encoding="utf-8", errors="ignore").splitlines(), start=1):
+        if not line.strip():
+            raise ValueError(f"malformed line {i} in live-looks file {p}: blank line")
         try:
-            if json.loads(line).get("lock_id") == str(lock_id):
-                n += 1
-        except (ValueError, AttributeError):
-            continue
+            entry = json.loads(line)
+        except ValueError as exc:
+            raise ValueError(f"malformed line {i} in live-looks file {p}: {exc}") from exc
+        if not isinstance(entry, Mapping) or not isinstance(entry.get("lock_id"), str):
+            raise ValueError(
+                f"malformed line {i} in live-looks file {p}: "
+                "expected a JSON object with a string lock_id")
+        if entry["lock_id"] == lock_id:
+            n += 1
     return n
 
 
+def _loaded_file_sha256(cli_path: Path, frec: Any, what: str) -> str:
+    """SHA-256 of the file actually passed on the command line. When it is
+    the locked path itself, ``verify`` already hashed it, so reuse that;
+    a substituted copy at another path is hashed here and compared."""
+    cli_path = Path(cli_path)
+    if not cli_path.exists():
+        raise ValueError(f"--window live: {what} file passed on the command line "
+                         f"does not exist: {cli_path}")
+    locked_path = frec.get("path") if isinstance(frec, Mapping) else None
+    if locked_path and cli_path.resolve() == Path(str(locked_path)).resolve():
+        return str(frec.get("sha256"))
+    return sha256_file(cli_path)
+
+
 def check_live_lock(spec_raw: Mapping[str, Any], lock_path: Path,
-                    live_looks_path: Path = DEFAULT_LIVE_LOOKS) -> Dict[str, Any]:
+                    live_looks_path: Path = DEFAULT_LIVE_LOOKS,
+                    snapshot_path: Optional[Path] = None,
+                    panel_path: Optional[Path] = None,
+                    extra_paths: Optional[Sequence[Path]] = None) -> Dict[str, Any]:
     """Refuse (ValueError) unless the lock verifies, carries an
-    ``engine_signature``, matches ``spec_raw``, and exactly one engine look
-    is already logged for its ``lock_id``. Returns the lock record. This
-    tool never writes a look; it only recomputes after one."""
+    ``engine_signature`` sealed by a matching ``record_sha256``, matches
+    ``spec_raw``, the files actually loaded (``snapshot_path``,
+    ``panel_path``, ``extra_paths`` — when given) hash to the locked
+    hashes with exactly the locked extra-feature set, and exactly one
+    engine look is already logged for its ``lock_id``. Returns the lock
+    record. This tool never writes a look; it only recomputes after one."""
     lock_path = Path(lock_path)
     if not lock_path.exists():
         raise ValueError(f"--window live needs a readable --lock-file: {lock_path} does not exist")
@@ -2074,6 +2221,15 @@ def check_live_lock(spec_raw: Mapping[str, Any], lock_path: Path,
         raise ValueError(
             f"lock record {lock_path} has no engine_signature; "
             "re-lock with the engine lock command before any live recomputation")
+    if not record.get("record_sha256"):
+        raise ValueError(
+            f"lock record {lock_path} has no record_sha256; "
+            "seal it (`strategy_check seal`) or re-lock before any live recomputation")
+    if _record_sha256(record) != record.get("record_sha256"):
+        raise ValueError(
+            f"lock record {lock_path} record_sha256 does not match its identity "
+            "fields (lock_id/engine_signature/spec_sha256/input hashes were edited); "
+            "seal or re-lock it before any live recomputation")
     lock_id = record.get("lock_id") or record.get("lock_version")
     if not lock_id or not str(lock_id).strip():
         raise ValueError(f"lock record {lock_path} has no lock_id; cannot check the logged engine look")
@@ -2088,6 +2244,44 @@ def check_live_lock(spec_raw: Mapping[str, Any], lock_path: Path,
             f"spec does not match lock record {lock_path} "
             f"(spec_sha256 {spec_sha256(cli_spec)} vs lock {record.get('spec_sha256')}); "
             "--window live recomputes the locked spec only")
+    # Bind the files actually loaded to the lock: not only the paths
+    # recorded in the lock must still hash correctly (verify above), the
+    # --snapshot/--panel/--extra-feature files handed to this run must be
+    # those files, and the extra-feature set must match exactly.
+    if snapshot_path is not None:
+        actual = _loaded_file_sha256(Path(snapshot_path), record.get("snapshot"), "snapshot")
+        want = (record.get("snapshot") or {}).get("sha256") \
+            if isinstance(record.get("snapshot"), Mapping) else None
+        if actual != want:
+            raise ValueError(
+                f"snapshot file passed on the command line ({snapshot_path}, sha256 {actual}) "
+                f"does not match the lock record ({want}); refusing substituted input")
+    if panel_path is not None:
+        actual = _loaded_file_sha256(Path(panel_path), record.get("panel"), "panel")
+        want = (record.get("panel") or {}).get("sha256") \
+            if isinstance(record.get("panel"), Mapping) else None
+        if actual != want:
+            raise ValueError(
+                f"panel file passed on the command line ({panel_path}, sha256 {actual}) "
+                f"does not match the lock record ({want}); refusing substituted input")
+    if extra_paths is not None:
+        locked_extras = list(record.get("extra_features") or [])
+        if len(extra_paths) != len(locked_extras):
+            raise ValueError(
+                f"extra-feature files passed on the command line ({len(extra_paths)}) do not "
+                f"match the lock record set ({len(locked_extras)}); refusing substituted input")
+        actual_hashes = sorted(
+            _loaded_file_sha256(Path(p), locked_extras[i], f"extra-feature[{i}]")
+            if i < len(locked_extras) else sha256_file(Path(p))
+            for i, p in enumerate(extra_paths))
+        want_hashes = sorted(
+            str((f or {}).get("sha256")) if isinstance(f, Mapping) else ""
+            for f in locked_extras)
+        if actual_hashes != want_hashes:
+            raise ValueError(
+                "extra-feature files passed on the command line do not match the lock "
+                f"record set (sha256 {actual_hashes} vs locked {want_hashes}); "
+                "refusing substituted input")
     n_looks = _count_live_looks(lock_id, Path(live_looks_path))
     if n_looks != 1:
         raise ValueError(
@@ -2181,6 +2375,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_verify.add_argument("--recompute", action="store_true",
                           help="also re-run the check and compare every recorded number")
 
+    p_seal = sub.add_parser("seal", help="recompute and store record_sha256 in a lock record")
+    p_seal.add_argument("lockfile")
+
     args = parser.parse_args(argv)
     try:
         if args.cmd == "check":
@@ -2198,11 +2395,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     raise ValueError(
                         "--window live requires --lock-file LOCK.json (a verified lock "
                         "record with an engine_signature and exactly one logged engine look)")
-                check_live_lock(spec_raw, Path(args.lock_file), Path(args.live_looks))
-                result = run_check_windowed(
+                result = run_live_check(
                     spec_raw, Path(args.snapshot), Path(args.panel), extras,
-                    window=(LIVE_START, None), window_label="live",
-                    first_signal=args.first_signal)
+                    lock_path=Path(args.lock_file),
+                    live_looks_path=Path(args.live_looks))
             elif args.window_start or args.window_end:
                 if not (args.window_start and args.window_end):
                     raise ValueError("--window-start and --window-end must be given together")
@@ -2260,6 +2456,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(json.dumps(outcome, indent=1))
             print(f"VERIFY: {outcome['overall']}", file=sys.stderr)
             return 0 if outcome["overall"] == "PASS" else 1
+        if args.cmd == "seal":
+            sealed = seal_lock(Path(args.lockfile))
+            print(f"record_sha256: {sealed['record_sha256']}")
+            return 0
     except (ValueError, FileNotFoundError, KeyError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

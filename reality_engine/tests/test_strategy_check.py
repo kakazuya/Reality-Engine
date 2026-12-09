@@ -384,8 +384,12 @@ def test_windowed_custom_hand_nav_starts_in_cash():
     panel, mkt, idx = _frames_range("2025-12-01", "2026-03-31", "2026-02-15",
                                     _PANEL_2026, declining=True)
     market = sc.build_market(mkt, idx, None)
+    # live_authorized simulates the guarded live path (the only caller
+    # allowed to set it); direct calls without it refuse 2026 windows
+    # (test_direct_api_refuses_2026_window).
     res = sc.compute_result(sc.parse_spec(_spec()), panel, market,
-                            window=("2026-01-01", "2026-03-31"), window_label="custom")
+                            window=("2026-01-01", "2026-03-31"), window_label="custom",
+                            live_authorized=True)
     p = CAP / 15.0
     # Engine rule (default): fresh cash, but the last pre-window signal
     # (2025-12-31) trades on the first window session 2026-01-01: buy p of
@@ -421,7 +425,7 @@ def test_windowed_custom_hand_nav_starts_in_cash():
     # 2026-01-30 signal trades on 2026-02-02, no rebalance trim.
     res_iw = sc.compute_result(sc.parse_spec(_spec()), panel, market,
                                window=("2026-01-01", "2026-03-31"), window_label="custom",
-                               first_signal="in_window")
+                               first_signal="in_window", live_authorized=True)
     assert res_iw["window"]["first_signal"] == "in_window"
     assert res_iw["nav_path"]["after_tax"][0] == pytest.approx(CAP, rel=1e-12)
     assert res_iw["strategy"]["costs_inr"] == pytest.approx(0.0075 * p, abs=1e-6)
@@ -484,6 +488,9 @@ def _amend_lock(lockfile: Path, signature: bool = True, lock_id: str = "v1") -> 
         record["engine_signature"] = "test-signature"
     record["lock_id"] = lock_id
     lockfile.write_text(json.dumps(record, indent=1, sort_keys=True), encoding="utf-8")
+    # Simulates factor_loop lock: after adding lock_id/engine_signature
+    # the record is re-sealed so record_sha256 covers the new identity.
+    sc.seal_lock(lockfile)
 
 
 def _write_looks(path: Path, lock_id: str, count: int) -> None:
@@ -606,3 +613,138 @@ def test_past_research_window_without_lock(tmp_path, capsys):
     # Base is day-1 NAV (CAP-0.003p after opening buy fees).
     assert result["strategy"]["total_return"] == pytest.approx(
         (CAP - 0.006 * p) / (CAP - 0.003 * p) - 1.0, rel=1e-9)
+
+
+# --------------------------------------------------------------------------- #
+# T-295 check defeats: loaded-file binding, lock identity/seal, fail-closed
+# looks, function-level 2026 guard
+# --------------------------------------------------------------------------- #
+def _make_live_lock(tmp_path: Path, stem: str = "", with_extra: bool = False):
+    panel_rows = [{"date": "2020-12-31", "entity_id": "AAA", "sig": 2.0, "bad": 0},
+                  {"date": "2020-12-31", "entity_id": "BBB", "sig": 1.0, "bad": 0}] + _PANEL_2026
+    panel, mkt, idx = _frames_range("2020-12-01", "2026-03-31", "2026-02-15", panel_rows)
+    spec_path, snap, panel_path = _write_inputs(tmp_path, panel, mkt, idx, stem=stem)
+    extra_path = None
+    lock_args = ["lock", str(spec_path), "--version", "v1",
+                 "--out", str(tmp_path / f"{stem}locks"),
+                 "--snapshot", str(snap), "--panel", str(panel_path)]
+    if with_extra:
+        extra_path = tmp_path / f"{stem}extra.parquet"
+        pd.DataFrame([
+            {"entity_id": "AAA", "date": "2021-01-01", "known_at": "2021-01-01", "feat": 1.0},
+            {"entity_id": "BBB", "date": "2021-01-01", "known_at": "2021-01-01", "feat": 1.0},
+        ]).to_parquet(extra_path, index=False)
+        lock_args += ["--extra-feature", str(extra_path)]
+    assert sc.main(lock_args) == 0
+    lockfile = tmp_path / f"{stem}locks" / "v1.json"
+    _amend_lock(lockfile)
+    looks = tmp_path / f"{stem}looks.jsonl"
+    _write_looks(looks, "v1", 1)
+    return spec_path, snap, panel_path, extra_path, lockfile, looks
+
+
+def _live_cli(spec_path, snap, panel_path, lockfile, looks, extra=None):
+    args = ["check", str(spec_path), "--snapshot", str(snap), "--panel", str(panel_path),
+            "--window", "live", "--lock-file", str(lockfile), "--live-looks", str(looks)]
+    if extra is not None:
+        args += ["--extra-feature", str(extra)]
+    return args
+
+
+def test_live_refuses_substituted_panel_and_extra(tmp_path, capsys):
+    spec_path, snap, panel_path, extra_path, lockfile, looks = _make_live_lock(
+        tmp_path, stem="bind_", with_extra=True)
+    # Substituted panel at a different path; the locked panel is untouched.
+    sub_panel = pd.read_parquet(panel_path)
+    sub_panel.loc[(sub_panel["entity_id"] == "AAA")
+                  & (sub_panel["date"] == "2026-01-30"), "sig"] = 9.0
+    sub_panel_path = tmp_path / "bind_sub_panel.parquet"
+    sub_panel.to_parquet(sub_panel_path, index=False)
+    rc = sc.main(_live_cli(spec_path, snap, sub_panel_path, lockfile, looks, extra_path))
+    assert rc == 2
+    assert "does not match the lock record" in capsys.readouterr().err
+    # Substituted extra feature.
+    sub_extra = pd.read_parquet(extra_path)
+    sub_extra["feat"] = 2.0
+    sub_extra_path = tmp_path / "bind_sub_extra.parquet"
+    sub_extra.to_parquet(sub_extra_path, index=False)
+    rc = sc.main(_live_cli(spec_path, snap, panel_path, lockfile, looks, sub_extra_path))
+    assert rc == 2
+    assert "extra-feature" in capsys.readouterr().err
+    capsys.readouterr()
+    # Extra-feature set must match exactly: omitting it also refuses.
+    rc = sc.main(_live_cli(spec_path, snap, panel_path, lockfile, looks, extra=None))
+    assert rc == 2
+    assert "extra-feature" in capsys.readouterr().err
+
+
+def test_verify_lock_id_stem_record_and_seal(tmp_path, capsys):
+    _, _, _, _, lockfile, _ = _make_live_lock(tmp_path, stem="id_")
+    record = json.loads(lockfile.read_text(encoding="utf-8"))
+    assert sc.verify_lock(lockfile)["overall"] == "PASS"
+
+    # Lock record copied under another name: lock_id != file stem.
+    renamed = tmp_path / "renamed.json"
+    renamed.write_bytes(lockfile.read_bytes())
+    outcome = sc.verify_lock(renamed)
+    assert outcome["overall"] == "FAIL"
+    assert [c for c in outcome["checks"] if c["item"] == "lock_id_stem"][0]["pass"] is False
+
+    # Edited engine_signature without re-sealing: record hash mismatch.
+    edited = dict(record, engine_signature="forged-signature")
+    e1 = tmp_path / "e1" / "v1.json"
+    e1.parent.mkdir()
+    e1.write_text(json.dumps(edited, indent=1, sort_keys=True), encoding="utf-8")
+    outcome = sc.verify_lock(e1)
+    assert outcome["overall"] == "FAIL"
+    assert [c for c in outcome["checks"] if c["item"] == "record_sha256"][0]["pass"] is False
+
+    # Edited lock_id: both identity checks fail.
+    edited2 = dict(record, lock_id="zzz")
+    e2 = tmp_path / "e2" / "v1.json"
+    e2.parent.mkdir()
+    e2.write_text(json.dumps(edited2, indent=1, sort_keys=True), encoding="utf-8")
+    outcome = sc.verify_lock(e2)
+    assert outcome["overall"] == "FAIL"
+    assert [c for c in outcome["checks"] if c["item"] == "record_sha256"][0]["pass"] is False
+    assert [c for c in outcome["checks"] if c["item"] == "lock_id_stem"][0]["pass"] is False
+
+    # Seal: a record missing record_sha256 fails, `seal` repairs it.
+    unsealed = dict(record)
+    unsealed.pop("record_sha256", None)
+    e3 = tmp_path / "e3" / "v1.json"
+    e3.parent.mkdir()
+    e3.write_text(json.dumps(unsealed, indent=1, sort_keys=True), encoding="utf-8")
+    assert sc.verify_lock(e3)["overall"] == "FAIL"
+    assert sc.main(["seal", str(e3)]) == 0
+    capsys.readouterr()
+    sealed = json.loads(e3.read_text(encoding="utf-8"))
+    assert sealed["record_sha256"] == sc._record_sha256(sealed)
+    assert sc.verify_lock(e3)["overall"] == "PASS"
+
+
+def test_live_refuses_malformed_looks_line(tmp_path, capsys):
+    spec_path, snap, panel_path, _, lockfile, looks = _make_live_lock(tmp_path, stem="look_")
+    looks.write_text(json.dumps({"lock_id": "v1"}) + "\nnot json\n", encoding="utf-8")
+    rc = sc.main(_live_cli(spec_path, snap, panel_path, lockfile, looks))
+    assert rc == 2
+    assert "malformed line 2" in capsys.readouterr().err
+    # Lock ids compare exactly: " v1" is not counted as the look for v1.
+    _write_looks(looks, " v1", 1)
+    rc = sc.main(_live_cli(spec_path, snap, panel_path, lockfile, looks))
+    assert rc == 2
+    assert "found 0" in capsys.readouterr().err
+
+
+def test_direct_api_refuses_2026_window(tmp_path):
+    panel, mkt, idx = _frames_range("2025-12-01", "2026-03-31", "2026-02-15", _PANEL_2026)
+    market = sc.build_market(mkt, idx, None)
+    with pytest.raises(ValueError, match="touches 2026"):
+        sc.compute_result(sc.parse_spec(_spec()), panel, market,
+                          window=("2026-01-01", "2026-03-31"), window_label="custom")
+    # Refuses before reading any file when the window starts in 2026.
+    with pytest.raises(ValueError, match="touches 2026"):
+        sc.run_check_windowed(_spec(), tmp_path / "nope.duckdb", tmp_path / "nope.parquet",
+                              (), window=("2026-01-01", "2026-03-31"))
+    with pytest.raises(ValueError, match="touches 2026"):
+        sc.run_check_windowed(_spec(), tmp_path / "nope.duckdb", tmp_path / "nope.parquet")

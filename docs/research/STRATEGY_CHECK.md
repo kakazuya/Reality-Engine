@@ -168,6 +168,7 @@ python -m reality_engine.research.strategy_check lock SPEC.json `
   [--extra-feature EXTRA.parquet ...]
 python -m reality_engine.research.strategy_check verify LOCKS/v1.json
 python -m reality_engine.research.strategy_check verify LOCKS/v1.json --recompute
+python -m reality_engine.research.strategy_check seal LOCKS/v1.json
 ```
 
 `lock` runs the recomputation and writes `<version>.json` under `--out`
@@ -181,19 +182,28 @@ costs, tax, trades, cash days, staged-execution counts, verdict legs
 and per-index prove numbers. The record also carries the five indices'
 metrics for every window (`indices`) and `numbers_sha256`, the sha256
 of the canonical JSON of the `checker` block together with those
-five-index metrics. Paths are stored resolved-absolute, so
-`verify` works from any directory on the locking machine.
+five-index metrics. The record also carries `record_sha256`, the sha256
+of the canonical JSON of its identity fields (`lock_id`,
+`engine_signature`, `spec_sha256`, and the snapshot/panel/extra-feature
+file hashes): `lock` seals what it writes, and `seal LOCK.json`
+recomputes and stores it — `factor_loop lock` adds `lock_id` and
+`engine_signature` after this tool's `lock` and then seals, so the hash
+covers the engine's additions too. Paths are stored resolved-absolute,
+so `verify` works from any directory on the locking machine.
 
 `verify` recomputes every file hash and size, the spec hash from the
-stored spec, and `numbers_sha256`; it prints each check and exits 1 if
-anything changed or is missing, including a hand-edited recorded
-number. `verify --recompute` additionally re-runs the whole check from
+stored spec, `numbers_sha256`, and `record_sha256`, and checks that the
+record's `lock_id` equals the lock file's stem (a record copied under
+another name fails); it prints each check and exits 1 if anything
+changed or is missing, including a hand-edited recorded number.
+`verify --recompute` additionally re-runs the whole check from
 the stored spec and input paths and fails if any recomputed number
 differs from the recorded one — even when an edit also repaired
 `numbers_sha256` to match. Without `--recompute` the numbers are pinned
 by their hash rather than re-derived. A lock written before
 `numbers_sha256` existed fails verification (missing numbers hash) and
-must be re-locked.
+must be re-locked; a lock without `record_sha256` likewise fails until
+sealed or re-locked.
 
 ## Live window (T-295)
 
@@ -233,14 +243,33 @@ days and the staged-execution counts for the window.
 
 Guards — the tool refuses with exit 2 and recomputes nothing unless all
 hold: `--window live` requires `--lock-file`; the lock record verifies
-(spec hash, input file hashes/sizes, numbers hash — the same checks as
-`verify`); it carries an `engine_signature`; the spec on the command line
-matches the locked spec; and the live-look log
+(spec hash, input file hashes/sizes, numbers hash, `record_sha256`, and
+`lock_id` equal to the file stem — the same checks as `verify`); it
+carries an `engine_signature` sealed by that `record_sha256`; the spec
+on the command line matches the locked spec; the files actually loaded
+(`--snapshot`, `--panel`, each `--extra-feature`, hashed at read time)
+match the lock record's hashes and the extra-feature set matches
+exactly, so a substituted input file refuses even when the locked paths
+are untouched; and the live-look log
 (`D:/RealityEngine/objective/live_looks.jsonl`, overridable with
 `--live-looks` for tests) already contains **exactly one** entry for the
-lock's `lock_id`. This tool never authorises or logs a look: the engine's
-blind run must have happened first, and a second logged look also refuses
-(it would mean the lock was already used).
+lock's `lock_id` (compared exactly, no stripping). This tool never
+authorises or logs a look: the engine's blind run must have happened
+first, and a second logged look also refuses (it would mean the lock was
+already used). A malformed line in the looks file also refuses (fail
+closed, never skipped). The guards live in the functions, not only in
+the CLI: `compute_result` and `run_check_windowed` refuse any window
+touching 2026 unless called through the guarded live path
+(`run_live_check`, the only place the internal `live_authorized` flag is
+set, after the full guard above passes).
+
+Plainly: `record_sha256` (like `numbers_sha256`) is a hash anyone can
+recompute — it detects accidental or casual edits to a lock record, and
+the file binding stops a substituted input being passed by mistake. It
+is not a signature and does not stop a determined editor who re-seals.
+The defence against a different strategy being run or recomputed is the
+engine's guard: the live spec's engine signature must match the locked
+record's `engine_signature`, and only one look per lock is allowed.
 
 `--window-start/--window-end` entirely before 2026-01-01 runs a
 fresh-cash research window with no lock (labelled `custom`). A window
@@ -315,7 +344,7 @@ Runtime 236 s including hashing the 10.9 GB snapshot.
 ## Verification
 
 `python -m pytest -q reality_engine/tests/test_strategy_check.py`
-(empty `REALITY_DATA_ROOT`, 16 tests): AST independence (no engine
+(empty `REALITY_DATA_ROOT`, 20 tests): AST independence (no engine
 imports); a synthetic two-stock panel with hand-computed NAV, cost and
 tax (AAA doubles: final Rs 1,05,61,666.67 after tax on Rs 1 crore,
 costs Rs 5,000, tax Rs 1,00,000, 4 trades); veto backfill to the second
@@ -335,7 +364,13 @@ next signal's rebalance trim and 20% ST tax hand-derived) and under
 unverifiable lock, no `engine_signature`, spec mismatch, zero and two
 logged looks, a research window touching 2026, `in_window` with
 `--window live`), a guarded `--window live` CLI success on tiny inputs,
-and a lock-free past research window. The real-data demos above reproduce the
+a lock-free past research window, and the T-295 check defeats
+(substituted CLI panel and extra feature refused despite the untouched
+locked files, renamed lock record and edited `lock_id`/
+`engine_signature` caught by the stem/`record_sha256` checks, `seal`
+repairing an unsealed record, a malformed looks line and an
+exact-match look id, and direct `compute_result`/`run_check_windowed`
+calls with a 2026 window refused). The real-data demos above reproduce the
 engine's staged and unstaged W3-0077 numbers to the rupee (costs/tax
 within Rs 0.01 of the stored figures).
 
