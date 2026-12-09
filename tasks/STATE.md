@@ -8,13 +8,13 @@ History `docs/state_history/` (previous: `STATE_2026-12-06_1554.md`); method `do
 - T-260 v3 store `D:/RealityEngine/t260_v3/`. T-261 v4 store `D:/RealityEngine/t260_v4/`: `value_mom_rank` IC `+0.106`, in-sample (features picked on Prove). Runner still reads v3. Detail `docs/research/T-260_forward_store.md`.
 - Results gates: laptop r3h governs; fix loop `docs/FIX_LOOP.md`. 5 Dec grades: results, fund_raise PASS; AR r7 merged.
 - Readers (T-234 r3): Kilo revoked (401); OpenRouter `:free` 50/day (`OPS_PAUSED.txt`); OpenCode Go one key works (8 Dec). read_gate: transcript BLOCKED; deck/AR/results pass.
-- T-275 `factor_loop.py` (`docs/research/FACTOR_LOOP.md`): T-289/291/292/293/295 + clean-room live guard merged; 137 W3 trials (`TRIAL_SYNTHESIS.md` #3): v1 candidate W3-0115 (5/5 prove +30.2%/1.70/-14.2%), v2 staged sleeve D3 W3-0124 (5/5 prove +34.9%/1.80/-16.1%, check +22.6%); T-304 check + T-277 fix r4 running.
+- T-275 `factor_loop.py` (`docs/research/FACTOR_LOOP.md`): T-289/291/292/293/295 + clean-room live guard merged; 147 W3 trials (`TRIAL_SYNTHESIS.md` #3): v1 candidate W3-0115 (+30.2%/1.70/-14.2%), v2 D3 passes 5/5 on NIFTY 500/200 (0124: +34.9%/-16.1%), Midcap 150/200 (0140: +34.0%/-14.1%), Smallcap 250/150 (0139: +31.0%/-12.8%); T-304 check + T-277 fix r4 running.
 
 ## Next action
 1. T-242 swapped 6 Dec 00:02: `obs_results_fy27.db` <- r4 (ATALREAL p13 126/43), `obs_ar_fy27.db` <- r8 (105 right, 0 broken); backups `*_before_r4/r8_2026-12-06.db`. Reload 636/636 ok (`C:/RealityEngine/t242/load_2026-12-06/load.log`).
 2. Factor studies first (5 Dec): map `.scratch/promotable-trading-strategy/`; later T-239, T-229. Ticket 01 merged/pushed: `truth_2026-12-08` + `t260_v5/` (12-05 frozen); WF-08 `mcp:3a43092e` running Prove only; data audit (40 findings) -> W1 rebuild approved; `5741ec2b` -> 12-08. Open: T-264 BSE div, 2 `INE477B` (`T-260_v2_upstream_fixes.md`).
 3. T-255: `conftest.py` blocks SQLite writes to live stores; full-suite "no file changed" check not run, stays open. T-248 SSD: 67 legacy findings.
-4. 9 Dec: Muse Ember free until 15 Dec. Objective (`tasks/OBJECTIVE.md`): W1 silos, W2 (`T-279..282`, `T-305` W4 sources merged; `T-306` retrain pending; `D:/RealityEngine/forecaster/` + `GROWTH_FORECASTER.md`), W3 (`factor_loop.py` +T-289/291/292, `strategy_check.py`, `strategy_cleanroom.py`, `insider_features.py`; `TRIAL_SYNTHESIS.md`), W4 (T-283..288 done; Phase 2 2010-20 T-299/301/302/303 merged, backfilling), W5.
+4. 9 Dec: Muse Ember free until 15 Dec. Objective (`tasks/OBJECTIVE.md`): W1 silos, W2 (`T-279..282`, `T-305` W4 merged; `T-306` retrain pending; `D:/RealityEngine/forecaster/`), W3 (`factor_loop.py`, `strategy_check.py`, `strategy_cleanroom.py`, `insider_features.py`; `TRIAL_SYNTHESIS.md`), W4 (T-283..288; 2010-20 T-299/301/302/303), W5, W7 (`T-296` `economy_graph` merged: 99.48% cov; `T-297` running).
 5. Heartbeat (8 Dec) assigns, verifies, merges+pushes first-pass PASS; Claude first until 11 Dec 23:30 IST: `docs/HEARTBEAT_MANAGER.md`. WF-08 books: `t3/wf-08-candidate-books`.
 
 ## Standing pointers
