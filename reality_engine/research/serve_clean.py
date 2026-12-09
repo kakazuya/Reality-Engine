@@ -148,6 +148,7 @@ def judge_lines(series: np.ndarray, known_ns: np.ndarray, period_ns: np.ndarray,
     unit-suspect filings, 0 otherwise). Rows are processed in known_at order per series.
     """
     n = len(series)
+    series = np.array([str(s) for s in series], dtype=object)  # lexsort keys must be one type
     names = list(V)
     L = len(names)
     nz = np.zeros((n, L), dtype=bool)
@@ -352,7 +353,11 @@ def serve_clean_full(results: pd.DataFrame, facts: pd.DataFrame | None = None,
     placeable = (d["entity_id"].notna() & pend.notna() & known.notna()).to_numpy()
     known_ns = np.where(placeable, known.to_numpy(dtype="datetime64[ns]").astype("int64"), NAT).astype(np.int64)
     period_ns = np.where(pend.notna().to_numpy(), pend.to_numpy(dtype="datetime64[ns]").astype("int64"), NAT).astype(np.int64)
-    series = (d["entity_id"].astype(str) + "|" + d["basis"].astype(str)).to_numpy(dtype=object)
+    # Nullable-string NA survives astype(str) as pd.NA/nan in an object array and
+    # breaks lexsort (str < float); fill NA explicitly so every key is a real string.
+    _ent = d["entity_id"].astype("string").fillna("<NA>").astype(str)
+    _bas = d["basis"].astype("string").fillna("<NA>").astype(str)
+    series = (_ent + "|" + _bas).to_numpy(dtype=object)
 
     V = _line_value_arrays(d, lines)
     present_lines = list(V)
@@ -487,7 +492,7 @@ def serve_clean_full(results: pd.DataFrame, facts: pd.DataFrame | None = None,
     served["unit_quarantine"] = slip != 0
 
     # --- revision rows: a value accepted later is a new row at the confirming filing's known_at -----
-    gkey = (d["entity_id"].astype(str) + "|" + pend.astype(str) + "|" + d["basis"].astype(str)).to_numpy(dtype=object)
+    gkey = (_ent + "|" + pend.astype("string").fillna("<NA>").astype(str) + "|" + _bas).to_numpy(dtype=object)
     real_known: dict = {}
     for k_, t_ in zip(gkey[placeable], known_ns[placeable]):
         real_known.setdefault(k_, []).append(int(t_))

@@ -1401,3 +1401,22 @@ def test_R7_load_ar_equity_with_value_accepted_rows_no_duplication():
     con.close()
     assert len(pts_with) == 1 and len(pts_without) == 1
     assert pts_with.iloc[0]["equity"] == pts_without.iloc[0]["equity"] == pytest.approx(5e10)
+
+
+def test_R7_serve_clean_nullable_entity_basis_no_lexsort_crash():
+    """Full-build regression: rows with NA entity/basis (nullable-string dtype)
+    must not crash judge_lines' lexsort (str vs float) and are unplaceable."""
+    from reality_engine.research import serve_clean as sc
+    df = pd.DataFrame({
+        "entity_id": pd.array(["INE0001", pd.NA, "INE0001"], dtype="string"),
+        "basis": pd.array(["Standalone", "Standalone", pd.NA], dtype="string"),
+        "period_end": pd.to_datetime(["2023-03-31", "2023-03-31", "2023-06-30"]),
+        "known_at_utc": pd.to_datetime(["2023-05-15T10:00", "2023-05-16T10:00", "2023-08-15T10:00"], utc=True),
+        "file": ["a.xml", "b.xml", "c.xml"],
+        "RevenueFromOperations": [1e8, 1e8, 1e8],
+        "ProfitLossForPeriod": [1e7, 1e7, 1e7],
+    })
+    served, log = sc.serve_clean(df)
+    assert served.loc[served["file"] == "a.xml", "RevenueFromOperations"].iloc[0] == 1e8
+    assert pd.isna(served.loc[served["file"] == "b.xml", "RevenueFromOperations"].iloc[0])
+    assert "unplaceable" in set(log["reason"])
