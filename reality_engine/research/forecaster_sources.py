@@ -1,0 +1,1415 @@
+"""T-280: strictly point-in-time features from the 8 non-results sources.
+
+For W2 growth forecasting & attribution. Every feature at a panel date uses
+only facts whose ``known_at_utc`` was public at or before 15:30 IST on that
+date (``factor_weights.pit_sessions``: after the close -> next session).
+Symbol-keyed feeds (NSE insider/deals/SAST/short) are mapped to the permanent
+``entity_id`` through date-windowed symbol->ISIN maps, never through today's
+symbol alone. Insider buys/sells come from ``nse_insider`` (to 2026-05-02)
+plus the PIT XBRL feed ``nse_pit_filings`` + ``nse_pit_xbrl_facts``
+(2026-05-02 onward, WF-05); a Revision supersedes its Original via
+``prev_app_id`` (the Original's disclosures are excluded entirely). BSE insider (``known_at_utc`` is NULL in
+the snapshot) is dated from the depository credit/debit date in ``raw_json``
+plus a conservative +7 calendar days, and only supplements promoter
+sell/pledge features, deduplicated against the NSE/PIT rows.
+
+Read-only on the snapshot; writes only the optional ``out_parquet``.
+
+Run::
+
+    python -m reality_engine.research.forecaster_sources \
+        --snapshot reality_engine/data/snapshots/truth_2026-12-08.duckdb \
+        --panel D:/RealityEngine/t260_v5/forward_panel.parquet \
+        --out D:/RealityEngine/t260_v5/source_features.parquet
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+from pathlib import Path
+
+import duckdb
+import numpy as np
+import pandas as pd
+
+from reality_engine.research.factor_weights import pit_sessions
+
+W3M, W6M, W90D, W1Y = 91, 183, 90, 365
+ORDER_SUBCAT = "Award of Order / Receipt of Order"
+EQUITY_RAISE_SUBCATS = (
+    "Raising of Funds",
+    "Preferential Issue",
+    "Allotment of Equity Shares",
+    "Allotment of Warrants",
+)
+DEBT_RAISE_SUBCAT = "Funds raising by issuance of Debt Securities by Large Entities"
+MEET_SUBCATS = ("Earnings Call Transcript", "Analyst / Investor Meet")
+
+SOURCE_GROUPS: dict[str, tuple[str, ...]] = {
+    "insider_buying": (
+        "ins_buy_val_mcap_3m",
+        "ins_buy_val_mcap_12m",
+        "ins_buy_count_3m",
+        "ins_buy_cluster_91d",
+        "ins_nonprom_sell_mcap_3m",
+    ),
+    "promoter_selling": (
+        "promoter_pct",
+        "promoter_chg_1q",
+        "promoter_chg_4q",
+        "prom_sell_val_mcap_3m",
+        "prom_sell_val_mcap_12m",
+        "prom_net_pledge_mcap_3m",
+    ),
+    "order_wins": (
+        "order_win_count_3m",
+        "order_win_count_1y",
+        "order_win_val_to_mcap_1y",
+        "order_win_val_to_rev_1y",
+        "order_win_any_90d",
+    ),
+    "fund_raises": (
+        "fr_equity_count_1y",
+        "fr_debt_count_1y",
+        "fr_any_90d",
+        "fr_amount_to_mcap_1y",
+    ),
+    "guidance_calls": (
+        "has_concall_1y",
+        "cc_demand_net_pos",
+        "cc_margin_net_pos",
+        "cc_pricing_net_pos",
+        "cc_guidance_net_pos",
+        "cc_capex_share",
+        "cc_orderbook_share",
+        "cc_risk_share",
+        "cc_pushback_share",
+        "cc_overall_tone",
+        "bse_meet_count_1y",
+    ),
+    "holdings_flows": (
+        "deal_net_mcap_3m",
+        "deal_net_mcap_6m",
+        "inst_deal_net_mcap_3m",
+        "sast_acq_count_1y",
+        "short_qty_shares_3m",
+        "delivery_3m",
+        "delivery_1m_vs_3m",
+        "delivery_spike_count_3m",
+        "vol_spike_count_3m",
+        "mkt_fii_net_3m",
+        "mkt_dii_net_3m",
+    ),
+    "price_momentum": (
+        "mom_12_1",
+        "mom_6_1",
+        "mom_3_1",
+        "reversal_1m",
+        "vol_12m",
+        "size",
+        "tech_52w_high_prox",
+        "tech_dist_sma200",
+        "tech_dist_sma50",
+        "tech_rsi_14",
+        "earnings_yield_recurring",
+        "ps_ratio",
+        "pe_ratio",
+        "ocf_yield",
+    ),
+    "policy": (
+        "policy_sector_net_6m",
+        "policy_sector_pos_6m",
+        "policy_sector_neg_6m",
+        "policy_sector_net_1y",
+        "policy_direct_net_1y",
+    ),
+}
+
+# --------------------------------------------------------------------------- #
+# Small pure helpers (unit-tested without a database)
+# --------------------------------------------------------------------------- #
+_UNIT_MULT = {
+    "crore": 1e7, "crores": 1e7, "cr": 1e7, "lakh": 1e5, "lakhs": 1e5, "lac": 1e5,
+    "lacs": 1e5, "million": 1e6, "mn": 1e6, "billion": 1e9, "bn": 1e9,
+}
+_AMOUNT_RE = re.compile(
+    r"(?:rs\.?|inr|₹)\s*([\d][\d,]*\.?\d*)\s*(crores?|cr\.?|lakhs?|lacs?|millions?|mn|billions?|bn)?",
+    re.IGNORECASE,
+)
+_BARE_RE = re.compile(r"([\d][\d,]*\.?\d*)\s*(crores?|millions?|billions?)\b", re.IGNORECASE)
+
+
+def parse_inr_amount(text) -> float:
+    """Largest INR amount stated in ``text`` (Rs/INR crore/lakh/million...)."""
+    if text is None or (isinstance(text, float) and np.isnan(text)):
+        return np.nan
+    s = str(text)
+    best = np.nan
+    for m in _AMOUNT_RE.finditer(s):
+        try:
+            v = float(m.group(1).replace(",", ""))
+        except ValueError:
+            continue
+        unit = (m.group(2) or "").strip(".").lower()
+        v *= _UNIT_MULT.get(unit, 1.0)
+        if np.isnan(best) or v > best:
+            best = v
+    if np.isnan(best):
+        for m in _BARE_RE.finditer(s):
+            try:
+                v = float(m.group(1).replace(",", "")) * _UNIT_MULT[m.group(2).lower()]
+            except (ValueError, KeyError):
+                continue
+            if np.isnan(best) or v > best:
+                best = v
+    return best
+
+
+def parse_inr_amounts(series: pd.Series) -> pd.Series:
+    return series.map(parse_inr_amount).astype(float)
+
+
+def _clean_str(s) -> str:
+    if s is None:
+        return ""
+    if not isinstance(s, str):
+        try:
+            if pd.isna(s):
+                return ""
+        except (TypeError, ValueError):
+            pass
+    return str(s)
+
+
+def person_norm(name) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", _clean_str(name).lower()).strip()
+
+
+def normalize_text(s) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", _clean_str(s).lower()).strip()
+
+
+def sector_match(policy_sector: str, company_sector: str) -> bool:
+    """Normalized sector match: equal, or one contains the other."""
+    a, b = normalize_text(policy_sector), normalize_text(company_sector)
+    return bool(a and b and (a == b or a in b or b in a))
+
+
+def direction_sign(value) -> float:
+    """cc_items direction -> +1 raised/improving, -1 lowered/deteriorating, else 0."""
+    s = normalize_text(value)
+    if not s or s in {"unclear", "none"}:
+        return np.nan
+    if any(k in s for k in ("rais", "improv", "positive", "increas", "higher", "up")):
+        return 1.0
+    if any(k in s for k in ("lower", "deterior", "negative", "declin", "down", "reduc")):
+        return -1.0
+    return 0.0
+
+
+def quarter_end_from_q_fy(q, fy):
+    """(period_q 1-4, period_fy 2-digit Indian FY) -> calendar quarter end."""
+    try:
+        q, fy = int(q), int(fy)
+    except (TypeError, ValueError):
+        return pd.NaT
+    if q not in (1, 2, 3, 4) or not (0 <= fy <= 99):
+        return pd.NaT
+    end_year = 2000 + fy  # FY24 ends Mar 2024
+    return {
+        1: pd.Timestamp(end_year - 1, 6, 30),
+        2: pd.Timestamp(end_year - 1, 9, 30),
+        3: pd.Timestamp(end_year - 1, 12, 31),
+        4: pd.Timestamp(end_year, 3, 31),
+    }[q]
+
+
+_INST_PATTERNS = (
+    "MUTUAL FUND", "MUTUALFUND", "ASSET MANAGEMENT", "INSURANCE", "LIC OF INDIA",
+    "FOREIGN", "FII", "FPI", "SECURITIES PVT", "CAPITAL MARKETS",
+)
+
+
+def is_institutional_client(name) -> bool:
+    s = str(name or "").upper()
+    return ("MUTUAL" in s or "INSURANCE" in s or "FOREIGN" in s or "LIC OF" in s
+            or "FII" in s or "FPI" in s or "ASSET MANAGEMENT" in s)
+
+
+# --------------------------------------------------------------------------- #
+# Connection / mapping plumbing
+# --------------------------------------------------------------------------- #
+def _tables(con) -> set[str]:
+    return {r[0] for r in con.execute("SHOW TABLES").fetchall()}
+
+
+def _isin_entity(con) -> pd.DataFrame:
+    if "isin_entity" in _tables(con):
+        return con.execute("SELECT isin, entity_id FROM isin_entity").df()
+    from reality_engine.identity import isin_entity_sql
+
+    return con.execute(isin_entity_sql(con)).df()
+
+
+def _symbol_windows(con) -> pd.DataFrame:
+    frames = []
+    tabs = _tables(con)
+    if "nse_symbol_isin" in tabs:
+        frames.append(con.execute(
+            "SELECT symbol, isin, TRY_CAST(first_date AS DATE) AS first_date,"
+            " TRY_CAST(last_date AS DATE) AS last_date FROM nse_symbol_isin").df())
+    if "symbol_isin_history" in tabs:
+        frames.append(con.execute(
+            "SELECT symbol, isin, TRY_CAST(first_date AS DATE) AS first_date,"
+            " TRY_CAST(last_date AS DATE) AS last_date FROM symbol_isin_history"
+            " WHERE exchange = 'NSE'").df())
+    if not frames:
+        return pd.DataFrame(columns=["symbol", "isin", "first_date", "last_date"])
+    both = pd.concat(frames, ignore_index=True).dropna(subset=["symbol", "isin"])
+    both["first_date"] = pd.to_datetime(both["first_date"])
+    both["last_date"] = pd.to_datetime(both["last_date"])
+    return both.groupby(["symbol", "isin"], as_index=False).agg(
+        first_date=("first_date", "min"), last_date=("last_date", "max"))
+
+
+def _bse_code_windows(con) -> pd.DataFrame:
+    if "bse_code_isin" not in _tables(con):
+        return pd.DataFrame(columns=["sc_code", "isin", "first_date", "last_date"])
+    w = con.execute(
+        "SELECT CAST(sc_code AS VARCHAR) AS sc_code, isin,"
+        " TRY_CAST(first_date AS DATE) AS first_date,"
+        " TRY_CAST(last_date AS DATE) AS last_date FROM bse_code_isin").df()
+    w["first_date"] = pd.to_datetime(w["first_date"])
+    w["last_date"] = pd.to_datetime(w["last_date"])
+    return w
+
+
+def _map_via_windows(events: pd.DataFrame, windows: pd.DataFrame, key: str,
+                     isin_entity: pd.DataFrame) -> pd.DataFrame:
+    """Attach entity_id to symbol/sc_code events using date-windowed maps."""
+    if events.empty or windows.empty:
+        return events.iloc[0:0].copy()
+    ev = events.copy()
+    ev["_orig"] = ev.index
+    ev["_day"] = pd.to_datetime(ev["_ist_day"])
+    m = ev.merge(windows, left_on=key, right_on=key, how="inner")
+    m = m[(m["_day"] >= m["first_date"]) & (m["_day"] <= m["last_date"])]
+    m = m.merge(isin_entity, on="isin", how="inner")
+    return m
+
+
+def _ist_day(known_at_utc: pd.Series) -> pd.Series:
+    s = pd.to_datetime(known_at_utc, utc=True, errors="coerce")
+    return s.dt.tz_convert("Asia/Kolkata").dt.tz_localize(None).dt.normalize()
+
+
+def _sessions(con, panel: pd.DataFrame) -> pd.DatetimeIndex:
+    if "px_daily" in _tables(con):
+        try:
+            d = con.execute(
+                "SELECT DISTINCT date FROM px_daily WHERE exch = 'NSE' ORDER BY date").df()
+            if len(d):
+                return pd.DatetimeIndex(pd.to_datetime(d["date"]))
+        except Exception:
+            pass
+    return pd.DatetimeIndex(sorted(pd.to_datetime(panel["date"]).dropna().unique()))
+
+
+# --------------------------------------------------------------------------- #
+# Rolling-window aggregation over the panel grid (vectorized per entity)
+# --------------------------------------------------------------------------- #
+def _panel_groups(panel: pd.DataFrame):
+    """entity -> (row positions, dates_ns) for positional slicing (panel index is 0..n-1)."""
+    groups = {}
+    ents = panel["entity_id"].astype(str).to_numpy()
+    dates = panel["date"].to_numpy(dtype="datetime64[ns]")
+    order = np.argsort(ents, kind="stable")
+    sorted_ents = ents[order]
+    bounds = np.flatnonzero(np.r_[True, sorted_ents[1:] != sorted_ents[:-1], True])
+    for lo, hi in zip(bounds[:-1], bounds[1:]):
+        pos = order[lo:hi]
+        groups[sorted_ents[lo]] = (pos, dates[pos])
+    return groups
+
+
+def _event_groups(events: pd.DataFrame, value_cols):
+    """entity -> (avail_ns sorted, {col: cumulative sums})."""
+    groups = {}
+    if events is None or events.empty:
+        return groups
+    ev = events.assign(_e=events["entity_id"].astype(str)).sort_values(
+        ["_e", "avail_date"], kind="stable")
+    av_all = ev["avail_date"].to_numpy(dtype="datetime64[ns]")
+    ents = ev["_e"].to_numpy()
+    bounds = np.flatnonzero(np.r_[True, ents[1:] != ents[:-1], True])
+    for lo, hi in zip(bounds[:-1], bounds[1:]):
+        cums = {}
+        for c in value_cols:
+            vals = pd.to_numeric(ev[c].iloc[lo:hi], errors="coerce").fillna(0.0).to_numpy(dtype=float)
+            cums[c] = np.concatenate([[0.0], np.cumsum(vals)])
+        groups[ents[lo]] = (av_all[lo:hi], cums)
+    return groups
+
+
+def _rolling_sums(panel: pd.DataFrame, events: pd.DataFrame,
+                  specs: list[tuple[str, str, int]]) -> pd.DataFrame:
+    """Trailing-window sums. specs = (out_col, event_value_col, window_days).
+
+    Window is (date - days, date] on avail_date. Entities with no events get 0.
+    """
+    out = np.zeros((len(panel), len(specs)))
+    if events is not None and not events.empty:
+        vcols = sorted({v for _, v, _ in specs})
+        egroups = _event_groups(events, vcols)
+        for ent, (pos, dates) in _panel_groups(panel).items():
+            g = egroups.get(ent)
+            if g is None:
+                continue
+            av, cums = g
+            hi = np.searchsorted(av, dates, side="right")
+            for j, (_, vcol, days) in enumerate(specs):
+                lo = np.searchsorted(av, dates - np.timedelta64(days, "D"), side="right")
+                out[pos, j] = cums[vcol][hi] - cums[vcol][lo]
+    return pd.DataFrame(out, index=panel.index, columns=[c for c, _, _ in specs])
+
+
+def _distinct_cluster(panel: pd.DataFrame, events: pd.DataFrame, days: int = 91) -> pd.Series:
+    """1.0 where >=2 distinct persons appear in the trailing window, else 0."""
+    res = np.zeros(len(panel))
+    if events is None or events.empty:
+        return pd.Series(res, index=panel.index)
+    ev = events.assign(_e=events["entity_id"].astype(str)).sort_values(
+        ["_e", "avail_date"], kind="stable")
+    av_all = ev["avail_date"].to_numpy(dtype="datetime64[ns]")
+    ents = ev["_e"].to_numpy()
+    persons_all = ev["person_norm"].to_numpy()
+    bounds = np.flatnonzero(np.r_[True, ents[1:] != ents[:-1], True])
+    egroups = {ents[lo]: (av_all[lo:hi], persons_all[lo:hi])
+               for lo, hi in zip(bounds[:-1], bounds[1:])}
+    for ent, (pos, dates) in _panel_groups(panel).items():
+        g = egroups.get(ent)
+        if g is None:
+            continue
+        av, persons = g
+        hi = np.searchsorted(av, dates, side="right")
+        lo = np.searchsorted(av, dates - np.timedelta64(days, "D"), side="right")
+        res[pos] = [1.0 if len(set(persons[l:h])) >= 2 else 0.0 for l, h in zip(lo, hi)]
+    return pd.Series(res, index=panel.index)
+
+
+def _asof_attach(panel: pd.DataFrame, facts: pd.DataFrame, cols: list[str]) -> pd.DataFrame:
+    """Newest fact with avail_date <= panel date, per entity (merge_asof)."""
+    left = panel[["date", "entity_id"]].copy()
+    left["_pos"] = np.arange(len(left))
+    left = left.assign(date=pd.to_datetime(left["date"]).astype("datetime64[ns]"),
+                       entity_id=left["entity_id"].astype(str)).sort_values(["date", "entity_id"])
+    right = facts.dropna(subset=["avail_date"]).copy()
+    right["entity_id"] = right["entity_id"].astype(str)
+    right = right.assign(avail_date=pd.to_datetime(right["avail_date"]).astype("datetime64[ns]"))
+    right = right.sort_values(["avail_date", "entity_id"]).reset_index(drop=True)
+    merged = pd.merge_asof(left, right[["entity_id", "avail_date", *cols]],
+                           left_on="date", right_on="avail_date", by="entity_id",
+                           direction="backward")
+    merged = merged.sort_values("_pos")
+    merged.index = panel.index
+    return merged[cols]
+
+
+# --------------------------------------------------------------------------- #
+# Insider events: nse_insider + PIT XBRL (+ price validation, revisions)
+# --------------------------------------------------------------------------- #
+_PROMOT_RE = re.compile(r"promot", re.IGNORECASE)
+
+
+def _promoter_flag(series: pd.Series) -> pd.Series:
+    return series.astype(str).str.contains("promot", case=False, na=False)
+
+
+def _nse_insider_events(con, sessions, isin_entity, windows) -> pd.DataFrame:
+    if "nse_insider" not in _tables(con):
+        return pd.DataFrame()
+    ins = con.execute(
+        "SELECT symbol, known_at_utc, person_category, acquirer_name,"
+        " transaction_type, acquisition_mode, securities_qty, securities_value"
+        " FROM nse_insider WHERE known_at_utc IS NOT NULL"
+        " AND securities_value IS NOT NULL AND securities_value > 0"
+        " AND transaction_type IN ('Buy','Sell','Pledge','Pledge Revoke','Pledge Invoke')"
+    ).df()
+    if ins.empty:
+        return pd.DataFrame()
+    ins["_ist_day"] = _ist_day(ins["known_at_utc"])
+    ins = ins.drop_duplicates(
+        ["symbol", "known_at_utc", "acquirer_name", "transaction_type", "securities_value"],
+        keep="last")
+    m = _map_via_windows(ins, windows, "symbol", isin_entity)
+    if m.empty:
+        return pd.DataFrame()
+    out = pd.DataFrame({
+        "entity_id": m["entity_id"].astype(str),
+        "avail_date": pit_sessions(m["known_at_utc"], sessions).to_numpy(),
+        "person_norm": m["acquirer_name"].map(person_norm),
+        "bucket": m["transaction_type"].astype(str).str.lower(),
+        "promoter": _promoter_flag(m["person_category"]),
+        "value": pd.to_numeric(m["securities_value"], errors="coerce"),
+        "qty": pd.to_numeric(m["securities_qty"], errors="coerce"),
+        "open_market": m["acquisition_mode"].astype(str).str.contains(
+            "market", case=False, na=False),
+        "app_id": pd.Series(pd.NA, index=m.index, dtype="string"),
+        "src": "nse",
+    })
+    return out.dropna(subset=["avail_date"])
+
+
+def _pit_insider_events(con, sessions, isin_entity, windows) -> pd.DataFrame:
+    tabs = _tables(con)
+    if "nse_pit_filings" not in tabs or "nse_pit_xbrl_facts" not in tabs:
+        return pd.DataFrame()
+    filings = con.execute(
+        "SELECT app_id, symbol, submission_type, prev_app_id, xml_url, known_at_utc"
+        " FROM nse_pit_filings WHERE known_at_utc IS NOT NULL").df()
+    if filings.empty:
+        return pd.DataFrame()
+    keep = [c for c in (
+        "Symbol", "ISINCode", "CategoryOfPerson", "NameOfThePerson",
+        "SecuritiesAcquiredOrDisposedTransactionType",
+        "SecuritiesAcquiredOrDisposedValueOfSecurity",
+        "SecuritiesAcquiredOrDisposedNumberOfSecurity",
+        "ModeOfAcquisitionOrDisposal", "RevisedFilling",
+    )]
+    facts = con.execute(
+        "SELECT xml_file, context_id, concept, value FROM nse_pit_xbrl_facts"
+        f" WHERE concept IN ({','.join(repr(c) for c in keep)})").df()
+    if facts.empty:
+        return pd.DataFrame()
+    piv = facts.pivot_table(index=["xml_file", "context_id"], columns="concept",
+                            values="value", aggfunc="first").reset_index()
+    # One row per (filing, disclosure context); main-context ISIN/Symbol per file.
+    main = piv.groupby("xml_file")[["ISINCode", "Symbol"]].first().reset_index()
+    det = piv.dropna(subset=["NameOfThePerson",
+                             "SecuritiesAcquiredOrDisposedTransactionType"]).copy()
+    det = det.merge(main, on="xml_file", how="left", suffixes=("", "_y"))
+    filings["xml_file"] = filings["xml_url"].astype(str).str.rsplit("/", n=1).str[-1]
+    det = det.merge(filings, on="xml_file", how="inner")
+    if det.empty:
+        return pd.DataFrame()
+    det["_avail"] = pit_sessions(det["known_at_utc"], sessions)
+    det = det.dropna(subset=["_avail"])
+    # A Revision re-files (supersedes) its Original: the Original's disclosures
+    # are excluded entirely; the Revision counts from its own availability date.
+    rev = det[det["submission_type"].astype(str).eq("Revision")].dropna(subset=["prev_app_id"])
+    if len(rev):
+        superseded = set(pd.to_numeric(rev["prev_app_id"], errors="coerce").dropna())
+        det = det[~pd.to_numeric(det["app_id"], errors="coerce").isin(superseded)]
+    # Entity: ISIN first (rename-safe), else filing symbol via windows.
+    det["isin"] = det["ISINCode"].fillna(det["ISINCode_y"]) \
+        if "ISINCode_y" in det.columns else det["ISINCode"]
+    m = det.copy()
+    ent_by_isin = isin_entity.set_index("isin")["entity_id"]
+    m["entity_id"] = m["isin"].map(ent_by_isin)
+    need = m["entity_id"].isna()
+    if need.any():
+        w_in = m.loc[need, ["symbol"]].copy()
+        w_in["_ist_day"] = m.loc[need, "_avail"]
+        w = _map_via_windows(w_in, windows, "symbol", isin_entity)
+        if not w.empty:
+            back = dict(zip(w["_orig"], w["entity_id"]))
+            m.loc[need, "entity_id"] = [back.get(i, np.nan) for i in m.index[need]]
+    m = m.dropna(subset=["entity_id"])
+    if m.empty:
+        return pd.DataFrame()
+
+    def bucket(t):
+        t = str(t or "").lower()
+        if "buy" in t or "acqui" in t and "dispos" not in t:
+            return "buy"
+        if "sell" in t or "dispos" in t:
+            return "sell"
+        if "revoke" in t or "release" in t:
+            return "pledge revoke"
+        if "invoke" in t:
+            return "pledge invoke"
+        if "pledge" in t or "creation" in t:
+            return "pledge"
+        return t
+
+    out = pd.DataFrame({
+        "entity_id": m["entity_id"].astype(str),
+        "avail_date": m["_avail"].to_numpy(),
+        "person_norm": m["NameOfThePerson"].map(person_norm),
+        "bucket": m["SecuritiesAcquiredOrDisposedTransactionType"].map(bucket),
+        "promoter": _promoter_flag(m["CategoryOfPerson"]),
+        "value": pd.to_numeric(m["SecuritiesAcquiredOrDisposedValueOfSecurity"],
+                               errors="coerce"),
+        "qty": pd.to_numeric(m["SecuritiesAcquiredOrDisposedNumberOfSecurity"],
+                             errors="coerce"),
+        "open_market": m["ModeOfAcquisitionOrDisposal"].astype(str).str.contains(
+            "market", case=False, na=False),
+        "app_id": m["app_id"].astype("string"),
+        "src": "pit",
+    })
+    return out.dropna(subset=["avail_date", "value"])
+
+
+def _bse_insider_events(con, sessions, isin_entity) -> pd.DataFrame:
+    if "bse_insider" not in _tables(con):
+        return pd.DataFrame()
+    b = con.execute("SELECT isin, person, raw_json FROM bse_insider").df()
+    if b.empty:
+        return pd.DataFrame()
+
+    def grab(obj, *subs):
+        for k, v in obj.items():
+            lk = k.lower()
+            if all(s in lk for s in subs):
+                return v
+        return None
+
+    def bucket(t):
+        t = str(t or "").lower()
+        if "revoc" in t or "release" in t:
+            return "pledge revoke"
+        if "invok" in t:
+            return "pledge invoke"
+        if "pledge" in t or "creation" in t:
+            return "pledge"
+        if "acqui" in t:
+            return "buy"
+        if "dispos" in t or "sale" in t:
+            return "sell"
+        return t
+
+    rows = []
+    for isin, person, raw in zip(b["isin"], b["person"], b["raw_json"]):
+        try:
+            obj = json.loads(raw) if isinstance(raw, str) else {}
+        except (ValueError, TypeError):
+            continue
+        val = grab(obj, "value of security")
+        dstr = grab(obj, "date of credit")
+        if val is None or dstr is None:
+            continue
+        try:
+            value = float(str(val).replace(",", ""))
+        except ValueError:
+            continue
+        if value <= 0:
+            continue
+        rows.append({
+            "isin": isin, "person": person, "value": value,
+            "dep_date": dstr, "bucket": bucket(grab(obj, "transaction type")),
+            "promoter": "promoter" in str(grab(obj, "promoter / non",) or "promoter").lower()
+            and "non-promoter" not in str(grab(obj, "promoter / non",) or "").lower(),
+            "mode": str(grab(obj, "mode of acquisition") or ""),
+        })
+    if not rows:
+        return pd.DataFrame()
+    r = pd.DataFrame(rows)
+    r["dep_date"] = pd.to_datetime(r["dep_date"], errors="coerce", format="mixed")
+    r = r.dropna(subset=["dep_date"])
+    # Conservative availability: depository date + 7 calendar days, then the
+    # 15:30 IST session rule (midnight UTC of that date is pre-close IST).
+    known = (r["dep_date"] + pd.Timedelta(days=7)).dt.tz_localize("UTC")
+    r["avail_date"] = pit_sessions(known, sessions)
+    r = r.merge(isin_entity, on="isin", how="inner").dropna(subset=["avail_date"])
+    out = pd.DataFrame({
+        "entity_id": r["entity_id"].astype(str),
+        "avail_date": r["avail_date"].to_numpy(),
+        "person_norm": r["person"].map(person_norm),
+        "bucket": r["bucket"],
+        "promoter": r["promoter"].astype(bool),
+        "value": pd.to_numeric(r["value"], errors="coerce"),
+        "qty": np.nan,
+        "open_market": r["mode"].astype(str).str.contains("market", case=False, na=False),
+        "app_id": pd.Series(pd.NA, index=r.index, dtype="string"),
+        "src": "bse",
+    })
+    return out
+
+
+def _price_validate(events: pd.DataFrame, con) -> pd.DataFrame:
+    """Drop open-market rows whose implied price is outside 0.1x..10x of close."""
+    if events.empty or "px_daily" not in _tables(con):
+        return events
+    try:
+        ents = sorted(events["entity_id"].astype(str).unique())
+        max_avail = pd.to_datetime(events["avail_date"]).max()
+        ph = ",".join("?" * len(ents))
+        px = con.execute(
+            f"SELECT entity_id, date, close FROM px_daily WHERE exch = 'NSE'"
+            f" AND close IS NOT NULL AND close > 0 AND entity_id IN ({ph})"
+            f" AND date <= ?", [*ents, max_avail.date()]).df()
+    except Exception:
+        return events
+    if px.empty:
+        return events
+    px["date"] = pd.to_datetime(px["date"]).astype("datetime64[ns]")
+    px = px.sort_values(["date", "entity_id"])
+    ev = events.sort_values(["avail_date", "entity_id"]).reset_index(drop=True)
+    m = pd.merge_asof(
+        ev.assign(avail_date=pd.to_datetime(ev["avail_date"])),
+        px.rename(columns={"date": "avail_date", "close": "_close"}),
+        on="avail_date", by="entity_id", direction="backward")
+    implied = m["value"] / m["qty"].replace(0, np.nan)
+    ratio = implied / m["_close"]
+    bad = m["open_market"].fillna(False) & implied.notna() & m["_close"].notna() \
+        & ((ratio < 0.1) | (ratio > 10.0))
+    return m.loc[~bad, events.columns].reset_index(drop=True)
+
+
+def _dedupe_bse(nse_pit: pd.DataFrame, bse: pd.DataFrame) -> pd.DataFrame:
+    """Drop BSE rows duplicating an NSE/PIT row (same entity/person/value/bucket
+    within 5 days) — the same PIT disclosure filed on both exchanges."""
+    if bse.empty or nse_pit.empty:
+        return bse
+    key = ["entity_id", "person_norm", "bucket"]
+    b = bse.reset_index().rename(columns={"index": "_bidx"})
+    m = b[["_bidx", *key, "value", "avail_date"]].merge(
+        nse_pit[[*key, "value", "avail_date"]], on=key, how="inner", suffixes=("_b", "_n"))
+    if m.empty:
+        return bse
+    dup = m[((m["value_b"] - m["value_n"]).abs() <= 0.01)
+            & ((pd.to_datetime(m["avail_date_b"]) - pd.to_datetime(m["avail_date_n"])).abs()
+               <= pd.Timedelta(days=5))]
+    if dup.empty:
+        return bse
+    return bse.drop(index=dup["_bidx"].unique()).reset_index(drop=True)
+
+
+# --------------------------------------------------------------------------- #
+# Shareholding (promoter % with calendar-quarter gap validation)
+# --------------------------------------------------------------------------- #
+def _promoter_facts(con, sessions, isin_entity) -> pd.DataFrame:
+    cols = ["entity_id", "quarter_end", "avail_date", "promoter_pct",
+            "promoter_chg_1q", "promoter_chg_4q"]
+    if "shp_index" not in _tables(con):
+        return pd.DataFrame(columns=cols)
+    s = con.execute(
+        "SELECT isin, quarter_end, promoter_pct, known_at_utc FROM shp_index"
+        " WHERE promoter_pct IS NOT NULL AND promoter_pct >= 0 AND promoter_pct <= 100"
+        " AND known_at_utc IS NOT NULL").df()
+    if s.empty:
+        return pd.DataFrame(columns=cols)
+    s = s.merge(isin_entity, on="isin", how="inner")
+    s["quarter_end"] = pd.to_datetime(s["quarter_end"], errors="coerce")
+    s = s.dropna(subset=["quarter_end", "entity_id"])
+    s = s[s["quarter_end"].dt.month.isin([3, 6, 9, 12])]
+    s = s.sort_values(["entity_id", "quarter_end", "known_at_utc"]).drop_duplicates(
+        ["entity_id", "quarter_end"], keep="last")
+    s = s.sort_values(["entity_id", "quarter_end"]).reset_index(drop=True)
+    g = s.groupby("entity_id", sort=False)
+    s["promoter_chg_1q"] = s["promoter_pct"] - g["promoter_pct"].shift(1)
+    s["promoter_chg_4q"] = s["promoter_pct"] - g["promoter_pct"].shift(4)
+    gap1 = (s["quarter_end"] - g["quarter_end"].shift(1)).dt.days
+    gap4 = (s["quarter_end"] - g["quarter_end"].shift(4)).dt.days
+    s.loc[~gap1.between(75, 110), "promoter_chg_1q"] = np.nan
+    s.loc[~gap4.between(345, 385), "promoter_chg_4q"] = np.nan
+    known_max = s.groupby("entity_id", sort=False)["known_at_utc"].cummax()
+    s["avail_date"] = pit_sessions(known_max, sessions)
+    return s[cols].dropna(subset=["avail_date"])
+
+
+# --------------------------------------------------------------------------- #
+# BSE announcements: order wins, fund raises, investor meets
+# --------------------------------------------------------------------------- #
+def _bse_ann_events(con, sessions, isin_entity, bse_windows, sym_windows) -> pd.DataFrame:
+    """Returns events with entity_id, avail_date, kind, amount_inr."""
+    if "bse_ann" not in _tables(con):
+        return pd.DataFrame()
+    wanted = list(EQUITY_RAISE_SUBCATS) + [DEBT_RAISE_SUBCAT, ORDER_SUBCAT, *MEET_SUBCATS,
+                                           "Outcome of Board Meeting",
+                                           "Press Release / Media Release"]
+    ph = ",".join("?" * len(wanted))
+    a = con.execute(
+        f"SELECT SCRIP_CD, symbol, SUBCATNAME, HEADLINE, NEWSSUB, known_at_utc"
+        f" FROM bse_ann WHERE SUBCATNAME IN ({ph}) AND known_at_utc IS NOT NULL",
+        wanted).df()
+    if a.empty:
+        return pd.DataFrame()
+    a["avail_date"] = pit_sessions(a["known_at_utc"], sessions)
+    a["text"] = (a["HEADLINE"].fillna("") + " " + a["NEWSSUB"].fillna(""))
+    a["amount_inr"] = np.nan  # parsed below only for order/raise rows (speed)
+    a["_ist_day"] = a["avail_date"]
+    # Map SCRIP_CD -> isin (windowed), fallback symbol windows.
+    a["sc_code"] = a["SCRIP_CD"].astype(str)
+    m = _map_via_windows(a, bse_windows, "sc_code", isin_entity)
+    mapped = set(m["_orig"]) if not m.empty else set()
+    if len(mapped) < len(a):
+        rest = a.loc[~a.index.isin(mapped)]
+        ms = _map_via_windows(rest, sym_windows, "symbol", isin_entity) if len(rest) else m.iloc[0:0]
+        m = pd.concat([m, ms], ignore_index=True)
+    if m.empty:
+        return pd.DataFrame()
+    m = m.dropna(subset=["avail_date"])
+
+    sub = m["SUBCATNAME"].astype(str)
+    txt = m["text"].astype(str)
+    is_esop = txt.str.contains(r"\b(?:esop|esps|employee stock)\b", case=False, regex=True, na=False)
+    is_order_pr = sub.eq("Press Release / Media Release") & txt.str.contains(
+        r"\b(?:order|contract|work order|bagging|award)\b", case=False, regex=True, na=False)
+    is_debt_raise = sub.eq("Raising of Funds") & txt.str.contains(
+        r"\b(?:debt|ncd|debenture|non-?convertible|bond)\b", case=False, regex=True, na=False)
+    is_qip_rights = sub.isin(["Outcome of Board Meeting", "Press Release / Media Release"]) & txt.str.contains(
+        r"\b(?:qip|qualified institutional|rights issue)\b", case=False, regex=True, na=False)
+    m["kind"] = np.select(
+        [
+            sub.eq(ORDER_SUBCAT) | is_order_pr,
+            sub.isin(MEET_SUBCATS),
+            sub.eq(DEBT_RAISE_SUBCAT),
+            sub.isin(EQUITY_RAISE_SUBCATS) & is_esop,
+            is_debt_raise,
+            sub.isin(EQUITY_RAISE_SUBCATS),
+            is_qip_rights,
+        ],
+        ["order", "meet", "debt", "", "debt", "equity", "equity"],
+        default="",
+    )
+    m = m[m["kind"] != ""].copy()
+    need_amt = m["kind"].isin(["order", "equity", "debt"])
+    m.loc[need_amt, "amount_inr"] = parse_inr_amounts(m.loc[need_amt, "text"])
+    return m[["entity_id", "avail_date", "kind", "amount_inr"]].reset_index(drop=True)
+
+
+def _tg_order_events(con, sessions, isin_entity) -> pd.DataFrame:
+    if "tg_orders" not in _tables(con):
+        return pd.DataFrame()
+    t = con.execute(
+        "SELECT isin, value_cr, known_at_utc FROM tg_orders"
+        " WHERE known_at_utc IS NOT NULL AND value_cr IS NOT NULL AND value_cr > 0").df()
+    if t.empty:
+        return pd.DataFrame()
+    t["avail_date"] = pit_sessions(t["known_at_utc"], sessions)
+    t = t.merge(isin_entity, on="isin", how="inner").dropna(subset=["avail_date"])
+    return pd.DataFrame({
+        "entity_id": t["entity_id"].astype(str),
+        "avail_date": t["avail_date"].to_numpy(),
+        "kind": "order",
+        "amount_inr": pd.to_numeric(t["value_cr"], errors="coerce") * 1e7,
+    })
+
+
+# --------------------------------------------------------------------------- #
+# Concall items (guidance_calls)
+# --------------------------------------------------------------------------- #
+_CC_LISTS = {
+    "demand_commentary": "cc_demand_net_pos",
+    "margin_and_cost_commentary": "cc_margin_net_pos",
+    "pricing_and_competition": "cc_pricing_net_pos",
+    "guidance": "cc_guidance_net_pos",
+}
+_CC_SHARES = {
+    "capex": "cc_capex_share",
+    "order_book": "cc_orderbook_share",
+    "risks_and_headwinds": "cc_risk_share",
+    "analyst_pushback": "cc_pushback_share",
+}
+
+
+def _cc_doc_stats(con, sessions, isin_entity) -> pd.DataFrame:
+    """Per-doc aggregates (only docs usable strictly PIT)."""
+    tabs = _tables(con)
+    if not {"cc_docs", "cc_items"} <= tabs:
+        return pd.DataFrame()
+    docs = con.execute(
+        "SELECT doc_id, isin, filed_at, period_q, period_fy, known_at_utc"
+        " FROM cc_docs WHERE status = 'ok' AND known_at_utc IS NOT NULL").df()
+    if docs.empty:
+        return pd.DataFrame()
+    docs["avail_date"] = pit_sessions(docs["known_at_utc"], sessions)
+    docs["period_end"] = [quarter_end_from_q_fy(q, fy)
+                          for q, fy in zip(docs["period_q"], docs["period_fy"])]
+    docs["filed_at"] = pd.to_datetime(docs["filed_at"], errors="coerce")
+    docs = docs[docs["filed_at"].isna() | docs["period_end"].isna()
+                | (docs["filed_at"] >= docs["period_end"])]
+    docs = docs.merge(isin_entity, on="isin", how="inner").dropna(subset=["avail_date"])
+    if docs.empty:
+        return pd.DataFrame()
+    cc_cols = {r[0] for r in con.execute("DESCRIBE cc_items").fetchall()}
+    sig_sql = "signal" if "signal" in cc_cols else "NULL AS signal"
+    items = con.execute(
+        f"SELECT doc_id, list_name, idx, metric, value, quote, direction, {sig_sql}"
+        " FROM cc_items").df()
+    if items.empty:
+        return pd.DataFrame()
+    items = items.drop_duplicates(["doc_id", "list_name", "quote", "metric", "value"])
+    if "cc_item_checks" in tabs:
+        chk = con.execute(
+            "SELECT doc_id, list_name, idx, direction_supported FROM cc_item_checks").df()
+        items = items.merge(chk, on=["doc_id", "list_name", "idx"], how="left")
+        items = items[items["direction_supported"].isna() | (items["direction_supported"] != 0)]
+    items = items[items["doc_id"].isin(set(docs["doc_id"]))]
+    if items.empty:
+        return pd.DataFrame()
+    dir_or_sig = items["direction"].where(items["direction"].notna() & (items["direction"].astype(str).str.strip() != ""), items["signal"])
+    items["sign"] = dir_or_sig.map(direction_sign)
+    items["n"] = 1.0
+    items["n_dir"] = items["sign"].notna().astype(float)
+    items["s_sign"] = items["sign"].fillna(0.0)
+    agg = items.groupby(["doc_id", "list_name"], as_index=False).agg(
+        n=("n", "sum"), n_dir=("n_dir", "sum"), s_sign=("s_sign", "sum"))
+    piv_n = agg.pivot(index="doc_id", columns="list_name", values="n").fillna(0.0)
+    piv_nd = agg.pivot(index="doc_id", columns="list_name", values="n_dir").fillna(0.0)
+    piv_s = agg.pivot(index="doc_id", columns="list_name", values="s_sign").fillna(0.0)
+    stats = docs.set_index("doc_id")[["entity_id", "avail_date"]].copy()
+    stats["total_n"] = piv_n.sum(axis=1)
+    for lst in list(_CC_LISTS) + list(_CC_SHARES):
+        stats[f"n::{lst}"] = piv_n[lst] if lst in piv_n else 0.0
+        stats[f"nd::{lst}"] = piv_nd[lst] if lst in piv_nd else 0.0
+        stats[f"s::{lst}"] = piv_s[lst] if lst in piv_s else 0.0
+    return stats.reset_index().dropna(subset=["avail_date"])
+
+
+def _cc_features(panel: pd.DataFrame, doc_stats: pd.DataFrame, meet_events: pd.DataFrame) -> pd.DataFrame:
+    cols = list(SOURCE_GROUPS["guidance_calls"])
+    out = np.full((len(panel), len(cols)), np.nan)
+    ci = {c: i for i, c in enumerate(cols)}
+    out[:, ci["has_concall_1y"]] = 0.0
+    out[:, ci["bse_meet_count_1y"]] = 0.0
+    if doc_stats is not None and not doc_stats.empty:
+        stat_cols = [c for c in doc_stats.columns if "::" in c] + ["total_n"]
+        ds = doc_stats.sort_values(["entity_id", "avail_date"], kind="stable")
+        av_all = ds["avail_date"].to_numpy(dtype="datetime64[ns]")
+        ents = ds["entity_id"].astype(str).to_numpy()
+        bounds = np.flatnonzero(np.r_[True, ents[1:] != ents[:-1], True])
+        dgroups = {}
+        for lo, hi in zip(bounds[:-1], bounds[1:]):
+            cums = {}
+            for c in stat_cols:
+                vals = pd.to_numeric(ds[c].iloc[lo:hi], errors="coerce").fillna(0.0).to_numpy(dtype=float)
+                cums[c] = np.concatenate([[0.0], np.cumsum(vals)])
+            dgroups[ents[lo]] = (av_all[lo:hi], cums)
+        for ent, (pos, dates) in _panel_groups(panel).items():
+            g = dgroups.get(ent)
+            if g is None:
+                continue
+            av, cums = g
+            hi = np.searchsorted(av, dates, side="right")
+            lo365 = np.searchsorted(av, dates - np.timedelta64(W1Y, "D"), side="left")
+            start = np.maximum(lo365, hi - 2)
+            agg = {c: cums[c][hi] - cums[c][start] for c in stat_cols}
+            total = agg["total_n"]
+            has = (hi > start).astype(float)
+            out[pos, ci["has_concall_1y"]] = has
+            for lst, col in _CC_LISTS.items():
+                nd = agg[f"nd::{lst}"]
+                out[pos, ci[col]] = np.where(nd > 0, agg[f"s::{lst}"] / np.where(nd == 0, 1, nd), np.nan)
+            for lst, col in _CC_SHARES.items():
+                out[pos, ci[col]] = np.where(total > 0, agg[f"n::{lst}"] / np.where(total == 0, 1, total), np.nan)
+            num = sum(agg[f"s::{l}"] for l in _CC_LISTS)
+            den = sum(agg[f"nd::{l}"] for l in _CC_LISTS)
+            out[pos, ci["cc_overall_tone"]] = np.where(den > 0, num / np.where(den == 0, 1, den), np.nan)
+            for col in ("cc_demand_net_pos", "cc_margin_net_pos", "cc_pricing_net_pos",
+                        "cc_guidance_net_pos", "cc_capex_share", "cc_orderbook_share",
+                        "cc_risk_share", "cc_pushback_share", "cc_overall_tone"):
+                out[pos, ci[col]] = np.where(has > 0, out[pos, ci[col]], np.nan)
+    frame = pd.DataFrame(out, index=panel.index, columns=cols)
+    if meet_events is not None and not meet_events.empty:
+        ev = meet_events.assign(_one=1.0)
+        frame["bse_meet_count_1y"] = _rolling_sums(
+            panel, ev, [("bse_meet_count_1y", "_one", W1Y)]).iloc[:, 0].to_numpy()
+    return frame
+
+
+# --------------------------------------------------------------------------- #
+# Deals / SAST / short (holdings_flows event side)
+# --------------------------------------------------------------------------- #
+def _deal_events(con, sessions, isin_entity, sym_windows, bse_windows) -> pd.DataFrame:
+    frames = []
+    tabs = _tables(con)
+    if "nse_deals" in tabs:
+        d = con.execute(
+            "SELECT symbol, client_name, buy_sell, quantity, price, known_at_utc"
+            " FROM nse_deals WHERE known_at_utc IS NOT NULL").df()
+        if not d.empty:
+            d["_ist_day"] = _ist_day(d["known_at_utc"])
+            m = _map_via_windows(d, sym_windows, "symbol", isin_entity)
+            if not m.empty:
+                val = pd.to_numeric(m["quantity"], errors="coerce") \
+                    * pd.to_numeric(m["price"], errors="coerce")
+                sign = np.where(m["buy_sell"].astype(str).str.upper().str.startswith("B"), 1.0, -1.0)
+                frames.append(pd.DataFrame({
+                    "entity_id": m["entity_id"].astype(str),
+                    "avail_date": pit_sessions(m["known_at_utc"], sessions).to_numpy(),
+                    "signed_val": val * sign,
+                    "inst_val": val * sign * m["client_name"].map(is_institutional_client),
+                }))
+    if "bse_deals" in tabs:
+        d = con.execute(
+            "SELECT CAST(sc_code AS VARCHAR) AS sc_code, client_name, buy_sell,"
+            " quantity, price, known_at_utc FROM bse_deals WHERE known_at_utc IS NOT NULL").df()
+        if not d.empty:
+            d["_ist_day"] = _ist_day(d["known_at_utc"])
+            m = _map_via_windows(d, bse_windows, "sc_code", isin_entity)
+            if not m.empty:
+                val = pd.to_numeric(m["quantity"], errors="coerce") \
+                    * pd.to_numeric(m["price"], errors="coerce")
+                sign = np.where(m["buy_sell"].astype(str).str.upper().str.startswith("B"), 1.0, -1.0)
+                frames.append(pd.DataFrame({
+                    "entity_id": m["entity_id"].astype(str),
+                    "avail_date": pit_sessions(m["known_at_utc"], sessions).to_numpy(),
+                    "signed_val": val * sign,
+                    "inst_val": val * sign * m["client_name"].map(is_institutional_client),
+                }))
+    if not frames:
+        return pd.DataFrame()
+    return pd.concat(frames, ignore_index=True).dropna(subset=["avail_date"])
+
+
+def _sast_short_events(con, sessions, isin_entity, sym_windows):
+    tabs = _tables(con)
+    sast = pd.DataFrame()
+    short = pd.DataFrame()
+    if "nse_sast" in tabs:
+        s = con.execute(
+            "SELECT symbol, sale_or_acq, known_at_utc FROM nse_sast"
+            " WHERE known_at_utc IS NOT NULL").df()
+        if not s.empty:
+            s["_ist_day"] = _ist_day(s["known_at_utc"])
+            m = _map_via_windows(s, sym_windows, "symbol", isin_entity)
+            if not m.empty:
+                acq = m["sale_or_acq"].astype(str).str.lower().str.contains("acq")
+                sast = pd.DataFrame({
+                    "entity_id": m.loc[acq, "entity_id"].astype(str),
+                    "avail_date": pit_sessions(m.loc[acq, "known_at_utc"], sessions).to_numpy(),
+                    "_one": 1.0})
+    if "nse_short" in tabs:
+        s = con.execute(
+            "SELECT symbol, quantity, known_at_utc FROM nse_short"
+            " WHERE known_at_utc IS NOT NULL").df()
+        if not s.empty:
+            s["_ist_day"] = _ist_day(s["known_at_utc"])
+            m = _map_via_windows(s, sym_windows, "symbol", isin_entity)
+            if not m.empty:
+                short = pd.DataFrame({
+                    "entity_id": m["entity_id"].astype(str),
+                    "avail_date": pit_sessions(m["known_at_utc"], sessions).to_numpy(),
+                    "qty": pd.to_numeric(m["quantity"], errors="coerce")})
+    return sast, short
+
+
+def _market_flows(con, sessions, panel_dates: pd.DatetimeIndex) -> pd.DataFrame:
+    """Trailing-91d FII/DII cash net (crore), broadcast to panel rows by date."""
+    idx = pd.Index(panel_dates.unique())
+    out = pd.DataFrame({"date": idx})
+    out["mkt_fii_net_3m"] = 0.0
+    out["mkt_dii_net_3m"] = 0.0
+    if "fii_dii_cash" not in _tables(con):
+        return out.set_index("date")
+    f = con.execute(
+        "SELECT date, fii_net_cr, dii_net_cr, known_at_utc FROM fii_dii_cash"
+        " WHERE known_at_utc IS NOT NULL").df()
+    if f.empty:
+        return out.set_index("date")
+    f["avail_date"] = pit_sessions(f["known_at_utc"], sessions)
+    f = f.dropna(subset=["avail_date"]).sort_values("avail_date")
+    if "nsdl_fpi_daily" in _tables(con):
+        n = con.execute(
+            "SELECT date, SUM(net_cr) AS net_cr FROM nsdl_fpi_daily"
+            " WHERE asset_class = 'Equity' GROUP BY date").df()
+        n["avail_date"] = pd.to_datetime(n["date"]) + pd.Timedelta(days=1)
+        n = n.rename(columns={"net_cr": "fii_net_cr"})
+        f = pd.concat([f[["avail_date", "fii_net_cr", "dii_net_cr"]],
+                       n[["avail_date", "fii_net_cr"]].assign(dii_net_cr=np.nan)],
+                      ignore_index=True)
+        f = f.drop_duplicates("avail_date", keep="first").sort_values("avail_date")
+    av = f["avail_date"].to_numpy(dtype="datetime64[ns]")
+    dates = out["date"].to_numpy(dtype="datetime64[ns]")
+    hi = np.searchsorted(av, dates, side="right")
+    lo = np.searchsorted(av, dates - np.timedelta64(W3M, "D"), side="right")
+    for col in ("fii_net_cr", "dii_net_cr"):
+        vals = pd.to_numeric(f[col], errors="coerce").fillna(0.0).to_numpy(dtype=float)
+        cum = np.concatenate([[0.0], np.cumsum(vals)])
+        s = cum[hi] - cum[lo]
+        out["mkt_fii_net_3m" if col == "fii_net_cr" else "mkt_dii_net_3m"] = s
+    return out.set_index("date")
+
+
+# --------------------------------------------------------------------------- #
+# Price momentum + delivery/volume features from px_daily / index_tri
+# --------------------------------------------------------------------------- #
+def _px_features(con, panel: pd.DataFrame) -> pd.DataFrame:
+    """Per (entity, px date) momentum/delivery features, as-of panel dates."""
+    cols = ["mom_12_1", "mom_6_1", "mom_3_1", "reversal_1m", "vol_12m", "size",
+            "tech_52w_high_prox", "tech_dist_sma200", "tech_dist_sma50", "tech_rsi_14",
+            "delivery_3m", "delivery_1m_vs_3m", "delivery_spike_count_3m",
+            "vol_spike_count_3m"]
+    empty = pd.DataFrame(index=panel.index, columns=cols, dtype=float)
+    if "px_daily" not in _tables(con):
+        return empty
+    ents = sorted(panel["entity_id"].astype(str).unique())
+    ph = ",".join("?" * len(ents))
+    start = pd.to_datetime(panel["date"]).min() - pd.Timedelta(days=550)
+    px = con.execute(
+        f"SELECT entity_id, date, close, adj_close, volume, value_inr,"
+        f" deliverable_qty, delivery_pct FROM px_daily"
+        f" WHERE exch = 'NSE' AND adj_close IS NOT NULL AND adj_close > 0"
+        f" AND entity_id IN ({ph}) AND date >= ?"
+        f" ORDER BY entity_id, date", [*ents, start.date()]).df()
+    if px.empty:
+        return empty
+    px["date"] = pd.to_datetime(px["date"])
+    px = px.sort_values(["entity_id", "date"]).reset_index(drop=True)
+    g = px.groupby("entity_id", sort=False)
+    adj = px["adj_close"]
+    for nm, w in (("p21", 21), ("p63", 63), ("p126", 126), ("p252", 252)):
+        px[nm] = g["adj_close"].shift(w)
+    px["mom_12_1"] = px["p21"] / px["p252"] - 1
+    px["mom_6_1"] = px["p21"] / px["p126"] - 1
+    px["mom_3_1"] = px["p21"] / px["p63"] - 1
+    px["reversal_1m"] = -(adj / px["p21"] - 1)
+    logret = np.log(adj / g["adj_close"].shift(1))
+    px["_lr"] = logret
+    px["vol_12m"] = g["_lr"].rolling(252, min_periods=252).std().reset_index(level=0, drop=True)
+    px["sma200"] = g["adj_close"].rolling(200, min_periods=200).mean().reset_index(level=0, drop=True)
+    px["sma50"] = g["adj_close"].rolling(50, min_periods=50).mean().reset_index(level=0, drop=True)
+    px["high252"] = g["adj_close"].rolling(252, min_periods=252).max().reset_index(level=0, drop=True)
+    px["tech_52w_high_prox"] = adj / px["high252"]
+    px["tech_dist_sma200"] = adj / px["sma200"] - 1
+    px["tech_dist_sma50"] = adj / px["sma50"] - 1
+    delta = g["adj_close"].diff()
+    gain = delta.clip(lower=0)
+    loss = (-delta).clip(lower=0)
+    px["_g"], px["_l"] = gain, loss
+    mg = px.groupby("entity_id", sort=False)["_g"].rolling(14, min_periods=14).mean().reset_index(level=0, drop=True)
+    ml = px.groupby("entity_id", sort=False)["_l"].rolling(14, min_periods=14).mean().reset_index(level=0, drop=True)
+    px["tech_rsi_14"] = 100 - 100 / (1 + mg / ml.replace(0, np.nan))
+    px.loc[ml == 0, "tech_rsi_14"] = 100.0
+    px["size"] = np.nan
+    px["_del_med60"] = g["delivery_pct"].rolling(60, min_periods=60).mean().reset_index(level=0, drop=True)
+    px["_del_med60"] = px.groupby("entity_id", sort=False)["_del_med60"].shift(1)
+    px["_dspike"] = ((px["delivery_pct"] >= 2.0 * px["_del_med60"])
+                     & (px["delivery_pct"] >= 40.0)).astype(float)
+    px["delivery_spike_count_3m"] = px.groupby("entity_id", sort=False)["_dspike"].rolling(63, min_periods=1).sum().reset_index(level=0, drop=True)
+    px["_vol_mean200"] = g["volume"].rolling(200, min_periods=200).mean().reset_index(level=0, drop=True)
+    px["_vol_mean200"] = px.groupby("entity_id", sort=False)["_vol_mean200"].shift(1)
+    px["_val_med60"] = g["value_inr"].rolling(60, min_periods=60).mean().reset_index(level=0, drop=True)
+    px["_val_med60"] = px.groupby("entity_id", sort=False)["_val_med60"].shift(1)
+    px["_vspike"] = ((px["volume"] >= 3.0 * px["_vol_mean200"])
+                     & (px["_val_med60"] >= 1e7)).astype(float)
+    px["vol_spike_count_3m"] = px.groupby("entity_id", sort=False)["_vspike"].rolling(63, min_periods=1).sum().reset_index(level=0, drop=True)
+    px["delivery_3m_px"] = g["delivery_pct"].rolling(63, min_periods=30).mean().reset_index(level=0, drop=True)
+    px["delivery_1m_px"] = g["delivery_pct"].rolling(21, min_periods=10).mean().reset_index(level=0, drop=True)
+    px["delivery_1m_vs_3m"] = px["delivery_1m_px"] / px["delivery_3m_px"].replace(0, np.nan)
+    px["delivery_3m"] = px["delivery_3m_px"]
+    keep = ["entity_id", "date", *[c for c in cols if c in px.columns]]
+    facts = px[keep].rename(columns={"date": "avail_date"})
+    return _asof_attach(panel, facts, [c for c in cols if c in facts.columns])
+
+
+# --------------------------------------------------------------------------- #
+# Policy events (sector + direct company matching, strictly PIT)
+# --------------------------------------------------------------------------- #
+def _policy_frames(con, sessions, panel, isin_entity):
+    if "policy_events" not in _tables(con):
+        return None, None
+    ev = con.execute(
+        "SELECT sectors, companies, direction_for_industry, known_at_utc"
+        " FROM policy_events WHERE known_at_utc IS NOT NULL").df()
+    if ev.empty:
+        return None, None
+    ev["avail_date"] = pit_sessions(ev["known_at_utc"], sessions)
+    ev = ev.dropna(subset=["avail_date"])
+    w = ev["direction_for_industry"].astype(str).str.lower()
+    ev["weight"] = np.where(w.eq("positive"), 1.0, np.where(w.eq("negative"), -1.0, 0.0))
+    ev["pos"] = (ev["weight"] > 0).astype(float)
+    ev["neg"] = (ev["weight"] < 0).astype(float)
+
+    def parse_list(x):
+        try:
+            v = json.loads(x) if isinstance(x, str) else []
+            return [str(i) for i in v] if isinstance(v, list) else []
+        except (ValueError, TypeError):
+            return []
+
+    ev["sector_list"] = ev["sectors"].map(parse_list)
+    ev["company_list"] = ev["companies"].map(parse_list)
+    # Sector events: explode to the exact panel sectors they match.
+    panel_sectors = sorted({normalize_text(s) for s in panel["sector"].astype(object).dropna().unique()})
+    distinct = sorted({normalize_text(s) for lst in ev["sector_list"] for s in lst})
+    match_map = {d: [ps for ps in panel_sectors if sector_match(d, ps)] for d in distinct}
+    rows = []
+    for sec_norm, wt, pos, neg, av in zip(
+            ev["sector_list"].map(lambda l: [normalize_text(s) for s in l]),
+            ev["weight"], ev["pos"], ev["neg"], ev["avail_date"]):
+        for d in sec_norm:
+            for ps in match_map.get(d, []):
+                rows.append({"sector_norm": ps, "avail_date": av, "weight": wt,
+                             "pos": pos, "neg": neg})
+    sector_events = pd.DataFrame(rows)
+    # Direct company events: match entries against isin/entity/symbol/name.
+    ent_map = dict(zip(isin_entity["isin"], isin_entity["entity_id"]))
+    lookup = {}
+    if "company_industry" in _tables(con):
+        ci = con.execute("SELECT isin, symbol FROM company_industry").df()
+        for isin, sym in zip(ci["isin"], ci["symbol"]):
+            ent = ent_map.get(isin)
+            if ent is not None:
+                lookup[normalize_text(sym)] = str(ent)
+                lookup[normalize_text(isin)] = str(ent)
+    for isin, ent in ent_map.items():
+        lookup[normalize_text(isin)] = str(ent)
+        lookup[normalize_text(ent)] = str(ent)
+    if "shp_index" in _tables(con) and "name" in {
+            r[0] for r in con.execute("DESCRIBE shp_index").fetchall()}:
+        nm = con.execute(
+            "SELECT isin, name FROM shp_index ORDER BY known_at_utc DESC").df()
+        nm = nm.drop_duplicates("isin")
+        for isin, name in zip(nm["isin"], nm["name"]):
+            ent = ent_map.get(isin)
+            if ent is not None and isinstance(name, str):
+                lookup.setdefault(normalize_text(name), str(ent))
+    drows = []
+    for comps, wt, av in zip(ev["company_list"], ev["weight"], ev["avail_date"]):
+        for c in comps:
+            ent = lookup.get(normalize_text(c))
+            if ent is not None:
+                drows.append({"entity_id": ent, "avail_date": av, "weight": wt})
+    direct_events = pd.DataFrame(drows)
+    return sector_events, direct_events
+
+
+def _policy_features(panel, sector_events, direct_events) -> pd.DataFrame:
+    cols = SOURCE_GROUPS["policy"]
+    out = pd.DataFrame(index=panel.index, columns=list(cols), dtype=float).fillna(0.0)
+    if sector_events is not None and not sector_events.empty:
+        sec_norm = panel["sector"].astype(object).fillna("").map(normalize_text)
+        by = {s: g.sort_values("avail_date") for s, g in sector_events.groupby("sector_norm")}
+        for sname, idx in sec_norm.groupby(sec_norm).groups.items():
+            g = by.get(sname)
+            if g is None:
+                continue
+            av = g["avail_date"].to_numpy(dtype="datetime64[ns]")
+            dates = panel.loc[idx, "date"].to_numpy(dtype="datetime64[ns]")
+            hi = np.searchsorted(av, dates, side="right")
+            cums = {c: np.concatenate([[0.0], np.cumsum(g[c].to_numpy(dtype=float))])
+                    for c in ("weight", "pos", "neg")}
+            for col, days in (("weight", W6M),):
+                lo = np.searchsorted(av, dates - np.timedelta64(days, "D"), side="right")
+                out.loc[idx, "policy_sector_net_6m"] = cums[col][hi] - cums[col][lo]
+                out.loc[idx, "policy_sector_pos_6m"] = cums["pos"][hi] - cums["pos"][lo]
+                out.loc[idx, "policy_sector_neg_6m"] = cums["neg"][hi] - cums["neg"][lo]
+            lo1 = np.searchsorted(av, dates - np.timedelta64(W1Y, "D"), side="right")
+            out.loc[idx, "policy_sector_net_1y"] = cums["weight"][hi] - cums["weight"][lo1]
+    if direct_events is not None and not direct_events.empty:
+        rolled = _rolling_sums(panel, direct_events, [("policy_direct_net_1y", "weight", W1Y)])
+        out["policy_direct_net_1y"] = rolled["policy_direct_net_1y"].to_numpy()
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# Assembly
+# --------------------------------------------------------------------------- #
+def build_source_features(snapshot: Path, base_panel: pd.DataFrame,
+                          out_parquet: Path | None = None) -> pd.DataFrame:
+    """PIT features for every (date, entity_id) row of ``base_panel``."""
+    panel = base_panel.copy()
+    panel["date"] = pd.to_datetime(panel["date"])
+    panel = panel.reset_index(drop=True)
+    if "mcap" not in panel.columns and {"shares", "close"} <= set(panel.columns):
+        panel["mcap"] = panel["shares"] * panel["close"]
+    con = duckdb.connect(str(snapshot), read_only=True)
+    try:
+        con.execute("SET memory_limit='2GB'")
+        con.execute("SET threads=2")
+        con.execute("SET preserve_insertion_order=false")
+        sessions = _sessions(con, panel)
+        isin_entity = _isin_entity(con)
+        sym_windows = _symbol_windows(con)
+        bse_windows = _bse_code_windows(con)
+        mcap = pd.to_numeric(panel.get("mcap"), errors="coerce") if "mcap" in panel else pd.Series(np.nan, index=panel.index)
+        rev = pd.to_numeric(panel.get("ttm_rev"), errors="coerce") if "ttm_rev" in panel else pd.Series(np.nan, index=panel.index)
+        shares = pd.to_numeric(panel.get("shares"), errors="coerce") if "shares" in panel else pd.Series(np.nan, index=panel.index)
+        feats = {}
+        # --- insider / promoter events ---------------------------------- #
+        nse_ev = _nse_insider_events(con, sessions, isin_entity, sym_windows)
+        pit_ev = _pit_insider_events(con, sessions, isin_entity, sym_windows)
+        core = pd.concat([f for f in (nse_ev, pit_ev) if not f.empty], ignore_index=True) \
+            if (len(nse_ev) or len(pit_ev)) else pd.DataFrame()
+        core = _price_validate(core, con) if not core.empty else core
+        bse_ev = _bse_insider_events(con, sessions, isin_entity)
+        bse_ev = _dedupe_bse(core, bse_ev) if not bse_ev.empty else bse_ev
+        buys = core[core["bucket"] == "buy"].copy() if not core.empty else core
+        sells_np = core[(core["bucket"] == "sell") & (~core["promoter"])].copy() \
+            if not core.empty else core
+        if not buys.empty:
+            b2 = buys.assign(_one=1.0, _v=buys["value"])
+            bi = _rolling_sums(panel, b2, [("v3", "_v", W3M), ("v12", "_v", W1Y),
+                                           ("c3", "_one", W3M)])
+            feats["ins_buy_val_mcap_3m"] = bi["v3"] / mcap
+            feats["ins_buy_val_mcap_12m"] = bi["v12"] / mcap
+            feats["ins_buy_count_3m"] = bi["c3"]
+        else:
+            feats["ins_buy_val_mcap_3m"] = pd.Series(0.0, index=panel.index)
+            feats["ins_buy_val_mcap_12m"] = pd.Series(0.0, index=panel.index)
+            feats["ins_buy_count_3m"] = pd.Series(0.0, index=panel.index)
+        feats["ins_buy_cluster_91d"] = _distinct_cluster(panel, buys) \
+            if not buys.empty else pd.Series(0.0, index=panel.index)
+        if not sells_np.empty:
+            s2 = sells_np.assign(_v=sells_np["value"])
+            feats["ins_nonprom_sell_mcap_3m"] = _rolling_sums(
+                panel, s2, [("x", "_v", W3M)])["x"] / mcap
+        else:
+            feats["ins_nonprom_sell_mcap_3m"] = pd.Series(0.0, index=panel.index)
+        # promoter sell / pledge (NSE+PIT+BSE deduped)
+        prom_all = pd.concat([f for f in (core, bse_ev) if not f.empty], ignore_index=True) \
+            if (len(core) or len(bse_ev)) else pd.DataFrame()
+        ps = prom_all[(prom_all["bucket"] == "sell") & (prom_all["promoter"])].copy() \
+            if not prom_all.empty else prom_all
+        if not ps.empty:
+            p2 = ps.assign(_v=ps["value"])
+            pr = _rolling_sums(panel, p2, [("v3", "_v", W3M), ("v12", "_v", W1Y)])
+            feats["prom_sell_val_mcap_3m"] = pr["v3"] / mcap
+            feats["prom_sell_val_mcap_12m"] = pr["v12"] / mcap
+        else:
+            feats["prom_sell_val_mcap_3m"] = pd.Series(0.0, index=panel.index)
+            feats["prom_sell_val_mcap_12m"] = pd.Series(0.0, index=panel.index)
+        pl = prom_all[prom_all["promoter"] & prom_all["bucket"].isin(
+            ["pledge", "pledge invoke", "pledge revoke"])].copy() if not prom_all.empty else prom_all
+        if not pl.empty:
+            pl = pl.assign(_net=np.where(pl["bucket"] == "pledge revoke",
+                                         -pl["value"], pl["value"]))
+            feats["prom_net_pledge_mcap_3m"] = _rolling_sums(
+                panel, pl, [("x", "_net", W3M)])["x"] / mcap
+        else:
+            feats["prom_net_pledge_mcap_3m"] = pd.Series(0.0, index=panel.index)
+        shp = _promoter_facts(con, sessions, isin_entity)
+        if not shp.empty:
+            at = _asof_attach(panel, shp, ["promoter_pct", "promoter_chg_1q", "promoter_chg_4q"])
+            for c in ("promoter_pct", "promoter_chg_1q", "promoter_chg_4q"):
+                feats[c] = at[c]
+        else:
+            for c in ("promoter_pct", "promoter_chg_1q", "promoter_chg_4q"):
+                feats[c] = pd.Series(np.nan, index=panel.index)
+        # --- BSE announcements ------------------------------------------ #
+        ann = _bse_ann_events(con, sessions, isin_entity, bse_windows, sym_windows)
+        tg = _tg_order_events(con, sessions, isin_entity)
+        orders = pd.concat([f for f in (ann[ann["kind"] == "order"] if not ann.empty else ann, tg)
+                            if not f.empty], ignore_index=True) \
+            if (len(ann) or len(tg)) else pd.DataFrame()
+        if not orders.empty:
+            o2 = orders.assign(_one=1.0, _amt=orders["amount_inr"].fillna(0.0))
+            ro = _rolling_sums(panel, o2, [("c3", "_one", W3M), ("c1y", "_one", W1Y),
+                                           ("a1y", "_amt", W1Y), ("a90", "_one", W90D)])
+            feats["order_win_count_3m"] = ro["c3"]
+            feats["order_win_count_1y"] = ro["c1y"]
+            feats["order_win_val_to_mcap_1y"] = ro["a1y"] / mcap
+            feats["order_win_val_to_rev_1y"] = ro["a1y"] / rev
+            feats["order_win_any_90d"] = (ro["a90"] > 0).astype(float)
+        else:
+            for c in SOURCE_GROUPS["order_wins"]:
+                feats[c] = pd.Series(0.0, index=panel.index)
+        eq = ann[ann["kind"] == "equity"] if not ann.empty else ann
+        db = ann[ann["kind"] == "debt"] if not ann.empty else ann
+        fr_events = pd.concat([eq.assign(_k="equity"), db.assign(_k="debt")],
+                              ignore_index=True) if not ann.empty else pd.DataFrame()
+        if not fr_events.empty:
+            f2 = fr_events.assign(_one=1.0, _amt=fr_events["amount_inr"].fillna(0.0),
+                                  _eq=np.where(fr_events["_k"] == "equity", 1.0, 0.0),
+                                  _db=np.where(fr_events["_k"] == "debt", 1.0, 0.0))
+            rf = _rolling_sums(panel, f2, [("eq", "_eq", W1Y), ("db", "_db", W1Y),
+                                           ("a90", "_one", W90D), ("amt", "_amt", W1Y)])
+            feats["fr_equity_count_1y"] = rf["eq"]
+            feats["fr_debt_count_1y"] = rf["db"]
+            feats["fr_any_90d"] = (rf["a90"] > 0).astype(float)
+            feats["fr_amount_to_mcap_1y"] = rf["amt"] / mcap
+        else:
+            for c in SOURCE_GROUPS["fund_raises"]:
+                feats[c] = pd.Series(0.0, index=panel.index)
+        meets = ann[ann["kind"] == "meet"] if not ann.empty else ann
+        # --- concalls ---------------------------------------------------- #
+        doc_stats = _cc_doc_stats(con, sessions, isin_entity)
+        cc = _cc_features(panel, doc_stats, meets)
+        for c in cc.columns:
+            feats[c] = cc[c]
+        # --- holdings flows ---------------------------------------------- #
+        deals = _deal_events(con, sessions, isin_entity, sym_windows, bse_windows)
+        if not deals.empty:
+            rd = _rolling_sums(panel, deals, [("n3", "signed_val", W3M),
+                                              ("n6", "signed_val", W6M),
+                                              ("i3", "inst_val", W3M)])
+            feats["deal_net_mcap_3m"] = rd["n3"] / mcap
+            feats["deal_net_mcap_6m"] = rd["n6"] / mcap
+            feats["inst_deal_net_mcap_3m"] = rd["i3"] / mcap
+        else:
+            feats["deal_net_mcap_3m"] = pd.Series(0.0, index=panel.index)
+            feats["deal_net_mcap_6m"] = pd.Series(0.0, index=panel.index)
+            feats["inst_deal_net_mcap_3m"] = pd.Series(0.0, index=panel.index)
+        sast, short = _sast_short_events(con, sessions, isin_entity, sym_windows)
+        feats["sast_acq_count_1y"] = _rolling_sums(
+            panel, sast, [("x", "_one", W1Y)])["x"] if not sast.empty \
+            else pd.Series(0.0, index=panel.index)
+        feats["short_qty_shares_3m"] = (_rolling_sums(panel, short, [("x", "qty", W3M)])["x"]
+                                        / shares) if not short.empty \
+            else pd.Series(0.0, index=panel.index)
+        mf = _market_flows(con, sessions, pd.DatetimeIndex(panel["date"].unique()))
+        feats["mkt_fii_net_3m"] = panel["date"].map(mf["mkt_fii_net_3m"])
+        feats["mkt_dii_net_3m"] = panel["date"].map(mf["mkt_dii_net_3m"])
+        # --- price momentum ---------------------------------------------- #
+        pxf = _px_features(con, panel)
+        for c in ("mom_12_1", "mom_6_1", "mom_3_1", "reversal_1m", "vol_12m",
+                  "tech_52w_high_prox", "tech_dist_sma200", "tech_dist_sma50",
+                  "tech_rsi_14", "delivery_3m", "delivery_1m_vs_3m",
+                  "delivery_spike_count_3m", "vol_spike_count_3m"):
+            feats[c] = pxf[c] if c in pxf.columns else pd.Series(np.nan, index=panel.index)
+        feats["size"] = pd.to_numeric(panel.get("size"), errors="coerce") \
+            if "size" in panel.columns else np.log(mcap.where(mcap > 0))
+        # valuation pass-through from the panel, with F03 outlier blanking
+        ey = pd.to_numeric(panel.get("earnings_yield_recurring"), errors="coerce") \
+            if "earnings_yield_recurring" in panel.columns else pd.Series(np.nan, index=panel.index)
+        mcap_ok = (mcap > 0) & (mcap <= 5e13)
+        feats["earnings_yield_recurring"] = ey.where(ey.abs() <= 1.5) \
+            .where(mcap.isna() | mcap_ok)
+        for c in ("ps_ratio", "pe_ratio", "ocf_yield"):
+            v = pd.to_numeric(panel.get(c), errors="coerce") if c in panel.columns \
+                else pd.Series(np.nan, index=panel.index)
+            feats[c] = v.where(mcap.isna() | mcap_ok)
+        # --- policy ------------------------------------------------------- #
+        sec_ev, dir_ev = _policy_frames(con, sessions, panel, isin_entity)
+        pol = _policy_features(panel, sec_ev, dir_ev)
+        for c in pol.columns:
+            feats[c] = pol[c]
+    finally:
+        con.close()
+    keys = ["date", "entity_id"] + (["isin"] if "isin" in panel.columns else [])
+    out = panel[keys].copy()
+    for grp, cols in SOURCE_GROUPS.items():
+        for c in cols:
+            out[c] = feats[c].to_numpy() if c in feats else np.nan
+    out = out.sort_values(["date", "entity_id"]).reset_index(drop=True)
+    if out_parquet is not None:
+        out.to_parquet(out_parquet, index=False)
+    return out
+
+
+def _coverage_report(frame: pd.DataFrame) -> list[str]:
+    lines = []
+    frame = frame.copy()
+    frame["year"] = pd.to_datetime(frame["date"]).dt.year
+    for label, sub in (("2021-2025", frame[frame["year"].between(2021, 2025)]),
+                       ("2026", frame[frame["year"] == 2026])):
+        lines.append(f"== {label} (rows={len(sub)}) ==")
+        for grp, cols in SOURCE_GROUPS.items():
+            per = {c: (f"{sub[c].notna().mean() * 100:.1f}%"
+                       if len(sub) else "n/a") for c in cols}
+            lines.append(f"{grp}: " + " ".join(f"{c}={v}" for c, v in per.items()))
+    augnov = frame[pd.to_datetime(frame["date"]).between("2026-08-01", "2026-11-30")]
+    if len(augnov):
+        pos = (augnov["ins_buy_val_mcap_3m"] > 0).mean() * 100
+        lines.append(
+            f"insider_buying check Aug-Nov 2026: rows={len(augnov)} "
+            f"ins_buy_val_mcap_3m>0 = {pos:.2f}% (must be > 0)")
+    return lines
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--snapshot", required=True)
+    ap.add_argument("--panel", required=True)
+    ap.add_argument("--out", default=None)
+    args = ap.parse_args()
+    panel_df = pd.read_parquet(args.panel)
+    res = build_source_features(Path(args.snapshot), panel_df,
+                                Path(args.out) if args.out else None)
+    for line in _coverage_report(res):
+        print(line)
