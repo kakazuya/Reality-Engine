@@ -152,34 +152,67 @@ def test_F22_silo_norm_helpers_match_sql_domains():
 
 # --- B_check_1 defect tests ------------------------------------------------- #
 
-def test_B1_clean_column_is_authoritative_no_raw_fallback():
-    have = {"RevenueFromOperations_clean"}
-    assert ffs.clean_expr("RevenueFromOperations", "rev", have) == "RevenueFromOperations_clean AS rev"
-    assert ffs.clean_expr("RevenueFromOperations", "rev", set()) == "RevenueFromOperations AS rev"
-    assert ispd.clean_expr("RevenueFromOperations", have) == "RevenueFromOperations_clean"
-    assert ispd.clean_expr("RevenueFromOperations", set()) == "RevenueFromOperations"
-    assert "coalesce" not in ffs.clean_expr("RevenueFromOperations", "rev", have)
+def test_B1_served_standard_columns_authoritative_no_clean_fallback():
+    """Round 7: readers take the SERVED standard columns as they are. The
+    info_speed clean_expr helper is gone, and ffs.load_filings on a served
+    silo (ProfitLossRecurring present) ignores any *_clean columns entirely
+    -- a poisoned *_clean value can no longer enter or resurrect anything."""
+    assert not hasattr(ispd, "clean_expr")
+    import duckdb as _dd
+    ends = pd.period_range("2022-03-31", periods=4, freq="Q").end_time.normalize()
+    rows = []
+    for i, pe in enumerate(ends):
+        rows.append({
+            "file": f"f{i}.xml", "trading_isin": "INE0001", "taxonomy": "INDAS",
+            "consolidated": "Standalone", "period_end": pe,
+            "fy_start": pd.Timestamp("2021-04-01"),
+            "known_at_utc": pe + pd.Timedelta(days=45),
+            "known_at_precision": "second",
+            "RevenueFromOperations": 1e8, "RevenueFromOperations_clean": 777.0,
+            "RevenueFromOperations_raw": 1e8,
+            "ProfitLossForPeriod": 1e7, "ProfitLossForPeriod_clean": 777.0,
+            "ProfitLossRecurring": 9e6, "ytd_ProfitLossRecurring": np.nan,
+            "InterestEarned": np.nan, "Expenses": 8e7, "FinanceCosts": 1e6,
+            "DepreciationDepletionAndAmortisationExpense": 1e6,
+            "ExceptionalItemsBeforeTax": np.nan,
+            "ytd_RevenueFromOperations": np.nan, "ytd_ProfitLossForPeriod": np.nan,
+            "PaidUpValueOfEquityShareCapital": 100.0, "FaceValueOfEquityShareCapital": 10.0,
+            "rev_from_interest": False, "unit_quarantine": False,
+            "revision_reason": "filed",
+        })
+    con = _dd.connect()
+    con.execute("CREATE TABLE isin_entity (isin VARCHAR, entity_id VARCHAR)")
+    con.execute("INSERT INTO isin_entity VALUES ('INE0001','INE0001')")
+    con.register("_rk", pd.DataFrame(rows))
+    con.execute("CREATE TABLE results_key AS SELECT * FROM _rk")
+    con.execute("CREATE TABLE results_facts (file VARCHAR, concept VARCHAR, context VARCHAR, value DOUBLE)")
+    sessions = pd.DatetimeIndex(pd.bdate_range("2022-01-01", "2025-12-31"))
+    chosen, meta = ffs.load_filings(con, sessions)
+    con.close()
+    assert meta["served_by_construction"] is True
+    assert (chosen["rev"] == 1e8).all() and (chosen["pat_rec"] == 9e6).all()  # served, never *_clean 777
 
 
 def test_B1_silo_quarter_facts_quarantined_value_stays_nan():
     import duckdb
     con = duckdb.connect()
     ends = ENDS[:4]
-    # Q1 quarantined: clean NaN, raw poisoned 1000 (the coalesce bug served TTM 1036).
+    # Q1 quarantined (round 7 served form): standard column NULL, filed value
+    # only in *_raw poisoned 1000 -- the raw audit column must never be read.
     df = pd.DataFrame({
         "entity_id": "e1", "consolidated": "Consolidated", "period_end": ends,
         "fy_start": "2022-04-01",
         "known_at_utc": pd.to_datetime(["2022-08-10T10:00", "2022-11-10T10:00",
                                         "2023-02-10T10:00", "2023-05-10T10:00"], utc=True),
-        "RevenueFromOperations": [1000.0, 11.0, 12.0, 13.0],
-        "RevenueFromOperations_clean": [np.nan, 11.0, 12.0, 13.0],
-        "ProfitLossForPeriod": [100.0, 1.1, 1.2, 1.3],
-        "ProfitLossForPeriod_clean": [np.nan, 1.1, 1.2, 1.3],
-        "ytd_RevenueFromOperations": np.nan, "ytd_RevenueFromOperations_clean": np.nan,
-        "ytd_ProfitLossForPeriod": np.nan, "ytd_ProfitLossForPeriod_clean": np.nan,
+        "RevenueFromOperations": [np.nan, 11.0, 12.0, 13.0],
+        "RevenueFromOperations_raw": [1000.0, 11.0, 12.0, 13.0],
+        "ProfitLossForPeriod": [np.nan, 1.1, 1.2, 1.3],
+        "ProfitLossForPeriod_raw": [100.0, 1.1, 1.2, 1.3],
+        "ytd_RevenueFromOperations": np.nan,
+        "ytd_ProfitLossForPeriod": np.nan,
         "Expenses": 8.0, "FinanceCosts": 0.5, "DepreciationDepletionAndAmortisationExpense": 0.5,
-        "PaidUpValueOfEquityShareCapital": 100.0, "PaidUpValueOfEquityShareCapital_clean": 100.0,
-        "FaceValueOfEquityShareCapital": 10.0, "FaceValueOfEquityShareCapital_clean": 10.0,
+        "PaidUpValueOfEquityShareCapital": 100.0,
+        "FaceValueOfEquityShareCapital": 10.0,
     })
     con.register("rk", df)
     con.execute("CREATE TABLE results_key AS SELECT * FROM rk")
@@ -354,7 +387,7 @@ def test_B6_f08_integrated_filings_backfilled_revision_chain():
     src.register("rk_src", df)
     src.execute("CREATE TABLE results_key AS SELECT * FROM rk_src")
     ent_map = pd.DataFrame({"isin": ["INE685A01000"], "entity_id": ["INE685A"]})
-    rk, _ = silo._results_key_transform(src, ent_map, None)
+    rk, _log, _line_state = silo._results_key_transform(src, ent_map, None)
     src.close()
     cons = rk[rk["basis_family"] == "Consolidated"].sort_values("revision_no")
     assert cons["known_at_utc"].notna().all()  # backfilled from filename (IST -> UTC)
@@ -517,29 +550,38 @@ def test_B8_lookahead_confirmed_value_served_only_after_confirmation():
         return row["rev"] if pd.notna(row["rev_valid_from_utc"]) and row["rev_valid_from_utc"] <= t else np.nan
     assert pd.isna(served(first_shift, first_shift["known_at_utc"] + pd.Timedelta(days=1)))
     assert served(first_shift, out["known_at_utc"].iloc[6]) == 1e11
-    # Through the silo reader: no TTM ending at the shift quarter is
-    # available before the confirming filing's session.
+    # Through the silo reader (round 7): the served frame from serve_clean --
+    # original shift row NULL, a '#v1' revision row at the confirming
+    # known_at -- produces no TTM ending at the shift quarter before the
+    # confirming filing's session, by construction (no valid_from gating).
     import duckdb
+    from reality_engine.research import serve_clean as sc
     ends = out["period_end"].dt.strftime("%Y-%m-%d").tolist()
-    df = pd.DataFrame({
-        "entity_id": "E", "consolidated": "Consolidated", "period_end": ends, "fy_start": "2021-04-01",
+    raw = pd.DataFrame({
+        "entity_id": "E", "basis_family": "Consolidated", "taxonomy": "INDAS",
+        "consolidated": "Consolidated", "period_end": ends, "fy_start": "2021-04-01",
         "known_at_utc": out["known_at_utc"], "file": out["file"],
-        "RevenueFromOperations": revs, "RevenueFromOperations_clean": out["rev"],
-        "ProfitLossForPeriod": [1e7] * 9, "ProfitLossForPeriod_clean": out["pat"],
-        "ytd_RevenueFromOperations": np.nan, "ytd_RevenueFromOperations_clean": np.nan,
-        "ytd_ProfitLossForPeriod": np.nan, "ytd_ProfitLossForPeriod_clean": np.nan,
+        "RevenueFromOperations": revs,
+        "ProfitLossForPeriod": [1e7] * 9,
+        "ytd_RevenueFromOperations": np.nan, "ytd_ProfitLossForPeriod": np.nan,
         "Expenses": 8e7, "FinanceCosts": 1e6, "DepreciationDepletionAndAmortisationExpense": 1e6,
-        "PaidUpValueOfEquityShareCapital": 100.0, "PaidUpValueOfEquityShareCapital_clean": 100.0,
-        "FaceValueOfEquityShareCapital": 10.0, "FaceValueOfEquityShareCapital_clean": 10.0,
-        "rev_valid_from_utc": out["rev_valid_from_utc"], "pat_valid_from_utc": out["pat_valid_from_utc"],
+        "PaidUpValueOfEquityShareCapital": 100.0, "FaceValueOfEquityShareCapital": 10.0,
     })
+    served, _log = sc.serve_clean(raw)
+    orig = served[served["file"] == raw["file"].iloc[5]].iloc[0]
+    assert pd.isna(orig["RevenueFromOperations"]) and orig["RevenueFromOperations_raw"] == 1e11
+    rev_row = served[served["revision_reason"] == "value_accepted"].iloc[0]
+    assert rev_row["src_row"] == raw["file"].iloc[5] and rev_row["RevenueFromOperations"] == 1e11
+    assert rev_row["known_at_utc"] == out["known_at_utc"].iloc[6]
     con = duckdb.connect()
-    con.register("rk", df)
+    con.register("rk", served.drop(columns=[c for c in ("basis",) if c in served]))
     con.execute("CREATE TABLE results_key AS SELECT * FROM rk")
     facts = silo.build_quarter_facts_from_silo(con)
     con.close()
     shift_period = pd.Timestamp(ends[5])
-    at_shift = facts[facts["period_end"] == shift_period]
+    # The original trigger emits a NaN-TTM row at its own session (value NULL
+    # by construction); only non-NaN TTM rows must wait for confirmation.
+    at_shift = facts[(facts["period_end"] == shift_period) & facts["ttm_rev"].notna()]
     assert len(at_shift), "confirmation never produced a TTM for the shift quarter"
     assert at_shift["avail_date"].min() >= out["known_at_utc"].iloc[6].tz_localize(None).normalize(), (
         "TTM for shift quarter served before its confirming filing (look-ahead)")
@@ -762,34 +804,40 @@ def _consumer_con(rows):
     return con
 
 
-def _consumer_rows(shift_pat_clean, shift_pat_vf, n=8):
+def _consumer_rows(confirm_pat, confirm_known, n=8):
+    """Round-7 SERVED rows: the last quarter's PAT is served NULL on the
+    original filing (filed value only in *_raw) and the confirmed value
+    arrives as a '<file>#v1' revision row at confirm_known."""
     ends = pd.period_range("2022-03-31", periods=n, freq="Q").end_time.normalize()
     rows = []
     for i, pe in enumerate(ends):
         known = pe + pd.Timedelta(days=45)
         last = i == n - 1
         rows.append({
-            "trading_isin": "INE0001", "consolidated": "Standalone",
+            "file": f"f{i}.xml", "trading_isin": "INE0001", "consolidated": "Standalone",
             "period_start": pe - pd.Timedelta(days=89), "period_end": pe,
             "fy_start": pd.Timestamp("2021-04-01"), "known_at_utc": known,
-            "RevenueFromOperations": 1e8, "RevenueFromOperations_clean": 1e8,
-            "ProfitLossForPeriod": shift_pat_clean if last else 1e7,
-            "ProfitLossForPeriod_clean": shift_pat_clean if last else 1e7,
+            "RevenueFromOperations": 1e8, "RevenueFromOperations_raw": 1e8,
+            "ProfitLossForPeriod": np.nan if last else 1e7,
+            "ProfitLossForPeriod_raw": confirm_pat if last else 1e7,
             "InterestEarned": np.nan, "Expenses": 8e7, "FinanceCosts": 1e6,
             "DepreciationDepletionAndAmortisationExpense": 1e6,
-            "ytd_RevenueFromOperations": np.nan, "ytd_RevenueFromOperations_clean": np.nan,
-            "ytd_ProfitLossForPeriod": np.nan, "ytd_ProfitLossForPeriod_clean": np.nan,
-            "PaidUpValueOfEquityShareCapital": 100.0, "PaidUpValueOfEquityShareCapital_clean": 100.0,
-            "FaceValueOfEquityShareCapital": 10.0, "FaceValueOfEquityShareCapital_clean": 10.0,
-            "rev_valid_from_utc": known if not last else known,
-            "pat_valid_from_utc": shift_pat_vf if last else known,
+            "ytd_RevenueFromOperations": np.nan, "ytd_ProfitLossForPeriod": np.nan,
+            "PaidUpValueOfEquityShareCapital": 100.0,
+            "FaceValueOfEquityShareCapital": 10.0,
+            "revision_reason": "filed", "unit_quarantine": False,
         })
+    rev = dict(rows[-1])
+    rev.update({"file": "f7.xml#v1", "known_at_utc": confirm_known,
+                "ProfitLossForPeriod": confirm_pat, "revision_reason": "value_accepted"})
+    rows.append(rev)
     return rows
 
 
-def test_B10_factor_weights_build_facts_gates_on_valid_from():
-    """Consumer test (factor_weights.build_facts): cleaned columns are read
-    (never raw) and availability is gated by pat_valid_from."""
+def test_B10_factor_weights_build_facts_serves_accepted_row_only_from_confirm():
+    """Consumer test (factor_weights.build_facts, round 7): served standard
+    columns are read as they are; the confirmed PAT appears only via its
+    revision row at the confirming known_at (never at the original filing)."""
     from reality_engine.research import factor_weights as fw
     ends = pd.period_range("2022-03-31", periods=8, freq="Q").end_time.normalize()
     shift_known = ends[-1] + pd.Timedelta(days=45)
@@ -799,15 +847,15 @@ def test_B10_factor_weights_build_facts_gates_on_valid_from():
     cal["i"] = range(len(cal))
     facts, _meta = fw.build_facts(con, cal)
     con.close()
-    shift = facts[facts["period_end"] == ends[-1]]
+    shift = facts[(facts["period_end"] == ends[-1]) & facts["ttm_pat"].notna()]
     assert len(shift), "no facts row for the shift quarter"
     assert pd.to_datetime(shift["avail_date"]).min() >= vf.normalize(), (
-        "PAT served before its valid_from through factor_weights.build_facts")
+        "PAT served before confirmation through factor_weights.build_facts")
 
 
-def test_B10_flow_signals_results_events_gates_on_valid_from():
-    """Consumer test (flow_signals.results_events): a bad quarter whose PAT
-    confirms late produces its event only from valid_from."""
+def test_B10_flow_signals_results_events_serves_accepted_row_only_from_confirm():
+    """Consumer test (flow_signals.results_events, round 7): a bad quarter
+    whose PAT confirms late produces its event only from the revision row."""
     from reality_engine.research import flow_signals as fls
     ends = pd.period_range("2022-03-31", periods=8, freq="Q").end_time.normalize()
     shift_known = ends[-1] + pd.Timedelta(days=45)
@@ -819,42 +867,44 @@ def test_B10_flow_signals_results_events_gates_on_valid_from():
     con.close()
     assert len(ev), "bad-quarter event not produced at all"
     assert pd.to_datetime(ev["date_known"]).min() >= vf.normalize(), (
-        "flow_signals event served before pat_valid_from")
+        "flow_signals event served before confirmation")
 
 
 def _interest_rows(quar_idx=5, bank_all=False):
+    """Round-7 SERVED rows: quarantined quarter serves Revenue NULL (filed
+    1e11 only in *_raw, InterestEarned served 5e5 must NOT resurrect it);
+    bank rows serve Revenue already filled from judged InterestEarned."""
     ends = pd.period_range("2022-03-31", periods=8, freq="Q").end_time.normalize()
     rows = []
     for i, pe in enumerate(ends):
         known = pe + pd.Timedelta(days=45)
         quar = (i == quar_idx) and not bank_all
         rows.append({
-            "trading_isin": "INE0001", "consolidated": "Standalone",
+            "file": f"f{i}.xml", "trading_isin": "INE0001", "consolidated": "Standalone",
             "period_start": pe - pd.Timedelta(days=89), "period_end": pe,
             "fy_start": pd.Timestamp("2021-04-01"), "known_at_utc": known,
-            "RevenueFromOperations": np.nan if bank_all else (1e11 if quar else 1e8),
-            "RevenueFromOperations_clean": np.nan if (bank_all or quar) else 1e8,
-            "ProfitLossForPeriod": 1e7, "ProfitLossForPeriod_clean": 1e7,
+            "RevenueFromOperations": (2e8 if bank_all else (np.nan if quar else 1e8)),
+            "RevenueFromOperations_raw": np.nan if bank_all else (1e11 if quar else 1e8),
+            "ProfitLossForPeriod": 1e7, "ProfitLossForPeriod_raw": 1e7,
             "InterestEarned": 2e8 if bank_all else (5e5 if quar else np.nan),
             "Expenses": 8e7, "FinanceCosts": 1e6,
             "DepreciationDepletionAndAmortisationExpense": 1e6,
-            "ytd_RevenueFromOperations": np.nan, "ytd_RevenueFromOperations_clean": np.nan,
-            "ytd_ProfitLossForPeriod": np.nan, "ytd_ProfitLossForPeriod_clean": np.nan,
-            "PaidUpValueOfEquityShareCapital": 100.0, "PaidUpValueOfEquityShareCapital_clean": 100.0,
-            "FaceValueOfEquityShareCapital": 10.0, "FaceValueOfEquityShareCapital_clean": 10.0,
-            "rev_valid_from_utc": known, "pat_valid_from_utc": known,
-            "rev_raw": np.nan if bank_all else (1e11 if quar else 1e8),
-            "rev_suspect_reason": "unconfirmed_expired" if quar else "accepted",
+            "ytd_RevenueFromOperations": np.nan,
+            "ytd_ProfitLossForPeriod": np.nan,
+            "PaidUpValueOfEquityShareCapital": 100.0,
+            "FaceValueOfEquityShareCapital": 10.0,
+            "rev_from_interest": bool(bank_all),
+            "revision_reason": "filed",
             "unit_quarantine": quar,
         })
     return rows
 
 
 def test_B11_interest_never_resurrects_quarantined_revenue():
-    """B_check_6 defect 1: InterestEarned fills revenue only where raw revenue
-    was originally absent and not quarantined. A quarantined cleaned revenue
-    with raw InterestEarned present stays NULL through build_facts; a bank
-    row (raw revenue genuinely absent) still gets InterestEarned."""
+    """B_check_6 defect 1 / round 7: a quarantined served-NULL revenue with
+    served InterestEarned present stays NULL through build_facts (no fill
+    logic in the consumer at all); a bank row (revenue never filed) serves
+    the silo's InterestEarned-filled revenue."""
     from reality_engine.research import factor_weights as fw
     cal = pd.DataFrame({"date": pd.bdate_range("2022-01-01", "2025-12-31")})
     cal["i"] = range(len(cal))
@@ -873,9 +923,11 @@ def test_B11_interest_never_resurrects_quarantined_revenue():
 
 
 def test_B11_load_filings_interest_guard():
-    """Same guard in forward_fundamentals_store.load_filings: quarantined
-    cleaned revenue stays NULL despite InterestEarned; absent raw revenue
-    fills from interest with rev_from_interest set."""
+    """Round 7 in forward_fundamentals_store.load_filings: served columns are
+    read directly -- quarantined revenue stays NULL despite InterestEarned
+    (no fill), the bank row's already-filled revenue and rev_from_interest
+    pass through, and ProfitLossRecurring is taken as served even when the
+    raw exceptional item on the same row is poisoned (defect 9)."""
     import duckdb as _dd
     ends = pd.period_range("2022-03-31", periods=6, freq="Q").end_time.normalize()
     rows = []
@@ -887,19 +939,20 @@ def test_B11_load_filings_interest_guard():
             "consolidated": "Standalone", "period_end": pe,
             "fy_start": pd.Timestamp("2021-04-01"), "known_at_utc": known,
             "known_at_precision": "second",
-            "RevenueFromOperations": np.nan if bank else (1e11 if quar else 1e8),
-            "RevenueFromOperations_clean": np.nan if (bank or quar) else 1e8,
-            "ProfitLossForPeriod": 1e7, "ProfitLossForPeriod_clean": 1e7,
+            "RevenueFromOperations": (2e8 if bank else (np.nan if quar else 1e8)),
+            "RevenueFromOperations_raw": np.nan if bank else (1e11 if quar else 1e8),
+            "ProfitLossForPeriod": 1e7, "ProfitLossForPeriod_raw": 1e7,
+            "ProfitLossRecurring": 1e7, "ytd_ProfitLossRecurring": np.nan,
             "InterestEarned": 5e5 if quar else (2e8 if bank else np.nan),
             "Expenses": 8e7, "FinanceCosts": 1e6,
             "DepreciationDepletionAndAmortisationExpense": 1e6,
-            "ExceptionalItemsBeforeTax": np.nan,
-            "ytd_RevenueFromOperations": np.nan, "ytd_RevenueFromOperations_clean": np.nan,
-            "ytd_ProfitLossForPeriod": np.nan, "ytd_ProfitLossForPeriod_clean": np.nan,
-            "PaidUpValueOfEquityShareCapital": 100.0, "PaidUpValueOfEquityShareCapital_clean": 100.0,
-            "FaceValueOfEquityShareCapital": 10.0, "FaceValueOfEquityShareCapital_clean": 10.0,
-            "rev_valid_from_utc": known, "pat_valid_from_utc": known,
-            "rev_suspect_reason": "unconfirmed_expired" if quar else "accepted",
+            "ExceptionalItemsBeforeTax": 1e12 if quar else np.nan,  # poison: must not recompute pat_rec
+            "ytd_RevenueFromOperations": np.nan,
+            "ytd_ProfitLossForPeriod": np.nan,
+            "PaidUpValueOfEquityShareCapital": 100.0,
+            "FaceValueOfEquityShareCapital": 10.0,
+            "rev_from_interest": bool(bank),
+            "revision_reason": "filed",
             "unit_quarantine": quar,
         })
     con = _dd.connect()
@@ -914,6 +967,7 @@ def test_B11_load_filings_interest_guard():
     chosen = chosen.sort_values("period_end").reset_index(drop=True)
     assert pd.isna(chosen["rev"].iloc[4]) and not chosen["rev_from_interest"].iloc[4]
     assert chosen["rev"].iloc[5] == 2e8 and chosen["rev_from_interest"].iloc[5]
+    assert (chosen["pat_rec"] == 1e7).all()  # served recurring PAT, poison excbt_q never subtracted
 
 
 def test_B11_flow_signals_bank_interest_fill_still_works():
@@ -921,13 +975,429 @@ def test_B11_flow_signals_bank_interest_fill_still_works():
     InterestEarned present) still produces events from the filled revenue."""
     from reality_engine.research import flow_signals as fls
     rows = _interest_rows(bank_all=True)
-    for r in rows[:-1]:
-        pass
     rows[-1]["ProfitLossForPeriod"] = -1e8
-    rows[-1]["ProfitLossForPeriod_clean"] = -1e8
+    rows[-1]["ProfitLossForPeriod_raw"] = -1e8
     con = _consumer_con(rows)
     cal = pd.DataFrame({"date": pd.bdate_range("2022-01-01", "2025-12-31")})
     cal["i"] = range(len(cal))
     ev = fls.results_events(con, cal, "2022-01-01")
     con.close()
     assert len(ev), "bank interest-filled revenue produced no events"
+
+
+# --- Round 7 (B_check_7): serve-by-construction ------------------------------ #
+# Every defect from B_check_7.md gets a test below (D1-D10), plus truncation
+# equivalence for serve_clean, build_quarter_facts_from_silo, quarter_series
+# (the assemble path) and pick_results. The cleaner under test is
+# research/serve_clean.py; consumers read the standard (served) columns.
+
+def _rk_raw(revs, pats, exps, deps=None, fcs=None, interests=None, excs=None,
+            pus=None, knowns=None, ends=None, files=None, entity="E"):
+    """Raw (as-filed) results frame for serve_clean: one Consolidated series."""
+    n = len(revs)
+    if ends is None:
+        ends = pd.period_range("2021-03-31", periods=n, freq="Q").end_time.normalize()
+    else:
+        ends = pd.to_datetime(ends)
+    if knowns is None:
+        knowns = (ends + pd.Timedelta(days=45)).strftime("%Y-%m-%dT10:00")
+    return pd.DataFrame({
+        "entity_id": entity, "basis_family": "Consolidated", "taxonomy": "INDAS",
+        "consolidated": "Consolidated", "period_end": ends, "fy_start": "2021-04-01",
+        "known_at_utc": pd.to_datetime(knowns, utc=True),
+        "file": files if files is not None else [f"f{i}.xml" for i in range(n)],
+        "RevenueFromOperations": [float(x) if x is not None else np.nan for x in revs],
+        "ProfitLossForPeriod": [float(x) if x is not None else np.nan for x in pats],
+        "ytd_RevenueFromOperations": np.nan, "ytd_ProfitLossForPeriod": np.nan,
+        "Expenses": [float(x) if x is not None else np.nan for x in exps],
+        "FinanceCosts": [float(x) if x is not None else np.nan for x in (fcs if fcs is not None else [1e6] * n)],
+        "DepreciationDepletionAndAmortisationExpense":
+            [float(x) if x is not None else np.nan for x in (deps if deps is not None else [1e6] * n)],
+        "InterestEarned": [float(x) if x is not None else np.nan for x in (interests if interests is not None else [np.nan] * n)],
+        "ExceptionalItemsBeforeTax": [float(x) if x is not None else np.nan for x in (excs if excs is not None else [np.nan] * n)],
+        "PaidUpValueOfEquityShareCapital": [float(x) if x is not None else np.nan for x in (pus if pus is not None else [1e9] * n)],
+        "FaceValueOfEquityShareCapital": 10.0,
+    })
+
+
+def _served_row(served, file):
+    return served[served["file"] == file].iloc[0]
+
+
+def test_R7_defect1_pat_judged_on_own_reference_not_only_when_big():
+    """D1: PAT is judged whenever its own reference exists. A x1000 PAT slip
+    with normal margins (|pat| << revenue, never 'pat_big') served raw under
+    rounds 1-6; now it is quarantined (NULL served, filed in *_raw + log)."""
+    from reality_engine.research import serve_clean as sc
+    pats = [1e7] * 6
+    pats[4] = 1e10  # x1000, still only 100x revenue -- old pat_big never fired
+    served, log = sc.serve_clean(_rk_raw([1e8] * 6, pats, [8e7] * 6))
+    row = _served_row(served, "f4.xml")
+    assert pd.isna(row["ProfitLossForPeriod"]) and row["ProfitLossForPeriod_raw"] == 1e10
+    assert row["RevenueFromOperations"] == 1e8  # per-line: revenue untouched
+    hit = log[(log["file"] == "f4.xml") & (log["line"] == "pat")]
+    assert len(hit) == 1 and hit.iloc[0]["reason"] in ("scale_suspect_unconfirmed", "unconfirmed_expired")
+
+
+def test_R7_defect2_every_revision_judged_as_own_event():
+    """D2: a slipped original superseded by a correct restatement is NULL at
+    its own known_at (never served raw before the restatement); symmetrically
+    a slipped restatement is NULL while the fine original stays served."""
+    from reality_engine.research import serve_clean as sc
+    ends = ["2021-03-31", "2021-06-30", "2021-09-30", "2021-12-31", "2021-12-31", "2022-03-31"]
+    knowns = ["2021-05-15T10:00", "2021-08-15T10:00", "2021-11-15T10:00",
+              "2022-02-15T10:00", "2022-04-16T10:00", "2022-05-15T10:00"]
+    files = [f"f{i}.xml" for i in range(6)]
+    # Original Dec-2021 slipped x1e5, restated correct 60d later.
+    raw = _rk_raw([1e8, 1e8, 1e8, 1e13, 1e8, 1e8], [1e7] * 6, [8e7] * 6,
+                  ends=ends, knowns=knowns, files=files)
+    served, _log = sc.serve_clean(raw)
+    assert pd.isna(_served_row(served, "f3.xml")["RevenueFromOperations"])  # slipped original never served
+    assert _served_row(served, "f3.xml")["RevenueFromOperations_raw"] == 1e13
+    assert _served_row(served, "f4.xml")["RevenueFromOperations"] == 1e8  # restatement served as filed
+    # Reverse: original fine, restatement slipped.
+    raw2 = _rk_raw([1e8, 1e8, 1e8, 1e8, 1e13, 1e8], [1e7] * 6, [8e7] * 6,
+                   ends=ends, knowns=knowns, files=files)
+    served2, _log2 = sc.serve_clean(raw2)
+    assert _served_row(served2, "f3.xml")["RevenueFromOperations"] == 1e8
+    assert pd.isna(_served_row(served2, "f4.xml")["RevenueFromOperations"])
+
+
+def test_R7_defect3_quarantined_cost_is_null_not_zero():
+    """D3: a quarantined (NULL) finance cost / depreciation is never summed
+    as 0: ttm_fin and ttm_op go NaN for windows containing it. A cost line
+    absent from EVERY quarter (banks file no finance-cost line) still counts
+    as structurally zero."""
+    import duckdb
+    ends = pd.period_range("2021-03-31", periods=8, freq="Q").end_time.normalize()
+    fin = [1e6] * 8
+    fin[5] = np.nan  # one quarantined quarter among filed ones
+    df = pd.DataFrame({
+        "entity_id": "E", "consolidated": "Consolidated", "period_end": ends,
+        "fy_start": "2020-04-01",
+        "known_at_utc": pd.to_datetime((ends + pd.Timedelta(days=45)).strftime("%Y-%m-%dT10:00"), utc=True),
+        "RevenueFromOperations": 1e8, "ProfitLossForPeriod": 1e7,
+        "ytd_RevenueFromOperations": np.nan, "ytd_ProfitLossForPeriod": np.nan,
+        "Expenses": 8e7, "FinanceCosts": fin, "DepreciationDepletionAndAmortisationExpense": 1e6,
+        "PaidUpValueOfEquityShareCapital": 100.0, "FaceValueOfEquityShareCapital": 10.0,
+    })
+    con = duckdb.connect()
+    con.register("rk", df)
+    con.execute("CREATE TABLE results_key AS SELECT * FROM rk")
+    facts = silo.build_quarter_facts_from_silo(con)
+    con.close()
+    win = facts[facts["period_end"] == ends[5]]
+    assert win["ttm_fin"].isna().all() and win["ttm_op"].isna().all()  # no 3-quarter partial sum
+    ok = facts[facts["period_end"] == ends[4]]
+    assert ok["ttm_fin"].iloc[0] == 4e6
+    # Structurally absent finance cost (all 8 quarters): counts as zero.
+    df2 = df.assign(FinanceCosts=np.nan)
+    con = duckdb.connect()
+    con.register("rk", df2)
+    con.execute("CREATE TABLE results_key AS SELECT * FROM rk")
+    facts2 = silo.build_quarter_facts_from_silo(con)
+    con.close()
+    last = facts2[facts2["period_end"] == ends[7]].iloc[-1]
+    assert last["ttm_fin"] == 0.0 and last["ttm_op"] == pytest.approx(4 * (1e8 - (8e7 - 1e6)))
+
+
+def test_R7_defect4_interest_earned_judged_as_revenue_line():
+    """D4: InterestEarned is judged like revenue. A bank's x1000 interest
+    slip is quarantined (served Revenue stays NULL, never filled from the
+    slipped interest); a clean bank interest fills revenue with
+    rev_from_interest set."""
+    from reality_engine.research import serve_clean as sc
+    interests = [2e8] * 6
+    interests[4] = 2e11
+    served, _log = sc.serve_clean(_rk_raw([None] * 6, [1e7] * 6, [8e7] * 6, interests=interests))
+    bad = _served_row(served, "f4.xml")
+    assert pd.isna(bad["InterestEarned"]) and pd.isna(bad["RevenueFromOperations"])
+    assert not bad["rev_from_interest"] and bad["InterestEarned_raw"] == 2e11
+    good = _served_row(served, "f3.xml")
+    assert good["RevenueFromOperations"] == 2e8 and bool(good["rev_from_interest"])
+
+
+def test_R7_defect5_bad_files_from_silo_quarantine_exclude_half_year_facts():
+    """D5: bad_files comes from the silo verdicts (unit_quarantine, or filed
+    revenue served NULL), never from re-running a cleaner on served values.
+    A silo-quarantined filing's OCF stays excluded from half_year_series;
+    its '#v1' revision row serves the same filing's facts from confirm time."""
+    import duckdb
+    chosen = pd.DataFrame({
+        "file": ["bad.xml", "bad.xml#v1", "good.xml"],
+        "entity_id": ["E"] * 3,
+        "period_end": pd.to_datetime(["2023-03-31", "2023-03-31", "2023-03-31"]),
+        "fy_start": ["2022-04-01"] * 3,
+        "known_at_utc": pd.to_datetime(["2023-05-15T10:00", "2023-08-15T10:00", "2023-05-20T10:00"], utc=True),
+        "session_utc": pd.to_datetime(["2023-05-15", "2023-08-15", "2023-05-20"]),
+        "rev": [np.nan, 1e8, 1e8], "rev_raw": [1e13, 1e8, 1e8],
+        "ytd_rev": [np.nan, 4e8, 4e8], "served_basis": [True, True, True],
+        "unit_quarantine": [False, False, False], "revision_reason": ["filed", "value_accepted", "filed"],
+    })
+    bad = ffs._silo_bad_files(chosen)
+    assert bad == {"bad.xml"}  # filed-but-NULL revenue; the #v1 row is not bad
+    con = duckdb.connect()
+    facts = pd.DataFrame({
+        "file": ["bad.xml", "bad.xml#v1"],
+        "concept": [ffs.OCF_CONCEPT] * 2,
+        "context": ["FourD"] * 2,
+        "value": [9e9, 3e8],
+        "unit": ["INR"] * 2,
+    })
+    filings = pd.DataFrame({"file": ["bad.xml", "bad.xml#v1"], "reporting_quarter": [None, None]})
+    con.register("_f", facts)
+    con.register("_fil", filings)
+    con.execute("CREATE TABLE results_facts AS SELECT * FROM _f")
+    con.execute("CREATE TABLE results_filings AS SELECT * FROM _fil")
+    ocf, _eq, meta, _debt = ffs.half_year_series(con, chosen, bad, set())
+    con.close()
+    assert meta["files_dropped_as_unit_slips"] == 1
+    assert 9e9 not in ocf["ttm_ocf"].tolist()  # quarantined filing's OCF never served
+    at_confirm = ocf[ocf["avail_date"] >= pd.Timestamp("2023-08-15")]
+    assert 3e8 in at_confirm["ttm_ocf"].tolist()  # #v1 row serves from confirmation
+    before = ocf[ocf["avail_date"] < pd.Timestamp("2023-08-15")]
+    assert 3e8 not in before["ttm_ocf"].tolist()
+
+
+def test_R7_defect6_expense_confirmed_late_served_only_from_confirmation():
+    """D6: expense/fin/dep carry the same per-line bitemporal verdict as
+    rev/pat. A genuine x100 expense shift confirmed by the next filing is
+    NULL on its own row and served on the '#v1' row at the confirming
+    known_at, so ttm_op cannot use it before confirmation."""
+    from reality_engine.research import serve_clean as sc
+    exps = [8e7] * 6
+    exps[4] = 8e9
+    exps[5] = 8.1e9
+    served, _log = sc.serve_clean(_rk_raw([1e8] * 6, [1e7] * 6, exps))
+    assert pd.isna(_served_row(served, "f4.xml")["Expenses"])
+    rev_row = served[served["revision_reason"] == "value_accepted"]
+    assert len(rev_row) == 1 and rev_row.iloc[0]["src_row"] == "f4.xml"
+    assert rev_row.iloc[0]["Expenses"] == 8e9
+    assert rev_row.iloc[0]["known_at_utc"] == _served_row(served, "f5.xml")["known_at_utc"]
+
+
+def test_R7_defect7_pu_fv_judged_per_line_causally():
+    """D7: paid-up / face value are judged per line at their own known_at.
+    A x1000 paid-up slip serves NULL (share counts fall back to the last
+    verified count, never x1000 shares) and a pending slip is NULL in the
+    full run exactly as in a truncated run."""
+    from reality_engine.research import serve_clean as sc
+    pus = [1e9] * 6
+    pus[4] = 1e12
+    served, _log = sc.serve_clean(_rk_raw([1e8] * 6, [1e7] * 6, [8e7] * 6, pus=pus))
+    assert pd.isna(_served_row(served, "f4.xml")["PaidUpValueOfEquityShareCapital"])
+    assert _served_row(served, "f4.xml")["PaidUpValueOfEquityShareCapital_raw"] == 1e12
+    import duckdb
+    src = duckdb.connect()
+    out = silo._share_counts_clean(served, src)
+    src.close()
+    slipped = out[out["period_end"] == _served_row(served, "f4.xml")["period_end"]].iloc[0]
+    assert slipped["shares_clean"] == pytest.approx(1e8)  # last verified 1e9/10, never 1e11
+
+
+def test_R7_defect8_quarter_series_serves_all_revisions_causally():
+    """D8: assemble's pull path (quarter_series on the chosen frame) emits
+    the original filing's TTM before a later restatement and the restated
+    TTM only from the restatement -- latest_filing-first erased the original."""
+    ends = pd.to_datetime(["2022-06-30", "2022-09-30", "2022-12-31", "2023-03-31", "2023-03-31"])
+    knowns = pd.to_datetime(["2022-08-10T10:00", "2022-11-10T10:00", "2023-02-10T10:00",
+                             "2023-05-10T10:00", "2023-07-10T10:00"], utc=True)
+    chosen = pd.DataFrame({
+        "entity_id": "E", "basis": "Consolidated", "consolidated": "Consolidated",
+        "period_end": ends, "fy_start": "2022-04-01", "known_at_utc": knowns,
+        "session_utc": knowns.tz_localize(None),
+        "file": [f"f{i}.xml" for i in range(5)],
+        "rev": [10.0, 11.0, 12.0, 13.0, 100.0], "pat": [1.0, 1.1, 1.2, 1.3, 10.0],
+        "pat_rec": [1.0, 1.1, 1.2, 1.3, 10.0], "ytd_pat_rec": np.nan,
+        "ytd_rev": np.nan, "ytd_pat": np.nan, "expense": 8.0, "fin_cost": 0.5, "dep": 0.5,
+        "pu": 100.0, "fv": 10.0, "revision_reason": "filed",
+    })
+    shares = pd.DataFrame(columns=["entity_id", "period_end", "shares_clean", "shares_basis"])
+    out = ffs.quarter_series(chosen, shares)
+    mar = out[out["period_end"] == pd.Timestamp("2023-03-31")].sort_values("avail_date")
+    assert 46.0 in mar["ttm_rev"].tolist()  # original emission retained
+    assert 133.0 in mar["ttm_rev"].tolist()  # restated emission from its own known_at
+    early = mar[mar["avail_date"] <= pd.Timestamp("2023-06-01")]
+    assert early.iloc[-1]["ttm_rev"] == 46.0
+
+
+def test_R7_defect9_exceptional_slip_nulls_recurring_pat():
+    """D9: exceptional items are judged (scoped bound). A x1000 exceptional
+    item is quarantined, so served ProfitLossRecurring is NULL for that
+    quarter -- never PAT minus a slipped exceptional item."""
+    from reality_engine.research import serve_clean as sc
+    excs = [np.nan] * 6
+    excs[4] = 1e11  # 1000x the filing's own PAT scale, far above the 25x bound
+    served, _log = sc.serve_clean(_rk_raw([1e8] * 6, [1e7] * 6, [8e7] * 6, excs=excs))
+    row = _served_row(served, "f4.xml")
+    assert row["ProfitLossForPeriod"] == 1e7  # PAT itself served
+    assert pd.isna(row["ExceptionalItemsBeforeTax"]) and row["ExceptionalItemsBeforeTax_raw"] == 1e11
+    assert pd.isna(row["ProfitLossRecurring"])  # component quarantined -> recurring unknown
+    assert _served_row(served, "f3.xml")["ProfitLossRecurring"] == 1e7
+
+
+def test_R7_defect10_state_excludes_raw_and_adapter_accepted_row_replaces_null():
+    """D10 minor: (a) query.state never exposes *_raw columns to inference
+    when present; (b) harness.adapter.load_filings: a NULL-PAT original does
+    not block its '#v1' value_accepted row (own filings row with the original
+    status/same_issuer, served facts value), while a later REAL revision
+    filing still cannot rewrite the first filing."""
+    import duckdb
+    from reality_engine.query.state import _results_select
+    con = duckdb.connect()
+    con.execute("CREATE TABLE results_key (file VARCHAR, RevenueFromOperations DOUBLE, "
+                "RevenueFromOperations_raw DOUBLE, ProfitLossForPeriod_raw DOUBLE, known_at_utc TIMESTAMP)")
+    con.execute("INSERT INTO results_key VALUES ('f.xml', 5.0, 1e13, 1e12, TIMESTAMP '2024-01-01')")
+    cur = con.execute(_results_select(con) + " WHERE known_at_utc < TIMESTAMP '2025-01-01'")
+    cols = [d[0] for d in cur.description]
+    assert "RevenueFromOperations" in cols and not any(c.endswith("_raw") for c in cols)
+    con.close()
+    con = duckdb.connect()  # old snapshot shape: no *_raw columns, SELECT * unchanged
+    con.execute("CREATE TABLE results_key (file VARCHAR, RevenueFromOperations DOUBLE, known_at_utc TIMESTAMP)")
+    assert _results_select(con) == "SELECT * FROM results_key"
+    con.close()
+
+    from reality_engine.harness.adapter import load_filings as harness_load
+    con = duckdb.connect()
+    for sql in [
+        'create table security_master(isin varchar,issuer varchar,bse_code varchar)',
+        'create table bse_ann(SCRIP_CD varchar,NEWSSUB varchar,DissemDT varchar,SUBCATNAME varchar)',
+        '''create table results_key(file varchar,symbol varchar,taxonomy varchar,consolidated varchar,
+           period_start varchar,period_end varchar,ProfitLossForPeriod double,
+           RevenueFromOperations double,InterestEarned double)''',
+        '''create table results_filings(file varchar,trading_isin varchar,isin varchar,
+           known_at_utc timestamp,same_issuer integer,status varchar)''',
+        '''create table results_facts(file varchar,concept varchar,context varchar,
+           period_kind varchar,unit varchar,value double)''']:
+        con.execute(sql)
+    con.execute("insert into security_master values ('INE000A01010','INE000A','500000')")
+    con.execute("insert into results_key values ('first.xml','A','INDAS','Consolidated','2024-10-01','2024-12-31',NULL,200.0,NULL)")
+    con.execute("insert into results_key values ('first.xml#v1','A','INDAS','Consolidated','2024-10-01','2024-12-31',100.0,200.0,NULL)")
+    con.execute("insert into results_filings values ('first.xml','INE000A01010','INE000A01010','2025-02-13 14:00:00',1,'ok')")
+    con.execute("insert into results_filings values ('first.xml#v1','INE000A01010','INE000A01010','2025-03-01 14:00:00',1,'ok')")
+    for f, pat in (("first.xml", None), ("first.xml#v1", 100.0)):
+        con.execute("insert into results_facts values (?,?,'OneD','quarter','INR',?)", [f, "ProfitLossForPeriod", pat])
+        con.execute("insert into results_facts values (?,?,'OneD','quarter','INR',?)", [f, "RevenueFromOperations", 200.0])
+    rows, audit = harness_load(con)
+    con.close()
+    assert len(rows) == 1 and rows[0]["PAT"] == 100.0 and rows[0]["file"] == "first.xml#v1"
+    assert rows[0]["xbrl_at"].isoformat() == "2025-03-01T19:30:00"  # confirming time + IST shift
+    assert audit.get("value_accepted_revision_replaced_null_pat") == 1
+
+
+def _asof_state(served, asof, cols):
+    """Latest served row per period as of a known instant (bitemporal read)."""
+    s = served[pd.to_datetime(served["known_at_utc"], utc=True) <= asof].copy()
+    s = s.sort_values("known_at_utc", kind="mergesort").drop_duplicates("period_end", keep="last")
+    return {pd.Timestamp(r["period_end"]): tuple(r[c] for c in cols) for _, r in s.iterrows()}
+
+
+def test_R7_truncation_equivalence_serve_clean():
+    """Truncation: cleaning rows known <= as-of serves, at as-of, exactly the
+    full-run values whose served rows are known <= as-of -- for confirmed
+    shifts, isolated slips and pending suspects alike."""
+    from reality_engine.research import serve_clean as sc
+    revs = [1e8] * 5 + [1e11, 1.05e11, 9.8e10, 1e8, 1.02e8]
+    pats = [1e7] * 10
+    pats[3] = 1e10
+    raw = _rk_raw(revs, pats, [8e7] * 10)
+    full, _log = sc.serve_clean(raw)
+    cols = ["RevenueFromOperations", "ProfitLossForPeriod", "Expenses"]
+    for j in (4, 6, 8):
+        asof = raw["known_at_utc"].iloc[j]
+        trunc, _l = sc.serve_clean(raw[pd.to_datetime(raw["known_at_utc"], utc=True) <= asof])
+        f_state, t_state = _asof_state(full, asof, cols), _asof_state(trunc, asof, cols)
+        assert f_state.keys() == t_state.keys(), f"periods differ at row {j}"
+        for pe, fv in f_state.items():
+            tv = t_state[pe]
+            for a, b in zip(fv, tv):
+                assert (pd.isna(a) and pd.isna(b)) or a == b, f"truncation diff {pe} at row {j}: {fv} vs {tv}"
+
+
+def _silo_facts(served):
+    import duckdb
+    con = duckdb.connect()
+    con.register("rk", served.drop(columns=[c for c in ("basis",) if c in served]))
+    con.execute("CREATE TABLE results_key AS SELECT * FROM rk")
+    out = silo.build_quarter_facts_from_silo(con)
+    con.close()
+    return out
+
+
+def test_R7_truncation_equivalence_build_quarter_facts_from_silo():
+    """Truncation through the silo TTM path: build_quarter_facts_from_silo
+    full-run emissions with avail_date <= as-of equal the truncated run's."""
+    from reality_engine.research import serve_clean as sc
+    revs = [1e8] * 5 + [1e11, 1.05e11, 9.8e10, 1e8, 1.02e8]
+    raw = _rk_raw(revs, [1e7] * 10, [8e7] * 10, fcs=[1e6] * 10)
+    full_served, _log = sc.serve_clean(raw)
+    full_facts = _silo_facts(full_served)
+    keep = ["entity_id", "period_end", "avail_date", "ttm_rev", "ttm_pat", "ttm_op", "ttm_fin"]
+    for j in (6, 8):
+        asof = raw["known_at_utc"].iloc[j]
+        trunc_served, _l = sc.serve_clean(raw[pd.to_datetime(raw["known_at_utc"], utc=True) <= asof])
+        trunc_facts = _silo_facts(trunc_served)
+        f_cut = (full_facts[pd.to_datetime(full_facts["avail_date"], utc=True) <= asof][keep]
+                 .sort_values(["period_end", "avail_date"]).reset_index(drop=True))
+        t_cut = trunc_facts[keep].sort_values(["period_end", "avail_date"]).reset_index(drop=True)
+        pd.testing.assert_frame_equal(f_cut, t_cut, check_dtype=False)
+
+
+def test_R7_truncation_equivalence_quarter_series():
+    """Assemble path truncation: quarter_series on the full chosen frame,
+    cut at avail_date <= as-of, equals quarter_series on the chosen frame
+    truncated at known_at <= as-of (restatements included)."""
+    ends = pd.to_datetime(["2022-06-30", "2022-09-30", "2022-12-31", "2023-03-31",
+                           "2023-06-30", "2023-03-31"])
+    knowns = pd.to_datetime(["2022-08-10T10:00", "2022-11-10T10:00", "2023-02-10T10:00",
+                             "2023-05-10T10:00", "2023-08-10T10:00", "2023-09-10T10:00"], utc=True)
+    chosen = pd.DataFrame({
+        "entity_id": "E", "basis": "Consolidated", "consolidated": "Consolidated",
+        "period_end": ends, "fy_start": "2022-04-01", "known_at_utc": knowns,
+        "session_utc": knowns.tz_localize(None),
+        "file": [f"f{i}.xml" for i in range(6)],
+        "rev": [10.0, 11.0, 12.0, 13.0, 14.0, 100.0], "pat": [1.0, 1.1, 1.2, 1.3, 1.4, 10.0],
+        "pat_rec": [1.0, 1.1, 1.2, 1.3, 1.4, 10.0], "ytd_pat_rec": np.nan,
+        "ytd_rev": np.nan, "ytd_pat": np.nan, "expense": 8.0, "fin_cost": 0.5, "dep": 0.5,
+        "pu": 100.0, "fv": 10.0, "revision_reason": "filed",
+    })
+    shares = pd.DataFrame(columns=["entity_id", "period_end", "shares_clean", "shares_basis"])
+    full = ffs.quarter_series(chosen, shares)
+    keep = ["entity_id", "period_end", "avail_date", "ttm_rev", "ttm_pat"]
+    for asof in (pd.Timestamp("2023-06-01", tz="UTC"), pd.Timestamp("2023-08-20", tz="UTC")):
+        trunc_chosen = chosen[pd.to_datetime(chosen["known_at_utc"], utc=True) <= asof]
+        trunc = ffs.quarter_series(trunc_chosen, shares)
+        f_cut = (full[pd.to_datetime(full["avail_date"], utc=True) <= asof][keep]
+                 .sort_values(["period_end", "avail_date"]).reset_index(drop=True))
+        t_cut = trunc[keep].sort_values(["period_end", "avail_date"]).reset_index(drop=True)
+        pd.testing.assert_frame_equal(f_cut, t_cut, check_dtype=False)
+
+
+def test_R7_load_ar_equity_with_value_accepted_rows_no_duplication():
+    """load_ar_equity on a chosen frame carrying a '#v1' revision row: the
+    duplicate paid-up point and basis-timeline row neither duplicate nor
+    change the AR equity point (same pu, causal basis at its own instant)."""
+    import duckdb
+    con = duckdb.connect()
+    con.execute("CREATE TABLE isin_entity (isin VARCHAR, entity_id VARCHAR)")
+    con.execute("INSERT INTO isin_entity VALUES ('INE0001','INE0001')")
+    con.execute("""CREATE TABLE ar_facts (isin VARCHAR, fiscal_year VARCHAR, item VARCHAR, value DOUBLE,
+                   unit VARCHAR, period VARCHAR, basis VARCHAR, value_check VARCHAR, known_at_utc TIMESTAMP)""")
+    con.execute("INSERT INTO ar_facts VALUES ('INE0001','2023-03-31','Total Equity',5000.0,"
+                "'Rs in Crores','2022-23','Standalone','page',TIMESTAMP '2023-09-01')")
+    base = pd.DataFrame({
+        "entity_id": ["INE0001", "INE0001"], "file": ["f0.xml", "f0.xml#v1"],
+        "period_end": pd.to_datetime(["2023-03-31"] * 2),
+        "known_at_utc": pd.to_datetime(["2023-05-15T10:00", "2023-08-15T10:00"], utc=True),
+        "session_utc": pd.to_datetime(["2023-05-15", "2023-08-15"]),
+        "pu": [1e9, 1e9], "basis": "Standalone", "causal_basis_at_known": "Standalone",
+        "revision_reason": ["filed", "value_accepted"],
+    })
+    sessions = pd.DatetimeIndex(pd.bdate_range("2023-01-01", "2023-12-31"))
+    xbrl = pd.DataFrame({"entity_id": pd.Series(dtype=object), "period_end": pd.to_datetime([]),
+                         "equity": pd.Series(dtype=float), "avail_date": pd.to_datetime([])})
+    pts_with, _m1 = ffs.load_ar_equity(con, sessions, base, xbrl)
+    pts_without, _m2 = ffs.load_ar_equity(con, sessions, base.iloc[:1], xbrl)
+    con.close()
+    assert len(pts_with) == 1 and len(pts_without) == 1
+    assert pts_with.iloc[0]["equity"] == pts_without.iloc[0]["equity"] == pytest.approx(5e10)

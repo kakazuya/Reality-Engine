@@ -301,22 +301,16 @@ def isin_entity_map(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
 def load_shares(con: duckdb.DuckDBPyConnection, cal: pd.DataFrame) -> pd.DataFrame:
     """Shares outstanding with the session each filing was usable on.
 
-    Round 6 note (B_check_6 defect 2): NO valid_from gating here, by design --
-    PaidUp/FaceValue facts carry no rev/pat-style valid_from in the silo, and
-    the share count itself was public at the filing's known_at. Quarantined
-    pu/fv are already blanked in the *_clean columns selected below. (The
-    REBUILD round-5 text claiming known=max(known, vf) for this loader was
-    wrong and is corrected there.)
+    Round 7: PaidUp/FaceValue are SERVED values (a quarantined line is NULL; the filed value is
+    in a ``*_raw`` column no consumer reads), judged per line at the filing's known_at, so this
+    loader needs no cleaning or gating logic of its own.
     """
-    have = {r[0] for r in con.execute(
-        "SELECT column_name FROM information_schema.columns WHERE table_name='results_key'").fetchall()}
-    pu_col = "PaidUpValueOfEquityShareCapital_clean" if "PaidUpValueOfEquityShareCapital_clean" in have else "PaidUpValueOfEquityShareCapital"
-    fv_col = "FaceValueOfEquityShareCapital_clean" if "FaceValueOfEquityShareCapital_clean" in have else "FaceValueOfEquityShareCapital"
     raw = con.execute(
-        f"""SELECT trading_isin, known_at_utc,
-                  {pu_col} AS pu, {fv_col} AS fv
+        """SELECT trading_isin, known_at_utc,
+                  PaidUpValueOfEquityShareCapital AS pu, FaceValueOfEquityShareCapital AS fv
            FROM results_key
-           WHERE known_at_utc IS NOT NULL AND {pu_col} > 0 AND {fv_col} > 0"""
+           WHERE known_at_utc IS NOT NULL AND PaidUpValueOfEquityShareCapital > 0
+             AND FaceValueOfEquityShareCapital > 0"""
     ).df()
     raw = raw.merge(isin_entity_map(con), left_on="trading_isin", right_on="isin", how="inner")
     raw["avail_date"] = pit_sessions(raw["known_at_utc"], pd.DatetimeIndex(cal["date"])).to_numpy()
@@ -738,53 +732,21 @@ def category_events(con: duckdb.DuckDBPyConnection, cal: pd.DataFrame,
 def results_events(con: duckdb.DuckDBPyConnection, cal: pd.DataFrame, start: str) -> pd.DataFrame:
     """Bad-quarter and peak-quarter signals at the TTM availability date."""
     floor = f"{max(2005, int(str(start)[:4]) - 6)}-01-01"
-    # F09 round 5 (B_check_5 defect 2): cleaned columns authoritative when
-    # present; known_at gated by rev/pat valid_from before anything serves.
-    have = {r[0] for r in con.execute(
-        "SELECT column_name FROM information_schema.columns WHERE table_name='results_key'").fetchall()}
-
-    def _ce(col, alias):
-        return f"r.{col}_clean AS {alias}" if f"{col}_clean" in have else f"r.{col} AS {alias}"
-
-    vf_cols = "".join(f", r.{c} AS {c}" for c in ("rev_valid_from_utc", "pat_valid_from_utc") if c in have)
-    extra_cols = ""
-    if "RevenueFromOperations_clean" in have:
-        extra_cols += ", r.RevenueFromOperations AS rev_raw"
-        for c in ("rev_suspect_reason", "unit_quarantine"):
-            if c in have:
-                extra_cols += f", r.{c} AS {c}"
+    # Round 7: results_key holds SERVED values (quarantined = NULL, accepted-later = a revision
+    # row at the confirming known_at, bank revenue already filled from InterestEarned where
+    # revenue was never filed): read the standard columns as they are.
     raw = con.execute(
-        f"""SELECT r.trading_isin, r.consolidated, r.period_end, r.fy_start, r.known_at_utc{vf_cols}{extra_cols},
-                  {_ce('RevenueFromOperations', 'rev')}, {_ce('ProfitLossForPeriod', 'pat')},
-                  r.InterestEarned AS interest, {_ce('Expenses', 'expense')},
-                  {_ce('FinanceCosts', 'fin_cost')},
-                  {_ce('DepreciationDepletionAndAmortisationExpense', 'dep')},
-                  {_ce('ytd_RevenueFromOperations', 'ytd_rev')}, {_ce('ytd_ProfitLossForPeriod', 'ytd_pat')},
-                  {_ce('PaidUpValueOfEquityShareCapital', 'pu')}, {_ce('FaceValueOfEquityShareCapital', 'fv')}
+        """SELECT r.trading_isin, r.consolidated, r.period_end, r.fy_start, r.known_at_utc,
+                  r.RevenueFromOperations AS rev, r.ProfitLossForPeriod AS pat,
+                  r.Expenses AS expense, r.FinanceCosts AS fin_cost,
+                  r.DepreciationDepletionAndAmortisationExpense AS dep,
+                  r.ytd_RevenueFromOperations AS ytd_rev, r.ytd_ProfitLossForPeriod AS ytd_pat,
+                  r.PaidUpValueOfEquityShareCapital AS pu, r.FaceValueOfEquityShareCapital AS fv
            FROM results_key r WHERE TRY_CAST(r.period_end AS DATE) >= CAST(? AS DATE)""",
         [floor],
     ).df()
     raw = raw.merge(isin_entity_map(con), left_on="trading_isin", right_on="isin", how="left")
     raw = raw.dropna(subset=["entity_id", "period_end", "known_at_utc"]).copy()
-    for _vf in ("rev_valid_from_utc", "pat_valid_from_utc"):
-        if _vf in raw:
-            _kn = pd.to_datetime(raw["known_at_utc"], utc=True, errors="coerce")
-            _v = pd.to_datetime(raw[_vf], utc=True, errors="coerce")
-            raw["known_at_utc"] = pd.concat([_kn, _v], axis=1).max(axis=1, skipna=True)
-    # InterestEarned fills revenue ONLY where raw revenue was originally
-    # absent and not quarantined -- never resurrects a cleaned NULL
-    # (B_check_6 defect 1).
-    if "rev_raw" in raw:
-        _quar = pd.Series(False, index=raw.index)
-        if "rev_suspect_reason" in raw:
-            _quar |= raw["rev_suspect_reason"].isin(
-                ("scale_suspect_unconfirmed", "scale_suspect_unit_slip", "unconfirmed_expired")).fillna(False)
-        if "unit_quarantine" in raw:
-            _quar |= raw["unit_quarantine"].fillna(False).astype(bool) & raw["rev_raw"].notna()
-        _fill = raw["rev_raw"].isna() & ~_quar
-        raw.loc[_fill, "rev"] = raw.loc[_fill, "interest"]
-    else:
-        raw["rev"] = raw["rev"].fillna(raw["interest"])
     raw["avail_date"] = pit_sessions(raw["known_at_utc"], pd.DatetimeIndex(cal["date"])).to_numpy()
     raw["fy_start"] = raw["fy_start"].astype(str)
     # Availability of the 4-quarter TTM level itself (the level does not need the

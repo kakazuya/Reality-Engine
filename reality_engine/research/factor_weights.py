@@ -248,12 +248,20 @@ def causal_basis_series(fin: pd.DataFrame) -> pd.Series:
     work = pd.DataFrame({"entity_id": fin["entity_id"].to_numpy(), "known": known.to_numpy(),
                          "period_end": pd.to_datetime(fin["period_end"], errors="coerce").to_numpy(),
                          "fam": fam.to_numpy(), "idx": np.arange(len(fin))})
+    # Round 7: an accepted-value revision row repeats a filing already counted; it is served the
+    # basis of its own instant but never counts as another filing (no skew of the Consolidated/
+    # Standalone comparison).
+    if "revision_reason" in fin:
+        work["acc"] = fin["revision_reason"].eq("value_accepted").to_numpy()
+    else:
+        work["acc"] = False
     work = work[work["known"].notna()].sort_values(["entity_id", "known"], kind="mergesort")
     vals = np.full(len(fin), None, dtype=object)
     for _, g in work.groupby("entity_id", sort=False):
         knowns = g["known"].to_numpy()
         is_c = (g["fam"] == CONSOLIDATED).to_numpy()
         periods = g["period_end"].to_numpy()
+        accepted_row = g["acc"].to_numpy(dtype=bool)
         idxs = g["idx"].to_numpy()
         nc = ns = 0
         c_periods: set = set()
@@ -261,7 +269,9 @@ def causal_basis_series(fin: pd.DataFrame) -> pd.Series:
         while i < len(g):
             j = i
             while j < len(g) and knowns[j] == knowns[i]:
-                if is_c[j]:
+                if accepted_row[j]:
+                    pass
+                elif is_c[j]:
                     nc += 1
                     c_periods.add(periods[j])
                 else:
@@ -358,16 +368,25 @@ def _quarter_facts_bitemporal(d: pd.DataFrame, sessions: pd.DatetimeIndex | None
 
     fy = {j: lags[j]["fy"].astype("string").fillna("") for j in range(9)}
     rev_q, pat_q, op_q, fin_q = {}, {}, {}, {}
+    # Round 7 NULL arithmetic: a quarantined (NULL) cost is NOT a zero. A cost line (finance
+    # cost, depreciation) that is absent from EVERY one of the 8 quarters of the window is
+    # structurally absent (banks file no finance-cost line) and counts as 0; a NULL among
+    # filed quarters stays NaN, so ttm_fin / ttm_op become NaN instead of a partial sum.
+    def _cost(name):
+        qs = [col(j, name) for j in range(8)]
+        absent = pd.concat([q.isna() for q in qs], axis=1).all(axis=1)
+        return {j: qs[j].where(~absent, 0.0) for j in range(8)}
+    fc_all, dep_all = _cost("fin_cost"), _cost("dep")
     for j in range(8):
         same_fy = fy[j].eq(fy[j + 1])
         rq = col(j, "rev").fillna((col(j, "ytd_rev") - col(j + 1, "ytd_rev")).where(same_fy))
         rq = rq.fillna(col(j, "ytd_rev").where(~same_fy))
         pq = col(j, "pat").fillna((col(j, "ytd_pat") - col(j + 1, "ytd_pat")).where(same_fy))
         pq = pq.fillna(col(j, "ytd_pat").where(~same_fy))
-        fc = col(j, "fin_cost").fillna(0.0)
+        fc = fc_all[j]
         rev_q[j], pat_q[j] = rq, pq
         fin_q[j] = fc
-        op_q[j] = (rq - (col(j, "expense") - fc - col(j, "dep").fillna(0.0))).where(col(j, "expense").notna())
+        op_q[j] = (rq - (col(j, "expense") - fc - dep_all[j])).where(col(j, "expense").notna())
 
     def ttm(qs, lo, hi):
         out = qs[lo]
@@ -671,61 +690,23 @@ def build_price_panel(
 def build_facts(con: duckdb.DuckDBPyConnection, cal: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     """Filing facts per company-quarter, with their PIT availability date.
 
-    F09 round 5 (B_check_5 defect 2): when the snapshot carries silo
-    ``<Concept>_clean`` + ``*_valid_from_utc`` columns, the cleaned values are
-    authoritative (quarantined stays NULL, never raw) and the known_at fed
-    downstream is max(known_at, rev/pat valid_from) -- the same gating as
-    forward_fundamentals_store.quarter_series. Old snapshots without the
-    columns keep the raw behaviour unchanged.
+    Round 7: results_key holds SERVED values (quarantined = NULL; a value accepted later is a
+    revision row at the confirming known_at; bank revenue is already filled from InterestEarned
+    where revenue was never filed), so the standard columns are read as they are: no
+    ``*_clean`` / ``valid_from`` / interest-fill logic remains in this consumer.
     """
-    have = {r[0] for r in con.execute(
-        "SELECT column_name FROM information_schema.columns WHERE table_name='results_key'").fetchall()}
-
-    def _ce(col, alias):
-        return f"r.{col}_clean AS {alias}" if f"{col}_clean" in have else f"r.{col} AS {alias}"
-
-    vf_cols = "".join(f", r.{c} AS {c}" for c in ("rev_valid_from_utc", "pat_valid_from_utc") if c in have)
-    # Round 6: raw revenue + suspect state, so InterestEarned can never
-    # resurrect a quarantined cleaned revenue (fill only where raw absent).
-    extra_cols = ""
-    if "RevenueFromOperations_clean" in have:
-        extra_cols += ", r.RevenueFromOperations AS rev_raw"
-        for c in ("rev_suspect_reason", "unit_quarantine"):
-            if c in have:
-                extra_cols += f", r.{c} AS {c}"
     raw = con.execute(
-        f"""SELECT r.trading_isin, r.consolidated, r.period_end, r.fy_start, r.known_at_utc{vf_cols}{extra_cols},
-                  {_ce('RevenueFromOperations', 'rev')}, {_ce('ProfitLossForPeriod', 'pat')},
-                  r.InterestEarned AS interest, {_ce('Expenses', 'expense')},
-                  {_ce('FinanceCosts', 'fin_cost')},
-                  {_ce('DepreciationDepletionAndAmortisationExpense', 'dep')},
-                  {_ce('ytd_RevenueFromOperations', 'ytd_rev')}, {_ce('ytd_ProfitLossForPeriod', 'ytd_pat')},
-                  {_ce('PaidUpValueOfEquityShareCapital', 'pu')}, {_ce('FaceValueOfEquityShareCapital', 'fv')}
+        """SELECT r.trading_isin, r.consolidated, r.period_end, r.fy_start, r.known_at_utc,
+                  r.RevenueFromOperations AS rev, r.ProfitLossForPeriod AS pat,
+                  r.Expenses AS expense, r.FinanceCosts AS fin_cost,
+                  r.DepreciationDepletionAndAmortisationExpense AS dep,
+                  r.ytd_RevenueFromOperations AS ytd_rev, r.ytd_ProfitLossForPeriod AS ytd_pat,
+                  r.PaidUpValueOfEquityShareCapital AS pu, r.FaceValueOfEquityShareCapital AS fv
            FROM results_key r WHERE r.period_end >= '2016-01-01'"""
     ).df()
     raw = raw.merge(_isin_entity(con), left_on="trading_isin", right_on="isin", how="left")
     unmapped = int(raw["entity_id"].isna().sum())
     raw = raw.dropna(subset=["entity_id", "period_end", "known_at_utc"])
-    for _vf in ("rev_valid_from_utc", "pat_valid_from_utc"):
-        if _vf in raw:
-            _kn = pd.to_datetime(raw["known_at_utc"], utc=True, errors="coerce")
-            _v = pd.to_datetime(raw[_vf], utc=True, errors="coerce")
-            raw["known_at_utc"] = pd.concat([_kn, _v], axis=1).max(axis=1, skipna=True)
-    # A bank reports interest earned, not revenue -- fill ONLY where the raw
-    # revenue was originally absent and the row is not revenue-quarantined.
-    # A quarantined/expired cleaned revenue (raw present, clean NULL) stays
-    # NULL (B_check_6 defect 1: INE147P interest served as revenue).
-    if "rev_raw" in raw:
-        _quar = pd.Series(False, index=raw.index)
-        if "rev_suspect_reason" in raw:
-            _quar |= raw["rev_suspect_reason"].isin(
-                ("scale_suspect_unconfirmed", "scale_suspect_unit_slip", "unconfirmed_expired")).fillna(False)
-        if "unit_quarantine" in raw:
-            _quar |= raw["unit_quarantine"].fillna(False).astype(bool) & raw["rev_raw"].notna()
-        _fill = raw["rev_raw"].isna() & ~_quar
-        raw.loc[_fill, "rev"] = raw.loc[_fill, "interest"]
-    else:
-        raw["rev"] = raw["rev"].fillna(raw["interest"])
     raw["avail_date"] = pit_sessions(raw["known_at_utc"], pd.DatetimeIndex(cal["date"])).to_numpy()
     raw["fy_start"] = raw["fy_start"].astype(str)
     annotated = annotate_causal_basis(raw)  # F01: parallel causal series inside quarter_facts

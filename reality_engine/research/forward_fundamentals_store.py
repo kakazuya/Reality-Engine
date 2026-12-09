@@ -1662,40 +1662,98 @@ def clean_expr(col: str, alias: str, have: set) -> str:
     return f"{col}_clean AS {alias}" if f"{col}_clean" in have else f"{col} AS {alias}"
 
 
+def _silo_bad_files(chosen: pd.DataFrame, con=None) -> set:
+    """Files whose cash-flow / equity / debt facts must stay excluded (round 7, defects 5+8).
+
+    Derived from the silo's own quarantine verdicts, never by re-running a
+    cleaner: a file is bad when the silo marked it ``unit_quarantine``, when
+    its revenue was filed but is served NULL (``<rev>_raw`` present, served
+    rev NULL -- pending, expired or unit-suspect), or when the silo's
+    ``results_facts.file_quarantined`` flags it. An accepted-value revision
+    row (``<file>#v1``) is a different file with the confirmed known_at, so a
+    confirmed filing's facts serve from that row while the original file's
+    stay excluded until then.
+    """
+    bad: set = set()
+    if "file" not in chosen:
+        return bad
+    if "unit_quarantine" in chosen:
+        bad |= set(chosen.loc[chosen["unit_quarantine"].fillna(False).astype(bool), "file"].dropna())
+    if "rev_raw" in chosen and "rev" in chosen:
+        bad |= set(chosen.loc[chosen["rev_raw"].notna() & chosen["rev"].isna(), "file"].dropna())
+    if con is not None:
+        try:
+            fcols = {r[0] for r in con.execute(
+                "SELECT column_name FROM information_schema.columns WHERE table_name='results_facts'").fetchall()}
+            if "file_quarantined" in fcols:
+                bad |= {r[0] for r in con.execute(
+                    "SELECT DISTINCT file FROM results_facts WHERE coalesce(file_quarantined, false)").fetchall()
+                    if r[0] is not None}
+        except Exception:
+            pass  # old snapshots without the column: results_key verdicts above still apply
+    return bad
+
+
 def load_filings(con, sessions: pd.DatetimeIndex) -> tuple[pd.DataFrame, dict]:
     """All result filings annotated with the causal basis at known_at (F01/F09).
 
-    When the snapshot carries silo ``<Concept>_clean`` columns (unit-quarantined
-    series), the cleaned value is taken as authoritative (NULL stays NULL). Both
-    bases are kept; quarter_facts serves parallel causal series from them.
+    Round 7 (serve-by-construction): when ``results_key`` carries the served
+    columns (``ProfitLossRecurring`` present), the standard columns ARE the
+    served values -- read them directly, never ``*_clean``, never
+    ``*_valid_from_utc``, never re-fill InterestEarned (bank revenue is
+    already in ``RevenueFromOperations`` with ``rev_from_interest`` set) and
+    never recompute recurring PAT (``ProfitLossRecurring`` is served).
+    Old snapshots without ``ProfitLossRecurring`` keep the round-5/6
+    ``*_clean`` behaviour unchanged. Both bases are kept; quarter_facts
+    serves parallel causal series from them.
     """
     have = {r[0] for r in con.execute(
         "SELECT column_name FROM information_schema.columns WHERE table_name='results_key'").fetchall()}
-    clean = lambda col, alias: clean_expr(col, alias, have)  # noqa: E731
+    served = "ProfitLossRecurring" in have
     gnpa = ", PercentageOfGrossNpa AS gnpa_pct" if "PercentageOfGrossNpa" in have else ""
-    # B_check_4 minor: carry the silo's bitemporal acceptance columns when
-    # present so quarter_series gating does not depend solely on assemble
-    # re-running causal_scale_clean (which regenerates them).
-    vf_cols = "".join(f", {c} AS {c}" for c in ("rev_valid_from_utc", "pat_valid_from_utc") if c in have)
-    # Round 6: raw revenue + suspect state guard the InterestEarned fill below.
-    extra_cols = ""
-    if "RevenueFromOperations_clean" in have:
-        extra_cols += ", RevenueFromOperations AS rev_raw"
-        for c in ("rev_suspect_reason", "unit_quarantine"):
-            if c in have:
-                extra_cols += f", {c} AS {c}"
-    raw = con.execute(
-        f"""SELECT file, trading_isin, taxonomy, consolidated, period_end, fy_start, known_at_utc, known_at_precision{vf_cols}{extra_cols},
-                  {clean('RevenueFromOperations', 'rev')}, {clean('ProfitLossForPeriod', 'pat')},
-                  InterestEarned AS interest,
-                  {clean('Expenses', 'expense')}, {clean('FinanceCosts', 'fin_cost')},
-                  {clean('DepreciationDepletionAndAmortisationExpense', 'dep')},
-                  ExceptionalItemsBeforeTax AS excbt_q,
-                  {clean('ytd_RevenueFromOperations', 'ytd_rev')}, {clean('ytd_ProfitLossForPeriod', 'ytd_pat')},
-                  {clean('PaidUpValueOfEquityShareCapital', 'pu')},
-                  {clean('FaceValueOfEquityShareCapital', 'fv')}{gnpa}
-           FROM results_key WHERE period_end >= '2016-01-01'"""
-    ).df()
+    if served:
+        extra = ""
+        for col, alias in (("RevenueFromOperations_raw", "rev_raw"),
+                           ("ProfitLossRecurring", "pat_rec"),
+                           ("ytd_ProfitLossRecurring", "ytd_pat_rec"),
+                           ("rev_from_interest", "rev_from_interest"),
+                           ("unit_quarantine", "unit_quarantine"),
+                           ("revision_reason", "revision_reason")):
+            if col in have:
+                extra += f", {col} AS {alias}"
+        raw = con.execute(
+            f"""SELECT file, trading_isin, taxonomy, consolidated, period_end, fy_start, known_at_utc, known_at_precision{extra},
+                      RevenueFromOperations AS rev, ProfitLossForPeriod AS pat,
+                      InterestEarned AS interest,
+                      Expenses AS expense, FinanceCosts AS fin_cost,
+                      DepreciationDepletionAndAmortisationExpense AS dep,
+                      ExceptionalItemsBeforeTax AS excbt_q,
+                      ytd_RevenueFromOperations AS ytd_rev, ytd_ProfitLossForPeriod AS ytd_pat,
+                      PaidUpValueOfEquityShareCapital AS pu,
+                      FaceValueOfEquityShareCapital AS fv{gnpa}
+               FROM results_key WHERE period_end >= '2016-01-01'"""
+        ).df()
+    else:
+        clean = lambda col, alias: clean_expr(col, alias, have)  # noqa: E731
+        vf_cols = "".join(f", {c} AS {c}" for c in ("rev_valid_from_utc", "pat_valid_from_utc") if c in have)
+        extra_cols = ""
+        if "RevenueFromOperations_clean" in have:
+            extra_cols += ", RevenueFromOperations AS rev_raw"
+            for c in ("rev_suspect_reason", "unit_quarantine"):
+                if c in have:
+                    extra_cols += f", {c} AS {c}"
+        raw = con.execute(
+            f"""SELECT file, trading_isin, taxonomy, consolidated, period_end, fy_start, known_at_utc, known_at_precision{vf_cols}{extra_cols},
+                      {clean('RevenueFromOperations', 'rev')}, {clean('ProfitLossForPeriod', 'pat')},
+                      InterestEarned AS interest,
+                      {clean('Expenses', 'expense')}, {clean('FinanceCosts', 'fin_cost')},
+                      {clean('DepreciationDepletionAndAmortisationExpense', 'dep')},
+                      ExceptionalItemsBeforeTax AS excbt_q,
+                      {clean('ytd_RevenueFromOperations', 'ytd_rev')}, {clean('ytd_ProfitLossForPeriod', 'ytd_pat')},
+                      {clean('PaidUpValueOfEquityShareCapital', 'pu')},
+                      {clean('FaceValueOfEquityShareCapital', 'fv')}{gnpa}
+               FROM results_key WHERE period_end >= '2016-01-01'"""
+        ).df()
     meta = {"filings": len(raw), "known_at_precision": raw["known_at_precision"].value_counts().to_dict()}
     marks = ",".join("?" * len(NONRECURRING_CONCEPTS))
     facts = con.execute(
@@ -1713,6 +1771,23 @@ def load_filings(con, sessions: pd.DatetimeIndex) -> tuple[pd.DataFrame, dict]:
     raw = raw.merge(fw._isin_entity(con), left_on="trading_isin", right_on="isin", how="left")
     meta["unmapped_isin"] = int(raw["entity_id"].isna().sum())
     raw = raw.dropna(subset=["entity_id", "period_end", "known_at_utc"])
+    meta["served_by_construction"] = bool(served)
+    if served:
+        # Round 7: standard columns are served. No InterestEarned fill (the silo
+        # already filled bank revenue where revenue was never filed, judged as
+        # its own line) and no recurring-PAT recompute (ProfitLossRecurring is
+        # served NULL whenever a filed non-recurring component is quarantined,
+        # defect 9). Only fill structural defaults for absent optional columns.
+        if "rev_from_interest" not in raw:
+            raw["rev_from_interest"] = False
+        if "ytd_pat_rec" not in raw:
+            raw["ytd_pat_rec"] = np.nan
+        raw["period_end"] = pd.to_datetime(raw["period_end"], errors="coerce")
+        meta["filings_with_nonrecurring_items"] = int((raw["pat"] - raw["pat_rec"]).abs().gt(0).sum())
+        chosen = fw.annotate_causal_basis(raw.dropna(subset=["period_end"]))
+        meta["chosen_basis_rows"] = int(chosen["served_basis"].sum())
+        chosen["session_utc"] = session_known(chosen["known_at_utc"], sessions)
+        return chosen, meta
     if "rev_raw" in raw:
         # InterestEarned fills revenue ONLY where raw revenue was originally
         # absent and not quarantined (B_check_6 defect 1) -- a quarantined
@@ -1739,18 +1814,20 @@ def quarter_series(last: pd.DataFrame, shares: pd.DataFrame,
                    sessions: pd.DatetimeIndex | None = None) -> pd.DataFrame:
     """Reported and recurring bitemporal TTM series (parallel causal bases), with clean share counts.
 
-    F09 round 3: a cleaned value confirmed by a later filing is served only
-    from its valid_from (the confirming filing's known_at). The known_at fed
-    to quarter_facts is therefore max(filing known, rev/pat valid_from),
-    session-shifted; an as-of read before confirmation never sees it.
+    Round 7: on a serve-by-construction frame (``revision_reason`` present)
+    there is no valid_from gating at all -- a confirmed value is its own
+    revision row at the confirming known_at. The vf-max below is the old
+    snapshot fallback only (frames without ``revision_reason``): max(filing
+    known, rev/pat valid_from), session-shifted.
     """
     last = last.copy()
     eff = pd.to_datetime(last["known_at_utc"], utc=True, errors="coerce") \
         if "known_at_utc" in last else pd.to_datetime(last["session_utc"], utc=True, errors="coerce")
-    for col in ("rev_valid_from_utc", "pat_valid_from_utc"):
-        if col in last:
-            vf = pd.to_datetime(last[col], utc=True, errors="coerce")
-            eff = pd.concat([eff, vf], axis=1).max(axis=1, skipna=True)
+    if "revision_reason" not in last:
+        for col in ("rev_valid_from_utc", "pat_valid_from_utc"):
+            if col in last:
+                vf = pd.to_datetime(last[col], utc=True, errors="coerce")
+                eff = pd.concat([eff, vf], axis=1).max(axis=1, skipna=True)
     if sessions is not None:
         served_known = session_known(eff, sessions)
     elif "session_utc" in last:
@@ -2065,9 +2142,24 @@ def assemble(con, start: str, end: str, workers: int = 1) -> tuple[pd.DataFrame,
     financial = financial_entities(chosen, sectors)
     events = con.execute("SELECT entity_id, ex_date, kind, price_factor FROM adj_factor").df()
 
-    last = latest_filing(chosen, ["entity_id", "period_end", "basis"] if "basis" in chosen
-                         else ["entity_id", "period_end"])
-    last, bad_files, meta["unit_slip_quarantine"] = quarantine_scale_glitches(last)
+    # Round 7 (defects 5+8): on a serve-by-construction silo every revision row
+    # is served causally -- latest_filing before quarter_series would erase an
+    # original emission when a later restatement exists (truncation failure),
+    # and re-running quarantine_scale_glitches cannot see the silo quarantine
+    # (rev already NULL), so quarantined filings would leak their OCF/equity
+    # into half_year_series. bad_files comes from the silo verdicts instead.
+    # Old snapshots (no revision_reason / not served) keep the legacy path.
+    round7 = bool(meta.get("served_by_construction")) or "revision_reason" in chosen
+    if round7:
+        last = chosen
+        bad_files = _silo_bad_files(chosen, con)
+        meta["unit_slip_quarantine"] = {"filings_checked": int(len(chosen)),
+                                        "filings_quarantined": int(len(bad_files)),
+                                        "served_by_construction": True}
+    else:
+        last = latest_filing(chosen, ["entity_id", "period_end", "basis"] if "basis" in chosen
+                             else ["entity_id", "period_end"])
+        last, bad_files, meta["unit_slip_quarantine"] = quarantine_scale_glitches(last)
     filed_all = last.assign(known=last["session_utc"].dt.tz_localize(None).dt.normalize(),
                             shares=last["pu"] / last["fv"].where(last["fv"] > 0))
     # One share-count row per period: prefer a valid pu/fv (either basis), else latest.

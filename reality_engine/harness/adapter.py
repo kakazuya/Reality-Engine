@@ -278,9 +278,6 @@ def load_filings(connection, cutoff='2026-01-01'):
             audit['missing_or_unvalidated_pat'] += 1
             pat = None
         key = entity,q,basis
-        if key in selected:
-            audit['later_duplicate_or_revision_discarded'] += 1
-            continue
         is_bank = entity in bank_seen
         if is_bank and taxonomy != 'BANKING':
             audit['bank_classification_carried_from_prior_filing'] += 1
@@ -289,11 +286,26 @@ def load_filings(connection, cutoff='2026-01-01'):
         if rev is None or count != 1 or fact != rev or not math.isfinite(rev):
             rev = None
         known_ist = known + timedelta(hours=5, minutes=30)
-        selected[key] = {'entity': entity, 'period_end': q, 'basis': basis,
-                         'basis_family': 'Consolidated' if basis == 'Consolidated' else 'Standalone',
-                         'PAT': pat, 'revenue': rev, 'revenue_metric': rev_metric,
-                         'file': file, 'trading_isin': isin, 'symbol': symbol,
-                         'xbrl_at': known_ist}
+        row = {'entity': entity, 'period_end': q, 'basis': basis,
+               'basis_family': 'Consolidated' if basis == 'Consolidated' else 'Standalone',
+               'PAT': pat, 'revenue': rev, 'revenue_metric': rev_metric,
+               'file': file, 'trading_isin': isin, 'symbol': symbol,
+               'xbrl_at': known_ist}
+        if key in selected:
+            # Round 7: on a serve-by-construction silo a quarantined/pending PAT
+            # is NULL on the original filing and the confirmed value arrives as
+            # a '<file>#v1' revision row (own results_filings row carrying the
+            # original status/same_issuer, known_at = confirming time, served
+            # results_facts.value). The NULL original must not block it -- the
+            # same first-non-NULL rule as info_speed.pick_results. A later real
+            # revision filing is still discarded (first filing wins).
+            if selected[key]['PAT'] is None and pat is not None:
+                audit['value_accepted_revision_replaced_null_pat'] += 1
+                selected[key] = row
+            else:
+                audit['later_duplicate_or_revision_discarded'] += 1
+            continue
+        selected[key] = row
     periods = defaultdict(list)
     for row in selected.values():
         periods[row['entity'],row['period_end']].append(row)

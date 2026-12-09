@@ -156,15 +156,12 @@ def pick_results(rows: pd.DataFrame) -> pd.DataFrame:
     """
     if rows.empty:
         return rows.assign(basis=[], pat_prev=[], d_pat=[])
-    # F09 round 5 (B_check_5 defect 2): a confirmed PAT serves only from its
-    # valid_from, never its filing known_at. Gate the whole frame here so the
-    # causal-basis choice, the year-earlier as-of join and the output
-    # known_at all use the effective (gated) known_at.
-    if "pat_valid_from_utc" in rows:
-        rows = rows.copy()
-        _kn = pd.to_datetime(rows["known_at_utc"], utc=True, errors="coerce")
-        _vf = pd.to_datetime(rows["pat_valid_from_utc"], utc=True, errors="coerce")
-        rows["known_at_utc"] = pd.concat([_kn, _vf], axis=1).max(axis=1, skipna=True)
+    # Round 7 (serve-by-construction): no pat_valid_from gating here. A PAT
+    # confirmed later arrives as its own revision row (revision_reason=
+    # 'value_accepted') whose known_at_utc IS the confirming filing's time,
+    # and the original row serves pat=NULL at its own known_at. The dedupe
+    # below must therefore pick the first NON-NULL pat per (entity, period),
+    # never let the earlier NULL row shadow the confirmed value.
     r = rows.copy()
     key_col = "entity_id" if "entity_id" in r else "isin"
     r["period_end"] = pd.to_datetime(r["period_end"])
@@ -174,8 +171,21 @@ def pick_results(rows: pd.DataFrame) -> pd.DataFrame:
     causal = fw_causal(fake).to_numpy()
     served = r["basis"].to_numpy() == np.where(causal == "Consolidated", "C", "S")
     r = r[served]
-    r = r.sort_values([key_col, "period_end", "known_at_utc"]).drop_duplicates(
-        [key_col, "period_end"], keep="first").copy()
+    r = r.sort_values([key_col, "period_end", "known_at_utc"], kind="mergesort")
+    # First NON-NULL pat per (entity, period_end): an initial filing whose pat
+    # is served NULL (quarantined/pending) must not shadow the later
+    # value_accepted revision row that confirms it (drop_duplicates keep=
+    # "first" on the raw order would keep the NULL row and lose the value).
+    # A period with no non-NULL pat at all keeps its first row (pat NaN,
+    # d_pat NaN downstream) so truncation comparisons still see the period.
+    if "pat" in r:
+        _first_any = r.drop_duplicates([key_col, "period_end"], keep="first")
+        _first_pat = r[r["pat"].notna()].drop_duplicates([key_col, "period_end"], keep="first")
+        _have_pat = pd.MultiIndex.from_frame(_first_pat[[key_col, "period_end"]])
+        _null_only = _first_any[~pd.MultiIndex.from_frame(_first_any[[key_col, "period_end"]]).isin(_have_pat)]
+        r = pd.concat([_first_pat, _null_only], ignore_index=False).copy()
+    else:
+        r = r.drop_duplicates([key_col, "period_end"], keep="first").copy()
     # Year-earlier PAT: latest filing of period-1y on the same basis known by now.
     prior = rows.copy()
     prior["period_end"] = pd.to_datetime(prior["period_end"])
@@ -312,27 +322,26 @@ def clean_shares(pu: pd.Series, fv: pd.Series) -> pd.Series:
     return (pu / fv).where(ok)
 
 
-def clean_expr(col: str, have: set) -> str:
-    """SQL fragment for one concept: the silo ``<Concept>_clean`` column, when present, is
-    authoritative -- a quarantined (NULL clean) value stays NULL and never falls back to the
-    as-filed raw value (B_check defect 1: coalesce(clean, raw) restored the unit slip)."""
-    return f"{col}_clean" if f"{col}_clean" in have else col
-
-
 def load_results(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
+    """Results events input: SERVED standard columns read directly (round 7).
+
+    ``ProfitLossForPeriod`` / paid-up / face value hold the served value
+    (NULL when quarantined); a value accepted later is a revision row at the
+    confirming known_at. No ``*_clean`` / ``*_valid_from_utc`` columns are
+    read or gated on. ``revision_reason`` is carried through when present so
+    the announcement-time pull below never moves a value_accepted row
+    earlier than its confirming time. On an old snapshot without
+    ProfitLossForPeriod the attributable fallback is kept for compatibility.
+    """
     have = {r[0] for r in con.execute(
         "SELECT column_name FROM information_schema.columns WHERE table_name='results_key'").fetchall()}
-    clean = lambda col: clean_expr(col, have)  # noqa: E731
-    # F09 round 5: PAT is the cleaned column when present (never the raw
-    # attributable fallback -- a quarantined/pending PAT must stay NULL here);
-    # pat_valid_from_utc gates serving in pick_results / below.
-    pat_expr = (f"{clean('ProfitLossForPeriod')} AS pat" if "ProfitLossForPeriod_clean" in have
+    pat_expr = ("ProfitLossForPeriod AS pat" if "ProfitLossForPeriod" in have
                 else "coalesce(ProfitOrLossAttributableToOwnersOfParent, ProfitLossForPeriod) AS pat")
-    vf_pat = ", pat_valid_from_utc" if "pat_valid_from_utc" in have else ""
+    rev_reason = ", revision_reason" if "revision_reason" in have else ""
     rows = con.execute(f"""
-        SELECT trading_isin AS isin, consolidated, period_start, period_end, known_at_utc{vf_pat},
+        SELECT trading_isin AS isin, consolidated, period_start, period_end, known_at_utc{rev_reason},
                {pat_expr},
-               {clean('PaidUpValueOfEquityShareCapital')} AS pu, {clean('FaceValueOfEquityShareCapital')} AS fv
+               PaidUpValueOfEquityShareCapital AS pu, FaceValueOfEquityShareCapital AS fv
         FROM results_key
         WHERE known_at_utc IS NOT NULL AND trading_isin IS NOT NULL
           AND date_diff('day', CAST(period_start AS DATE), CAST(period_end AS DATE)) BETWEEN 80 AND 100""").df()
@@ -354,10 +363,12 @@ def load_results(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
     picked = picked.merge(early, on="rid", how="left")
     picked["xbrl_at"] = picked["known_at_utc"]
     picked["known_at_utc"] = picked[["known_at_utc", "ann_at"]].min(axis=1)
-    if "pat_valid_from_utc" in picked:  # the ann min must never pull service before valid_from
-        _kn = pd.to_datetime(picked["known_at_utc"], utc=True, errors="coerce")
-        _vf = pd.to_datetime(picked["pat_valid_from_utc"], utc=True, errors="coerce")
-        picked["known_at_utc"] = pd.concat([_kn, _vf], axis=1).max(axis=1, skipna=True)
+    if "revision_reason" in picked:
+        # Round 7: a value_accepted row's known_at IS its confirming time; an
+        # announcement up to 3 days earlier must never pull its service before
+        # confirmation.
+        _acc = picked["revision_reason"].eq("value_accepted")
+        picked.loc[_acc, "known_at_utc"] = picked.loc[_acc, "xbrl_at"]
     picked["shares"] = clean_shares(picked["pu"], picked["fv"])
     out = picked.merge(isin_entity(con), on="isin", how="inner")
     out["etype"] = "results"
