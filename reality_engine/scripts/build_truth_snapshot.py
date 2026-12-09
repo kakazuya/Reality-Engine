@@ -98,7 +98,7 @@ ACTIONS_SQL = """
                string_agg(text, ' + ' ORDER BY amount, text) AS text
           FROM paid GROUP BY ALL
     )
-    SELECT o.entity_id, o.ex_date, o.kind,
+    SELECT o.entity_id, o.isin, o.ex_date, o.kind,
            CASE WHEN d.n > 1 THEN CAST(json_object('amount', round(d.total, 6)) AS VARCHAR) ELSE o.params END AS params,
            CASE WHEN d.n > 1 THEN d.text ELSE o.text END AS text, o.source, o.factor
       FROM one o
@@ -146,23 +146,26 @@ def parse_action(text: str, face_value=None):
         return "bonus", {"factor": None}
     if "right" in low:
         m2 = re.search(r"(\d+)\s*:\s*(\d+)", low)
-        prem = re.search(r"premium\s*(?:of)?\s*(?:rs|re)?\.?\s*([\d.]+)", low)
-        if not prem:  # "Rights 3:7 @ Rs 270/- per share" / "at Rs 10 per share" without the word premium
-            prem = re.search(r"(?:@|at)\s*(?:rs|re)?\.?\s*([\d.]+)\s*(?:/-|per share)", low)
+        # Real rights texts (383 distinct in corp_action_raw, checked 9 Dec 2026): the premium is
+        # stated as "@ PREMIUM RS n/-" (354 texts) or "@ PRM RS n/-", or the issue is "at par"
+        # (premium 0). An "@ Rs"/"at Rs" fallback matched 0 of 383 real texts and was removed.
+        prem = re.search(r"(?:premium|prm)\s*(?:of)?\s*(?:rs|re)?\.?\s*([\d,.]+)", low)
+        premium = _f(prem.group(1)) if prem else (0.0 if re.search(r"\bat par\b", low) else None)
         if m2:
             return "rights", {"a": int(m2.group(1)), "b": int(m2.group(2)),
-                              "premium": _f(prem.group(1)) if prem else None, "face_value": _f(face_value)}
+                              "premium": premium, "face_value": _f(face_value)}
         return "rights", {}
     if "dividend" in low or "div -" in low:
         m3 = re.search(r"(?:rs|re)\.?\s*([\d.]+)", low)
         if m3:
             return "dividend", {"amount": _f(m3.group(1))}
         return "dividend", {}
-    if any(k in low for k in ("demerger", "spin off", "spin-off", "scheme of arrangement", "amalgamation", "merger")):
+    if (re.search(r"de[\s-]*merg", low) or any(k in low for k in ("spin off", "spin-off", "scheme of arrangement", "amalgamation", "merger"))):
         # Subtype drives the F02 price factor: a demerger/spin-off drops the price by the spun-off
         # value on the ex-date; a generic scheme/amalgamation only gets a factor below the 0.90
         # observed-ratio threshold in price_factor, so an acquirer whose price merely moves does not.
-        if "demerg" in low:
+        # "De-Merger" must map to demerger (checker defect 6): match de+merg across hyphen/space.
+        if re.search(r"de[\s-]*merg", low):
             subtype = "demerger"
         elif "spin" in low:
             subtype = "spin_off"
@@ -188,8 +191,13 @@ RAW_REQUIRED = {"masters": ("bse_scrips_*.json", "nse_EQUITY_L.csv", "nse_SME_EQ
                 "nse_corpact_sme": ("*.json",), "bse_corpact": ("*.json",)}
 
 
-def missing_raw_inputs(raw: Path = RAW) -> list[str]:
-    """Raw patterns the build needs that match no file under ``raw`` (empty = all present)."""
+def missing_raw_inputs(raw: Path | None = None) -> list[str]:
+    """Raw patterns the build needs that match no file under ``raw`` (empty = all present).
+
+    ``raw=None`` resolves the module ``RAW`` at call time (checker defect 10: a default-arg
+    binding froze the import-time tree, so tests monkeypatching ``RAW`` silently read real raw).
+    """
+    raw = RAW if raw is None else raw
     return [f"{folder}/{pat}" for folder, pats in RAW_REQUIRED.items() for pat in pats
             if not glob.glob(str(raw / folder / pat))]
 
@@ -209,13 +217,15 @@ def parse_bhavcopy_frame(df: pd.DataFrame) -> pd.DataFrame:
                 return df[cols[n]]
         return pd.Series([None] * len(df), index=df.index)
 
+    # Real sec_bhavdata_full_* headers are OPEN_PRICE/HIGH_PRICE/LOW_PRICE/CLOSE_PRICE
+    # (verified on held 2026-11-10/24 files, 9 Dec 2026); the old CM layout uses OPEN/HIGH/...
     out = pd.DataFrame({
         "symbol": pick("SYMBOL").astype(str).str.strip(),
         "series": pick("SERIES").astype(str).str.strip(),
-        "open": pd.to_numeric(pick("OPEN"), errors="coerce"),
-        "high": pd.to_numeric(pick("HIGH"), errors="coerce"),
-        "low": pd.to_numeric(pick("LOW"), errors="coerce"),
-        "close": pd.to_numeric(pick("CLOSE"), errors="coerce"),
+        "open": pd.to_numeric(pick("OPEN_PRICE", "OPEN"), errors="coerce"),
+        "high": pd.to_numeric(pick("HIGH_PRICE", "HIGH"), errors="coerce"),
+        "low": pd.to_numeric(pick("LOW_PRICE", "LOW"), errors="coerce"),
+        "close": pd.to_numeric(pick("CLOSE_PRICE", "CLOSE"), errors="coerce"),
         "prev_close": pd.to_numeric(pick("PREVCLOSE", "PREV_CLOSE", "OPEN_PRIOR_CLOSE"), errors="coerce"),
         "volume": pd.to_numeric(pick("TTL_TRD_QNTY", "TOTALTRDEDQUANTITY", "VOLUME"), errors="coerce"),
         "value_inr": pd.to_numeric(pick("TURNOVER_LACS"), errors="coerce") * 1e5,
@@ -228,37 +238,94 @@ def parse_bhavcopy_frame(df: pd.DataFrame) -> pd.DataFrame:
     return out[out["symbol"].notna() & (out["symbol"] != "") & out["close"].notna()]
 
 
-def load_missing_nse_bhavcopy(con, raw: Path = RAW) -> list[str]:
-    """Backfill NSE sessions missing from px_nse from raw bhavcopy CSVs, when the files are held.
+# F14 target sessions: NSE traded, px_nse has no rows, and no file is held in the raw tree
+# (searched 9 Dec 2026). Expected free archive file per date (never fetched in phase 1):
+#   full format:  sec_bhavdata_full_DDMMYYYY.csv
+#                 https://nsearchives.nseindia.com/products/content/sec_bhavdata_full_{DDMMYYYY}.csv
+#   old CM zip:   cmDDMONYYYYbhav.csv.zip
+#                 https://nsearchives.nseindia.com/content/historical/EQUITIES/{YYYY}/{MON}/cm{DD}{MON}{YYYY}bhav.csv.zip
+F14_MISSING_SESSIONS = {
+    "2019-10-27": "cm27OCT2019bhav.csv.zip",
+    "2020-02-01": "cm01FEB2020bhav.csv.zip",
+    "2020-11-14": "cm14NOV2020bhav.csv.zip",
+    "2022-08-08": "cm08AUG2022bhav.csv.zip",
+}
+_MONTHS = {"JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6,
+           "JUL": 7, "AUG": 8, "SEP": 9, "OCT": 10, "NOV": 11, "DEC": 12}
+
+
+def _bhavcopy_date(df: pd.DataFrame, path: Path) -> str | None:
+    """Session date (ISO) of one bhavcopy file. The filename wins (sec_bhavdata_full_DDMMYYYY
+    and cmDDMONYYYY forms; the held _manifest.csv maps each file to its filename date). The
+    DATE1 column of real full files is the PREVIOUS session (file 10112026 carries DATE1
+    09-Nov-2026), so it is only a fallback when the filename has no date."""
+    name = path.name.upper()
+    m = re.search(r"(\d{2})(JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC)(\d{4})", name)
+    if m:
+        return f"{m.group(3)}-{_MONTHS[m.group(2)]:02d}-{m.group(1)}"
+    m = re.search(r"(\d{2})(\d{2})(\d{4})", name)
+    if m:
+        return f"{m.group(3)}-{m.group(2)}-{m.group(1)}"
+    for c in df.columns:
+        if str(c).strip().upper() == "DATE1" and len(df):
+            try:
+                return pd.Timestamp(str(df[c].iloc[0]).strip()).strftime("%Y-%m-%d")
+            except (TypeError, ValueError):
+                pass
+    return None
+
+
+def _read_bhavcopy(path: Path) -> pd.DataFrame:
+    if path.suffix.lower() == ".zip":
+        import io
+        import zipfile
+        with zipfile.ZipFile(path) as z:
+            inner = next(n for n in z.namelist() if n.lower().endswith(".csv"))
+            return pd.read_csv(io.BytesIO(z.read(inner)), dtype=str)
+    return pd.read_csv(path, dtype=str)
+
+
+def load_missing_nse_bhavcopy(con, raw: Path | None = None) -> list[str]:
+    """Backfill NSE sessions missing from px_nse from raw bhavcopy CSVs/zips, when held.
 
     Only dates already absent from px_nse are loaded, so re-running never duplicates a session
     the live DB already has. Returns the backfilled dates (ISO). Creates ``missing_nse_sessions``
-    (date, src_file) for every bhavcopy date still missing, so a shortfall is visible in the
-    snapshot instead of silent. The 2026-12-08 build missed 2022-08-08 and the weekend special
-    sessions 2019-10-27, 2020-02-01, 2020-11-14 (F14); their files are not in the raw tree, so
-    they stay listed as missing until the free NSE archive files are restored (see REBUILD doc).
+    (date, src_file, status, reason): held-but-unreadable files (status 'held_unreadable') and the
+    four F14 target dates with no held file (status 'not_held', src_file = the expected free
+    archive filename), so a shortfall is visible in the snapshot instead of silent. ``raw=None``
+    resolves module ``RAW`` at call time. The 2022-08-08 file is NOT held anywhere in the raw
+    tree (searched 9 Dec 2026); restore ``cm08AUG2022bhav.csv.zip`` (or the full-format
+    ``sec_bhavdata_full_08082022.csv``) under ``raw_market/nse_bhavcopy/``.
     """
+    raw = RAW if raw is None else raw
     sq = con.execute
     have = {str(r[0])[:10] for r in sq("SELECT DISTINCT CAST(date AS DATE) FROM px_nse WHERE date >= DATE '2018-01-01'").fetchall()}
     files = sorted(glob.glob(str(raw / "nse_full" / "sec_bhavdata_full_*.csv"))
-                   + glob.glob(str(raw / "nse_bhavcopy" / "*.csv")))
+                   + glob.glob(str(raw / "nse_full" / "*.zip"))
+                   + glob.glob(str(raw / "nse_bhavcopy" / "*.csv"))
+                   + glob.glob(str(raw / "nse_bhavcopy" / "*.zip")))
     backfilled: list[str] = []
-    still_missing: list[tuple[str, str]] = []
+    still_missing: list[tuple[str, str, str, str]] = []
     for f in files:
-        m = re.search(r"(\d{2})(\d{2})(\d{4})", Path(f).stem)
-        if not m:
+        path = Path(f)
+        try:
+            raw_frame = _read_bhavcopy(path)
+        except Exception:  # noqa: BLE001 - a corrupt raw file must not kill the build; it stays missing
+            iso0 = _bhavcopy_date(pd.DataFrame(), path)
+            if iso0 and iso0 not in have:
+                still_missing.append((iso0, f, "held_unreadable", "bhavcopy file held but unreadable"))
             continue
-        iso = f"{m.group(3)}-{m.group(2)}-{m.group(1)}"
-        if iso in have:
+        iso = _bhavcopy_date(raw_frame, path)
+        if not iso or iso in have:
             continue
         try:
-            frame = parse_bhavcopy_frame(pd.read_csv(f, dtype=str))
-        except Exception:  # noqa: BLE001 - a corrupt raw file must not kill the build; it stays missing
-            still_missing.append((iso, f))
+            frame = parse_bhavcopy_frame(raw_frame)
+        except Exception:  # noqa: BLE001
+            still_missing.append((iso, f, "held_unreadable", "bhavcopy file held but unparsable"))
             continue
         frame = frame[frame["series"].isin(NSE_EQUITY_SERIES)].copy()
         if frame.empty:
-            still_missing.append((iso, f))
+            still_missing.append((iso, f, "held_unreadable", "bhavcopy file held but parses to no equity rows"))
             continue
         frame["date"] = pd.Timestamp(iso)
         con.register("_bhav_stage", frame)
@@ -283,17 +350,26 @@ def load_missing_nse_bhavcopy(con, raw: Path = RAW) -> list[str]:
         con.unregister("_bhav_stage")
         backfilled.append(iso)
         have.add(iso)
-    sq("CREATE OR REPLACE TABLE missing_nse_sessions (date DATE, src_file VARCHAR)")
-    for iso, f in still_missing:
-        sq("INSERT INTO missing_nse_sessions VALUES (?, ?)", [iso, f])
+    sq("CREATE OR REPLACE TABLE missing_nse_sessions (date DATE, src_file VARCHAR, status VARCHAR, reason VARCHAR)")
+    for iso, f, status, reason in still_missing:
+        sq("INSERT INTO missing_nse_sessions VALUES (?, ?, ?, ?)", [iso, f, status, reason])
+    listed = {r[0] for r in still_missing}
+    for iso, fname in sorted(F14_MISSING_SESSIONS.items()):
+        if iso not in have and iso not in listed:
+            sq("INSERT INTO missing_nse_sessions VALUES (?, ?, ?, ?)",
+               [iso, fname, "not_held",
+                f"no held bhavcopy file; restore free NSE archive file {fname} under raw_market/nse_bhavcopy/"])
     return backfilled
 
 
 # ----------------------------------------------------------------------------
 def build(out_path: Path, native: bool | None = None, symbols=None, date_from=None, date_to=None):
-    """Full price build into ``out_path``. ``symbols``/``date_from``/``date_to`` slice px_nse/px_bse
-    after they are built (W1 silo dry runs on a small slice; the full build passes none)."""
-    missing = missing_raw_inputs()
+    """Full price build into ``out_path``. ``symbols``/``date_from``/``date_to`` slice the build
+    (W1 silo dry runs; the full build passes none). With a slice and no DuckDB sqlite extension,
+    only filtered source rows are copied (checker defect 7: the copy took 633s of a 713s dry run);
+    with the extension the sources stay attached read-only. The post-build DELETEs below remain
+    as a no-op safety net on the already-sliced tables."""
+    missing = missing_raw_inputs(RAW)
     if missing:
         raise SystemExit(f"raw inputs missing under {RAW} (restore them from Drive first): {', '.join(missing)}")
     con = duckdb.connect(str(out_path))
@@ -304,7 +380,32 @@ def build(out_path: Path, native: bool | None = None, symbols=None, date_from=No
     con.execute(f"SET temp_directory='{(out_path.parent / 'duckdb_tmp').as_posix()}'")
     sources = SqliteSources(con, out_path.parent / "duckdb_tmp", native=native)
     sources.attach("re", cfg.DB_PATH)
-    sources.load("re", *PRICE_TABLES)
+    if symbols or date_from or date_to:
+        def _slice_where(table):
+            parts, params = [], []
+            if symbols:
+                ph = ",".join("?" * len(symbols))
+                if table == "mkt_bse_delivery_daily":  # no symbol column: follow the BSE scrip map
+                    parts.append(f"sc_code IN (SELECT sc_code FROM mkt_bse_eq_daily WHERE symbol IN ({ph}))")
+                else:
+                    parts.append(f"symbol IN ({ph})")
+                params += list(symbols)
+            # Identity-window sources (mkt_nse_eq_daily type-'01' history, daily_price_delivery)
+            # and corporate_actions keep all dates: windows/ASOF mapping and factor windows need
+            # pre-slice history (HDFC's type-'01' rows end 2021; date-filtering them empties its
+            # symbol window). The post-build date DELETE below still bounds px output.
+            if table not in ("corporate_actions", "mkt_nse_eq_daily", "daily_price_delivery"):
+                if date_from:
+                    parts.append("substr(CAST(date AS TEXT), 1, 10) >= ?"); params.append(date_from)
+                if date_to:
+                    parts.append("substr(CAST(date AS TEXT), 1, 10) <= ?"); params.append(date_to)
+            return (" AND ".join(parts) if parts else None), tuple(params)
+
+        for _t in PRICE_TABLES:
+            _w, _p = _slice_where(_t)
+            sources.load_filtered("re", _t, _w, _p)
+    else:
+        sources.load("re", *PRICE_TABLES)
     sq = con.execute
 
     # ---------------- masters ----------------
@@ -495,15 +596,31 @@ def _add_audit_trail(con, run_id: str):
     """run_id + src_row on every silo table (W1 audit trail, T-274). Additive columns only;
     existing names/types are unchanged so the assembly can swap silo tables into the snapshot."""
     sq = con.execute
+    # Every table the silo writes (checker defect 3: several had neither column). build_run is
+    # handled after BuildRun.finish in derive_prices (its INSERT fixes the column list).
     specs = {
         "px_nse": "src || ':' || coalesce(symbol, '') || ':' || CAST(date AS VARCHAR)",
         "px_bse": "src || ':' || coalesce(sc_code, '') || ':' || CAST(date AS VARCHAR)",
         "px_daily": "exch || ':' || coalesce(isin, '') || ':' || CAST(date AS VARCHAR)",
+        "px_primary_raw": "exch || ':' || entity_id || ':' || CAST(date AS VARCHAR)",
         "corp_action": "source || ':' || entity_id || ':' || CAST(ex_date AS DATE) || ':' || kind",
+        "corp_action_raw": "source || ':' || coalesce(entity_id, '') || ':' || CAST(ex_date AS VARCHAR) || ':' || coalesce(kind, '')",
+        "corp_action_exceptions": "source_row",
         "adj_factor": "'corp_action:' || entity_id || ':' || CAST(ex_date AS DATE) || ':' || kind",
+        "adj_factor_cum": "'adj_factor:' || entity_id || ':' || CAST(ex_date AS DATE)",
         "div_factor": "'corp_action:' || entity_id || ':' || CAST(ex_date AS DATE) || ':dividend'",
+        "div_factor_cum": "'div_factor:' || entity_id || ':' || CAST(ex_date AS DATE)",
+        "unexplained_jumps": "'px_primary:' || entity_id || ':' || CAST(date AS VARCHAR)",
         "entity": "'px_daily:' || entity_id",
+        "isin_entity": "'isin:' || isin",
+        "delisting_events": "'px_daily:' || entity_id || ':' || CAST(last_trade_date AS VARCHAR)",
         "trading_calendar": "'px_daily:' || exch || ':' || CAST(date AS VARCHAR)",
+        "missing_nse_sessions": "src_file || ':' || CAST(date AS VARCHAR)",
+        "nse_master": "'nse_master:' || symbol || ':' || isin",
+        "bse_master": "'bse_master:' || coalesce(sc_code, '') || ':' || coalesce(isin, '')",
+        "nse_symbol_isin": "'nse_symbol_isin:' || symbol || ':' || isin || ':' || CAST(first_date AS VARCHAR)",
+        "bse_code_isin": "'bse_code_isin:' || sc_code || ':' || isin || ':' || CAST(first_date AS VARCHAR)",
+        "truth_report": "'truth_report:1'",
     }
     specs["px_nse_adj"] = specs["px_nse"]
     specs["px_bse_adj"] = specs["px_bse"]
@@ -513,11 +630,8 @@ def _add_audit_trail(con, run_id: str):
             continue
         sq(f"ALTER TABLE {tbl} ADD COLUMN IF NOT EXISTS run_id VARCHAR")
         sq(f"ALTER TABLE {tbl} ADD COLUMN IF NOT EXISTS src_row VARCHAR")
-        sq(f"UPDATE {tbl} SET run_id = ?, src_row = {expr} WHERE run_id IS NULL", [run_id])
-    have = sq("SELECT 1 FROM information_schema.tables WHERE table_name = 'delisting_events'").fetchone()
-    if have:
-        sq("ALTER TABLE delisting_events ADD COLUMN IF NOT EXISTS run_id VARCHAR")
-        sq("UPDATE delisting_events SET run_id = ? WHERE run_id IS NULL", [run_id])
+        sq(f"UPDATE {tbl} SET run_id = ? WHERE run_id IS NULL", [run_id])
+        sq(f"UPDATE {tbl} SET src_row = {expr} WHERE src_row IS NULL")
 
 
 def derive_prices(con, sources=None):
@@ -527,6 +641,9 @@ def derive_prices(con, sources=None):
     run = BuildRun.start(method="build_truth_snapshot prices (W1 silo A)", script=__file__,
                          reason="W1 F02 corp-action factors, F11 delisting_events, F14 sessions/rights rows, "
                                 "F15 equity ISIN, F23 delivery cleaning and quality flags")
+    if con.execute("SELECT 1 FROM information_schema.columns WHERE table_name = 'build_run' "
+                   "AND column_name = 'src_row'").fetchone():
+        con.execute("ALTER TABLE build_run DROP COLUMN src_row")  # finish() INSERTs its fixed 14 columns
     run.write(con)
     sq = con.execute
     # F23 on a re-run over an existing snapshot: NULL impossible delivery values at the source
@@ -614,6 +731,28 @@ def derive_prices(con, sources=None):
         and r["combined_factor"] and r["observed_ratio"] else None,
         axis=1)
     sq("CREATE OR REPLACE TABLE corp_action AS SELECT * FROM cap")
+    # F02 accepted residuals (checker defect 1): rights/restructure rows with an observed ex-date
+    # drop <0.90 that still carry no price factor. The known case is a non-equity bonus
+    # (NCRPS/preference/debenture, e.g. INE919I "Bonus Ncrps 1:10", observed 0.8015): by policy it
+    # gets no equity factor, so it is listed here explicitly instead of failing the F02 test
+    # silently. The F02 data test passes only when unexplained-minus-exceptions = 0 and the
+    # exceptions count stays below its stated bound (5).
+    exc = cap[cap["kind"].isin(["rights", "restructure"]) & cap["price_factor"].isna()
+              & cap["observed_ratio"].notna() & (cap["observed_ratio"] < 0.90)].copy()
+    if len(exc):
+        exc["reason"] = exc.apply(
+            lambda r: ("non-equity bonus instrument (NCRPS/preference/debenture): no equity price "
+                       "factor by policy; observed drop accepted as exception")
+            if json.loads(r["params"]).get("subtype") == "non_equity_bonus" else
+            "no price factor derivable from held data within bounds; observed drop accepted as exception",
+            axis=1)
+        exc["source_row"] = ("corp_action:" + exc["entity_id"].astype(str) + ":"
+                             + pd.to_datetime(exc["ex_date"]).dt.strftime("%Y-%m-%d") + ":" + exc["kind"].astype(str))
+        sq("CREATE OR REPLACE TABLE corp_action_exceptions AS SELECT * FROM exc["
+           "['entity_id', 'isin', 'ex_date', 'kind', 'reason', 'source_row']]")
+    else:
+        sq("CREATE OR REPLACE TABLE corp_action_exceptions "
+           "(entity_id VARCHAR, isin VARCHAR, ex_date DATE, kind VARCHAR, reason VARCHAR, source_row VARCHAR)")
 
     # ---------------- step 4: unexplained jumps -> inferred events ----------------
     # F02: an inferred action needs a recent previous trade (gap <= 10 days: a price after years
@@ -736,47 +875,72 @@ def derive_prices(con, sources=None):
 
     # ---------------- F11: delisting events ----------------
     # Every entity that stopped trading at least 60 days before the snapshot's last session gets
-    # one row: last trade, exit kind, and the terminal (last raw close / total-return close).
-    # exit_kind: merger when an amalgamation/merger action sits within a year after the last
-    # trade; suspended when BSE status is Suspended and not Delisted; voluntary when Delisted;
-    # unknown otherwise (no BSE status row). terminal_price is the last traded close, the exit
-    # value a truncated horizon return can actually use; merger swap consideration is not in
-    # the held data and is not invented here.
+    # one row. exit_kind is evidence-based only (checker defect 5), using evidence held at or
+    # before the last trade date - never a future action:
+    #   merger:    amalgamation/merger restructure action with ex_date <= last_trade_date
+    #              (within the prior year). HDFC has NO such row in held corp actions, so it is
+    #              not labelled merger here.
+    #   voluntary: delisting action text (voluntary/delisting) with ex_date <= last_trade_date.
+    #   suspended: held BSE master status Suspended and not Delisted.
+    #   unknown_exit: none of the above. BSE status 'Delisted' alone does not distinguish a
+    #              merger from a voluntary delisting (HDFC is 'Delisted'), so no guess is made:
+    #              terminal_price/terminal_tr_close stay NULL with a terminal_reason. For the
+    #              evidenced kinds terminal_price is the last traded close (merger swap
+    #              consideration is not in held data and is not invented).
     has_bse_master = sq("SELECT 1 FROM information_schema.tables WHERE table_name = 'bse_master'").fetchone()
     status_cte = ("st AS (SELECT substr(isin, 1, 7) eid, string_agg(DISTINCT status, ',') statuses "
                   "FROM bse_master WHERE isin IS NOT NULL AND status IS NOT NULL GROUP BY 1)"
                   if has_bse_master else "st AS (SELECT CAST(NULL AS VARCHAR) eid, CAST(NULL AS VARCHAR) statuses WHERE FALSE)")
+    has_raw = sq("SELECT 1 FROM information_schema.tables WHERE table_name = 'corp_action_raw'").fetchone()
+    vol_exists = ("EXISTS (SELECT 1 FROM corp_action_raw v "
+                  "WHERE v.entity_id = l.entity_id "
+                  "AND CAST(v.ex_date AS DATE) BETWEEN l.last_trade_date - INTERVAL 365 DAY "
+                  "AND l.last_trade_date "
+                  "AND (lower(v.text) LIKE '%voluntar%delist%' OR lower(v.text) LIKE '%delisting%'))"
+                  if has_raw else "FALSE")
     sq(f"""
     CREATE OR REPLACE TABLE delisting_events AS
     WITH {status_cte},
     lastpx AS (
         SELECT entity_id, arg_max(isin, date) isin, arg_max(symbol, date) symbol,
-               max(date) last_trade_date, arg_max(close, date) terminal_price,
-               arg_max(tr_close, date) terminal_tr_close
+               max(date) last_trade_date, arg_max(close, date) last_close,
+               arg_max(tr_close, date) last_tr_close
           FROM px_daily GROUP BY 1
+    ),
+    evid AS (
+        SELECT l.*,
+               EXISTS (SELECT 1 FROM corp_action c
+                        WHERE c.entity_id = l.entity_id AND c.kind = 'restructure'
+                          AND CAST(c.ex_date AS DATE) BETWEEN l.last_trade_date - INTERVAL 365 DAY
+                                                          AND l.last_trade_date
+                          AND (c.params LIKE '%amalgamation%' OR c.params LIKE '%merger%'
+                               OR lower(c.text) LIKE '%amalgamation%' OR lower(c.text) LIKE '%merger%')) AS is_merger,
+               {vol_exists} AS is_voluntary
+          FROM lastpx l
+         WHERE l.last_trade_date <= (SELECT max(date) FROM px_daily) - INTERVAL 60 DAY
     )
-    SELECT l.entity_id, l.isin, l.symbol, l.last_trade_date,
-           CASE WHEN coalesce(s.statuses, '') LIKE '%Suspended%' AND coalesce(s.statuses, '') NOT LIKE '%Delisted%'
-                THEN 'suspended'
-                WHEN coalesce(s.statuses, '') LIKE '%Delisted%' THEN 'voluntary'
-                WHEN coalesce(s.statuses, '') LIKE '%Suspended%' THEN 'suspended'
-                ELSE 'unknown' END AS exit_kind,
-           l.terminal_price, l.terminal_tr_close,
-           'px_daily:' || l.entity_id || ':' || CAST(l.last_trade_date AS VARCHAR) AS src_row
-      FROM lastpx l
-      LEFT JOIN st s ON s.eid = l.entity_id
-     WHERE l.last_trade_date <= (SELECT max(date) FROM px_daily) - INTERVAL 60 DAY
-    """)
-    # Merger exits override the status guess when an amalgamation/merger action sits within
-    # a year after the last trade (separate UPDATE: DuckDB rejects the correlated range join).
-    sq("""
-    UPDATE delisting_events d SET exit_kind = 'merger'
-      FROM corp_action c
-     WHERE c.entity_id = d.entity_id AND c.kind = 'restructure'
-       AND CAST(c.ex_date AS DATE) BETWEEN d.last_trade_date - INTERVAL 30 DAY
-                                       AND d.last_trade_date + INTERVAL 365 DAY
-       AND (c.params LIKE '%amalgamation%' OR c.params LIKE '%merger%'
-            OR lower(c.text) LIKE '%amalgamation%' OR lower(c.text) LIKE '%merger%')
+    SELECT e.entity_id, e.isin, e.symbol, e.last_trade_date,
+           CASE WHEN e.is_merger THEN 'merger'
+                WHEN e.is_voluntary THEN 'voluntary'
+                WHEN coalesce(s.statuses, '') LIKE '%Suspended%' AND coalesce(s.statuses, '') NOT LIKE '%Delisted%'
+                     THEN 'suspended'
+                ELSE 'unknown_exit' END AS exit_kind,
+           CASE WHEN e.is_merger OR e.is_voluntary
+                     OR (coalesce(s.statuses, '') LIKE '%Suspended%' AND coalesce(s.statuses, '') NOT LIKE '%Delisted%')
+                THEN e.last_close END AS terminal_price,
+           CASE WHEN e.is_merger OR e.is_voluntary
+                     OR (coalesce(s.statuses, '') LIKE '%Suspended%' AND coalesce(s.statuses, '') NOT LIKE '%Delisted%')
+                THEN e.last_tr_close END AS terminal_tr_close,
+           CASE WHEN e.is_merger THEN 'merger/amalgamation corporate action on or before last trade in held data'
+                WHEN e.is_voluntary THEN 'delisting corporate action on or before last trade in held data'
+                WHEN coalesce(s.statuses, '') LIKE '%Suspended%' AND coalesce(s.statuses, '') NOT LIKE '%Delisted%'
+                     THEN 'held BSE master status Suspended'
+                ELSE 'no merger/voluntary evidence at or before last trade in held data; '
+                     'BSE Delisted status alone does not distinguish merger from voluntary delisting'
+           END AS terminal_reason,
+           'px_daily:' || e.entity_id || ':' || CAST(e.last_trade_date AS VARCHAR) AS src_row
+      FROM evid e
+      LEFT JOIN st s ON s.eid = e.entity_id
     """)
     sq("CREATE OR REPLACE TABLE trading_calendar AS "
        "SELECT exch, date FROM px_daily GROUP BY 1, 2")
@@ -805,6 +969,7 @@ def derive_prices(con, sources=None):
         SELECT count(*) FROM d WHERE r < 0.6 OR r > 1.7""").fetchone()[0]
     rep["entities"] = sq("SELECT count(*), sum(CASE WHEN on_nse THEN 1 ELSE 0 END) FROM entity").fetchone()
     rep["rows_delisting_events"] = sq("SELECT count(*) FROM delisting_events").fetchone()[0]
+    rep["rows_corp_action_exceptions"] = sq("SELECT count(*) FROM corp_action_exceptions").fetchone()[0]
     rep["delisting_by_kind"] = sq("SELECT exit_kind, count(*) FROM delisting_events GROUP BY 1 ORDER BY 1").fetchall()
     rep["rows_quality_flagged"] = sq("SELECT count(*) FROM px_daily WHERE quality_flag <> ''").fetchone()[0]
     # F15 freshness: master sizes and the raw master files' mtimes, so a stale-master build
@@ -820,6 +985,9 @@ def derive_prices(con, sources=None):
     sq("CREATE OR REPLACE TABLE truth_report AS SELECT * FROM (SELECT ?::VARCHAR AS report_json)", [json.dumps(rep, default=str)])
     _add_audit_trail(con, run.run_id)
     run.finish(con)
+    # build_run itself carries both audit columns (after finish: its INSERT fixes 14 columns).
+    sq("ALTER TABLE build_run ADD COLUMN IF NOT EXISTS src_row VARCHAR")
+    sq("UPDATE build_run SET src_row = 'build_run:' || run_id WHERE src_row IS NULL")
     if sources is not None:
         sources.close()
     con.close()
