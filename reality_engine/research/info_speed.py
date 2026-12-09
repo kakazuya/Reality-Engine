@@ -142,24 +142,72 @@ def fama_macbeth_beta(frame: pd.DataFrame, k: int, min_month: int = 10) -> tuple
 
 
 def pick_results(rows: pd.DataFrame) -> pd.DataFrame:
-    """One results row per (isin, period_end): consolidated where filed, else standalone; first filing; plus the
-    same basis's PAT a year earlier and the seasonal change."""
+    """First filing per (entity, period_end) on the basis causal at its known_at (F12).
+
+    The entity key is ``entity_id`` when present, else ``isin`` (callers should pass
+    entity_id: grouping by raw ISIN breaks YoY matching across ISIN changes). Causal
+    basis uses factor_weights' rule (>=4 distinct Consolidated periods public and
+    Consolidated filings >= Standalone filings public -> Consolidated; Standalone
+    while a Standalone series exists and that fails; Consolidated if only it is public),
+    computed from filings public by each row's own known_at -- a later Consolidated
+    filing never overrides an earlier Standalone one (the pre-F12 behaviour on
+    36,164 period-filings). PAT a year earlier is the same entity+basis PAT as known
+    at this row's known_at (latest revision by then; exact year-earlier period_end).
+    """
     if rows.empty:
         return rows.assign(basis=[], pat_prev=[], d_pat=[])
     r = rows.copy()
+    key_col = "entity_id" if "entity_id" in r else "isin"
     r["period_end"] = pd.to_datetime(r["period_end"])
+    r["known_at_utc"] = pd.to_datetime(r["known_at_utc"], utc=True, errors="coerce")
     r["basis"] = np.where(r["consolidated"].astype(str).str.lower().eq("consolidated"), "C", "S")
-    has_c = r.groupby(["isin", "period_end"])["basis"].transform(lambda s: (s == "C").any())
-    r = r[(r["basis"] == "C") | ~has_c]
-    r = r.sort_values(["isin", "period_end", "known_at_utc"]).drop_duplicates(["isin", "period_end"], keep="first")
-    prev = r[["isin", "basis", "period_end", "pat"]].rename(columns={"period_end": "pe_prev", "pat": "pat_prev"})
+    fake = r.rename(columns={key_col: "entity_id"})
+    causal = fw_causal(fake).to_numpy()
+    served = r["basis"].to_numpy() == np.where(causal == "Consolidated", "C", "S")
+    r = r[served]
+    r = r.sort_values([key_col, "period_end", "known_at_utc"]).drop_duplicates(
+        [key_col, "period_end"], keep="first").copy()
+    # Year-earlier PAT: latest filing of period-1y on the same basis known by now.
+    prior = rows.copy()
+    prior["period_end"] = pd.to_datetime(prior["period_end"])
+    prior["known_at_utc"] = pd.to_datetime(prior["known_at_utc"], utc=True, errors="coerce")
+    prior["basis"] = np.where(prior["consolidated"].astype(str).str.lower().eq("consolidated"), "C", "S")
+    prior = prior.rename(columns={"period_end": "pe_target", "known_at_utc": "known_prev"})[
+        [key_col, "basis", "pe_target", "known_prev", "pat"]].rename(columns={"pat": "pat_prev"})
     r["pe_target"] = r["period_end"] - pd.DateOffset(years=1)
-    r = r.sort_values("pe_target")
-    prev = prev.sort_values("pe_prev")
-    r = pd.merge_asof(r, prev, left_on="pe_target", right_on="pe_prev", by=["isin", "basis"],
-                      direction="nearest", tolerance=pd.Timedelta(days=5))
-    r["d_pat"] = r["pat"] - r["pat_prev"]
-    return r.drop(columns=["pe_target", "pe_prev"]).reset_index(drop=True)
+    r = r.sort_values("known_at_utc")
+    prior = prior.sort_values("known_prev")
+    # Exact year-earlier period (by key), latest revision known by this row's known_at.
+    merged = pd.merge_asof(r, prior, left_on="known_at_utc", right_on="known_prev",
+                           by=[key_col, "basis", "pe_target"], direction="backward", allow_exact_matches=True)
+    merged["d_pat"] = merged["pat"] - merged["pat_prev"]
+    return merged.drop(columns=["pe_target", "known_prev"]).reset_index(drop=True)
+
+
+def fw_causal(frame: pd.DataFrame) -> pd.Series:
+    """factor_weights.causal_basis_series, imported lazily to avoid a cycle at module load."""
+    from reality_engine.research import factor_weights as _fw
+
+    return _fw.causal_basis_series(frame)
+
+
+# F12/F10 hook: promoter/insider events must come from the canonical insider table
+# (insider_trades_v2, built by the F10 worker), not the static symbol_entity join.
+# Until that table lands in the snapshot this returns None and load_promoter_trades
+# keeps the legacy path; the results/basis part above does not depend on it.
+CANONICAL_INSIDER_TABLE = "insider_trades_v2"
+
+
+def canonical_insider_events(con: duckdb.DuckDBPyConnection) -> pd.DataFrame | None:
+    """Canonical PIT insider events when the F10 table is present, else None (legacy fallback)."""
+    tables = {r[0] for r in con.execute("SELECT table_name FROM information_schema.tables").fetchall()}
+    if CANONICAL_INSIDER_TABLE not in tables:
+        return None
+    cols = {r[0] for r in con.execute(
+        f"SELECT column_name FROM information_schema.columns WHERE table_name='{CANONICAL_INSIDER_TABLE}'").fetchall()}
+    if not {"isin", "known_at_utc"} <= cols:
+        return None
+    return con.execute(f"SELECT * FROM {CANONICAL_INSIDER_TABLE}").df()
 
 
 def net_by_day(frame: pd.DataFrame, keys: list[str]) -> pd.DataFrame:
@@ -248,14 +296,25 @@ def symbol_entity(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
         GROUP BY s.symbol""").df()
 
 
+def clean_shares(pu: pd.Series, fv: pd.Series) -> pd.Series:
+    """pu/fv only on a plausible face value (F09: 0.5..1000 Rs); unit slips -> NaN."""
+    pu, fv = pd.to_numeric(pu, errors="coerce"), pd.to_numeric(fv, errors="coerce")
+    ok = (pu > 0) & fv.between(0.5, 1000.0)
+    return (pu / fv).where(ok)
+
+
 def load_results(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
-    rows = con.execute("""
+    have = {r[0] for r in con.execute(
+        "SELECT column_name FROM information_schema.columns WHERE table_name='results_key'").fetchall()}
+    clean = lambda col: f"coalesce({col}_clean, {col})" if f"{col}_clean" in have else col  # noqa: E731
+    rows = con.execute(f"""
         SELECT trading_isin AS isin, consolidated, period_start, period_end, known_at_utc,
                coalesce(ProfitOrLossAttributableToOwnersOfParent, ProfitLossForPeriod) AS pat,
-               PaidUpValueOfEquityShareCapital AS pu, FaceValueOfEquityShareCapital AS fv
+               {clean('PaidUpValueOfEquityShareCapital')} AS pu, {clean('FaceValueOfEquityShareCapital')} AS fv
         FROM results_key
         WHERE known_at_utc IS NOT NULL AND trading_isin IS NOT NULL
           AND date_diff('day', CAST(period_start AS DATE), CAST(period_end AS DATE)) BETWEEN 80 AND 100""").df()
+    rows = rows.merge(isin_entity(con).rename(columns={"company": "entity_id"}), on="isin", how="inner")  # F12: by entity
     picked = pick_results(rows)
     picked["rid"] = np.arange(len(picked))
     con.register("ts_res_df", picked[["rid", "isin", "known_at_utc"]])
@@ -273,7 +332,7 @@ def load_results(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
     picked = picked.merge(early, on="rid", how="left")
     picked["xbrl_at"] = picked["known_at_utc"]
     picked["known_at_utc"] = picked[["known_at_utc", "ann_at"]].min(axis=1)
-    picked["shares"] = np.where((picked["pu"] > 0) & (picked["fv"] > 0), picked["pu"] / picked["fv"], np.nan)
+    picked["shares"] = clean_shares(picked["pu"], picked["fv"])
     out = picked.merge(isin_entity(con), on="isin", how="inner")
     out["etype"] = "results"
     out["direction"] = np.sign(out["d_pat"]).fillna(0).astype(int)

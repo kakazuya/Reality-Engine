@@ -56,6 +56,10 @@ def test_fama_macbeth_beta_recovers_continuation_slope():
 
 
 def test_pick_results_prefers_consolidated_first_filing_and_seasonal_change():
+    # F12 (9 Dec 2026): the pre-F12 expectation (always Consolidated pat=130) encoded the
+    # look-ahead defect -- with <4 Consolidated periods public the causal basis is
+    # Standalone, so the first Standalone filings (90, then 50) are served and the
+    # later Consolidated 130/999 never override them.
     rows = pd.DataFrame({
         "isin": ["I1"] * 5,
         "consolidated": ["Consolidated", "Non-Consolidated", "Consolidated", "Consolidated", "Non-Consolidated"],
@@ -65,9 +69,9 @@ def test_pick_results_prefers_consolidated_first_filing_and_seasonal_change():
         "pat": [100.0, 90.0, 130.0, 999.0, 50.0],
     })
     got = s.pick_results(rows).sort_values("period_end")
-    assert got["basis"].tolist() == ["C", "C"]
+    assert got["basis"].tolist() == ["S", "S"]
     last = got.iloc[-1]
-    assert last["pat"] == 130.0 and last["pat_prev"] == 100.0 and last["d_pat"] == 30.0
+    assert last["pat"] == 50.0 and last["pat_prev"] == 90.0 and last["d_pat"] == -40.0
 
 
 def test_net_by_day_sign_and_zero_dropped():

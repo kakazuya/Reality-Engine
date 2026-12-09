@@ -581,7 +581,10 @@ def test_valuation_guard_blanks_pathological_forward_yields_only():
     for col in ffs.FWD_VALUATION_COLS:
         assert out.loc[1:2, col].isna().all(), col
     assert out.loc[[0, 3, 4], "fwd_ey_1y"].tolist() == [0.12, 0.05, 0.2]
-    assert out["earnings_yield"].tolist() == [0.1] * 5  # trailing ratios untouched
+    # F03 (W1, 9 Dec 2026): trailing price-scaled ratios are blanked on guarded rows too
+    # (the same bad mcap feeds them); unguarded rows keep theirs.
+    assert out["earnings_yield"].iloc[[0, 3, 4]].tolist() == [0.1, 0.1, 0.1]
+    assert out["earnings_yield"].iloc[1:3].isna().all()
     assert out["earnings_yield_recurring"].iloc[0] == pytest.approx(0.08)  # recurring PAT, not reported
 
 

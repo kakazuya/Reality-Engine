@@ -67,6 +67,43 @@ ANN_COLS = ["NEWSID", "SCRIP_CD", "ATTACHMENTNAME", "NEWSSUB", "HEADLINE", "CATE
             "DT_TM", "News_submission_dt", "DissemDT", "QUARTER_ID", "Fld_Attachsize", "ANNOUNCEMENT_TYPE", "symbol"]
 
 MACROS = [
+    # F22: canonical unit / basis / period normalization for AR and deck facts (mirrors
+    # silo_fundamentals.unit_norm_py; keep the two in step).
+    """CREATE OR REPLACE MACRO unit_norm(u) AS CASE
+         WHEN u IS NULL OR trim(CAST(u AS VARCHAR)) IN ('', '-') THEN NULL
+         WHEN lower(CAST(u AS VARCHAR)) LIKE '%crore%' OR regexp_matches(lower(CAST(u AS VARCHAR)), '\\bcrs?\\b') THEN 'crore'
+         WHEN lower(CAST(u AS VARCHAR)) LIKE '%lakh%' OR regexp_matches(lower(CAST(u AS VARCHAR)), '\\blacs?\\b') THEN 'lakh'
+         WHEN lower(CAST(u AS VARCHAR)) LIKE '%million%' OR regexp_matches(lower(CAST(u AS VARCHAR)), '\\b(mn|mln|mio|mm)\\b') THEN 'million'
+         WHEN lower(CAST(u AS VARCHAR)) LIKE '%billion%' OR regexp_matches(lower(CAST(u AS VARCHAR)), '\\bbn\\b') THEN 'billion'
+         WHEN lower(CAST(u AS VARCHAR)) LIKE '%thousand%' OR CAST(u AS VARCHAR) LIKE '%000%' THEN 'thousand'
+         WHEN CAST(u AS VARCHAR) LIKE '%\\%%' THEN 'percent'
+         WHEN lower(CAST(u AS VARCHAR)) LIKE '%share%' THEN 'shares'
+         WHEN lower(CAST(u AS VARCHAR)) LIKE '%pure%' THEN 'pure'
+         WHEN lower(CAST(u AS VARCHAR)) LIKE '%rs%' OR lower(CAST(u AS VARCHAR)) LIKE '%inr%' OR lower(CAST(u AS VARCHAR)) LIKE '%rupee%' THEN 'INR'
+         ELSE 'other' END""",
+    """CREATE OR REPLACE MACRO scale_mult(u) AS CASE unit_norm(u)
+         WHEN 'crore' THEN 1e7 WHEN 'lakh' THEN 1e5 WHEN 'million' THEN 1e6 WHEN 'billion' THEN 1e9
+         WHEN 'thousand' THEN 1e3 WHEN 'INR' THEN 1.0 ELSE NULL END""",
+    """CREATE OR REPLACE MACRO basis_norm(b) AS CASE
+         WHEN b IS NULL THEN NULL
+         WHEN lower(trim(CAST(b AS VARCHAR))) LIKE 'consolida%' THEN 'consolidated'
+         WHEN lower(trim(CAST(b AS VARCHAR))) LIKE 'standalone%' THEN 'standalone'
+         WHEN trim(CAST(b AS VARCHAR)) IN ('', '-') THEN 'standalone'
+         ELSE 'other' END""",
+    """CREATE OR REPLACE MACRO period_norm(p) AS CASE
+         WHEN p IS NULL OR trim(CAST(p AS VARCHAR)) = '' THEN NULL
+         WHEN regexp_extract(trim(CAST(p AS VARCHAR)), '\\d{4}\\s*[-–/]\\s*\\d{2,4}') <> ''
+              THEN regexp_extract(trim(CAST(p AS VARCHAR)), '\\d{4}\\s*[-–/]\\s*\\d{2,4}')
+         WHEN regexp_extract(trim(CAST(p AS VARCHAR)), '\\d{2}\\s*[-–/]\\s*\\d{4}') <> ''
+              THEN regexp_extract(trim(CAST(p AS VARCHAR)), '\\d{2}\\s*[-–/]\\s*\\d{4}')
+         WHEN regexp_matches(trim(CAST(p AS VARCHAR)), '(?i)fy\\s*''?\\s*(20)?\\d{2,4}')
+              THEN upper(regexp_extract(trim(CAST(p AS VARCHAR)), '(?i)fy\\s*''?\\s*(20)?\\d{2,4}'))
+         ELSE trim(CAST(p AS VARCHAR)) END""",
+    # F17: XBRL filename carries the filing timestamp (IST) -- backfill known_at when
+    # dissem/broadcast/filing timestamps are all NULL (325 rows on truth_2026-12-08).
+    """CREATE OR REPLACE MACRO file_ist_utc(f) AS CASE
+         WHEN f IS NULL OR regexp_extract(CAST(f AS VARCHAR), '(\\d{8})(\\d{6})') = '' THEN NULL
+         ELSE CAST(try_strptime(regexp_extract(CAST(f AS VARCHAR), '(\\d{8})(\\d{6})'), '%Y%m%d%H%M%S') AS VARCHAR) END""",
     # naive IST string -> UTC; date-only -> end of that day IST
     """CREATE OR REPLACE MACRO ist_utc(s) AS CASE
          WHEN s IS NULL OR trim(CAST(s AS VARCHAR)) = '' THEN NULL
@@ -99,7 +136,12 @@ def table_specs():
         ("symbol_isin_history", "SELECT * FROM ei.symbol_isin_history", None),
         ("results_filings",
          f"SELECT f.*, i.isin AS trading_isin, i.method AS trading_isin_method, i.same_issuer, "
-         f"{pit('coalesce(f.dissem_ts, f.broadcast_ts, f.filing_ts)')} "
+         f"CASE WHEN lower(coalesce(f.audited,'')) LIKE '%unaudit%' OR lower(coalesce(f.audited,'')) LIKE 'un-audit%' THEN 'Unaudited' "
+         f"WHEN lower(coalesce(f.audited,'')) = 'audited' THEN 'Audited' ELSE f.audited END AS audited_norm, "
+         f"CASE WHEN f.consolidated IS NULL THEN NULL WHEN lower(f.consolidated) = 'consolidated' THEN 'Consolidated' ELSE 'Standalone' END AS consolidated_norm, "
+         f"CASE f.reporting_quarter WHEN 'Fifth quarter' THEN 'Fourth quarter' WHEN 'Q3' THEN 'Third quarter' ELSE f.reporting_quarter END AS reporting_quarter_norm, "
+         f"CASE WHEN f.taxonomy = 'IF' THEN 'INTEGRATED' ELSE f.taxonomy END AS taxonomy_norm, "
+         f"{pit(f'coalesce(f.dissem_ts, f.broadcast_ts, f.filing_ts, file_ist_utc(f.file))')} "
          "FROM rx.filings f LEFT JOIN rx.filings_isin i ON i.file = f.file", "trading_isin, period_end"),
         # XBRL contexts: OneD = the quarter, FourD = year to date, OneI / FourI = balance at period end, PY_I = prior
         # year end. facts.period_start / period_end are blank before 2022 and, for FourD, wrongly carry the quarter's
@@ -111,21 +153,31 @@ def table_specs():
          "FROM rx.facts", "file, concept"),
         ("results_key",
          f"SELECT f.file, i.isin AS trading_isin, f.symbol, f.taxonomy, f.consolidated, f.audited, f.period_start, "
-         f"f.period_end, f.fy_start, {pit('coalesce(f.dissem_ts, f.broadcast_ts, f.filing_ts)')}, {key_cols}, "
+         f"f.period_end, f.fy_start, {pit(f'coalesce(f.dissem_ts, f.broadcast_ts, f.filing_ts, file_ist_utc(f.file))')}, {key_cols}, "
          "max(CASE WHEN y.concept = 'RevenueFromOperations' THEN y.value END) AS ytd_RevenueFromOperations, "
-         "max(CASE WHEN y.concept = 'ProfitLossForPeriod' THEN y.value END) AS ytd_ProfitLossForPeriod "
+         "max(CASE WHEN y.concept = 'ProfitLossForPeriod' THEN y.value END) AS ytd_ProfitLossForPeriod, "
+         "max(CASE WHEN lower(coalesce(f.audited,'')) LIKE '%unaudit%' OR lower(coalesce(f.audited,'')) LIKE 'un-audit%' THEN 'Unaudited' "
+         "WHEN lower(coalesce(f.audited,'')) = 'audited' THEN 'Audited' ELSE f.audited END) AS audited_norm, "
+         "max(CASE WHEN f.consolidated IS NULL THEN NULL WHEN lower(f.consolidated) = 'consolidated' THEN 'Consolidated' ELSE 'Standalone' END) AS consolidated_norm "
          "FROM rx.filings f LEFT JOIN rx.filings_isin i ON i.file = f.file "
          f"LEFT JOIN rx.facts x ON x.file = f.file AND x.context IN ('OneD', 'OneI') AND x.concept IN ({key_in}) "
          "LEFT JOIN rx.facts y ON y.file = f.file AND y.context = 'FourD' "
          "AND y.concept IN ('RevenueFromOperations', 'ProfitLossForPeriod') "
          "GROUP BY ALL", "trading_isin, period_end"),
-        ("ar_docs", f"SELECT * EXCLUDE (path), {pit('filed_at')} FROM ar.ar_docs", None),
-        ("ar_facts", f"SELECT *, {pit('filed_at')} FROM ar.ar_facts", "isin, fiscal_year"),
+        # F22: synthetic/test ISINs never enter the snapshot (ar_facts.db itself untouched).
+        ("ar_docs", f"SELECT * EXCLUDE (path), {pit('filed_at')} FROM ar.ar_docs "
+         "WHERE coalesce(isin,'') NOT LIKE 'INE_AUTO%' AND coalesce(isin,'') NOT LIKE 'PHASE5%' "
+         "AND coalesce(isin,'') NOT LIKE 'DEMO%'", None),
+        ("ar_facts", f"SELECT *, {pit('filed_at')}, unit_norm(unit) AS unit_norm, scale_mult(unit) AS scale_mult, "
+         f"basis_norm(basis) AS basis_norm, period_norm(period) AS period_norm FROM ar.ar_facts "
+         "WHERE coalesce(isin,'') NOT LIKE 'INE_AUTO%' AND coalesce(isin,'') NOT LIKE 'PHASE5%' "
+         "AND coalesce(isin,'') NOT LIKE 'DEMO%'", "isin, fiscal_year"),
         ("deck_sources", f"SELECT * EXCLUDE (local_path), {pit('known_at')} FROM dk.deck_sources", "isin"),
         ("deck_pages", f"SELECT sha256, CAST(page_no AS INTEGER) AS page_no, prompt_version, doc_id, isin, symbol, doc_type, route, CAST(n_facts AS INTEGER) AS n_facts, status, "
                        f"{pit('known_at')} FROM dk.pages", "isin, sha256, page_no"),
         ("deck_facts",
-         f"SELECT p.isin, p.symbol, p.doc_type, f.*, {pit('p.known_at')} FROM dk.facts f "
+         f"SELECT p.isin, p.symbol, p.doc_type, f.*, {pit('p.known_at')}, unit_norm(f.unit) AS unit_norm, "
+         f"scale_mult(f.unit) AS scale_mult, period_norm(f.period) AS period_norm FROM dk.facts f "
          "LEFT JOIN dk.pages p ON p.sha256 = f.sha256 AND p.page_no = f.page_no AND p.prompt_version = f.prompt_version",
          "isin, known_at_utc"),
         ("deck_chart_trends", f"SELECT *, {pit('known_at')} FROM dk.chart_trends", "isin"),
@@ -379,4 +431,33 @@ def _add_research_tables(con, sources, log, only):
                 "n_with_time BIGINT, n_time_unparsed BIGINT, min_known_at_utc VARCHAR, max_known_at_utc VARCHAR, "
                 "seconds DOUBLE)")
     con.executemany("INSERT INTO pit_report VALUES (?,?,?,?,?,?,?,?,?,?,?)", report)
+    add_freshness(con, log)
     return report
+
+
+def add_freshness(con, log=print):
+    """freshness: max known_at_utc per table with known_at_utc, lag vs the newest (F20).
+
+    Written on every snapshot build so a lagging research table (results,
+    shareholding, AR/decks, announcements) is visible before the panel is built on
+    it. Catch-up commands per table are listed in docs/research/REBUILD_2026-12.md.
+    """
+    rows = []
+    for (t,) in con.execute("""
+        SELECT table_name FROM information_schema.columns
+        WHERE table_catalog = current_database() AND table_schema='main' AND column_name='known_at_utc'
+        ORDER BY table_name""").fetchall():
+        n, mx = con.execute(f'SELECT count(*), max(known_at_utc) FROM "{t}"').fetchone()
+        if mx is not None and getattr(mx, "tzinfo", None) is not None:  # TIMESTAMPTZ vs TIMESTAMP mix
+            from datetime import timezone
+            mx = mx.astimezone(timezone.utc).replace(tzinfo=None)
+        rows.append((t, n, mx))
+    newest = max((mx for _, _, mx in rows if mx is not None), default=None)
+    con.execute("CREATE OR REPLACE TABLE freshness (table_name VARCHAR, n_rows BIGINT, "
+                "max_known_at_utc TIMESTAMP, lag_days BIGINT)")
+    for t, n, mx in rows:
+        lag = (newest - mx).days if mx is not None and newest is not None else None
+        con.execute("INSERT INTO freshness VALUES (?,?,?,?)", [t, n, mx, lag])
+        if lag is not None and lag > 30:
+            log(f"  freshness LAG {t}: max known {mx} ({lag}d behind newest {newest}) -- catch-up ingestion needed")
+    return rows

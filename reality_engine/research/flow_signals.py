@@ -73,7 +73,7 @@ from reality_engine.research.factor_weights import (
     connect,
     default_snapshot,
     ist_date,
-    pick_basis,
+    annotate_causal_basis,
     pit_sessions,
     quarter_facts,
     utc_ns,
@@ -751,7 +751,7 @@ def results_events(con: duckdb.DuckDBPyConnection, cal: pd.DataFrame, start: str
         ["entity_id", "period_end"], keep="last").sort_values(["entity_id", "period_end"])
     per_q["avail4_ns"] = per_q.groupby("entity_id", sort=False)["known_ns"].transform(
         lambda s: s.rolling(4, min_periods=4).max())
-    facts = quarter_facts(pick_basis(raw))
+    facts = quarter_facts(annotate_causal_basis(raw))  # F01: parallel causal series, no full-history pick
     if facts.empty:
         return pd.DataFrame(columns=[*_COLUMNS, "i"])
     facts["period_end"] = pd.to_datetime(facts["period_end"])

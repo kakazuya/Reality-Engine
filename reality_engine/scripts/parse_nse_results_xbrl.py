@@ -53,11 +53,31 @@ CREATE TABLE IF NOT EXISTS filings (
   fy_start TEXT, fy_end TEXT, board_meeting TEXT, broadcast_ts TEXT, dissem_ts TEXT, filing_ts TEXT,
   audit_opinion TEXT, n_facts INTEGER, status TEXT, parsed_at TEXT);
 CREATE TABLE IF NOT EXISTS facts (
-  file TEXT, concept TEXT, context TEXT, period_start TEXT, period_end TEXT, instant TEXT, value REAL, unit TEXT, decimals TEXT);
+  file TEXT, concept TEXT, context TEXT, period_start TEXT, period_end TEXT, instant TEXT, value REAL, unit TEXT, decimals TEXT,
+  suspect INTEGER DEFAULT 0);
 CREATE INDEX IF NOT EXISTS ix_facts_file ON facts(file);
 CREATE INDEX IF NOT EXISTS ix_facts_concept ON facts(concept);
 CREATE INDEX IF NOT EXISTS ix_filings_isin ON filings(isin, period_end);
 """
+
+
+def fact_suspect(concept: str, v: float) -> int:
+    """1 when a filed value is a plain unit/field slip by its own concept's range (F09).
+
+    FaceValueOfEquityShareCapital >1000 (a share count pasted in), <=0, or <0.5;
+    PaidUpValueOfEquityShareCapital <=0; |EPS| > 10000 (a total pasted as per-share);
+    PercentageOfGrossNpa/PercentageOfNpa stored as a 0-1 fraction. The value is kept
+    as filed; downstream quarantine reads this flag.
+    """
+    if concept == "FaceValueOfEquityShareCapital":
+        return int(v <= 0 or v > 1000 or 0 < v < 0.5)
+    if concept == "PaidUpValueOfEquityShareCapital":
+        return int(v <= 0)
+    if "EarningsLossPerShare" in concept:
+        return int(abs(v) > 10000)
+    if concept in ("PercentageOfGrossNpa", "PercentageOfNpa"):
+        return int(0 < v < 1)
+    return 0
 
 
 def nse_ts(s):
@@ -133,7 +153,7 @@ def parse(path):
         except ValueError:
             continue
         s, e, i = ctx[cref]
-        facts.append((concept, cref, s, e, i, v, el.get("unitRef"), el.get("decimals")))
+        facts.append((concept, cref, s, e, i, v, el.get("unitRef"), el.get("decimals"), fact_suspect(concept, v)))
     return facts, text
 
 
@@ -144,6 +164,9 @@ def main():
     a = ap.parse_args()
     db = sqlite3.connect(OUT, timeout=120)
     db.executescript(SCHEMA)
+    if "suspect" not in {r[1] for r in db.execute("PRAGMA table_info(facts)")}:
+        db.execute("ALTER TABLE facts ADD COLUMN suspect INTEGER DEFAULT 0")  # F09 migration for old DBs
+        db.commit()
     if a.reparse:
         with db:
             bad = [r[0] for r in db.execute("SELECT file FROM filings WHERE status <> 'ok'")]
@@ -184,7 +207,9 @@ def main():
         if n % 1000 == 0 or n == len(files):
             with db:
                 db.executemany("INSERT OR REPLACE INTO filings VALUES (" + ",".join("?" * 23) + ")", batch_f)
-                db.executemany("INSERT INTO facts VALUES (?,?,?,?,?,?,?,?,?)", batch_x)
+                db.executemany(
+                    "INSERT INTO facts (file, concept, context, period_start, period_end, instant, value, unit, decimals, suspect)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?)", batch_x)
             batch_f, batch_x = [], []
             print(f"{n}/{len(files)} ({n / (time.time() - t0):.0f} files/s)", flush=True)
     # the reporting period is context 'OneD' (NSE's standard id for the current quarter / half / year); dates on the
