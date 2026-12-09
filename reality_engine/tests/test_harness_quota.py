@@ -139,6 +139,7 @@ def test_weekly_per_window_is_measured_from_the_log(tmp_path):
              "five_reset": "x", "week_used": 30.0 + 2.0 * i, "week_reset": "y"} for i in range(4)]
     assert hq.weekly_per_window(rows, "claude") == 10.0
     assert hq.weekly_per_window(rows[:1], "claude") == hq.DEFAULT_WEEKLY_PER_WINDOW
+    assert hq.weekly_per_window([], "neo_claude") == 50.0 and hq.weekly_per_window([], "claude") == hq.DEFAULT_WEEKLY_PER_WINDOW
     log = tmp_path / "q.jsonl"
     hq.append_log(log, [{**rows[0], "model": "m"}], [])
     hq.append_log(log, [{**rows[0], "model": "m"}], hq._read_log(log))
