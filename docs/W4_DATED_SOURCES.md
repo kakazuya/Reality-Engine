@@ -85,6 +85,14 @@ Rule of thumb: backtests query `timestamp_origin = 'source'` (plus any `fetch` r
 
 `reality_engine/scripts/data_inventory.py` scans `D:/RealityEngine/w4_sources/*.db` alongside the data folder and `pilot3`, labelling W4 stores `w4_sources/<filename>` in `tasks/DATA_INVENTORY.md`. Run it as usual (`python -m reality_engine.scripts.data_inventory`) whenever stores are added; check the inventory before declaring any dated source absent.
 
+## SEBI dated archive: `sebi_archive_fetcher.py` -> `sebi_dated.db`
+
+`reality_engine/ingestion/sebi_archive_fetcher.py` (T-285) builds `D:/RealityEngine/w4_sources/sebi_dated.db` (`source_name="sebi"`, `timestamp_origin="source"`) through `write_dated_store` / `merge_into_store` above — no store boilerplate of its own. Categories (`--kinds`, default all): `circulars` -> `circular`, `press_releases` -> `press_release`, `orders` -> `order`, `consultation_papers` -> `consultation_paper`. It GETs each listing page for the `JSESSIONID` cookie, then POSTs `sebiweb/ajax/home/getnewslistinfo.jsp` (`next="s"` first page, `next="n"` after; `DD-MM-YYYY` dates, chunked by year, paged by `totalpage`), fetches detail pages for the `sebi_data/attachdocs/...pdf` URL and a body capped at 15,000 chars, and tags items with `CompanySectorTagger.from_db()` plus SEBI regulatory keywords (`insider_trading`, `ipo_offer`, `mutual_funds`, `fpi`, `lodr_disclosure`, `takeover_sast`, `aif`, `broker_exchange`, `enforcement_order`). Each row's `content_hash` is `sha256_text("sebi|<doc_kind>|<url>|<title>|<published_date>")`, so detail enrichment never duplicates a listing row. `--rss-only` reads the live `sebirss.xml` feed instead; `--no-detail` stops at listing rows.
+
+```bash
+python -m reality_engine.ingestion.sebi_archive_fetcher --start 2021-01-01 --end 2026-12-09 --out D:/RealityEngine/w4_sources/sebi_dated.db
+```
+
 ## Tests
 
-`reality_engine/tests/test_w4_store.py` (run with pytest, stores only under `tmp_path`): Protocol-A build shape (journal mode, indexes, meta row, dedupe, sort order), merge preserving old rows without duplicates, extra tables, tagger hits for tickers/names/ISINs/sectors and the 12-symbol cap, and an `ssd_write_lint` regression asserting 0 findings on `w4_store.py` and `data_inventory.py`.
+`reality_engine/tests/test_w4_store.py` (run with pytest, stores only under `tmp_path`): Protocol-A build shape (journal mode, indexes, meta row, dedupe, sort order), merge preserving old rows without duplicates, extra tables, tagger hits for tickers/names/ISINs/sectors and the 12-symbol cap, and an `ssd_write_lint` regression asserting 0 findings on `w4_store.py` and `data_inventory.py`. `reality_engine/tests/test_w4_sebi.py`: SEBI listing/detail/RSS parsing (all `href` quoting styles, `totalpage`), `s`->`n` pagination with injected HTTP, a `w4_store` write/merge round-trip under `tmp_path`, and an `ssd_write_lint` regression on `sebi_archive_fetcher.py`.
