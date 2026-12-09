@@ -299,7 +299,15 @@ def isin_entity_map(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
 
 
 def load_shares(con: duckdb.DuckDBPyConnection, cal: pd.DataFrame) -> pd.DataFrame:
-    """Shares outstanding with the session each filing was usable on."""
+    """Shares outstanding with the session each filing was usable on.
+
+    Round 6 note (B_check_6 defect 2): NO valid_from gating here, by design --
+    PaidUp/FaceValue facts carry no rev/pat-style valid_from in the silo, and
+    the share count itself was public at the filing's known_at. Quarantined
+    pu/fv are already blanked in the *_clean columns selected below. (The
+    REBUILD round-5 text claiming known=max(known, vf) for this loader was
+    wrong and is corrected there.)
+    """
     have = {r[0] for r in con.execute(
         "SELECT column_name FROM information_schema.columns WHERE table_name='results_key'").fetchall()}
     pu_col = "PaidUpValueOfEquityShareCapital_clean" if "PaidUpValueOfEquityShareCapital_clean" in have else "PaidUpValueOfEquityShareCapital"
@@ -739,11 +747,18 @@ def results_events(con: duckdb.DuckDBPyConnection, cal: pd.DataFrame, start: str
         return f"r.{col}_clean AS {alias}" if f"{col}_clean" in have else f"r.{col} AS {alias}"
 
     vf_cols = "".join(f", r.{c} AS {c}" for c in ("rev_valid_from_utc", "pat_valid_from_utc") if c in have)
+    extra_cols = ""
+    if "RevenueFromOperations_clean" in have:
+        extra_cols += ", r.RevenueFromOperations AS rev_raw"
+        for c in ("rev_suspect_reason", "unit_quarantine"):
+            if c in have:
+                extra_cols += f", r.{c} AS {c}"
     raw = con.execute(
-        f"""SELECT r.trading_isin, r.consolidated, r.period_end, r.fy_start, r.known_at_utc{vf_cols},
+        f"""SELECT r.trading_isin, r.consolidated, r.period_end, r.fy_start, r.known_at_utc{vf_cols}{extra_cols},
                   {_ce('RevenueFromOperations', 'rev')}, {_ce('ProfitLossForPeriod', 'pat')},
-                  r.InterestEarned AS interest, r.Expenses AS expense, r.FinanceCosts AS fin_cost,
-                  r.DepreciationDepletionAndAmortisationExpense AS dep,
+                  r.InterestEarned AS interest, {_ce('Expenses', 'expense')},
+                  {_ce('FinanceCosts', 'fin_cost')},
+                  {_ce('DepreciationDepletionAndAmortisationExpense', 'dep')},
                   {_ce('ytd_RevenueFromOperations', 'ytd_rev')}, {_ce('ytd_ProfitLossForPeriod', 'ytd_pat')},
                   {_ce('PaidUpValueOfEquityShareCapital', 'pu')}, {_ce('FaceValueOfEquityShareCapital', 'fv')}
            FROM results_key r WHERE TRY_CAST(r.period_end AS DATE) >= CAST(? AS DATE)""",
@@ -756,7 +771,20 @@ def results_events(con: duckdb.DuckDBPyConnection, cal: pd.DataFrame, start: str
             _kn = pd.to_datetime(raw["known_at_utc"], utc=True, errors="coerce")
             _v = pd.to_datetime(raw[_vf], utc=True, errors="coerce")
             raw["known_at_utc"] = pd.concat([_kn, _v], axis=1).max(axis=1, skipna=True)
-    raw["rev"] = raw["rev"].fillna(raw["interest"])
+    # InterestEarned fills revenue ONLY where raw revenue was originally
+    # absent and not quarantined -- never resurrects a cleaned NULL
+    # (B_check_6 defect 1).
+    if "rev_raw" in raw:
+        _quar = pd.Series(False, index=raw.index)
+        if "rev_suspect_reason" in raw:
+            _quar |= raw["rev_suspect_reason"].isin(
+                ("scale_suspect_unconfirmed", "scale_suspect_unit_slip", "unconfirmed_expired")).fillna(False)
+        if "unit_quarantine" in raw:
+            _quar |= raw["unit_quarantine"].fillna(False).astype(bool) & raw["rev_raw"].notna()
+        _fill = raw["rev_raw"].isna() & ~_quar
+        raw.loc[_fill, "rev"] = raw.loc[_fill, "interest"]
+    else:
+        raw["rev"] = raw["rev"].fillna(raw["interest"])
     raw["avail_date"] = pit_sessions(raw["known_at_utc"], pd.DatetimeIndex(cal["date"])).to_numpy()
     raw["fy_start"] = raw["fy_start"].astype(str)
     # Availability of the 4-quarter TTM level itself (the level does not need the

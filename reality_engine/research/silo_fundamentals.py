@@ -385,6 +385,12 @@ def _results_key_transform(src: duckdb.DuckDBPyConnection, ent_map: pd.DataFrame
     rk["pat_suspect_reason"] = pd.Series([""] * len(rk), index=rk.index, dtype="string")
     rk["ytd_RevenueFromOperations_clean"] = rk["ytd_RevenueFromOperations"].where(~file_bad)
     rk["ytd_ProfitLossForPeriod_clean"] = rk["ytd_ProfitLossForPeriod"].where(~file_bad)
+    # Round 6: Expenses/FinanceCosts/Depreciation get the same per-line causal
+    # cleaning (cleaned_latest expense/fin_cost/dep) instead of serving raw
+    # slipped-unit values into ttm_op (B_check_6 defect 3).
+    rk["Expenses_clean"] = rk["Expenses"].where(~file_bad)
+    rk["FinanceCosts_clean"] = rk["FinanceCosts"].where(~file_bad)
+    rk["DepreciationDepletionAndAmortisationExpense_clean"] = rk["DepreciationDepletionAndAmortisationExpense"].where(~file_bad)
     if "file" in cleaned_latest:
         cmap = cleaned_latest.set_index("file")
         hit = rk["file"].isin(cmap.index)
@@ -395,6 +401,12 @@ def _results_key_transform(src: duckdb.DuckDBPyConnection, ent_map: pd.DataFrame
                 rk.loc[hit, "ytd_RevenueFromOperations_clean"] = rk.loc[hit, "file"].map(cmap["ytd_rev"])
             if "ytd_pat" in cmap:
                 rk.loc[hit, "ytd_ProfitLossForPeriod_clean"] = rk.loc[hit, "file"].map(cmap["ytd_pat"])
+            if "expense" in cmap:
+                rk.loc[hit, "Expenses_clean"] = rk.loc[hit, "file"].map(cmap["expense"])
+            if "fin_cost" in cmap:
+                rk.loc[hit, "FinanceCosts_clean"] = rk.loc[hit, "file"].map(cmap["fin_cost"])
+            if "dep" in cmap:
+                rk.loc[hit, "DepreciationDepletionAndAmortisationExpense_clean"] = rk.loc[hit, "file"].map(cmap["dep"])
             if "rev_scale_fix" in cmap:
                 rk.loc[hit, "rev_scale_fix"] = rk.loc[hit, "file"].map(cmap["rev_scale_fix"]).astype("Int64")
             if "pat_scale_fix" in cmap:
@@ -451,13 +463,18 @@ def build_quarter_facts_from_silo(con: duckdb.DuckDBPyConnection,
     does today (quarter_series). Kept here so assembly never re-derives basis/quarantine.
     """
     rk = con.execute("SELECT * FROM results_key").df()
-    d = rk.rename(columns={"RevenueFromOperations_clean": "rev_c", "ProfitLossForPeriod_clean": "pat_c",
-                           "ytd_RevenueFromOperations_clean": "ytd_rev_c",
-                           "ytd_ProfitLossForPeriod_clean": "ytd_pat_c",
-                           "Expenses": "expense", "FinanceCosts": "fin_cost",
-                           "DepreciationDepletionAndAmortisationExpense": "dep",
-                           "PaidUpValueOfEquityShareCapital_clean": "pu_c",
-                           "FaceValueOfEquityShareCapital_clean": "fv_c"})
+    # Round 6: expense/fin_cost/dep come from their *_clean columns when the
+    # silo carries them (per-line causal cleaning); raw only on old silos
+    # without them. Never mix raw expense into a cleaned filing otherwise.
+    _ren = {"RevenueFromOperations_clean": "rev_c", "ProfitLossForPeriod_clean": "pat_c",
+            "ytd_RevenueFromOperations_clean": "ytd_rev_c",
+            "ytd_ProfitLossForPeriod_clean": "ytd_pat_c",
+            "PaidUpValueOfEquityShareCapital_clean": "pu_c",
+            "FaceValueOfEquityShareCapital_clean": "fv_c"}
+    for _raw, _alias in (("Expenses", "expense"), ("FinanceCosts", "fin_cost"),
+                         ("DepreciationDepletionAndAmortisationExpense", "dep")):
+        _ren[f"{_raw}_clean" if f"{_raw}_clean" in rk else _raw] = _alias
+    d = rk.rename(columns=_ren)
     # *_clean is authoritative (B_check defect 1): a quarantined value is NaN in
     # *_clean and must stay NaN here -- never fall back to the as-filed raw value.
     d["rev"] = d["rev_c"]

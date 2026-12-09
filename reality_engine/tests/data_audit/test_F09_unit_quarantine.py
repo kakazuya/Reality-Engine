@@ -20,7 +20,7 @@ count/share of good values survives -- flagging or blanking everything cannot
 pass (B_check defect 6).
 Causal-cleaner evidence on trial extracts (B_check_5 round 5, no-rescale +
 pending expiry): rev rescaled 0, quarantined 203 (unit-slip 3 + expired 160 +
-unconfirmed 40), confirmed 172; pat rescaled 0, quarantined 211 (13 + 177 + 21),
+unconfirmed 40), confirmed 172; pat rescaled 0, quarantined 212 (13 + 177 + 22; B_check_6 silo-latest input),
 confirmed 61; cleaned-Revenue jumps at <=200d: established slips 14 (raw 47),
 established persistent 10 (raw 19), startup 35 (raw 55); EPS residual jumps 238,
 PaidUp 1,003 (paths unchanged).

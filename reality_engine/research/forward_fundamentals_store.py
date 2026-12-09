@@ -1677,12 +1677,19 @@ def load_filings(con, sessions: pd.DatetimeIndex) -> tuple[pd.DataFrame, dict]:
     # present so quarter_series gating does not depend solely on assemble
     # re-running causal_scale_clean (which regenerates them).
     vf_cols = "".join(f", {c} AS {c}" for c in ("rev_valid_from_utc", "pat_valid_from_utc") if c in have)
+    # Round 6: raw revenue + suspect state guard the InterestEarned fill below.
+    extra_cols = ""
+    if "RevenueFromOperations_clean" in have:
+        extra_cols += ", RevenueFromOperations AS rev_raw"
+        for c in ("rev_suspect_reason", "unit_quarantine"):
+            if c in have:
+                extra_cols += f", {c} AS {c}"
     raw = con.execute(
-        f"""SELECT file, trading_isin, taxonomy, consolidated, period_end, fy_start, known_at_utc, known_at_precision{vf_cols},
+        f"""SELECT file, trading_isin, taxonomy, consolidated, period_end, fy_start, known_at_utc, known_at_precision{vf_cols}{extra_cols},
                   {clean('RevenueFromOperations', 'rev')}, {clean('ProfitLossForPeriod', 'pat')},
                   InterestEarned AS interest,
-                  Expenses AS expense, FinanceCosts AS fin_cost,
-                  DepreciationDepletionAndAmortisationExpense AS dep,
+                  {clean('Expenses', 'expense')}, {clean('FinanceCosts', 'fin_cost')},
+                  {clean('DepreciationDepletionAndAmortisationExpense', 'dep')},
                   ExceptionalItemsBeforeTax AS excbt_q,
                   {clean('ytd_RevenueFromOperations', 'ytd_rev')}, {clean('ytd_ProfitLossForPeriod', 'ytd_pat')},
                   {clean('PaidUpValueOfEquityShareCapital', 'pu')},
@@ -1706,8 +1713,19 @@ def load_filings(con, sessions: pd.DatetimeIndex) -> tuple[pd.DataFrame, dict]:
     raw = raw.merge(fw._isin_entity(con), left_on="trading_isin", right_on="isin", how="left")
     meta["unmapped_isin"] = int(raw["entity_id"].isna().sum())
     raw = raw.dropna(subset=["entity_id", "period_end", "known_at_utc"])
-    raw["rev_from_interest"] = raw["rev"].isna() & raw["interest"].notna()  # F17: financials by concept
-    raw["rev"] = raw["rev"].fillna(raw["interest"])  # a bank reports interest earned, not revenue
+    if "rev_raw" in raw:
+        # InterestEarned fills revenue ONLY where raw revenue was originally
+        # absent and not quarantined (B_check_6 defect 1) -- a quarantined
+        # cleaned revenue stays NULL here (assemble re-cleans regardless).
+        _quar = raw["rev_suspect_reason"].isin(QUARANTINE_REASONS).fillna(False) if "rev_suspect_reason" in raw else pd.Series(False, index=raw.index)
+        if "unit_quarantine" in raw:
+            _quar |= raw["unit_quarantine"].fillna(False).astype(bool) & raw["rev_raw"].notna()
+        _fill = raw["rev_raw"].isna() & ~_quar
+        raw["rev_from_interest"] = _fill & raw["interest"].notna()  # F17: financials by concept
+        raw.loc[_fill, "rev"] = raw.loc[_fill, "interest"]
+    else:
+        raw["rev_from_interest"] = raw["rev"].isna() & raw["interest"].notna()
+        raw["rev"] = raw["rev"].fillna(raw["interest"])  # a bank reports interest earned, not revenue
     raw["period_end"] = pd.to_datetime(raw["period_end"], errors="coerce")
     raw = recurring_pat(raw)
     meta["filings_with_nonrecurring_items"] = int((raw["pat"] - raw["pat_rec"]).abs().gt(0).sum())

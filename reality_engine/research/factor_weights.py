@@ -685,12 +685,20 @@ def build_facts(con: duckdb.DuckDBPyConnection, cal: pd.DataFrame) -> tuple[pd.D
         return f"r.{col}_clean AS {alias}" if f"{col}_clean" in have else f"r.{col} AS {alias}"
 
     vf_cols = "".join(f", r.{c} AS {c}" for c in ("rev_valid_from_utc", "pat_valid_from_utc") if c in have)
+    # Round 6: raw revenue + suspect state, so InterestEarned can never
+    # resurrect a quarantined cleaned revenue (fill only where raw absent).
+    extra_cols = ""
+    if "RevenueFromOperations_clean" in have:
+        extra_cols += ", r.RevenueFromOperations AS rev_raw"
+        for c in ("rev_suspect_reason", "unit_quarantine"):
+            if c in have:
+                extra_cols += f", r.{c} AS {c}"
     raw = con.execute(
-        f"""SELECT r.trading_isin, r.consolidated, r.period_end, r.fy_start, r.known_at_utc{vf_cols},
+        f"""SELECT r.trading_isin, r.consolidated, r.period_end, r.fy_start, r.known_at_utc{vf_cols}{extra_cols},
                   {_ce('RevenueFromOperations', 'rev')}, {_ce('ProfitLossForPeriod', 'pat')},
-                  r.InterestEarned AS interest, r.Expenses AS expense,
-                  r.FinanceCosts AS fin_cost,
-                  r.DepreciationDepletionAndAmortisationExpense AS dep,
+                  r.InterestEarned AS interest, {_ce('Expenses', 'expense')},
+                  {_ce('FinanceCosts', 'fin_cost')},
+                  {_ce('DepreciationDepletionAndAmortisationExpense', 'dep')},
                   {_ce('ytd_RevenueFromOperations', 'ytd_rev')}, {_ce('ytd_ProfitLossForPeriod', 'ytd_pat')},
                   {_ce('PaidUpValueOfEquityShareCapital', 'pu')}, {_ce('FaceValueOfEquityShareCapital', 'fv')}
            FROM results_key r WHERE r.period_end >= '2016-01-01'"""
@@ -703,7 +711,21 @@ def build_facts(con: duckdb.DuckDBPyConnection, cal: pd.DataFrame) -> tuple[pd.D
             _kn = pd.to_datetime(raw["known_at_utc"], utc=True, errors="coerce")
             _v = pd.to_datetime(raw[_vf], utc=True, errors="coerce")
             raw["known_at_utc"] = pd.concat([_kn, _v], axis=1).max(axis=1, skipna=True)
-    raw["rev"] = raw["rev"].fillna(raw["interest"])  # a bank reports interest earned, not revenue
+    # A bank reports interest earned, not revenue -- fill ONLY where the raw
+    # revenue was originally absent and the row is not revenue-quarantined.
+    # A quarantined/expired cleaned revenue (raw present, clean NULL) stays
+    # NULL (B_check_6 defect 1: INE147P interest served as revenue).
+    if "rev_raw" in raw:
+        _quar = pd.Series(False, index=raw.index)
+        if "rev_suspect_reason" in raw:
+            _quar |= raw["rev_suspect_reason"].isin(
+                ("scale_suspect_unconfirmed", "scale_suspect_unit_slip", "unconfirmed_expired")).fillna(False)
+        if "unit_quarantine" in raw:
+            _quar |= raw["unit_quarantine"].fillna(False).astype(bool) & raw["rev_raw"].notna()
+        _fill = raw["rev_raw"].isna() & ~_quar
+        raw.loc[_fill, "rev"] = raw.loc[_fill, "interest"]
+    else:
+        raw["rev"] = raw["rev"].fillna(raw["interest"])
     raw["avail_date"] = pit_sessions(raw["known_at_utc"], pd.DatetimeIndex(cal["date"])).to_numpy()
     raw["fy_start"] = raw["fy_start"].astype(str)
     annotated = annotate_causal_basis(raw)  # F01: parallel causal series inside quarter_facts

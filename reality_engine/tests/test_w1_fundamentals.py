@@ -820,3 +820,114 @@ def test_B10_flow_signals_results_events_gates_on_valid_from():
     assert len(ev), "bad-quarter event not produced at all"
     assert pd.to_datetime(ev["date_known"]).min() >= vf.normalize(), (
         "flow_signals event served before pat_valid_from")
+
+
+def _interest_rows(quar_idx=5, bank_all=False):
+    ends = pd.period_range("2022-03-31", periods=8, freq="Q").end_time.normalize()
+    rows = []
+    for i, pe in enumerate(ends):
+        known = pe + pd.Timedelta(days=45)
+        quar = (i == quar_idx) and not bank_all
+        rows.append({
+            "trading_isin": "INE0001", "consolidated": "Standalone",
+            "period_start": pe - pd.Timedelta(days=89), "period_end": pe,
+            "fy_start": pd.Timestamp("2021-04-01"), "known_at_utc": known,
+            "RevenueFromOperations": np.nan if bank_all else (1e11 if quar else 1e8),
+            "RevenueFromOperations_clean": np.nan if (bank_all or quar) else 1e8,
+            "ProfitLossForPeriod": 1e7, "ProfitLossForPeriod_clean": 1e7,
+            "InterestEarned": 2e8 if bank_all else (5e5 if quar else np.nan),
+            "Expenses": 8e7, "FinanceCosts": 1e6,
+            "DepreciationDepletionAndAmortisationExpense": 1e6,
+            "ytd_RevenueFromOperations": np.nan, "ytd_RevenueFromOperations_clean": np.nan,
+            "ytd_ProfitLossForPeriod": np.nan, "ytd_ProfitLossForPeriod_clean": np.nan,
+            "PaidUpValueOfEquityShareCapital": 100.0, "PaidUpValueOfEquityShareCapital_clean": 100.0,
+            "FaceValueOfEquityShareCapital": 10.0, "FaceValueOfEquityShareCapital_clean": 10.0,
+            "rev_valid_from_utc": known, "pat_valid_from_utc": known,
+            "rev_raw": np.nan if bank_all else (1e11 if quar else 1e8),
+            "rev_suspect_reason": "unconfirmed_expired" if quar else "accepted",
+            "unit_quarantine": quar,
+        })
+    return rows
+
+
+def test_B11_interest_never_resurrects_quarantined_revenue():
+    """B_check_6 defect 1: InterestEarned fills revenue only where raw revenue
+    was originally absent and not quarantined. A quarantined cleaned revenue
+    with raw InterestEarned present stays NULL through build_facts; a bank
+    row (raw revenue genuinely absent) still gets InterestEarned."""
+    from reality_engine.research import factor_weights as fw
+    cal = pd.DataFrame({"date": pd.bdate_range("2022-01-01", "2025-12-31")})
+    cal["i"] = range(len(cal))
+    con = _consumer_con(_interest_rows())
+    facts, _m = fw.build_facts(con, cal)
+    con.close()
+    quar_pe = pd.period_range("2022-03-31", periods=8, freq="Q").end_time.normalize()[5]
+    quar_ttm = facts[facts["period_end"] == quar_pe]["ttm_rev"]
+    assert quar_ttm.isna().all(), "interest 5e5 resurrected as revenue in a quarantined quarter"
+    assert set(facts["ttm_rev"].dropna().unique()) == {4e8}
+    # Bank entity: revenue absent everywhere, interest fills it.
+    con = _consumer_con(_interest_rows(bank_all=True))
+    facts2, _m2 = fw.build_facts(con, cal)
+    con.close()
+    assert (facts2["ttm_rev"].dropna() == 8e8).all() and facts2["ttm_rev"].notna().any()
+
+
+def test_B11_load_filings_interest_guard():
+    """Same guard in forward_fundamentals_store.load_filings: quarantined
+    cleaned revenue stays NULL despite InterestEarned; absent raw revenue
+    fills from interest with rev_from_interest set."""
+    import duckdb as _dd
+    ends = pd.period_range("2022-03-31", periods=6, freq="Q").end_time.normalize()
+    rows = []
+    for i, pe in enumerate(ends):
+        known = pe + pd.Timedelta(days=45)
+        quar, bank = i == 4, i == 5
+        rows.append({
+            "file": f"f{i}.xml", "trading_isin": "INE0001", "taxonomy": "INDAS",
+            "consolidated": "Standalone", "period_end": pe,
+            "fy_start": pd.Timestamp("2021-04-01"), "known_at_utc": known,
+            "known_at_precision": "second",
+            "RevenueFromOperations": np.nan if bank else (1e11 if quar else 1e8),
+            "RevenueFromOperations_clean": np.nan if (bank or quar) else 1e8,
+            "ProfitLossForPeriod": 1e7, "ProfitLossForPeriod_clean": 1e7,
+            "InterestEarned": 5e5 if quar else (2e8 if bank else np.nan),
+            "Expenses": 8e7, "FinanceCosts": 1e6,
+            "DepreciationDepletionAndAmortisationExpense": 1e6,
+            "ExceptionalItemsBeforeTax": np.nan,
+            "ytd_RevenueFromOperations": np.nan, "ytd_RevenueFromOperations_clean": np.nan,
+            "ytd_ProfitLossForPeriod": np.nan, "ytd_ProfitLossForPeriod_clean": np.nan,
+            "PaidUpValueOfEquityShareCapital": 100.0, "PaidUpValueOfEquityShareCapital_clean": 100.0,
+            "FaceValueOfEquityShareCapital": 10.0, "FaceValueOfEquityShareCapital_clean": 10.0,
+            "rev_valid_from_utc": known, "pat_valid_from_utc": known,
+            "rev_suspect_reason": "unconfirmed_expired" if quar else "accepted",
+            "unit_quarantine": quar,
+        })
+    con = _dd.connect()
+    con.execute("CREATE TABLE isin_entity (isin VARCHAR, entity_id VARCHAR)")
+    con.execute("INSERT INTO isin_entity VALUES ('INE0001','INE0001')")
+    con.register("_rk", pd.DataFrame(rows))
+    con.execute("CREATE TABLE results_key AS SELECT * FROM _rk")
+    con.execute("CREATE TABLE results_facts (file VARCHAR, concept VARCHAR, context VARCHAR, value DOUBLE)")
+    sessions = pd.DatetimeIndex(pd.bdate_range("2022-01-01", "2025-12-31"))
+    chosen, _meta = ffs.load_filings(con, sessions)
+    con.close()
+    chosen = chosen.sort_values("period_end").reset_index(drop=True)
+    assert pd.isna(chosen["rev"].iloc[4]) and not chosen["rev_from_interest"].iloc[4]
+    assert chosen["rev"].iloc[5] == 2e8 and chosen["rev_from_interest"].iloc[5]
+
+
+def test_B11_flow_signals_bank_interest_fill_still_works():
+    """flow_signals guard mirror: a bank entity (raw revenue absent everywhere,
+    InterestEarned present) still produces events from the filled revenue."""
+    from reality_engine.research import flow_signals as fls
+    rows = _interest_rows(bank_all=True)
+    for r in rows[:-1]:
+        pass
+    rows[-1]["ProfitLossForPeriod"] = -1e8
+    rows[-1]["ProfitLossForPeriod_clean"] = -1e8
+    con = _consumer_con(rows)
+    cal = pd.DataFrame({"date": pd.bdate_range("2022-01-01", "2025-12-31")})
+    cal["i"] = range(len(cal))
+    ev = fls.results_events(con, cal, "2022-01-01")
+    con.close()
+    assert len(ev), "bank interest-filled revenue produced no events"
