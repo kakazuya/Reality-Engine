@@ -109,6 +109,9 @@ def test_build_pilot3_clean_backfills_isin(tmp_path):
     assert con.execute("SELECT isin FROM kpi_series").fetchone()[0] == "INE389H01022"
     assert con.execute("SELECT isin FROM transcript_statement").fetchone()[0] == "INE389H01022"
     assert con.execute("SELECT count(*) FROM kpi_series WHERE isin IS NULL").fetchone()[0] == 0
+    # company copy stores values, not column names (D_check_2 defect)
+    assert con.execute("SELECT symbol, isin, isin_from, isin_to FROM company").fetchone() == (
+        "KEC", "INE389H01022", "2019-01-01", "2026-10-19")
     con.close()
 
 

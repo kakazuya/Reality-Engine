@@ -168,3 +168,6 @@ Silent-change counts measured by the A_check_2 checker (9 Dec): inferred-jump na
 
 - 10 Dec 03:25 IST: `silo_hygiene.py:build_results_notes_clean` now reads `docs` in chunks of 500 news_ids (SQLite variable limit on the full results_notes run); 16 tests in `test_w1_hygiene.py` pass; full `hygiene_2026-12-10` built 14/14 audit PASS.
 
+
+- 10 Dec 03:45 IST: D_check_2 found `pilot3_clean.company` stored column names (`silo_hygiene.py:build_pilot3_clean` used `tuple(dict)`); fixed to read values by column, test asserts values, `pilot3_clean.db` rebuilt (company 7 rows with values, kpi 38,851 and transcript 23,594 backfilled, 0 NULL isin); Silo D audit 14/14 pass again.
+

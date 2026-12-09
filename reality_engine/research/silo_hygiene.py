@@ -356,7 +356,8 @@ def build_pilot3_clean(src_path, dst_path, limit=0, run_id=None):
     comp_rows = [dict(zip(comp_cols, r)) for r in src.execute("SELECT * FROM company")]
     _create_like(src, dst, "company", (("run_id", "TEXT"), ("src_row", "TEXT")))
     _insert_rows(dst, "company", comp_cols + ["run_id", "src_row"],
-                 [tuple(r) + (run.run_id, f"company:{r['symbol']}:{r['isin']}") for r in comp_rows])
+                 [tuple(r[c] for c in comp_cols) + (run.run_id, f"company:{r['symbol']}:{r['isin']}")
+                  for r in comp_rows])
     counts["company"] = len(comp_rows)
     for table, date_col, order_by in (
             ("kpi_series", "as_of_date", "symbol, fiscal_period, metric, id"),
