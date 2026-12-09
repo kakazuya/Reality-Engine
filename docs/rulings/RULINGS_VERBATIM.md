@@ -166,3 +166,9 @@ Rule: `tasks/OBJECTIVE.md` sections 7-8: pre-tax index comparison; 2% of daily v
 ## 2026-12-09 | Models and keys
 Rule: New threads start on Claude (Sonnet 5.5 high) until 11 Dec 23:30 IST unless Claude's 5-hour quota is below 10%; `harness_quota` key `new_thread`.
 > start new lineage threads on claude only going forward till 11 Dec 11:30 PM IST unless it's 5 hourly quota is below 10%, I have 68% weekly quota left waiting to be reset
+
+## 2026-12-09 | Data and machines
+Rule: Laptop `agavaibh` SSD: assume 300 TBW; no daily write cap while its wear reading (CrystalDiskInfo, NVMe Percentage Used) stays below 1% (health 100%); when health drops to 99% Shivam decides the next cap. Meanwhile, or with no reading in 8 days, 192 GB/day = (300 - 1.56 TB) / (365 x 5 x 0.85). smartctl uninstalled (blocked by the Intel RST VMD driver). Check: `ops_gate` ssd_budget.
+> tell me what is the laptop's ssd health percent currently and then calculate how much write it allows if we assume the lifespan of laptop's ssd to be 5 years running on 85% of the year so 365*5*0.85 span. I will decide then
+> uninstall it then
+> let's assume 300 TB since crystaldiskinfo is telling 100%, no cap till the health drops to 99% of usage, then we will decide

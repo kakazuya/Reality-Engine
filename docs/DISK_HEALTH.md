@@ -5,14 +5,22 @@
 |---|---|---|---|---|---|
 | Perfect_Machine (main) | Crucial P3 1 TB NVMe (QLC, no DRAM), C: + D: on the same drive | 220 TB | 27.5 TB | 9% | 103 |
 | MSI (helper) | WD PC SN520 512 GB NVMe (C:) + Toshiba 1 TB hard disk (D:) | 300 TB | 50.2 TB | 8% | 59 |
-| agavaibh laptop (main from 5 Dec, T-253) | Samsung PM9C1b 512 GB NVMe (OEM, TLC), one disk: C:, and D: is a mapping to `C:\RealityEngine_D` | 150 TB **assumed** (see below) | not read yet | | |
+| agavaibh laptop (main from 5 Dec, T-253) | Samsung PM9C1b 512 GB NVMe (OEM, TLC), one disk: C:, and D: is a mapping to `C:\RealityEngine_D` | 300 TB **assumed** (Shivam 9 Dec) | 1.563 TB (9 Dec, 156 power-on hours) | 0% (health 100%) | 18 |
 | Vaibhav's laptop | not read yet (SSH not reachable) | | | | |
 
-**Write budget.** Rated writes spread over 5 years: about **120 GB/day** on the PC, 164 GB/day on the MSI and
-**82 GB/day** on the laptop `agavaibh`. The laptop figure is an ASSUMPTION (T-253, 5 Dec): Samsung publishes no datasheet
-for the OEM PM9C1b; retailer listings give 300 TBW for 512 GB, unconfirmed, so the budget uses half of it (150 TB)
-until a maker figure is found. Every write on that laptop (Windows included) lands on the one disk, since D: maps to C:.
-smartctl is not installed there yet, so `disk_health.py` has no reading for it.
+**Write budget.** Rated writes spread over 5 years: about **120 GB/day** on the PC and 164 GB/day on the MSI.
+**Laptop `agavaibh` (Shivam, 9 Dec 2026): no daily cap while its wear reading stays below 1%** (CrystalDiskInfo "Health
+100%", NVMe "Percentage Used" 0). Samsung publishes no datasheet for the OEM PM9C1b; Shivam set the retailer figure of
+300 TB as the rating (was half, 150 TB = 82 GB/day, since T-253). When the reading reaches 1% (health 99%) he decides the
+next cap. Until then, and whenever the reading is older than 8 days, the stop hook applies 192 GB/day =
+(300 - 1.56 TB written) / (365 x 5 x 0.85 days), his formula: 5 years at 85% of the year powered.
+Reading on 9 Dec 22:56: wear 0%, 1.563 TB written in 156 power-on hours (about 10 GB per powered hour), spare 100%,
+0 media errors, 63 C, 18 unsafe shutdowns. **C: had only 12.6% free (64 of 509 GB)**, below the 20% the drive needs to
+spread wear. Every write on that laptop (Windows included) lands on the one disk, since D: maps to C:.
+smartctl cannot read this drive: it sits behind the Intel RST VMD driver, which refuses smartctl's NVMe query
+(IOCTL_STORAGE_QUERY_PROPERTY error 1), so smartctl was uninstalled and `disk_health.py` reads it with CrystalDiskInfo
+(`winget install CrystalDewWorld.CrystalDiskInfo`; `DiskInfo64.exe /CopyExit`, elevated; or
+`--from-cdi DiskInfo.txt` to record a report already taken).
 The PC averaged ~8 GB per powered hour so far, which is inside budget. `disk_health.py` flags any day above budget.
 
 ## PC daily write limit for 5 more years (T-273, 9 Dec 2026)

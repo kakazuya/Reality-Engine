@@ -12,7 +12,10 @@ Rules (``ops_rules.json``, each with its source):
   (``out_globs`` or a running ``--out``) that waits for a grade;
 - quota: each listed account's weekly use is on pace for its target (none listed since T-253);
 - ssd_only: no database under D:/RealityEngine changed in the last hour outside the allowed folders (MSI only);
-- ssd_budget: today's bytes written to the SSD stay within its daily write budget (T-248), reported once a day.
+- ssd_budget: today's bytes written to the SSD stay within its daily write budget (T-248), reported once a day. A host
+  in ``uncapped_until_wear_pct`` (laptop ``agavaibh``, Shivam 9 Dec) has no cap while its latest wear reading in
+  ``wear_log`` (``disk_health.py``) is below that percent and at most ``wear_max_age_days`` old; a reading at or above it
+  (Shivam decides the new cap) or a stale/missing reading is reported once a day and the ``daily_gb`` cap applies.
 
 ``python -m reality_engine.scripts.ops_gate`` prints one ``RULE <name>: ...`` line per breach (exit 1) or ``ok``.
 The Stop hook (``session_hooks.py stop``) blocks once on these lines (``cached_check``: reused for 5 minutes). Every
@@ -133,8 +136,24 @@ def ssd_lines(rules: dict[str, Any], now: dt.datetime) -> list[str]:
     return [f"RULE ssd_only: database written on the HDD in the last hour: {p} ({cfg['source']})" for p in bad[:5]]
 
 
+def latest_wear(log: Path, host: str) -> dict | None:
+    """Newest SSD wear row for ``host`` in the disk_health ledger (rows carrying ``wear_pct``), or None."""
+    if not log.exists():
+        return None
+    best = None
+    for line in log.read_text(encoding="utf-8").splitlines():
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if r.get("host") == host and r.get("wear_pct") is not None and (best is None or r["at"] >= best["at"]):
+            best = r
+    return best
+
+
 def ssd_budget_lines(rules: dict[str, Any], now: dt.datetime, host: str | None = None,
-                     written: int | None = None, boot: float | None = None, state_dir: Path | None = None) -> list[str]:
+                     written: int | None = None, boot: float | None = None, state_dir: Path | None = None,
+                     wear: dict | None | bool = False) -> list[str]:
     """Bytes written to the SSD today against its daily budget (T-248). The disk counter runs from boot, so the
     first check of a day (or after a reboot) stores a base; later checks add what was written since. Reported once a
     day, so a breach is seen at the end of a turn without blocking every later stop."""
@@ -163,6 +182,25 @@ def ssd_budget_lines(rules: dict[str, Any], now: dt.datetime, host: str | None =
     today = st["carried"] + written - st["base"]
     budget = cfg["daily_gb"][host] * 1e9
     lines = []
+    limit_pct = cfg.get("uncapped_until_wear_pct", {}).get(host)
+    if limit_pct is not None:   # Shivam 9 Dec: no cap while the drive's wear reading stays below limit_pct
+        if wear is False:       # not injected by a test: read the ledger
+            wear = latest_wear(Path(cfg.get("wear_log", "C:/RealityEngine/ledger/disk_health.jsonl")), host)
+        age = (now - dt.datetime.fromisoformat(wear["at"])).days if wear else None
+        if wear and age is not None and age <= cfg.get("wear_max_age_days", 8) and wear["wear_pct"] < limit_pct:
+            f.write_text(json.dumps(st), encoding="utf-8")
+            return []
+        if not st.get("wear_reported"):
+            st["wear_reported"] = True
+            if wear and wear["wear_pct"] >= limit_pct:
+                lines.append(f"RULE ssd_budget: {host} SSD wear reading is {wear['wear_pct']}% ({wear['at'][:10]}), at or "
+                             f"above {limit_pct}%: the no-cap ruling of 9 Dec ends, ask Shivam for the new daily budget; "
+                             f"{budget / 1e9:.0f} GB/day applies meanwhile ({cfg['source']})")
+            else:
+                lines.append(f"RULE ssd_budget: no SSD wear reading for {host} in the last "
+                             f"{cfg.get('wear_max_age_days', 8)} days, so the no-cap ruling cannot be confirmed: run "
+                             f"python -m reality_engine.scripts.disk_health (elevated; CrystalDiskInfo on this laptop); "
+                             f"{budget / 1e9:.0f} GB/day applies meanwhile")
     if today > budget and not st.get("reported"):
         st["reported"] = True
         lines.append(f"RULE ssd_budget: {today / 1e9:.0f} GB written to the SSD today, budget {budget / 1e9:.0f} GB - find "

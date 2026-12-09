@@ -39,15 +39,20 @@
   "daily_gb": {
    "Perfect_Machine": 120,
    "Sumit": 164,
-   "agavaibh": 82
+   "agavaibh": 192
   },
   "disk": {
    "Perfect_Machine": "PhysicalDrive0",
    "Sumit": "PhysicalDrive0",
    "agavaibh": "PhysicalDrive0"
   },
+  "uncapped_until_wear_pct": {
+   "agavaibh": 1
+  },
+  "wear_log": "C:/RealityEngine/ledger/disk_health.jsonl",
+  "wear_max_age_days": 8,
   "state_dir": ".tmp/ssd_budget",
-  "source": "3 Dec (Shivam, T-248): rated SSD writes over 5 years per day (P3 220 TBW, SN520 300 TBW); agavaibh (T-253, 5 Dec): PM9C1b 512 GB has no Samsung datasheet figure, retailers list 300 TBW, ASSUMED half (150 TBW) = 82 GB/day; docs/SSD_WRITE_PROTOCOL.md"
+  "source": "3 Dec (Shivam, T-248): rated SSD writes over 5 years per day (P3 220 TBW, SN520 300 TBW); agavaibh (Shivam 9 Dec): PM9C1b 512 GB assumed 300 TBW, NO daily cap while its wear reading (Percentage Used, CrystalDiskInfo) stays below 1% (health 100%); at 1% Shivam decides; meanwhile and when the reading is older than 8 days the cap is 192 GB/day = (300 - 1.56 TB written) / (365 x 5 x 0.85 days); docs/DISK_HEALTH.md"
  },
  "readers": {
   "out_globs": [
