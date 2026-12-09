@@ -65,6 +65,7 @@ def _make_mini(tmp_path, monkeypatch, **build_kw):
         _row(D0, "MRG", "INE950A01008", 80.0), _row(D1, "MRG", "INE950A01008", 82.0),
         _row(D0, "DBB", "INE700A07001", 100.0),
         _row(D0, "DUM", "INE111111111", 10.0),
+        _row(D0, "NCR", "INE900A01009", 100.0), _row(D1, "NCR", "INE900A01009", 80.0, open_=80.0),
         _row("2019-01-02", "GGG", "INE800A01007", 10.0), _row(D1, "GGG", "INE800A01007", 100.0),
     ]
     db.executemany("INSERT INTO mkt_nse_eq_daily VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", nse)
@@ -74,6 +75,7 @@ def _make_mini(tmp_path, monkeypatch, **build_kw):
         ("INE300A01003", "RGP", "Rights 3:7 @ Premium Rs 270/- Per Share", "x", D1, "10"),
         ("INE600A01006", "DEL", "Voluntary Delisting From BSE", "x", D1, "10"),
         ("INE950A01008", "MRG", "Scheme Of Arrangement - Amalgamation Of MRG Into XYZ", "x", D0, "10"),
+        ("INE900A01009", "NCR", "Bonus Ncrps 1:10", "x", D1, "10"),
     ])
     db.commit(); db.close()
     monkeypatch.setattr(bts, "RAW", raw)
@@ -322,3 +324,10 @@ def test_bhavcopy_loader_rejects_stale_duplicate_file(tmp_path):
     held = con.execute("SELECT date, status, reason FROM missing_nse_sessions WHERE status='held_unreadable'").fetchall()
     assert len(held) == 1 and str(held[0][0])[:10] == "2026-11-10" and "stale duplicate" in held[0][2]
     con.close()
+
+
+def test_corp_action_exceptions_table_lists_non_equity_bonus(mini):
+    """Full-data crash found by the trial build (9 Dec): the exceptions table must build when a residual exists."""
+    rows = mini.execute("SELECT isin, kind, reason, source_row FROM corp_action_exceptions").fetchall()
+    assert len(rows) == 1 and rows[0][0] == "INE900A01009" and "non-equity bonus" in rows[0][2]
+    assert rows[0][3].startswith("corp_action:INE900A")

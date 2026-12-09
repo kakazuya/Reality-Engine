@@ -768,8 +768,8 @@ def derive_prices(con, sources=None):
             axis=1)
         exc["source_row"] = ("corp_action:" + exc["entity_id"].astype(str) + ":"
                              + pd.to_datetime(exc["ex_date"]).dt.strftime("%Y-%m-%d") + ":" + exc["kind"].astype(str))
-        sq("CREATE OR REPLACE TABLE corp_action_exceptions AS SELECT * FROM exc["
-           "['entity_id', 'isin', 'ex_date', 'kind', 'reason', 'source_row']]")
+        exc_out = exc[['entity_id', 'isin', 'ex_date', 'kind', 'reason', 'source_row']]  # noqa: F841 (read by DuckDB replacement scan)
+        sq("CREATE OR REPLACE TABLE corp_action_exceptions AS SELECT * FROM exc_out")
     else:
         sq("CREATE OR REPLACE TABLE corp_action_exceptions "
            "(entity_id VARCHAR, isin VARCHAR, ex_date DATE, kind VARCHAR, reason VARCHAR, source_row VARCHAR)")
