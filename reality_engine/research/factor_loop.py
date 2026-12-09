@@ -84,6 +84,15 @@ LEGACY_MARKET_START = MARKET_START
 LEGACY_INDEX_START = INDEX_START
 EARLY_MARKET_START = "2018-01-01"  # >200 sessions before 2019-07-01 for ADV/breadth
 EARLY_INDEX_START = "2017-12-01"  # earliest of the five indices in index_tri
+# Holdout phase (T-304): signals 2016-07-29..2020-12-31 trade from the next
+# session inside this window. Market/index data from 2014-01-01 gives a full
+# 200-session index mean and 20-session ADV well before 2016-07-29. The
+# verdict covers only the indices that exist for the whole window (BSE
+# Sensex, BSE IPO); BSE 250 SmallCap (from 2017-12-01) is information only.
+HOLDOUT_MARKET_START = "2014-01-01"
+HOLDOUT_INDEX_START = "2014-01-01"
+HOLDOUT_INDICES: Tuple[str, ...] = ("BSE SENSEX", "BSE IPO")
+HOLDOUT_INFO_INDICES: Tuple[str, ...] = ("BSE 250 SMALLCAP",)
 DATA_END = "2026-12-31"
 WINDOWS: Dict[str, Tuple[str, str]] = {
     "learn": ("2021-01-01", "2023-12-31"),
@@ -93,6 +102,8 @@ WINDOWS: Dict[str, Tuple[str, str]] = {
     # Engine v3 stress phase: signals 2019-07-31..2020-12-31 trade from the
     # next session inside this window (see run_window / _run_book mapping).
     "stress": ("2019-07-31", "2020-12-31"),
+    # Holdout phase (T-304): signals 2016-07-29..2020-12-31.
+    "holdout": ("2016-07-29", "2020-12-31"),
 }
 PLACEBO_DRAWS = 20
 MONTH_SHUFFLE_DRAWS = 20
@@ -664,7 +675,7 @@ class TrialSpec:
     rank_buffer: int = 0  # 0 = off; else >= n_stocks, hold until rank exceeds it
     cash_rule: str = "none"  # "none" | "regime" | "drawdown"
     stop_rule: Optional[Dict[str, float]] = None  # {"pct": 0.12} and/or {"atr_mult": 3.5}
-    phase: str = "prove"  # "learn" | "check" | "prove" | "live"
+    phase: str = "prove"  # "learn" | "check" | "prove" | "live" | "stress" | "holdout"
     lock_id: Optional[str] = None  # required for phase="live"
     regime_bear_scale: float = 0.50
     regime_sma_window: int = 200
@@ -821,14 +832,29 @@ class TrialSpec:
 
 def run_window(spec: TrialSpec) -> Tuple[str, str]:
     """Single-path backtest window for a spec (slices give learn/check/prove)."""
-    if spec.phase in ("live", "stress"):
+    if spec.phase in ("live", "stress", "holdout"):
         return WINDOWS[spec.phase]
     return WINDOWS["prove"]
 
 
 def spec_needs_extended_warmup(spec: TrialSpec) -> bool:
     """True when the spec needs market/index data built from the early starts."""
-    return bool(getattr(spec, "extended_warmup", False) or spec.phase == "stress")
+    return bool(getattr(spec, "extended_warmup", False)
+                or spec.phase in ("stress", "holdout"))
+
+
+def _warmup_starts(specs: Sequence[TrialSpec]) -> Tuple[str, str]:
+    """(market_start, index_start) for a batch built by the runner itself.
+
+    Holdout specs need the 2014 starts; stress/extended-warmup specs need
+    the 2018/2017-12-01 early starts; everything else keeps the legacy
+    starts, so stored prove trials reproduce unchanged.
+    """
+    if any(s.phase == "holdout" for s in specs):
+        return HOLDOUT_MARKET_START, HOLDOUT_INDEX_START
+    if any(spec_needs_extended_warmup(s) for s in specs):
+        return EARLY_MARKET_START, EARLY_INDEX_START
+    return MARKET_START, INDEX_START
 
 
 # --------------------------------------------------------------------------- #
@@ -1954,12 +1980,16 @@ def _run_book(
     lo, hi = tuple(window_override) if window_override is not None else run_window(spec)
     lo, hi = str(lo)[:10], str(hi)[:10]
     extended_warmup = spec_needs_extended_warmup(spec)
-    if spec.phase == "stress" and (not data.ctx.all_days or data.ctx.all_days[0] > lo):
+    if spec.phase in ("stress", "holdout") and (
+            not data.ctx.all_days or data.ctx.all_days[0] > lo):
+        _need = ("market_start=HOLDOUT_MARKET_START and "
+                 "index_start=HOLDOUT_INDEX_START" if spec.phase == "holdout"
+                 else "market_start=EARLY_MARKET_START "
+                      "and index_start=EARLY_INDEX_START")
         raise ValueError(
-            "phase='stress' needs engine data built from the early market start "
+            f"phase={spec.phase!r} needs engine data built from the early market start "
             f"(ctx starts {data.ctx.all_days[0] if data.ctx.all_days else None!r}, "
-            f"stress window starts {lo}); build with market_start=EARLY_MARKET_START "
-            "and index_start=EARLY_INDEX_START"
+            f"{spec.phase} window starts {lo}); build with {_need}"
         )
     staged = bool(getattr(spec, "execution", None))
     exec_participation = float(spec.execution["participation"]) if staged else 0.0
@@ -2985,13 +3015,26 @@ def _index_stats_between(
 
 
 def compute_verdict(spec: TrialSpec, data: EngineData, result: Mapping[str, Any]) -> Dict[str, Any]:
-    """BEATEN only if CAGR >, Sharpe > and DD no deeper in every window."""
+    """BEATEN only if CAGR >, Sharpe > and DD no deeper in every window.
+
+    Holdout (T-304) assesses only ``HOLDOUT_INDICES`` (the indices that
+    exist for the whole 2016-07-29..2020-12-31 window); the other indices
+    are reported under ``info_indices`` without counting toward
+    ``n_beaten``. ``passes_all_five`` keeps its literal meaning (all five
+    FRAMEWORK indices beaten), so a holdout book can at most beat 2.
+    """
     if spec.phase == "live":
         windows = ("live",)
+        verdict_indices = INDEX_NAMES
     elif spec.phase == "stress":
         windows = ("stress",)
+        verdict_indices = INDEX_NAMES
+    elif spec.phase == "holdout":
+        windows = ("holdout",)
+        verdict_indices = HOLDOUT_INDICES
     else:
         windows = ("learn", "check", "prove")
+        verdict_indices = INDEX_NAMES
     dates = list(result["dates"])
     nav_at = np.asarray(result["nav_after_tax"], dtype=np.float64)
     strat_by_window: Dict[str, Dict[str, Any]] = {}
@@ -3000,7 +3043,7 @@ def compute_verdict(spec: TrialSpec, data: EngineData, result: Mapping[str, Any]
         strat_by_window[w] = _slice_stats(wd, wn)
     indices: Dict[str, Dict[str, Any]] = {}
     n_beaten = 0
-    for name in INDEX_NAMES:
+    for name in verdict_indices:
         per: Dict[str, Any] = {}
         beaten_all = True
         for w in windows:
@@ -3021,9 +3064,21 @@ def compute_verdict(spec: TrialSpec, data: EngineData, result: Mapping[str, Any]
         indices[name] = per
         if beaten_all:
             n_beaten += 1
-    # Strongest index by CAGR in the ledger window (prove, live or stress).
-    ledger_window = spec.phase if spec.phase in ("live", "stress") else "prove"
-    cagrs = {n: float(indices[n][ledger_window]["index"]["cagr"]) for n in INDEX_NAMES}
+    # Information-only indices for holdout (T-304): stats over the part of
+    # the window where the index exists; never counted in n_beaten.
+    info_indices: Dict[str, Dict[str, Any]] = {}
+    if spec.phase == "holdout":
+        for _nm in HOLDOUT_INFO_INDICES:
+            _ist = _index_window_stats(data, _nm, "holdout")
+            info_indices[_nm] = {
+                "holdout": {"strategy": strat_by_window["holdout"],
+                            "index": _ist, "beaten": False},
+                "note": "information only: index exists from 2017-12-01, "
+                        "stats cover 2017-12-01..2020-12-31 within the window",
+            }
+    # Strongest assessed index by CAGR in the ledger window.
+    ledger_window = spec.phase if spec.phase in ("live", "stress", "holdout") else "prove"
+    cagrs = {n: float(indices[n][ledger_window]["index"]["cagr"]) for n in verdict_indices}
     finite = {n: c for n, c in cagrs.items() if math.isfinite(c)}
     strongest = max(finite, key=finite.get) if finite else None
     excess_by_window: Dict[str, Dict[str, Any]] = {}
@@ -3039,6 +3094,8 @@ def compute_verdict(spec: TrialSpec, data: EngineData, result: Mapping[str, Any]
         "strategy": strat_by_window,
         "indices": indices,
         "n_beaten": int(n_beaten),
+        "n_indices": int(len(verdict_indices)),
+        "info_indices": info_indices,
         "passes_all_five": bool(n_beaten == len(INDEX_NAMES)),
         "strongest_index": strongest,
         "strongest_cagr": strongest_cagr,
@@ -3157,7 +3214,7 @@ def _ledger_row(
         return row
     dates = list(result["dates"])
     nav_at = np.asarray(result["nav_after_tax"], dtype=np.float64)
-    ledger_window = spec.phase if spec.phase in ("live", "stress") else "prove"
+    ledger_window = spec.phase if spec.phase in ("live", "stress", "holdout") else "prove"
     strat = verdict["strategy"][ledger_window]
     excess = (verdict.get("excess") or {}).get(ledger_window, {})
     depth = abs(float(strat["max_dd"])) if math.isfinite(float(strat.get("max_dd", float("nan")))) else float("nan")
@@ -3348,7 +3405,7 @@ def _write_postmortem_file(
     lines += ["## Results by index and window (strategy after cost and tax)", ""]
     lines.append("| Index | Window | Strat CAGR | Index CAGR | Strat Sharpe | Index Sharpe | Strat maxDD | Index maxDD | Index after-tax CAGR | Beaten |")
     lines.append("|---|---|---|---|---|---|---|---|---|---|")
-    for name in INDEX_NAMES:
+    for name in [n for n in INDEX_NAMES if n in verdict["indices"]]:
         for w in windows:
             cell = verdict["indices"][name][w]
             s, i = cell["strategy"], cell["index"]
@@ -3359,7 +3416,7 @@ def _write_postmortem_file(
             )
     lines += [
         "",
-        f"Indices beaten in every window: **{verdict['n_beaten']}/5**; passes all five: **{verdict['passes_all_five']}**.",
+        f"Indices beaten in every window: **{verdict['n_beaten']}/{verdict.get('n_indices', 5)}**; passes all five: **{verdict['passes_all_five']}**.",
         f"Strongest index (ledger window): `{verdict['strongest_index']}` CAGR {_pct(verdict['strongest_cagr'])}.",
         "",
         "## By calendar year (after-tax strategy vs strongest index, total return)",
@@ -3650,12 +3707,12 @@ def run_trial(
         if snapshot is None or panel_path is None:
             raise ValueError("run_trial needs data or both snapshot and panel_path")
         need_atr = bool(spec.stop_rule and "atr_mult" in spec.stop_rule)
-        need_early = spec_needs_extended_warmup(spec)
+        _ms, _is = _warmup_starts([spec])
         data = build_engine_data(
             Path(snapshot), Path(panel_path),
             extra_feature_paths=extra_feature_paths, cache_dir=Path(cache_dir), need_atr=need_atr,
-            market_start=market_start or (EARLY_MARKET_START if need_early else MARKET_START),
-            index_start=index_start or (EARLY_INDEX_START if need_early else INDEX_START),
+            market_start=market_start or _ms,
+            index_start=index_start or _is,
         )
     if spec.phase == "live":
         log_live_look(spec, Path(live_looks))
@@ -3727,12 +3784,12 @@ def run_trials(
         if snapshot is None or panel_path is None:
             raise ValueError("run_trials needs data or both snapshot and panel_path")
         need_atr = any(s.stop_rule and "atr_mult" in s.stop_rule for s in specs)
-        need_early = any(spec_needs_extended_warmup(s) for s in specs)
+        _ms, _is = _warmup_starts(specs)
         data = build_engine_data(
             Path(snapshot), Path(panel_path),
             extra_feature_paths=extra_feature_paths, cache_dir=Path(cache_dir), need_atr=need_atr,
-            market_start=market_start or (EARLY_MARKET_START if need_early else MARKET_START),
-            index_start=index_start or (EARLY_INDEX_START if need_early else INDEX_START),
+            market_start=market_start or _ms,
+            index_start=index_start or _is,
         )
     kw = dict(data=data, cache_dir=Path(cache_dir), ledger_dir=Path(ledger_dir),
               postmortem_dir=Path(postmortem_dir), locks_dir=Path(locks_dir),
@@ -3833,13 +3890,13 @@ def run_rolling(
     if data is None:
         if snapshot is None or panel_path is None:
             raise ValueError("run_rolling needs data or both snapshot and panel_path")
-        need_early = spec_needs_extended_warmup(base_spec)
+        _ms, _is = _warmup_starts([base_spec])
         data = build_engine_data(
             Path(snapshot), Path(panel_path), extra_feature_paths=extra_feature_paths,
             cache_dir=Path(cache_dir),
             need_atr=bool(base_spec.stop_rule and "atr_mult" in base_spec.stop_rule),
-            market_start=market_start or (EARLY_MARKET_START if need_early else MARKET_START),
-            index_start=index_start or (EARLY_INDEX_START if need_early else INDEX_START),
+            market_start=market_start or _ms,
+            index_start=index_start or _is,
         )
     ranked_by_date, veto_by_date, _ = _prepare_signals(base_spec, data)
     rows: List[Dict[str, Any]] = []
@@ -3950,7 +4007,7 @@ def write_grid_csv(
         verdict = r.get("verdict") or {}
         spec = (variants[i] if variants and i < len(variants) else None)
         wkey = "prove"
-        if spec is not None and spec.phase in ("live", "stress"):
+        if spec is not None and spec.phase in ("live", "stress", "holdout"):
             wkey = spec.phase
         strat = ((verdict.get("strategy") or {}).get(wkey) or {})
         res = r.get("result") or {}

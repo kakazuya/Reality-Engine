@@ -8,7 +8,7 @@ History `docs/state_history/` (previous: `STATE_2026-12-06_1554.md`); method `do
 - T-260 v3 store `D:/RealityEngine/t260_v3/`. T-261 v4 store `D:/RealityEngine/t260_v4/`: `value_mom_rank` IC `+0.106`, in-sample (features picked on Prove). Runner still reads v3. Detail `docs/research/T-260_forward_store.md`.
 - Results gates: laptop r3h governs; fix loop `docs/FIX_LOOP.md`. 5 Dec grades: results, fund_raise PASS; AR r7 merged.
 - Readers (T-234 r3): Kilo revoked (401); OpenRouter `:free` 50/day (`OPS_PAUSED.txt`); OpenCode Go one key works (8 Dec). read_gate: transcript BLOCKED; deck/AR/results pass.
-- T-275 `factor_loop.py` (`docs/research/FACTOR_LOOP.md`): T-289/291/292/293/295 + clean-room live guard merged; 147 W3 trials (`TRIAL_SYNTHESIS.md` #3): v1 candidate W3-0115 (+30.2%/1.70/-14.2%), v2 D3 passes 5/5 on NIFTY 500/200 (0124: +34.9%/-16.1%), Midcap 150/200 (0140: +34.0%/-14.1%), Smallcap 250/150 (0139: +31.0%/-12.8%); T-304 check + T-277 fix r4 running.
+- T-275 `factor_loop.py` (`docs/research/FACTOR_LOOP.md`): T-289/291/292/293/295/304 + clean-room live guard merged; 147 W3 trials (`TRIAL_SYNTHESIS.md` #3): v1 candidate W3-0115 (+30.2%/1.70/-14.2%), v2 D3 5/5 on NIFTY 500/200 (0124: +34.9%/-16.1%), Midcap 150/200 (0140: +34.0%/-14.1%), Smallcap 250/150 (0139: +31.0%/-12.8%); T-304 holdout 2016-20 0/2; T-277 r4 running.
 
 ## Next action
 1. T-242 swapped 6 Dec 00:02: `obs_results_fy27.db` <- r4 (ATALREAL p13 126/43), `obs_ar_fy27.db` <- r8 (105 right, 0 broken); backups `*_before_r4/r8_2026-12-06.db`. Reload 636/636 ok (`C:/RealityEngine/t242/load_2026-12-06/load.log`).
