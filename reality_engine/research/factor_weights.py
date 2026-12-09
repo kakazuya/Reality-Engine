@@ -742,29 +742,64 @@ def nse_symbol_windows(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
 
 
 def build_ownership(con: duckdb.DuckDBPyConnection, cal: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Promoter series and 3-month insider net buy per (rebalance date, company)."""
+    """Promoter series and 3-month insider net buy per (rebalance date, company).
+
+    W1 F10/F13 (T-271, D5): insider events come from the canonical table
+    (``insider_trades_v2``: resolved, deduped, px-validated, superseded filtered) when
+    present; the legacy nse_insider path px-validates every value before use (never raw).
+    Promoter history requires ``shp_index_clean`` and raises if absent — silently falling
+    back to legacy shp_index would re-import mid-quarter filings and the 7405 outlier.
+    """
+    from reality_engine.research.silo_holdings import (
+        normalize_person, resolve_insider_entities, validate_insider_values)
+
     isin_map = _isin_entity(con)
     sessions = pd.DatetimeIndex(cal["date"])
-    shp = con.execute("SELECT isin, quarter_end, promoter_pct, known_at_utc FROM shp_index").df()
-    shp = shp.merge(isin_map, on="isin", how="inner")
+    tables = {r[0] for r in con.execute("SELECT table_name FROM information_schema.tables").fetchall()}
+    if "shp_index_clean" not in tables:
+        raise RuntimeError("build_ownership: shp_index_clean missing from snapshot "
+                           "(Silo C F13 table); refusing legacy shp_index fallback")
+    shp = con.execute("SELECT isin, entity_id, quarter_end, promoter_pct, known_at_utc FROM shp_index_clean").df()
     promoter = promoter_history(shp, sessions)
 
-    ins = con.execute(
-        """SELECT symbol, known_at_utc, transaction_type, securities_value
-           FROM nse_insider
-           WHERE known_at_utc IS NOT NULL AND securities_value > 0
-             AND transaction_type IN ('Buy', 'Sell')
-             AND TRY_CAST(intimation_date AS DATE) >= DATE '2018-10-01'"""
-    ).df()
-    hist = nse_symbol_windows(con)
-    ins = ins.merge(hist, on="symbol", how="inner")
-    trade_date = ist_date(ins["known_at_utc"])
-    ins = ins[(trade_date >= ins["first_date"]) & (trade_date <= ins["last_date"])]
-    ins = ins.sort_values(
-        ["n_days", "symbol", "known_at_utc", "transaction_type", "securities_value", "isin"],
-        ascending=[False, True, True, True, True, True],
-    ).drop_duplicates(["symbol", "known_at_utc", "securities_value"])
-    ins = ins.merge(isin_map, on="isin", how="inner")
+    if "insider_trades_v2" in tables:
+        cols = {r[0] for r in con.execute(
+            "SELECT column_name FROM information_schema.columns WHERE table_name='insider_trades_v2'").fetchall()}
+        sup = " AND NOT is_superseded" if "is_superseded" in cols else ""
+        ins = con.execute(f"""SELECT entity_id, known_at_utc, transaction_type, securities_value_clean AS securities_value
+                              FROM insider_trades_v2
+                              WHERE known_at_utc IS NOT NULL AND securities_value_clean > 0
+                                AND transaction_type IN ('Buy','Sell'){sup}""").df()
+        ins = ins.rename(columns={"securities_value_clean": "securities_value"})
+    else:
+        ins = con.execute(
+            """SELECT symbol, acquirer_name, securities_qty, acquisition_mode, known_at_utc,
+                      transaction_type, securities_value FROM nse_insider
+               WHERE known_at_utc IS NOT NULL AND securities_value > 0
+                 AND transaction_type IN ('Buy', 'Sell')
+                 AND coalesce(TRY_CAST(intimation_date AS DATE),
+                              CAST(known_at_utc + INTERVAL 330 MINUTE AS DATE)) >= DATE '2018-10-01'"""
+        ).df()
+        hist = nse_symbol_windows(con)
+        ins = resolve_insider_entities(ins, hist).dropna(subset=["isin_resolved"]).drop(columns=["entity_id"], errors="ignore")
+        ins["isin"] = ins["isin_resolved"]
+        ins["person_norm"] = ins["acquirer_name"].map(normalize_person)
+        ins = ins.sort_values(["known_at_utc"], kind="mergesort").drop_duplicates(
+            ["isin", "known_at_utc", "securities_value", "transaction_type", "person_norm"], keep="first")
+        ins = ins.merge(isin_map, on="isin", how="inner")
+        ins["_day"] = ist_date(ins["known_at_utc"])
+        keys = ins[["entity_id", "_day"]].drop_duplicates()
+        con.register("_fw_ins_keys", keys)
+        try:
+            px = con.execute("""SELECT k.entity_id, k._day AS day, any_value(p.close) AS close
+                                FROM _fw_ins_keys k JOIN px_daily p
+                                  ON p.entity_id=k.entity_id AND p.date=k._day AND p.exch='NSE'
+                                GROUP BY 1,2""").df()
+        finally:
+            con.unregister("_fw_ins_keys")
+        ins = ins.merge(px, left_on=["entity_id", "_day"], right_on=["entity_id", "day"], how="left")
+        ins = validate_insider_values(ins)
+        ins["securities_value"] = ins["securities_value_clean"]
     ins["avail_date"] = pit_sessions(ins["known_at_utc"], sessions).to_numpy()
     ins["net_value"] = np.where(ins["transaction_type"].eq("Buy"), ins["securities_value"], -ins["securities_value"])
     events = ins.dropna(subset=["avail_date", "entity_id"])[["entity_id", "avail_date", "net_value"]].copy()

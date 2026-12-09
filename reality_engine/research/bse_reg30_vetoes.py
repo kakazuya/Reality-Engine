@@ -551,6 +551,66 @@ def build_scrip_entity_map(con: Any, entities: set[str]) -> dict[str, set[str]]:
     return mp
 
 
+# --------------------------------------------------------------------------- #
+# W1 F16 (T-271): NSE-only listings need an NSE announcement path
+# --------------------------------------------------------------------------- #
+#: Free official NSE source for the entities with no BSE scrip (155 panel entities in the
+#: 2026-12-08 audit, incl. BSE Ltd / CDSL). No NSE announcements store is held on disk today
+#: (checked: equity_intelligence.db has no nse_ann table; snapshot events are BSE-only), so
+#: the ingestion pattern for the full build is: GET
+#: https://www.nseindia.com/api/corporate-announcements?index=equities (daily JSON, symbol-keyed),
+#: land raw files as ``nse_announcements_YYYYMMDD.json`` beside the BSE raw pattern, map
+#: symbol->entity via ``silo_holdings.resolve_insider_entities`` windows, and classify with the
+#: same RULES via classify_frame on (sub, ns, hl) columns.
+NSE_ANNOUNCEMENT_SOURCE = "nseindia.com/api/corporate-announcements?index=equities"
+NSE_ANNOUNCEMENT_FILE_PATTERN = "nse_announcements_YYYYMMDD.json"
+
+
+def build_entity_announcement_map(con: Any, entities: set[str]) -> pd.DataFrame:
+    """Per-entity Reg30 coverage: BSE scrip where held, else flagged ``nse_missing`` (F16).
+
+    Columns: entity_id, isin(s), nse_symbol, bse_scrip_cd, announcement_source
+    ('bse_ann' | 'nse_missing'). Mirrors silo_holdings.reg30_entity_map so the parquet
+    veto build and the DuckDB silo agree on which entities can never fire a BSE veto.
+    """
+    scrip_map = build_scrip_entity_map(con, set(entities))
+    inv: dict[str, set[str]] = {}
+    for sc, ents_ in scrip_map.items():
+        for e in ents_:
+            inv.setdefault(e, set()).add(str(sc))
+    tables = {r[0] for r in con.execute("SELECT table_name FROM information_schema.tables").fetchall()}
+    sym_by_ent: dict[str, str] = {}
+    if "security_master" in tables:
+        for isin, sym in con.execute(
+                "SELECT isin, nse_symbol FROM security_master WHERE nse_symbol IS NOT NULL").fetchall():
+            sym_by_ent.setdefault(str(isin)[:7], str(sym))
+    rows = []
+    for e in sorted(entities):
+        scs = sorted(inv.get(e, ()))
+        rows.append({"entity_id": e, "bse_scrip_cd": "+".join(scs) if scs else "",
+                     "nse_symbol": sym_by_ent.get(e, ""),
+                     "announcement_source": "bse_ann" if scs else "nse_missing"})
+    return pd.DataFrame(rows, columns=["entity_id", "bse_scrip_cd", "nse_symbol", "announcement_source"])
+
+
+def load_nse_announcements(con: Any) -> pd.DataFrame:
+    """NSE announcements frame (sub/ns/hl/known_at_utc/symbol) when an ``nse_ann`` table
+    exists in the snapshot; otherwise an empty frame with the expected columns (F16: the
+    store is not held on disk yet — see NSE_ANNOUNCEMENT_FILE_PATTERN for the full-build
+    ingestion). Empty is honest: NSE-only entities simply never fire until it lands."""
+    cols = ["symbol", "sub", "ns", "hl", "known_at_utc"]
+    tables = {r[0] for r in con.execute("SELECT table_name FROM information_schema.tables").fetchall()}
+    if "nse_ann" not in tables:
+        return pd.DataFrame(columns=cols)
+    have = {r[0] for r in con.execute(
+        "SELECT column_name FROM information_schema.columns WHERE table_name='nse_ann'").fetchall()}
+    sel = {"symbol": "symbol", "sub": "sub", "ns": "ns", "hl": "hl", "known_at_utc": "known_at_utc"}
+    if not set(sel.values()) <= have:
+        return pd.DataFrame(columns=cols)
+    return con.execute(
+        "SELECT symbol, sub, ns, hl, known_at_utc FROM nse_ann").fetchdf()
+
+
 def classified_events(con: Any) -> pd.DataFrame:
     """All veto-triggering announcements: ``sc, sub, text, known_at_utc`` + ``<cat>_tag/_sev``."""
     raw = load_bse_ann(con)

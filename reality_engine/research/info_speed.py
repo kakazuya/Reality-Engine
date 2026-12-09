@@ -210,6 +210,34 @@ def canonical_insider_events(con: duckdb.DuckDBPyConnection) -> pd.DataFrame | N
     return con.execute(f"SELECT * FROM {CANONICAL_INSIDER_TABLE}").df()
 
 
+# F12/F10 hook (W1 Silo B left this stub; Silo C T-271 provides the table):
+# promoter/insider events must come from the canonical insider table
+# (insider_trades_v2, built by reality_engine/research/silo_holdings.py), not the static
+# symbol_entity join. Until that table lands in the snapshot this returns None and
+# load_promoter_trades keeps the legacy path.
+CANONICAL_INSIDER_TABLE = "insider_trades_v2"
+
+
+def canonical_insider_events(con: duckdb.DuckDBPyConnection, include_superseded: bool = False) -> pd.DataFrame | None:
+    """Canonical PIT insider events when the F10 table is present, else None (legacy fallback).
+
+    wf08_candidates.promoter_events (branch t3/wf-08-candidate-books, not on main) should
+    call this instead of insider_filings + symbol_entity_windows: rows carry isin,
+    entity_id, known_at_utc, transaction_type, acquisition_mode, person_norm and
+    securities_value_clean, already deduped (is_superseded) and unit-validated.
+    """
+    tables = {r[0] for r in con.execute("SELECT table_name FROM information_schema.tables").fetchall()}
+    if CANONICAL_INSIDER_TABLE not in tables:
+        return None
+    cols = {r[0] for r in con.execute(
+        f"SELECT column_name FROM information_schema.columns WHERE table_name='{CANONICAL_INSIDER_TABLE}'").fetchall()}
+    if not {"isin", "known_at_utc"} <= cols:
+        return None
+    # D5: superseded (deduped/revised-away) rows are excluded unless explicitly asked.
+    where = "" if include_superseded or "is_superseded" not in cols else "WHERE NOT is_superseded"
+    return con.execute(f"SELECT * FROM {CANONICAL_INSIDER_TABLE} {where}").df()
+
+
 def net_by_day(frame: pd.DataFrame, keys: list[str]) -> pd.DataFrame:
     """Net signed value per key; direction is its sign (rows with zero net are dropped)."""
     g = frame.groupby(keys, as_index=False).agg(net=("value", "sum"), known_at_utc=("known_at_utc", "min"))
