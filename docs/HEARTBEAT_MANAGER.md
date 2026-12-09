@@ -1,5 +1,7 @@
 # Heartbeat manager (Shivam, 8 Dec 2026)
 
+Model: the heartbeat thread runs on Muse Ember 1.1 at max (`opencode/muse-ember-1.1-free`, variant max; Shivam 9 Dec, until 15 Dec).
+
 The 55-minute scheduled task `heartbeat-55m` (T3, laptop `agavaibh`) keeps caches warm and acts as a maker-checker and task distributor. Its prompt in T3 is the exact instruction; this page states the rules.
 
 1. Check links (laptop, `Perfect_Machine`), running work, and anything waiting for Shivam's reply. Never answer for Shivam.
@@ -11,6 +13,6 @@ The 55-minute scheduled task `heartbeat-55m` (T3, laptop `agavaibh`) keeps cache
    - After that: most quota left among Claude and the two Antigravity accounts; under 15% everywhere, launch nothing. No OpenCode Go.
    - **Makers (ticket workers) until end of 15 Dec 2026 IST (Shivam 9 Dec):** the picker's `maker` key gives free Muse Ember 1.1 (`opencode`, `opencode/muse-ember-1.1-free`, variant max) and `maker_alt` the Muse Code lane (`muse`, `muse-ember-1.1`, reasoningEffort max); alternate between them. Effort is always max while OpenCode is on; verifiers keep `pick`. No DeepSeek that week. From 16 Dec `maker` equals `pick`.
 6. Merge and push, any PASS (Shivam 9 Dec full authority): `python -m reality_engine.scripts.push_scan` (`reality_engine/scripts/push_scan.py`, test `reality_engine/tests/test_push_scan.py`) must say clean, because the GitHub repo is public. Never force-push; a conflict, a failed test or a diverged `origin/main` stops and is reported. `.scratch/` is never committed. Limits: 4 running work threads; outside the drain window 1 new verifier and 1 new maker per run; no new maker while 3 verified branches wait for merge.
-7. Control room (T-267, `docs/CONTROL_ROOM.md`): every run ends with `python -m reality_engine.scripts.control_room build --sync` and a republish of the artifact; every merge and push is logged with `control_room log`.
+7. Control room (T-267, `docs/CONTROL_ROOM.md`): every run ends with `python -m reality_engine.scripts.control_room build --sync`; the artifact republish needs the Artifact tool, which only Claude sessions have, so a heartbeat on another model skips it and says so; every merge and push is logged with `control_room log`.
 
 Not for it: scheduled-task threads, and interview or chat threads that changed no code and no data. A planning thread that changed either is a work thread.
