@@ -1,4 +1,5 @@
-"""F16: reg30_entity_map covers panel entities with valid scrip/symbol; NSE-only flagged."""
+"""F16: reg30_entity_map covers panel entities; NSE-only entities mapped to the NSE feed
+with classified reg30_announcements rows (R6, T-271 round 3)."""
 from __future__ import annotations
 
 
@@ -22,14 +23,15 @@ def test_F16_reg30_entity_coverage(snap, panel_con):
             WHERE (bse_scrip_cd IS NULL OR trim(bse_scrip_cd)='') AND (nse_symbol IS NULL OR trim(nse_symbol)='')
             """).fetchone()[0]
         assert junk == 0, f"F16: {junk} map rows have neither scrip nor symbol (junk rows must fail)"
-        # R5: a blanked scrip alone must fail unless the row is flagged NSE-only, and a
-        # scrip that exists in no held master (fake scrip) must fail.
+        # R5/R6: a blanked scrip alone must fail unless the row is flagged NSE-only
+        # (nse_missing before the feed landed, nse_announcements from R6 on), and a scrip
+        # that exists in no held master (fake scrip) must fail.
         blank_not_flagged = snap.execute("""
             SELECT count(*) FROM reg30_entity_map
             WHERE (bse_scrip_cd IS NULL OR trim(CAST(bse_scrip_cd AS VARCHAR))='')
-              AND coalesce(announcement_source,'') <> 'nse_missing'""").fetchone()[0]
+              AND coalesce(announcement_source,'') NOT IN ('nse_missing', 'nse_announcements')""").fetchone()[0]
         assert blank_not_flagged == 0, \
-            f"F16/R5: {blank_not_flagged} rows have blank scrip but are not flagged nse_missing (blanked scrip must fail)"
+            f"F16/R5: {blank_not_flagged} rows have blank scrip but are not flagged nse_missing/nse_announcements (blanked scrip must fail)"
         valid_scrips: set[str] = set()
         for q in ("SELECT CAST(sc_code AS VARCHAR) FROM bse_code_isin WHERE sc_code IS NOT NULL",
                   "SELECT CAST(bse_code AS VARCHAR) FROM security_master WHERE bse_code IS NOT NULL",
@@ -45,15 +47,56 @@ def test_F16_reg30_entity_coverage(snap, panel_con):
                 if sc is not None and str(sc).strip() != "" and str(sc).strip().lstrip("0") not in valid_scrips:
                     fake += 1
             assert fake == 0, f"F16/R5: {fake} distinct scrip codes in reg30_entity_map exist in no held master (fake scrip must fail)"
-        nse_only = snap.execute("SELECT count(*) FROM reg30_entity_map WHERE announcement_source='nse_missing'").fetchone()[0]
-        assert nse_only >= 100, f"F16: only {nse_only} NSE-only rows flagged (audit: 155 panel entities)"
+        # R6: the NSE announcement feed must be consumed into reg30_announcements.
+        # Measured on the fetched files: 38,420 items over 150 entities (GODHA has an empty
+        # file), ALL 151 formerly unmapped panel entities flagged nse_announcements.
+        _tabs = _tables(snap)
+        _bse_tab = "bse_code_isin" if "bse_code_isin" in _tabs else "mkt_bse_eq_daily_isin_fix"
+        _sm_tab = "security_master" if "security_master" in _tabs else "security_master_clean"
+        bse_ents = {r[0][:7] for r in snap.execute(
+            f"SELECT DISTINCT isin FROM {_bse_tab} WHERE isin IS NOT NULL").fetchall()}
+        sm_ents = {r[0][:7] for r in snap.execute(
+            f"SELECT DISTINCT isin FROM {_sm_tab} WHERE isin IS NOT NULL AND bse_code IS NOT NULL").fetchall()}
+        formerly_unmapped = panel_ents - bse_ents - sm_ents
+        if "reg30_announcements" not in _tables(snap):
+            raise AssertionError(
+                f"F16/R6: no reg30_announcements table; {len(formerly_unmapped)} formerly unmapped panel entities "
+                f"have no NSE announcement rows (fetched files hold 38,420 items for 151 entities). "
+                f"Expected entity-level reg30_announcements from the NSE JSON feed, classified with the BSE rule table.")
+        ann_cols = {r[0] for r in snap.execute(
+            "SELECT column_name FROM information_schema.columns WHERE table_name='reg30_announcements'").fetchall()}
+        assert {"entity_id", "known_at_utc", "source_feed", "src_row", "run_id"} <= ann_cols, \
+            f"F16/R6: reg30_announcements lacks columns {sorted(ann_cols)}"
+        n_ann = snap.execute("SELECT count(*) FROM reg30_announcements").fetchone()[0]
+        assert n_ann >= 30000, \
+            f"F16/R6: reg30_announcements has only {n_ann} rows (blanked/empty NSE feed must fail; fetched items = 38,420)"
+        no_src = snap.execute("""
+            SELECT count(*) FROM reg30_announcements WHERE src_row IS NULL OR trim(CAST(src_row AS VARCHAR))=''""").fetchone()[0]
+        assert no_src == 0, f"F16/R6: {no_src} reg30_announcements rows lack src_row (file+item index audit trail)"
+        ann_ents = {r[0] for r in snap.execute("SELECT DISTINCT entity_id FROM reg30_announcements").fetchall()}
+        nse_flagged = {r[0] for r in snap.execute(
+            "SELECT entity_id FROM reg30_entity_map WHERE announcement_source='nse_announcements'").fetchall()}
+        not_flagged = formerly_unmapped - nse_flagged
+        assert not not_flagged, \
+            f"F16/R6: {len(not_flagged)} formerly unmapped panel entities are not flagged nse_announcements in reg30_entity_map"
+        no_rows = formerly_unmapped - ann_ents
+        assert len(no_rows) <= 1, \
+            f"F16/R6: {len(no_rows)} formerly unmapped panel entities have no reg30_announcements row at all " \
+            f"(every entity with any fetched announcement must have >= 1 row; only the empty GODHA file may have none)"
+        n_nse_rows_flagged = snap.execute(
+            "SELECT count(*) FROM reg30_entity_map WHERE announcement_source IN ('nse_missing', 'nse_announcements')").fetchone()[0]
+        assert n_nse_rows_flagged >= 100, f"F16: only {n_nse_rows_flagged} NSE-only rows flagged (audit: 155 panel entities)"
         return
-    bse_ents = {r[0][:7] for r in snap.execute("SELECT DISTINCT isin FROM bse_code_isin WHERE isin IS NOT NULL").fetchall()}
+    _tabs = _tables(snap)
+    _bse_tab = "bse_code_isin" if "bse_code_isin" in _tabs else "mkt_bse_eq_daily_isin_fix"
+    _sm_tab = "security_master" if "security_master" in _tabs else "security_master_clean"
+    bse_ents = {r[0][:7] for r in snap.execute(f"SELECT DISTINCT isin FROM {_bse_tab} WHERE isin IS NOT NULL").fetchall()}
     sm_ents = {r[0][:7] for r in snap.execute(
-        "SELECT DISTINCT isin FROM security_master WHERE isin IS NOT NULL AND bse_code IS NOT NULL").fetchall()}
+        f"SELECT DISTINCT isin FROM {_sm_tab} WHERE isin IS NOT NULL AND bse_code IS NOT NULL").fetchall()}
     unmapped = panel_ents - bse_ents - sm_ents
     bse_max = snap.execute("SELECT max(CAST(DissemDT AS VARCHAR)) FROM bse_ann").fetchone()[0]
     raise AssertionError(
         f"F16: no reg30_entity_map; {len(unmapped)} of {len(panel_ents)} panel entities have no BSE scrip "
-        f"(audit 155; checker recomputed 151 on t260_v5). bse_ann max DissemDT={bse_max} (audit stops 2026-11-16). "
-        f"Expected every panel entity mapped, NSE-only flagged nse_missing.")
+        f"(audit 155 on the audit panel; checker recomputed 151 on t260_v5, all 151 now fetched as NSE JSON). "
+        f"bse_ann max DissemDT={bse_max} (audit stops 2026-11-16). "
+        f"Expected every panel entity mapped, NSE-only flagged nse_announcements with classified rows.")

@@ -555,24 +555,48 @@ def build_scrip_entity_map(con: Any, entities: set[str]) -> dict[str, set[str]]:
 # W1 F16 (T-271): NSE-only listings need an NSE announcement path
 # --------------------------------------------------------------------------- #
 #: Free official NSE source for the entities with no BSE scrip (155 panel entities in the
-#: 2026-12-08 audit, incl. BSE Ltd / CDSL). No NSE announcements store is held on disk today
-#: (checked: equity_intelligence.db has no nse_ann table; snapshot events are BSE-only), so
-#: the ingestion pattern for the full build is: GET
-#: https://www.nseindia.com/api/corporate-announcements?index=equities (daily JSON, symbol-keyed),
-#: land raw files as ``nse_announcements_YYYYMMDD.json`` beside the BSE raw pattern, map
-#: symbol->entity via ``silo_holdings.resolve_insider_entities`` windows, and classify with the
-#: same RULES via classify_frame on (sub, ns, hl) columns.
+#: 2026-12-08 audit, incl. BSE Ltd / CDSL; 151 recomputed on t260_v5). R6 (T-271 round 3):
+#: the fetched per-symbol JSON files under ``raw/raw_market/nse_announcements`` (from
+#: ``https://www.nseindia.com/api/corporate-announcements?index=equities``, symbol-keyed) are
+#: now a first-class feed: ``load_nse_announcements(con, nse_dir)`` loads them, maps
+#: symbol->entity (coverage ISIN / file sm_isin / security_master), and ``classified_events``
+#: classifies them with the same RULES via classify_frame on (sub=desc, ns=text, hl='').
 NSE_ANNOUNCEMENT_SOURCE = "nseindia.com/api/corporate-announcements?index=equities"
 NSE_ANNOUNCEMENT_FILE_PATTERN = "nse_announcements_YYYYMMDD.json"
+DEFAULT_NSE_ANNOUNCEMENTS_DIR = Path("D:/RealityEngine/raw/raw_market/nse_announcements")
 
 
-def build_entity_announcement_map(con: Any, entities: set[str]) -> pd.DataFrame:
-    """Per-entity Reg30 coverage: BSE scrip where held, else flagged ``nse_missing`` (F16).
+def _nse_entities_from_dir(con: Any, nse_dir: Path) -> set[str]:
+    """Entity ids covered by the fetched NSE files: coverage ISINs + file sm_isin + security_master."""
+    from reality_engine.research import silo_holdings as _silo
+    ents = {str(v)[:7] for v in _silo.nse_coverage_isin_map(nse_dir).values()}
+    frame = _silo.load_nse_announcement_files(nse_dir)
+    if not frame.empty:
+        if "sm_isin" in frame.columns:
+            ents |= {str(v)[:7] for v in frame["sm_isin"].dropna().unique() if str(v).strip()}
+        sym_ent: dict[str, str] = {}
+        try:
+            for isin, sym in con.execute(
+                    "SELECT isin, nse_symbol FROM security_master WHERE nse_symbol IS NOT NULL").fetchall():
+                sym_ent.setdefault(str(sym).upper(), str(isin)[:7])
+        except Exception:
+            pass
+        ents |= {sym_ent[s] for s in frame["symbol"].astype(str).unique() if s in sym_ent}
+    return ents
+
+
+def build_entity_announcement_map(con: Any, entities: set[str], nse_dir: Path | None = None) -> pd.DataFrame:
+    """Per-entity Reg30 coverage: BSE scrip where held, else the NSE feed or ``nse_missing`` (F16).
 
     Columns: entity_id, isin(s), nse_symbol, bse_scrip_cd, announcement_source
-    ('bse_ann' | 'nse_missing'). Mirrors silo_holdings.reg30_entity_map so the parquet
-    veto build and the DuckDB silo agree on which entities can never fire a BSE veto.
+    ('bse_ann' | 'nse_announcements' | 'nse_missing'). Mirrors silo_holdings.reg30_entity_map so
+    the parquet veto build and the DuckDB silo agree. With the default ``nse_dir=None`` the
+    fetched-files directory is used when present (R6); pass an explicit path/False-ish empty
+    Path to disable. Behaviour with no NSE files on disk is unchanged (nse_missing).
     """
+    if nse_dir is None and DEFAULT_NSE_ANNOUNCEMENTS_DIR.is_dir():
+        nse_dir = DEFAULT_NSE_ANNOUNCEMENTS_DIR
+    nse_entities = _nse_entities_from_dir(con, Path(nse_dir)) if nse_dir and Path(nse_dir).is_dir() else set()
     scrip_map = build_scrip_entity_map(con, set(entities))
     inv: dict[str, set[str]] = {}
     for sc, ents_ in scrip_map.items():
@@ -589,46 +613,116 @@ def build_entity_announcement_map(con: Any, entities: set[str]) -> pd.DataFrame:
         scs = sorted(inv.get(e, ()))
         rows.append({"entity_id": e, "bse_scrip_cd": "+".join(scs) if scs else "",
                      "nse_symbol": sym_by_ent.get(e, ""),
-                     "announcement_source": "bse_ann" if scs else "nse_missing"})
+                     "announcement_source": ("bse_ann" if scs else
+                                             "nse_announcements" if e in nse_entities else "nse_missing")})
     return pd.DataFrame(rows, columns=["entity_id", "bse_scrip_cd", "nse_symbol", "announcement_source"])
 
 
-def load_nse_announcements(con: Any) -> pd.DataFrame:
-    """NSE announcements frame (sub/ns/hl/known_at_utc/symbol) when an ``nse_ann`` table
-    exists in the snapshot; otherwise an empty frame with the expected columns (F16: the
-    store is not held on disk yet — see NSE_ANNOUNCEMENT_FILE_PATTERN for the full-build
-    ingestion). Empty is honest: NSE-only entities simply never fire until it lands."""
-    cols = ["symbol", "sub", "ns", "hl", "known_at_utc"]
+def load_nse_announcements(con: Any, nse_dir: Path | None = None) -> pd.DataFrame:
+    """NSE announcements frame (symbol/sub/ns/hl/known_at_utc/entity_id/seq_id/src_row).
+
+    Source order: an ``nse_ann`` table in the snapshot when held; else the fetched
+    per-symbol JSON files (R6, ``nse_dir`` defaulting to DEFAULT_NSE_ANNOUNCEMENTS_DIR when
+    present) mapped desc->sub / attchmntText->ns with exchdisstime->UTC known_at_utc.
+    Empty is honest: no NSE rows, never invented.
+    """
+    cols = ["symbol", "sub", "ns", "hl", "known_at_utc", "entity_id", "seq_id", "src_row"]
     tables = {r[0] for r in con.execute("SELECT table_name FROM information_schema.tables").fetchall()}
-    if "nse_ann" not in tables:
+    if "nse_ann" in tables:
+        have = {r[0] for r in con.execute(
+            "SELECT column_name FROM information_schema.columns WHERE table_name='nse_ann'").fetchall()}
+        sel = {"symbol": "symbol", "sub": "sub", "ns": "ns", "hl": "hl", "known_at_utc": "known_at_utc"}
+        if set(sel.values()) <= have:
+            out = con.execute("SELECT symbol, sub, ns, hl, known_at_utc FROM nse_ann").fetchdf()
+            for c in ("entity_id", "seq_id", "src_row"):
+                out[c] = ""
+            return out[cols]
+    if nse_dir is None and DEFAULT_NSE_ANNOUNCEMENTS_DIR.is_dir():
+        nse_dir = DEFAULT_NSE_ANNOUNCEMENTS_DIR
+    if not nse_dir or not Path(nse_dir).is_dir():
         return pd.DataFrame(columns=cols)
-    have = {r[0] for r in con.execute(
-        "SELECT column_name FROM information_schema.columns WHERE table_name='nse_ann'").fetchall()}
-    sel = {"symbol": "symbol", "sub": "sub", "ns": "ns", "hl": "hl", "known_at_utc": "known_at_utc"}
-    if not set(sel.values()) <= have:
+    from reality_engine.research import silo_holdings as _silo
+    frame = _silo.load_nse_announcement_files(nse_dir)
+    if frame.empty:
         return pd.DataFrame(columns=cols)
-    return con.execute(
-        "SELECT symbol, sub, ns, hl, known_at_utc FROM nse_ann").fetchdf()
+    cov = _silo.nse_coverage_isin_map(nse_dir)
+    sym_ent: dict[str, str] = {}
+    try:
+        for isin, sym in con.execute(
+                "SELECT isin, nse_symbol FROM security_master WHERE nse_symbol IS NOT NULL").fetchall():
+            sym_ent.setdefault(str(sym).upper(), str(isin)[:7])
+    except Exception:
+        pass
+    def ent_of(sym, sm_isin):
+        s = str(sym).upper()
+        if s in cov:
+            return str(cov[s])[:7]
+        if sm_isin is not None and pd.notna(sm_isin) and str(sm_isin).strip():
+            return str(sm_isin).strip()[:7]
+        return sym_ent.get(s, "")
+    out = pd.DataFrame({
+        "symbol": frame["symbol"].astype(str),
+        "sub": frame["desc"].astype(str),
+        "ns": frame["attchmntText"].astype(str),
+        "hl": "",
+        "known_at_utc": pd.to_datetime(frame["known_at_utc"], errors="coerce"),
+        "entity_id": [ent_of(s, i) for s, i in zip(frame["symbol"], frame["sm_isin"])],
+        "seq_id": frame["seq_id"].astype(str),
+        "src_row": frame["src_row"].astype(str),
+    })
+    return out[cols]
 
 
-def classified_events(con: Any) -> pd.DataFrame:
-    """All veto-triggering announcements: ``sc, sub, text, known_at_utc`` + ``<cat>_tag/_sev``."""
+def classified_events(con: Any, nse_dir: Path | None = None) -> pd.DataFrame:
+    """All veto-triggering announcements: ``sc, sub, text, known_at_utc`` + ``<cat>_tag/_sev``.
+
+    BSE rows keep their scrip (``sc``); NSE rows (R6) carry ``sc=''`` and a direct
+    ``entity_id`` from the symbol map. With ``nse_dir=None`` the fetched directory is used
+    when present; an empty/missing dir reproduces the BSE-only behaviour exactly.
+    """
     raw = load_bse_ann(con)
     cls = classify_frame(raw)
     fired = np.zeros(len(cls), dtype=bool)
     for c in CATEGORIES:
         fired |= (cls[f"{c}_sev"] > 0).to_numpy()
     keep_cols = ["sc", "symbol", "sub", "text", "known_at_utc"] + [f"{c}_{k}" for c in CATEGORIES for k in ("tag", "sev")]
-    return cls.loc[fired, keep_cols].reset_index(drop=True)
+    bse_out = cls.loc[fired, keep_cols].copy()
+    bse_out["entity_id"] = ""
+    if nse_dir is None and DEFAULT_NSE_ANNOUNCEMENTS_DIR.is_dir():
+        nse_dir = DEFAULT_NSE_ANNOUNCEMENTS_DIR
+    if nse_dir and Path(nse_dir).is_dir():
+        nse_raw = load_nse_announcements(con, Path(nse_dir))
+        if not nse_raw.empty:
+            nse_cls = classify_frame(nse_raw.rename(columns={"entity_id": "_ent"}))
+            nfired = np.zeros(len(nse_cls), dtype=bool)
+            for c in CATEGORIES:
+                nfired |= (nse_cls[f"{c}_sev"] > 0).to_numpy()
+            nse_out = nse_cls.loc[nfired].copy()
+            nse_out["sc"] = ""
+            nse_out["entity_id"] = nse_out["_ent"].astype(str)
+            nse_out = nse_out[keep_cols + ["entity_id"]]
+            bse_out = pd.concat([bse_out, nse_out], ignore_index=True, sort=False)
+    return bse_out.reset_index(drop=True)
 
 
 # --------------------------------------------------------------------------- #
 # Causal window flags
 # --------------------------------------------------------------------------- #
 def explode_events_to_entities(events: pd.DataFrame, scrip_map: dict[str, set[str]]) -> pd.DataFrame:
-    """Attach ``entity_id`` to classified events (one row per event x entity; unmapped scrips dropped)."""
-    ents = events["sc"].astype(str).str.strip().map(lambda s: sorted(scrip_map.get(s, ())))
-    out = events.assign(entity_id=ents)
+    """Attach ``entity_id`` to classified events (one row per event x entity; unmapped scrips dropped).
+
+    Rows carrying a direct ``entity_id`` (NSE feed, R6) use it; all other rows resolve via
+    the BSE scrip map exactly as before.
+    """
+    def _ents(row):
+        direct = row.get("entity_id") if hasattr(row, "get") else None
+        if direct is not None and pd.notna(direct) and str(direct).strip():
+            return [str(direct).strip()]
+        if isinstance(direct, (list, tuple, set)) and direct:
+            return sorted(str(x) for x in direct)
+        return sorted(scrip_map.get(str(row.get("sc", "")).strip(), ()))
+    out = events.copy()
+    out["entity_id"] = [_ents(r) for r in events.to_dict("records")]
     out = out[out["entity_id"].map(len) > 0].explode("entity_id")
     return out.reset_index(drop=True)
 

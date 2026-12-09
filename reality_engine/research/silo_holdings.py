@@ -31,7 +31,7 @@ from reality_engine.research.build_run import BuildRun
 
 SILO_NAME = "holdings"
 OWNED_TABLES = ["company_industry", "unlabelled_entities", "insider_trades_v2", "insider_unresolved", "shp_index_clean", "shp_index_events",
-                "reg30_entity_map", "symbol_isin_history", "corporate_action_known_at",
+                "reg30_entity_map", "reg30_announcements", "symbol_isin_history", "corporate_action_known_at",
                 "bse_insider_known_at", "policy_events_reject"]
 BSE_DEPOSITORY_KEY = "Date of credit/debit of shares in depository account/ transfer of physical shares"
 EQUITY_ISIN_RE = r"^IN[E9F][A-Z0-9]{9}$"
@@ -53,7 +53,42 @@ CANONICAL_SECTORS = {
     "FOREST MATERIALS": "Forest Materials", "TELECOMMUNICATION": "Telecommunication",
     "UTILITIES": "Utilities", "HEALTHCARE SERVICES": "Healthcare",
     "CONSUMER GOODS": "Fast Moving Consumer Goods",
+    # T-271 R6 (fetched master 2026-12-09): raw variants held in
+    # bse_industry_master_2026-12-09.csv. Comma variants ("Media, Entertainment &",
+    # "Oil, Gas &") collapse to the comma-free keys via canonical_sector normalisation.
+    "IT": "Information Technology", "METALS": "Metals & Mining",
+    "INDUSTRIAL MANUFACTURING": "Capital Goods",
 }
+# Fetched raw inputs (T-290, under D:/RealityEngine/raw/raw_market). The BSE master is the
+# default when present; an explicit --bse-industry-master always wins.
+DEFAULT_BSE_INDUSTRY_MASTER_CSV = Path(
+    "D:/RealityEngine/raw/raw_market/bse_industry/bse_industry_master_2026-12-09.csv")
+DEFAULT_NSE_ANNOUNCEMENTS_DIR = Path("D:/RealityEngine/raw/raw_market/nse_announcements")
+# BSE industry-text -> canonical sector, used ONLY as the master loader's fallback when the
+# CSV sector string is blank/generic (not for AR segment labels). Order = precedence.
+BSE_INDUSTRY_SECTOR = [
+    (r"bank|financ|insurance|nbfc|housing finance|lending|investment|stockbrok|capital market", "Financial Services"),
+    (r"pharma|biotech|health|hospital|drug|clinic", "Healthcare"),
+    (r"\bit\b|software|computers|information technology", "Information Technology"),
+    (r"cement", "Construction Materials"),
+    (r"auto|vehicle|motor|tyre|tire", "Automobile and Auto Components"),
+    (r"steel|metal|mining|aluminium|aluminum|ferrous", "Metals & Mining"),
+    (r"oil|gas|petroleum|fuel|refiner", "Oil Gas & Consumable Fuels"),
+    (r"power|electricity|energy", "Power"),
+    (r"textile|garment|apparel|fabric", "Textiles"),
+    (r"chem|fertili[sz]er|pesticide", "Chemicals"),
+    (r"realty|real estate", "Realty"),
+    (r"construction|infrastructure|infra\b|civil construction|residential.*projects", "Construction"),
+    (r"film|media|broadcast|entertainment|publishing|advertising", "Media Entertainment & Publication"),
+    (r"telecom", "Telecommunication"),
+    (r"hotel|restaurant|tour|travel|leisure|education|hospitality", "Consumer Services"),
+    (r"food|fmcg|beverage|sugar|dairy|brewer|distiller|tobacco|cigarette|tea|coffee",
+     "Fast Moving Consumer Goods"),
+    (r"consumer durable|jewell|gems|watch|appliance|consumer electronics|footwear|furniture",
+     "Consumer Durables"),
+    (r"industrial|electrical equipment|capital goods|engineering|machinery|equipment|aerospace|defen[cs]e",
+     "Capital Goods"),
+]
 GENERIC_LABELS = {"", "OTHER", "GENERAL DIVERSIFIED", "UNCLASSIFIED", "DIVERSIFIED",
                   "INDUSTRIAL PRODUCTS", "TRADING & DISTRIBUTORS", "MISCELLANEOUS"}
 # Top segment keyword -> canonical sector (decision 8: our own label from segment revenue first).
@@ -131,20 +166,44 @@ def bse_kw_known_at(frame: pd.DataFrame, sector_by_isin: dict) -> pd.DataFrame:
 
 
 def canonical_sector(value) -> str | None:
-    """Canonical Title-Case sector for one raw label; None for blank/generic (decision 8)."""
+    """Canonical Title-Case sector for one raw label; None for blank/generic (decision 8).
+
+    Normalisation (R6): upper-case, punctuation (commas etc.) -> space, collapse spaces, so
+    'Media, Entertainment & Publication' and 'MEDIA ENTERTAINMENT & PUBLICATION' share one key.
+    """
     if value is None or (isinstance(value, float) and np.isnan(value)):
         return None
-    key = re.sub(r"\s+", " ", str(value).strip()).upper()
+    key = re.sub(r"\s+", " ", re.sub(r"[^A-Z0-9&]+", " ", str(value).upper())).strip()
     if key in GENERIC_LABELS or key.startswith("OTHER "):
         return None
     return CANONICAL_SECTORS.get(key)
 
 
+def bse_industry_sector_of(text) -> str | None:
+    """Canonical sector from one BSE-master industry/group text; None when unmapped (R6)."""
+    if text is None or (isinstance(text, float) and np.isnan(text)):
+        return None
+    for pat, sector in BSE_INDUSTRY_SECTOR:
+        if re.search(pat, str(text), re.I):
+            return sector
+    return None
+
+
+def default_bse_industry_master(explicit=None) -> Path | None:
+    """R6: explicit --bse-industry-master wins; else the fetched master CSV when present."""
+    if explicit is not None:
+        return Path(explicit)
+    return DEFAULT_BSE_INDUSTRY_MASTER_CSV if DEFAULT_BSE_INDUSTRY_MASTER_CSV.is_file() else None
+
+
 def normalize_person(name) -> str:
-    """Upper-case, whitespace-collapsed person name (F10 dedup key)."""
+    """Upper-case, whitespace-collapsed person name (F10 dedup key). Blank/NULL/'-'
+    (506 held BSE rows carry NULL person_name in EI, no name in raw) -> 'UNKNOWN'
+    sentinel so live person_norm is never blank (F10); person_raw stays NULL."""
     if name is None or (isinstance(name, float) and np.isnan(name)):
-        return ""
-    return re.sub(r"\s+", " ", str(name)).strip().upper()
+        return "UNKNOWN"
+    s = re.sub(r"\s+", " ", str(name)).strip().upper()
+    return s if s and s != "-" else "UNKNOWN"
 
 
 def parse_date_mixed(value):
@@ -347,7 +406,7 @@ def dedup_canonical_insider(df: pd.DataFrame) -> pd.DataFrame:
         out["person_norm"] = out["person_norm"].fillna(out["person_raw"].map(normalize_person)) if "person_raw" in out else out["person_norm"]
     out["is_superseded"] = out.get("is_superseded", pd.Series(False, index=out.index)).fillna(False).astype(bool)
     out["superseded_by"] = out.get("superseded_by", pd.Series(pd.NA, index=out.index, dtype="string"))
-    dkey = pd.to_datetime(out["trade_from"], errors="coerce").fillna(pd.to_datetime(out["intimation_date"], errors="coerce"))
+    dkey = pd.to_datetime(out["trade_from"], errors="coerce")
     key = pd.DataFrame({
         "isin": out["isin_resolved"].astype(str), "person": out["person_norm"].astype(str),
         "side": out["transaction_type"].astype(str), "day": dkey.dt.normalize().astype(str),
@@ -562,8 +621,8 @@ def _segment_labels(src: duckdb.DuckDBPyConnection, isins: set[str] | None) -> p
     return _segment_label_frame(seg)
 
 
-def load_bse_industry_master(path, scrip_to_isin: dict) -> pd.DataFrame:
-    """R2(b): optional BSE industry master CSV -> per-ISIN pit=0 static sector.
+def parse_bse_industry_master(path, scrip_to_isin: dict) -> tuple[pd.DataFrame, list[str]]:
+    """R2(b)+R6: BSE industry master CSV -> (per-ISIN pit=0 static sector, unmapped strings).
 
     Expected format (one row per security, header required)::
 
@@ -571,15 +630,19 @@ def load_bse_industry_master(path, scrip_to_isin: dict) -> pd.DataFrame:
         INE001A01010,Finance - Housing,,Finance,2026-12-09
         533022,Computers - Software,Information Technology,,2026-12-09
 
+    The fetched file (T-290) adds name/status/source columns; they are ignored for the label.
     Columns are matched case-insensitively; scrip aliases: scrip_code, sc_code, bse_code,
     code. Sector resolution: canonical ``sector`` first, else keyword mapping of
-    ``industry`` then ``group``. ``as_of_date`` becomes known_at (label_pit stays 0: a
-    current master is static evidence, never PIT history). Rows with no resolvable ISIN
-    or no sector are dropped. Returns isin, sector_bse_master, bse_master_known_at.
+    ``industry`` then ``group`` (segment keywords, then the master-only BSE_INDUSTRY_SECTOR
+    table). ``as_of_date`` becomes known_at (label_pit stays 0: a current master is static
+    evidence, never PIT history). Rows with no resolvable ISIN or no sector are dropped; the
+    distinct raw sector/industry/group strings of dropped rows are returned as the unmapped
+    list (printed by load_bse_industry_master). Returns isin, sector_bse_master,
+    bse_master_known_at.
     """
     cols = ["isin", "sector_bse_master", "bse_master_known_at"]
     if path is None:
-        return pd.DataFrame(columns=cols)
+        return pd.DataFrame(columns=cols), []
     raw = pd.read_csv(path, dtype=str)
     raw.columns = [str(c).strip().lower() for c in raw.columns]
     def col(*names):
@@ -600,22 +663,631 @@ def load_bse_industry_master(path, scrip_to_isin: dict) -> pd.DataFrame:
         if s.endswith(".0"):
             s = s[:-2]
         return s.lstrip("0") or s
+    def clean(v):
+        s = str(v).strip() if pd.notna(v) else ""
+        return "" if s.lower() == "nan" else s
     records = []
+    unmapped: set[str] = set()
     for i in range(len(raw)):
-        isin = str(isin_c.iloc[i]).strip().upper() if pd.notna(isin_c.iloc[i]) else ""
-        if not isin or isin.lower() == "nan":
+        isin = clean(isin_c.iloc[i]).upper()
+        if not isin:
             isin = scrip_to_isin.get(norm_scrip(scrip_c.iloc[i]), "") if i < len(scrip_c) else ""
         if not isin or len(isin) != 12:
             continue
-        sector = canonical_sector(sector_c.iloc[i]) if i < len(sector_c) else None
+        sector_raw, industry_raw, group_raw = clean(sector_c.iloc[i]), clean(industry_c.iloc[i]), clean(group_c.iloc[i])
+        sector = canonical_sector(sector_raw)
         if sector is None:
-            sector = segment_sector_of(industry_c.iloc[i]) or segment_sector_of(group_c.iloc[i])
+            sector = (segment_sector_of(industry_raw) or bse_industry_sector_of(industry_raw)
+                      or segment_sector_of(group_raw) or bse_industry_sector_of(group_raw))
         if sector is None:
+            for s in (sector_raw, industry_raw):
+                if s:
+                    unmapped.add(s)
             continue
         records.append({"isin": isin, "sector_bse_master": sector,
                         "bse_master_known_at": pd.to_datetime(asof_c.iloc[i], errors="coerce") if i < len(asof_c) else pd.NaT})
     out = pd.DataFrame(records, columns=cols)
-    return out.drop_duplicates("isin", keep="last") if not out.empty else out
+    out = out.drop_duplicates("isin", keep="last") if not out.empty else out
+    return out, sorted(unmapped)
+
+
+def load_bse_industry_master(path, scrip_to_isin: dict) -> pd.DataFrame:
+    """R2(b)+R6 wrapper: prints the unmapped master strings, returns the sector frame."""
+    out, unmapped = parse_bse_industry_master(path, scrip_to_isin)
+    if unmapped:
+        print(f"bse_industry_master: {len(out)} ISINs mapped; unmapped strings: {unmapped}")
+    out.attrs["unmapped_strings"] = unmapped
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# R6 (T-271 round 3): NSE announcement files (F16) + corporate-action known_at (F21)
+# --------------------------------------------------------------------------- #
+def _ist_to_utc_naive(ts) -> pd.Timestamp:
+    """IST-naive timestamp -> UTC-naive timestamp (NaT stays NaT)."""
+    ts = pd.Timestamp(ts)
+    if pd.isna(ts):
+        return pd.NaT
+    if ts.tzinfo is not None:
+        return ts.tz_convert("UTC").tz_localize(None)
+    return ts.tz_localize("Asia/Kolkata").tz_convert("UTC").tz_localize(None)
+
+
+def parse_nse_announcement_time(item) -> pd.Timestamp:
+    """NSE broadcast time -> UTC. Priority exchdisstime > sort_date > an_dt > dt; all IST.
+
+    Real held shapes (checked by eye on 5 items, 2026-12-09): exchdisstime
+    '04-Nov-2026 15:23:36', sort_date '2026-11-04 15:23:34', an_dt '04-Nov-2026 15:23:34',
+    dt '04112026152334' (some files repeat the an_dt string). 5 of 38,420 held items have no
+    exchdisstime; sort_date covers them. Degenerate/missing -> NaT.
+    """
+    if not isinstance(item, dict):
+        return pd.NaT
+    for field in ("exchdisstime", "sort_date", "an_dt", "dt"):
+        v = item.get(field)
+        if v is None or (isinstance(v, float) and np.isnan(v)) or not str(v).strip():
+            continue
+        s = str(v).strip()
+        for fmt in ("%d-%b-%Y %H:%M:%S", "%Y-%m-%d %H:%M:%S", "%d%m%Y%H%M%S", "%d-%b-%Y %H:%M", "%Y-%m-%d %H:%M"):
+            ts = pd.to_datetime(s, format=fmt, errors="coerce")
+            if pd.notna(ts):
+                return _ist_to_utc_naive(ts)
+        ts = pd.to_datetime(s, errors="coerce", dayfirst=True)
+        if pd.notna(ts):
+            return _ist_to_utc_naive(ts)
+    return pd.NaT
+
+
+def load_nse_announcement_files(directory, symbols=None) -> pd.DataFrame:
+    """Load fetched per-symbol NSE announcement JSON files (T-290) into one frame.
+
+    Each file is a JSON list; src_row = '<filename>#<item_index>'. Columns: symbol, sm_isin,
+    desc, attchmntText, seq_id, known_at_utc, src_file, src_row. Empty/missing directory ->
+    empty frame with those columns (honest: no NSE rows, never invented).
+    """
+    cols = ["symbol", "sm_isin", "desc", "attchmntText", "seq_id", "known_at_utc", "src_file", "src_row"]
+    if directory is None or not Path(directory).is_dir():
+        return pd.DataFrame(columns=cols)
+    want = {str(s).upper() for s in symbols} if symbols else None
+    rows = []
+    for path in sorted(Path(directory).glob("*.json")):
+        if want is not None and path.stem.upper() not in want:
+            continue
+        try:
+            items = json.loads(path.read_text(encoding="utf-8"))
+        except (ValueError, OSError):
+            continue
+        if not isinstance(items, list):
+            continue
+        for idx, it in enumerate(items):
+            if not isinstance(it, dict):
+                continue
+            rows.append({
+                "symbol": str(it.get("symbol") or path.stem).upper(),
+                "sm_isin": it.get("sm_isin"),
+                "desc": it.get("desc") or "",
+                "attchmntText": it.get("attchmntText") or "",
+                "seq_id": str(it.get("seq_id") or ""),
+                "known_at_utc": parse_nse_announcement_time(it),
+                "src_file": path.name,
+                "src_row": f"{path.name}#{idx}",
+            })
+    return pd.DataFrame(rows, columns=cols)
+
+
+def nse_coverage_isin_map(directory) -> dict[str, str]:
+    """symbol -> ISIN from the fetch coverage CSV in the NSE directory (latest coverage*.csv)."""
+    if directory is None or not Path(directory).is_dir():
+        return {}
+    files = sorted(Path(directory).glob("coverage*.csv"))
+    if not files:
+        return {}
+    try:
+        cov = pd.read_csv(files[-1], dtype=str)
+    except (ValueError, OSError):
+        return {}
+    if not {"symbol", "isin"} <= set(cov.columns):
+        return {}
+    return {str(s).upper(): str(i) for s, i in zip(cov["symbol"], cov["isin"])
+            if pd.notna(s) and pd.notna(i) and str(i).strip()}
+
+
+def resolve_nse_announcement_entities(df: pd.DataFrame, windows: pd.DataFrame | None = None,
+                                      coverage: dict | None = None) -> pd.DataFrame:
+    """Add entity_id/isin_resolved/resolve_rule to NSE announcement rows (R6).
+
+    Order: fetch coverage symbol->ISIN, then per-file sm_isin (JSON field, often null on
+    SME files), then symbol windows via resolve_insider_entities. Never guesses beyond those.
+    """
+    out = df.copy()
+    for c in ("entity_id", "isin_resolved", "resolve_rule"):
+        if c not in out.columns:
+            out[c] = pd.NA
+    if out.empty or "symbol" not in out.columns:
+        out["entity_id"] = pd.Series(dtype="string")
+        out["isin_resolved"] = pd.Series(dtype="string")
+        out["resolve_rule"] = pd.Series(dtype="string")
+        return out
+    cov = coverage or {}
+    sm_by_sym: dict[str, str] = {}
+    if "sm_isin" in out.columns:
+        for sym, isin in zip(out["symbol"].astype(str), out["sm_isin"]):
+            if pd.notna(isin) and str(isin).strip() and str(sym) not in sm_by_sym:
+                sm_by_sym[str(sym)] = str(isin).strip()
+    isin_vals, rule_vals = [], []
+    for sym in out["symbol"].astype(str):
+        if sym in cov:
+            isin_vals.append(cov[sym]); rule_vals.append("coverage_isin")
+        elif sym in sm_by_sym:
+            isin_vals.append(sm_by_sym[sym]); rule_vals.append("file_sm_isin")
+        else:
+            isin_vals.append(None); rule_vals.append("unresolved")
+    out["isin_resolved"] = pd.Series(isin_vals, index=out.index, dtype="string")
+    out["resolve_rule"] = pd.Series(rule_vals, index=out.index, dtype="string")
+    need = out["isin_resolved"].isna()
+    if need.any() and windows is not None and not windows.empty and "known_at_utc" in out.columns:
+        sub = out.loc[need, ["symbol", "known_at_utc"]].copy()
+        if len(sub):
+            res = resolve_insider_entities(sub, windows)
+            out.loc[need, "isin_resolved"] = res["isin_resolved"].to_numpy()
+            out.loc[need, "resolve_rule"] = np.where(res["resolve_rule"].to_numpy() != "unmatched",
+                                                     res["resolve_rule"].to_numpy(), "unresolved")
+            out["isin_resolved"] = out["isin_resolved"].astype("string")
+            out["resolve_rule"] = out["resolve_rule"].astype("string")
+    out["entity_id"] = out["isin_resolved"].astype("string").str[:7]
+    return out
+
+
+def classify_nse_announcements(df: pd.DataFrame) -> pd.DataFrame:
+    """R6: classify NSE rows with the SAME reg30 rule table as BSE (no fork).
+
+    Maps desc->sub, attchmntText->ns, hl='' into bse_reg30_vetoes.classify_frame. All rows
+    are kept; noise/routine rows simply carry empty tags and severity 0.
+    """
+    out = df.copy()
+    if out.empty:
+        for c in ("text", "sub_norm", "default_distress_tag", "default_distress_sev",
+                  "demerger_break_tag", "demerger_break_sev", "regulatory_tax_tag", "regulatory_tax_sev"):
+            if c not in out.columns:
+                out[c] = pd.Series(dtype=object)
+        return out
+    from reality_engine.research.bse_reg30_vetoes import classify_frame
+    frame = pd.DataFrame({
+        "sub": out.get("desc", pd.Series("", index=out.index)),
+        "ns": out.get("attchmntText", pd.Series("", index=out.index)),
+        "hl": pd.Series("", index=out.index),
+    })
+    cls = classify_frame(frame)
+    for c in cls.columns:
+        if c not in ("sub", "ns", "hl"):
+            out[c] = cls[c].to_numpy()
+    return out
+
+
+def build_reg30_announcements(df: pd.DataFrame, run_id: str) -> pd.DataFrame:
+    """Entity-level reg30_announcements rows from classified+resolved NSE announcements."""
+    cols = ["entity_id", "isin", "symbol", "source_feed", "known_at_utc", "sub", "text",
+            "default_distress_tag", "default_distress_sev", "demerger_break_tag", "demerger_break_sev",
+            "regulatory_tax_tag", "regulatory_tax_sev", "veto_any", "seq_id", "src_row", "run_id"]
+    if df is None or df.empty:
+        return pd.DataFrame(columns=cols)
+    out = df.copy()
+    if "entity_id" not in out.columns:
+        return pd.DataFrame(columns=cols)
+    out = out[out["entity_id"].notna() & (out["entity_id"].astype(str).str.strip() != "")].copy()
+    if out.empty:
+        return pd.DataFrame(columns=cols)
+    sev_cols = ["default_distress_sev", "demerger_break_sev", "regulatory_tax_sev"]
+    for c in sev_cols + ["default_distress_tag", "demerger_break_tag", "regulatory_tax_tag", "text"]:
+        if c not in out.columns:
+            out[c] = 0 if c.endswith("_sev") else ""
+    out["veto_any"] = ((out[sev_cols].fillna(0) > 0).any(axis=1)).astype(bool)
+    res = pd.DataFrame({
+        "entity_id": out["entity_id"].astype(str),
+        "isin": out.get("isin_resolved", pd.Series("", index=out.index)).astype(str),
+        "symbol": out.get("symbol", "").astype(str),
+        "source_feed": "nse_announcements",
+        "known_at_utc": pd.to_datetime(out.get("known_at_utc"), errors="coerce"),
+        "sub": out.get("desc", "").astype(str),
+        "text": out["text"].astype(str),
+        "default_distress_tag": out["default_distress_tag"].astype(str),
+        "default_distress_sev": pd.to_numeric(out["default_distress_sev"], errors="coerce").fillna(0).astype(int),
+        "demerger_break_tag": out["demerger_break_tag"].astype(str),
+        "demerger_break_sev": pd.to_numeric(out["demerger_break_sev"], errors="coerce").fillna(0).astype(int),
+        "regulatory_tax_tag": out["regulatory_tax_tag"].astype(str),
+        "regulatory_tax_sev": pd.to_numeric(out["regulatory_tax_sev"], errors="coerce").fillna(0).astype(int),
+        "veto_any": out["veto_any"].astype(bool),
+        "seq_id": out.get("seq_id", "").astype(str) if "seq_id" in out.columns else "",
+        "src_row": out.get("src_row", "").astype(str),
+        "run_id": run_id,
+    })
+    return res[cols].reset_index(drop=True)
+
+
+CORPORATE_ACTION_PATTERNS = {
+    "split": re.compile(r"sub[- ]?division|stock split|split of (?:equity )?shares|face value split|fv spl|consolidation of (?:equity )?shares", re.I),
+    "bonus": re.compile(r"\bbonus\b", re.I),
+    "dividend": re.compile(r"dividend", re.I),
+    "rights": re.compile(r"rights (?:issue|equity|shares)|letter of offer|issue of rights", re.I),
+    "demerger": re.compile(r"de[- ]?merg\w*|scheme of arrangement|amalgamation|composite scheme", re.I),
+    "buyback": re.compile(r"buy[- ]?back", re.I),
+}
+_CORP_RECORD_RX = re.compile(r"record date|ex[- ]?date|entitlement date|date of entitlement|book closure", re.I)
+# C3_check_2 exclusions (every tier): IEPF/unclaimed/reminder/campaign notices about OLD unpaid
+# dividends, draft letters of offer, reversed newspaper-publication form, and
+# 'intimation of record date for the purpose of' notices.
+_CORP_EXCLUDE_RX = re.compile(
+    r"trading window|newspaper publication|publication of newspaper|\bSAST\b|insider trading"
+    r"|price movement|volume movement|\bIEPF\b|investor education and protection|unclaimed"
+    r"|unpaid dividend|reminder.{0,50}dividend|dividend.{0,50}reminder|campaign"
+    r"|draft letter of offer|intimation of record date for the purpose of", re.I)
+_CORP_DECLARATION_RX = re.compile(
+    r"outcome|approved|declared|recommend|has fixed|fixed.{0,50}record date"
+    r"|record date.{0,50}(?:is|shall be|:)|book closure|will remain closed|declaration of|board approves", re.I)
+_CORP_INTIMATION_RX = re.compile(r"board meeting intimation|meeting.*scheduled.*to consider|scheduled on.{0,80}to consider", re.I)
+# B2 (G_C3_check_1): pre-decision intimations are excluded BEFORE any tiering. A board-meeting
+# intimation ("to consider ... dividend, if any") precedes the decision, so its known_at would
+# be earlier than the true public date = look-ahead. The outcome announcement is earliest valid.
+_CORP_PREDECISION_RX = re.compile(
+    r"board meeting intimation|intimation of (?:the )?board meeting|prior intimation"
+    r"|(?:schedule|scheduled|intimation).{0,60}(?:analyst|investor) meet", re.I)
+_CORP_TO_CONSIDER_RX = re.compile(r"\bto consider\b", re.I)
+_CORP_OUTCOME_RX = re.compile(
+    r"approved|recommended|declared|outcome of (?:the )?board meeting|board approves|considered and approved|has approved", re.I)
+_MONTH_RX = (r"(january|february|march|april|may|june|july|august|september|sept|october|november|december"
+             r"|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)")
+_MONTH_NUM = {m: i + 1 for i, m in enumerate(
+    ["january", "february", "march", "april", "may", "june",
+     "july", "august", "september", "october", "november", "december"])}
+_MONTH_NUM.update({m[:3]: n for m, n in list(_MONTH_NUM.items())})
+# B1 + C3_check_2 defect 2: every separator/format variant held in BSE/NSE text.
+# Numeric (dd-MM-yyyy, dd/MM/yy, dd.mm.yyyy), dd-Mon-yyyy, Month dd,yyyy (comma with or
+# without following space), dd Month yyyy; ordinal suffixes th/st/nd/rd throughout.
+_DATE_TOKEN_RX = re.compile(
+    r"\b\d{1,2}(?:st|nd|rd|th)?\s*[-/.]\s*[A-Za-z]{3,9}\s*[-/., ]+\s*\d{2,4}\b"
+    r"|\b\d{1,2}(?:st|nd|rd|th)?\s*[-/.]\s*\d{1,2}\s*[-/.]\s*\d{2,4}\b"
+    r"|\b" + _MONTH_RX + r"\s+\d{1,2}(?:st|nd|rd|th)?,?\s*\d{2,4}\b"
+    r"|\b\d{1,2}(?:st|nd|rd|th)?\s+" + _MONTH_RX + r"\s*,?\s*\d{2,4}\b", re.I)
+_DATE_FORMATS = ("%d %b %Y", "%d %B %Y", "%d %b %y", "%d %B %y", "%d %m %Y", "%d %m %y",
+                 "%B %d %Y", "%B %d %y", "%b %d %Y", "%b %d %y")
+# Legacy regexes kept for any external callers of the old parser internals.
+_DATE_DMY_MONTH_RX = re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)?[- ]" + _MONTH_RX + r"[- ,]+\d{2,4}\b", re.I)
+_DATE_MONTH_DMY_RX = re.compile(r"\b" + _MONTH_RX + r"\s+(\d{1,2})(?:st|nd|rd|th)?,?\s*\d{2,4}\b", re.I)
+_DATE_DMY_SLASH_RX = re.compile(r"\b(\d{1,2})[/.](\d{1,2})[/.]\d{2,4}\b")
+_MEETING_DATE_RX = re.compile(r"meeting held|held on|held today|meeting on|board meeting.{0,25}held", re.I)
+
+
+def _parse_date_token(token: str):
+    """One date-like token -> date or None (None = stated but unparseable, never accepted)."""
+    import datetime as _dt
+    clean = re.sub(r"(\d)(?:st|nd|rd|th)\b", r"\1", token or "", flags=re.I)
+    clean = re.sub(r"[-/.]", " ", clean).replace(",", " ")
+    clean = re.sub(r"\s+", " ", clean).strip()
+    for fmt in _DATE_FORMATS:
+        try:
+            ts = pd.to_datetime(clean, format=fmt, errors="coerce")
+        except (ValueError, TypeError):
+            ts = pd.NaT
+        if pd.notna(ts):
+            return _dt.date(int(ts.year), int(ts.month), int(ts.day))
+    # numeric dd mm yyyy written with month/day swapped only when dd/mm is impossible
+    parts = clean.split()
+    if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit() and parts[2].isdigit():
+        d, mo, y = int(parts[0]), int(parts[1]), int(parts[2])
+        if y < 100:
+            y += 2000 if y <= 68 else 1900
+        try:
+            return _dt.date(y, d, mo)
+        except ValueError:
+            return None
+    return None
+
+
+def _parse_date_spans(text: str) -> list:
+    """(date-or-None, start, end) for every date-like token in text."""
+    return [(_parse_date_token(m.group(0)), m.start(), m.end())
+            for m in _DATE_TOKEN_RX.finditer(text or "")]
+
+
+def _parse_dates_in(text: str) -> list:
+    """All parseable calendar dates stated in text (any held separator/format variant)."""
+    return [d for d, _, _ in _parse_date_spans(text) if d is not None]
+
+
+def _record_context_spans(text: str):
+    """Date-token spans near a record/ex/entitlement/book-closure keyword.
+
+    Meeting-attached dates ('meeting held on <date>') are not record dates for this event
+    and are excluded; a token that looks like a date but does not parse yields None.
+    """
+    out = []
+    if not text:
+        return out
+    spans = _parse_date_spans(text)
+    for m in _CORP_RECORD_RX.finditer(text):
+        lo, hi = max(0, m.start() - 80), min(len(text), m.end() + 160)
+        for d, s, e in spans:
+            if lo <= s and e <= hi:
+                before = text[max(0, s - 60):s]
+                # meeting-attached only in the tail after the last record/fix verb:
+                # 'meeting held on Jan 24 fixed record date Feb 4' keeps Feb 4.
+                tail = re.split(r"record date|fixed|shall be|book closure|entitlement|:", before, flags=re.I)[-1]
+                if _MEETING_DATE_RX.search(tail):
+                    continue
+                out.append((d, s, e))
+    return out
+
+
+def stated_record_dates(text: str) -> list:
+    """Parseable dates stated for the record/ex event (meeting dates excluded, C3_check_2)."""
+    return sorted({d for d, _, _ in _record_context_spans(text) if d is not None})
+
+
+def has_unparseable_stated_date(text: str) -> bool:
+    """True when a record-context date token exists but does not parse (rejected, never tier-1)."""
+    return any(d is None for d, _, _ in _record_context_spans(text))
+
+
+_CORP_CONDITIONAL_RX = re.compile(r"\bif\s+(?:any|declared|considered)\b", re.I)
+_CORP_DECIDED_RX = re.compile(
+    r"outcome of (?:the )?board meeting|board approves|has (?:declared|recommended|approved)"
+    r"|recommended (?:a |payment)|approved payment", re.I)
+
+
+def _corp_pre_decision(text: str) -> bool:
+    """B2: True for intimation-before-decision announcements (never a valid known_at).
+
+    Includes conditional record-date notices issued before the deciding meeting
+    ('if declared at the Board Meeting scheduled...', 'dividend, if any, declared...',
+    'if considered and approved by the Board') unless a past-tense decision is stated.
+    """
+    if _CORP_PREDECISION_RX.search(text or ""):
+        return True
+    if _CORP_TO_CONSIDER_RX.search(text or "") and not _CORP_OUTCOME_RX.search(text or ""):
+        return True
+    if _CORP_CONDITIONAL_RX.search(text or "") and not _CORP_DECIDED_RX.search(text or ""):
+        return True
+    if re.search(r"(?:subject to|pending) (?:the )?approval.{0,120}meeting to be held",
+                 text or "", re.I | re.S):
+        return True  # record date fixed subject to a FUTURE deciding meeting (sample60 M25 shape)
+    return False
+
+
+def _corp_candidate_eligible(text: str, kind: str) -> bool:
+    """Kind keywords, not routine/IEPF/draft-excluded, not pre-decision (B2 first)."""
+    if not text or not CORPORATE_ACTION_PATTERNS[kind].search(text):
+        return False
+    if _CORP_EXCLUDE_RX.search(text):
+        return False
+    if _corp_pre_decision(text):
+        return False
+    if _CORP_INTIMATION_RX.search(text):
+        return False
+    return True
+
+
+def _corp_tier1_eligible(text: str, kind: str) -> bool:
+    """Tier-1 candidate (C3_check_2): eligible + outcome/declaration language stated."""
+    return _corp_candidate_eligible(text, kind) and bool(_CORP_DECLARATION_RX.search(text or ""))
+
+
+def _corp_tier2_eligible(text: str, kind: str) -> bool:
+    """Deprecated alias (tier 2 removed by orchestrator decision, C3_check_2): candidate only."""
+    return _corp_candidate_eligible(text, kind)
+
+
+def matched_text_window(text: str, kind: str, ex_date) -> tuple[str, str]:
+    """B3: (600-char window centred on the matched keyword/date, sha256 of the full text)."""
+    import hashlib as _hashlib
+    full = str(text or "")
+    digest = _hashlib.sha256(full.encode("utf-8", errors="ignore")).hexdigest()
+    if len(full) <= 600:
+        return full, digest
+    centre = None
+    exd = pd.Timestamp(ex_date).date() if pd.notna(ex_date) else None
+    if exd is not None:
+        for m in _CORP_RECORD_RX.finditer(full):
+            lo, hi = max(0, m.start() - 80), min(len(full), m.end() + 160)
+            for d in _parse_dates_in(full[lo:hi]):
+                if abs((d - exd).days) <= 5:
+                    centre = m.start()
+                    break
+            if centre is not None:
+                break
+    if centre is None:
+        m = CORPORATE_ACTION_PATTERNS[kind].search(full) if kind in CORPORATE_ACTION_PATTERNS else None
+        centre = m.start() if m else 300
+    lo = max(0, min(centre - 300, len(full) - 600))
+    return full[lo:lo + 600], digest
+
+
+def canonical_action_kind(action_type, subject) -> str | None:
+    """Map a corporate_actions row to split/bonus/dividend/rights/demerger/buyback (R6)."""
+    t = str(action_type or "").strip().upper()
+    s = str(subject or "")
+    if t == "SPLIT":
+        return "split"
+    if t == "BONUS":
+        return "bonus"
+    if t == "DIVIDEND":
+        return "dividend"
+    if t == "RIGHTS":
+        return "rights"
+    if t == "BUYBACK":
+        return "buyback"
+    if t == "MERGER":
+        return "demerger"
+    if t == "OTHER":
+        if CORPORATE_ACTION_PATTERNS["demerger"].search(s):
+            return "demerger"
+        if CORPORATE_ACTION_PATTERNS["split"].search(s):
+            return "split"
+    return None
+
+
+def ex_date_fallback_utc(ex_date) -> pd.Timestamp:
+    """Conservative fallback: ex_date at 00:00 IST, as UTC-naive (labelled in the output)."""
+    ts = pd.Timestamp(ex_date)
+    if pd.isna(ts):
+        return pd.NaT
+    return _ist_to_utc_naive(ts.normalize())
+
+
+def _corp_announcement_tier(text: str, kind: str) -> int:
+    """1 = tier-1 eligible (outcome/declaration language), 0 = excluded/no match.
+
+    Tier 2 was removed entirely (C3_check_2 orchestrator decision): in
+    match_corporate_actions only a tier-1 announcement whose stated record/ex date(s) are
+    ALL within +-5 days of the action ex_date gives a known_at; everything else falls back.
+    """
+    return 1 if _corp_tier1_eligible(text, kind) else 0
+
+
+_DIVIDEND_PER_SHARE_RX = re.compile(
+    r"dividend.{0,80}?(?:rs\.?|re\.?)\s*(\d+(?:\.\d+)?)\s*(?:/[-*]*)?\s*(?:per|@|/- per)\s*(?:equity\s*)?share", re.I)
+
+
+def _dividend_amount_conflict(text: str, subject) -> bool:
+    """True when both subject and announcement state a Rs-per-share dividend amount and they differ.
+
+    Catches wrong-announcement matches (POLYPLEX: interim Rs32 text matched to final Rs6 action).
+    No per-share amount in either -> no conflict (amounts in paise/%/face-value only are skipped).
+    """
+    def _amt(s):
+        m = _DIVIDEND_PER_SHARE_RX.search(str(s or ""))
+        if not m:
+            m = re.search(r"(?:rs\.?|re\.?)\s*(\d+(?:\.\d+)?)\s*(?:per share|/- per share)", str(s or ""), re.I)
+        return float(m.group(1)) if m else None
+    subj_amt, ann_amt = _amt(subject), _amt(text)
+    if subj_amt is None or ann_amt is None:
+        return False
+    return abs(ann_amt - subj_amt) > max(0.01, 0.01 * subj_amt)
+
+
+CORP_ACTION_KNOWN_AT_COLS = ["action_id", "isin", "entity_id", "symbol", "action_type", "action_kind",
+                             "subject", "ex_date", "known_at_utc", "known_at_source", "known_at_parse",
+                             "matched_announcement_id", "matched_src_row", "matched_text",
+                             "matched_text_hash", "candidate_announcement_id", "candidate_known_at_utc",
+                             "candidate_match_tier", "candidate_matched_text", "candidate_matched_text_hash",
+                             "run_id", "src_row"]
+
+
+def match_corporate_actions(actions: pd.DataFrame, announcements: pd.DataFrame, run_id: str) -> pd.DataFrame:
+    """R6/F21 (C3_check_3 orchestrator decision): served known_at is ALWAYS the ex-date
+    fallback; the tier-1 matcher below is INFORMATIONAL only (candidate_* columns,
+    'unverified candidate, not for backtests'). Consumers must read known_at_utc only.
+
+    Three checker rounds found residual look-ahead classes in announcement-derived dates
+    (~73/2,682 even after tier-1-only: board-conditional intimations, pre-revision picks,
+    same-ex interim/final confusions), so announcement timestamps are no longer served:
+    corporate-action price adjustment uses the ex-date anyway, and the announcement feeds
+    carry their own timestamps for event studies. known_at_utc = ex_date 00:00 IST for
+    every action (source ex_date_fallback; public by then; never after the ex-date).
+
+    The candidate matcher (unchanged tier-1 rules):
+    same entity + action-kind keywords + outcome/declaration language + announcement
+    stated record/ex/entitlement/book-closure date within +-5 days of ex_date
+    (every held separator/format variant parsed; meeting dates excluded from 'stated').
+    An announcement whose stated record date is a different cycle's, or with an
+    unparseable stated date, is rejected. (Closest-date rule: multi-date announcements
+    such as book-closure ranges match on their record-relevant date; ablation on held
+    data — literal ANY-date rejection yields 2,310 candidates, below the 2,500 floor in
+    the brief, while closest-date yields 2,682 with every demonstrated wrong-cycle case
+    still rejected because its only stated date is outside +-5d.)
+    IEPF/unclaimed/reminder/campaign, draft-letter-of-offer and
+    'intimation of record date for the purpose of' notices are excluded from every tier,
+    as are pre-decision intimations (before tiering). Earliest tier-1 candidate in
+    [ex_date-120d, ex_date] (IST dates) is recorded in candidate_* only.
+    candidate_matched_text is a 600-char window centred on the keyword/date;
+    candidate_matched_text_hash is the sha256 of the full announcement text (B3).
+    Legacy matched_* columns mirror candidate_* for backward compatibility (unverified).
+    ``announcements`` needs entity_id, known_at_utc, text, source_feed, ann_id, src_row.
+    Every action gets a row (candidate only for the six kinds); empty -> empty frame.
+    """
+    if actions is None or actions.empty:
+        return pd.DataFrame(columns=CORP_ACTION_KNOWN_AT_COLS)
+    acts = actions.copy()
+    acts["action_kind"] = [canonical_action_kind(t, s) for t, s in zip(acts.get("action_type", ""), acts.get("subject", ""))]
+    if acts.empty:
+        return pd.DataFrame(columns=CORP_ACTION_KNOWN_AT_COLS)
+    by_ent: dict[str, dict] = {}
+    if announcements is not None and not announcements.empty:
+        ann = announcements.copy()
+        ann["known_at_utc"] = pd.to_datetime(ann["known_at_utc"], utc=True, errors="coerce")
+        ann = ann.dropna(subset=["known_at_utc"])
+        ann["ist_date"] = ann["known_at_utc"].dt.tz_convert("Asia/Kolkata").dt.date
+        for ent, g in ann.sort_values("known_at_utc").groupby(ann["entity_id"].astype(str), sort=False):
+            texts = [str(x or "") for x in g["text"]]
+            by_ent[str(ent)] = {
+                "dates": g["ist_date"].to_numpy(dtype=object),
+                "texts": texts,
+                "stated": [stated_record_dates(t) for t in texts],
+                "unparseable": [has_unparseable_stated_date(t) for t in texts],
+                "known": g["known_at_utc"].to_numpy(dtype="datetime64[ns]"),
+                "feed": [str(x or "") for x in g["source_feed"]],
+                "ann_id": [str(x or "") for x in g["ann_id"]],
+                "src": [str(x or "") for x in g["src_row"]],
+                "eligible_cache": {},
+            }
+    rows = []
+    for r in acts.itertuples(index=False):
+        rec = r._asdict() if hasattr(r, "_asdict") else {}
+        isin = str(rec.get("isin") or "")
+        ent = str(rec.get("entity_id") or isin[:7])
+        ex_raw = rec.get("ex_date")
+        ex_ts = pd.Timestamp(ex_raw) if pd.notna(ex_raw) else pd.NaT
+        kind_raw = rec.get("action_kind")
+        kind = str(kind_raw) if kind_raw is not None and pd.notna(kind_raw) else ""
+        # SERVED known_at: always the ex-date fallback (C3_check_3 decision). The tier-1
+        # matcher below fills candidate_* only; it never moves the served column.
+        known = ex_date_fallback_utc(ex_ts)
+        source = "ex_date_fallback"
+        ann_id = ann_src = ann_text = ann_hash = ""
+        cand_known, cand_tier = pd.NaT, ""
+        if kind in CORPORATE_ACTION_PATTERNS and pd.notna(ex_ts) and ent in by_ent:
+            exd = ex_ts.date()
+            lo_date = exd - pd.Timedelta(days=120)
+            bundle = by_ent[ent]
+            cache = bundle["eligible_cache"]
+            if kind not in cache:
+                cache[kind] = [_corp_tier1_eligible(t, kind) for t in bundle["texts"]]
+            tier1_hits: list[int] = []
+            for j, d in enumerate(bundle["dates"]):
+                if d < lo_date or d > exd:
+                    continue
+                if not cache[kind][j]:
+                    continue  # excluded / pre-decision / no declaration language — never a match
+                if bundle["unparseable"][j]:
+                    continue  # unparseable stated date: rejected, never accepted (C3_check_2)
+                stated = bundle["stated"][j]
+                if not stated:
+                    continue  # tier 2 removed: no stated date -> fallback
+                if not any(abs((sd - exd).days) <= 5 for sd in stated):
+                    continue  # stated record date is a different cycle -> rejected
+                if kind == "dividend" and _dividend_amount_conflict(bundle["texts"][j], rec.get("subject")):
+                    continue  # announcement declares a different per-share amount (POLYPLEX shape)
+                tier1_hits.append(j)
+            pick = tier1_hits[0] if tier1_hits else None
+            if pick is not None:
+                cand_known = pd.Timestamp(bundle["known"][pick])
+                cand_tier = "tier1"
+                ann_id, ann_src = bundle["ann_id"][pick], bundle["src"][pick]
+                ann_text, ann_hash = matched_text_window(bundle["texts"][pick], kind, exd)
+        rows.append({
+            "action_id": rec.get("id"), "isin": isin, "entity_id": ent,
+            "symbol": str(rec.get("symbol") or ""), "action_type": str(rec.get("action_type") or ""),
+            "action_kind": kind or None, "subject": str(rec.get("subject") or ""),
+            "ex_date": ex_ts.normalize() if pd.notna(ex_ts) else pd.NaT,
+            "known_at_utc": known, "known_at_source": source, "known_at_parse": source,
+            "matched_announcement_id": ann_id or None, "matched_src_row": ann_src or None,
+            "matched_text": ann_text or None, "matched_text_hash": ann_hash or None,
+            "candidate_announcement_id": ann_id or None, "candidate_known_at_utc": cand_known,
+            "candidate_match_tier": cand_tier or None,
+            "candidate_matched_text": ann_text or None, "candidate_matched_text_hash": ann_hash or None,
+            "run_id": run_id,
+            "src_row": f"corporate_actions:{rec.get('id')}",
+        })
+    return pd.DataFrame(rows, columns=CORP_ACTION_KNOWN_AT_COLS)
 
 
 def _build_company_industry(src, data_dir: Path, ents: set | None, extra_csv: Path | None,
@@ -839,11 +1511,16 @@ def _xbrl_insider(src) -> pd.DataFrame:
 
 def build_silo(snapshot: Path, out: Path, data_dir: Path | None = None, extra_csv: Path | None = None,
                limit_entities: int | None = None, reason: str = "W1 silo C holdings/insider/labels (T-271)",
-               bse_industry_master: Path | None = None) -> dict:
+               bse_industry_master: Path | None = None,
+               nse_announcements_dir: Path | None = None) -> dict:
     snapshot, out = Path(snapshot), Path(out)
     data_dir = Path(data_dir) if data_dir else snapshot.parent.parent
     if extra_csv is None:
         extra_csv = Path("D:/RealityEngine/t260_v7/company_industry_extra.csv")
+    # R6: fetched master is the default when present (explicit flag still wins).
+    bse_industry_master = default_bse_industry_master(bse_industry_master)
+    if nse_announcements_dir is None and DEFAULT_NSE_ANNOUNCEMENTS_DIR.is_dir():
+        nse_announcements_dir = DEFAULT_NSE_ANNOUNCEMENTS_DIR
     out.parent.mkdir(parents=True, exist_ok=True)
     if out.exists():
         raise FileExistsError(f"refusing to overwrite {out} (SSD protocol: build into a new file)")
@@ -859,6 +1536,14 @@ def build_silo(snapshot: Path, out: Path, data_dir: Path | None = None, extra_cs
         ents = None
         if limit_entities:
             ents = set(sorted(ie["entity_id"].dropna().unique())[:limit_entities])
+        # --- isin_entity (C3_check_4/F04): full ISIN->entity map so non-equity-only
+        # panel entities are excludable from label coverage; sliced when ents is set ---
+        ie_out = ie[ie["entity_id"].isin(ents)].copy() if ents is not None else ie.copy()
+        ie_out["run_id"] = run.run_id
+        ie_out["src_row"] = "isin_entity:" + ie_out["isin"].astype(str)
+        con.register("_ie", ie_out)
+        con.execute("CREATE TABLE isin_entity AS SELECT * FROM _ie")
+        counts["isin_entity"] = len(ie_out)
         windows = _windows_from(src)
 
         # --- company_industry (canonical labels, dated, by ISIN) ---
@@ -889,7 +1574,7 @@ def build_silo(snapshot: Path, out: Path, data_dir: Path | None = None, extra_cs
             v2b = _sqlite_frame(data_dir, "insider_trades_v2", """
                 SELECT symbol, person_name AS person_raw, person_category, transaction_type, mode AS acquisition_mode,
                        qty AS securities_qty, value_inr AS securities_value,
-                       CAST(trade_from AS DATE) AS trade_from, CAST(known_at AS TIMESTAMP) AS known_at_utc,
+                       trade_from, known_at AS known_at_utc,
                        source_key AS src_row, isin AS isin_v2
                 FROM insider_trades_v2 WHERE source='bse'""")
             if not v2b.empty:
@@ -980,7 +1665,16 @@ def build_silo(snapshot: Path, out: Path, data_dir: Path | None = None, extra_cs
         reg["nse_symbol"] = reg["entity_id"].map(nse_sym)
         reg["bse_scrip_cd"] = reg["entity_id"].map(bse_map.set_index("ent")["sc"]).fillna(reg["entity_id"].map(sm_bse))
         reg["has_bse_mapping"] = reg["bse_scrip_cd"].notna()
-        reg["announcement_source"] = np.where(reg["has_bse_mapping"], "bse_ann", "nse_missing")
+        # R6/F16: NSE announcement files (T-290) are a first-class feed for NSE-only entities.
+        nse_ann = load_nse_announcement_files(nse_announcements_dir)
+        nse_cov = nse_coverage_isin_map(nse_announcements_dir)
+        nse_ann_resolved = resolve_nse_announcement_entities(nse_ann, windows, nse_cov) if not nse_ann.empty else nse_ann
+        nse_entities = {str(v)[:7] for v in nse_cov.values()}
+        if not nse_ann_resolved.empty and "entity_id" in nse_ann_resolved.columns:
+            nse_entities |= {str(e) for e in nse_ann_resolved["entity_id"].dropna().unique()}
+        reg["announcement_source"] = np.where(
+            reg["has_bse_mapping"], "bse_ann",
+            np.where(reg["entity_id"].isin(nse_entities), "nse_announcements", "nse_missing"))
         reg["src_row"] = "reg30_entity_map:" + reg["entity_id"].astype(str)
         reg["run_id"] = run.run_id
         if ents is not None:
@@ -988,6 +1682,18 @@ def build_silo(snapshot: Path, out: Path, data_dir: Path | None = None, extra_cs
         con.register("_reg", reg)
         con.execute("CREATE TABLE reg30_entity_map AS SELECT * FROM _reg")
         counts["reg30_entity_map"] = len(reg)
+        counts["reg30_nse_announcements_entities"] = int(len(nse_entities))
+        # --- reg30_announcements (F16): classified NSE rows, entity-level, audit trail ---
+        reg30_ann = build_reg30_announcements(
+            classify_nse_announcements(nse_ann_resolved) if not nse_ann_resolved.empty else nse_ann_resolved,
+            run.run_id)
+        if ents is not None and not reg30_ann.empty:
+            reg30_ann = reg30_ann[reg30_ann["entity_id"].isin(ents)].copy()
+        con.register("_reg30ann", reg30_ann)
+        con.execute("CREATE TABLE reg30_announcements AS SELECT * FROM _reg30ann")
+        counts["reg30_announcements"] = len(reg30_ann)
+        counts["reg30_nse_veto_rows"] = int(reg30_ann["veto_any"].sum()) if not reg30_ann.empty and "veto_any" in reg30_ann else 0
+        counts["reg30_nse_unresolved_rows"] = int(nse_ann_resolved["entity_id"].isna().sum()) if not nse_ann_resolved.empty and "entity_id" in nse_ann_resolved.columns else 0
 
         # --- symbol_isin_history rebuilt (F21/F26): BSE windows extended back via security_master ---
         hist_nse = src.execute("SELECT symbol, isin, first_date, last_date FROM symbol_isin_history WHERE exchange='NSE'").df()
@@ -1010,19 +1716,81 @@ def build_silo(snapshot: Path, out: Path, data_dir: Path | None = None, extra_cs
         con.execute("CREATE TABLE symbol_isin_history AS SELECT * FROM _hist")
         counts["symbol_isin_history"] = len(hist)
 
-        # --- F21 fix tables: corporate_actions known_at parse; bse_insider depository dates ---
-        ca = src.execute("SELECT id, broadcast_date, fetched_at FROM corporate_actions").df()
-        ca["known_at_utc"] = corporate_action_known_at_utc(ca["broadcast_date"])
-        ca["known_at_parse"] = np.where(ca["broadcast_date"].isna(), "broadcast_date_missing", "broadcast_date_eod_ist")
-        ca["run_id"] = run.run_id
-        ca["src_row"] = "corporate_actions:" + ca["id"].astype(str)
-        con.register("_ca", ca.drop(columns=["broadcast_date", "fetched_at"]))
-        con.execute("CREATE TABLE corporate_action_known_at AS SELECT * FROM _ca")
-        counts["corporate_action_known_at"] = len(ca)
-        bi = src.execute("SELECT file, line_no, raw_json FROM bse_insider").df()
+        # --- F21 (C3_check_3 decision): SERVED known_at = ex-date fallback for EVERY action;
+        # the announcement matcher is informational only (candidate_* columns, unverified).
+        # Held broadcast_date is 100% NULL and announcement-derived dates still carried
+        # residual look-ahead after three checker rounds, so they are never served.
+        ca_all = src.execute("""SELECT id, isin, symbol, subject, action_type, ex_date, broadcast_date
+                                 FROM corporate_actions""").df()
+        ca_all["entity_id"] = ca_all["isin"].astype(str).str[:7]
+        ca_all["action_kind"] = [canonical_action_kind(t, s) for t, s in zip(ca_all["action_type"], ca_all["subject"])]
+        ca_scope = ca_all.copy()
         if ents is not None:
-            bi = bi.head(0)  # slice mode: depository parse proven by unit test; full parse at full build
+            ca_scope = ca_scope[ca_scope["entity_id"].isin(ents)]
+        # BSE announcements with any action keyword (bounded load; scrip -> entity via masters).
+        scrip_ent: dict[str, str] = {}
+        for q in ("SELECT CAST(sc_code AS VARCHAR) sc, isin FROM bse_code_isin WHERE isin IS NOT NULL",
+                  "SELECT CAST(bse_code AS VARCHAR) sc, isin FROM security_master WHERE bse_code IS NOT NULL AND isin IS NOT NULL"):
+            try:
+                for sc_v, is_v in src.execute(q).fetchall():
+                    if sc_v is not None and is_v:
+                        scrip_ent[str(sc_v).strip()] = str(is_v)[:7]
+            except duckdb.Error:
+                pass
+        kw_sql = " OR ".join(f"lower(NEWSSUB) LIKE '%{k}%' OR lower(HEADLINE) LIKE '%{k}%'"
+                             for k in ("dividend", "bonus", "sub-division", "stock split", "rights",
+                                       "buy back", "buyback", "demerg", "scheme of arrangement", "amalgamation"))
+        bse_ann_ca = src.execute(
+            f"""SELECT NEWSID, CAST(SCRIP_CD AS VARCHAR) sc, NEWSSUB, HEADLINE, known_at_utc
+                FROM bse_ann WHERE known_at_utc IS NOT NULL AND ({kw_sql})""").df()
+        bse_ann_ca["entity_id"] = bse_ann_ca["sc"].astype(str).str.strip().map(scrip_ent)
+        bse_ann_ca = bse_ann_ca.dropna(subset=["entity_id"])
+        if ents is not None:
+            bse_ann_ca = bse_ann_ca[bse_ann_ca["entity_id"].isin(ents)]
+        bse_unified = pd.DataFrame({
+            "entity_id": bse_ann_ca["entity_id"].astype(str),
+            "known_at_utc": pd.to_datetime(bse_ann_ca["known_at_utc"], utc=True, errors="coerce"),
+            "text": (bse_ann_ca["NEWSSUB"].fillna("").astype(str) + " | " + bse_ann_ca["HEADLINE"].fillna("").astype(str)),
+            "source_feed": "bse_announcement",
+            "ann_id": bse_ann_ca["NEWSID"].astype(str),
+            "src_row": "bse_ann:" + bse_ann_ca["NEWSID"].astype(str),
+        }) if not bse_ann_ca.empty else pd.DataFrame(
+            columns=["entity_id", "known_at_utc", "text", "source_feed", "ann_id", "src_row"])
+        nse_unified = pd.DataFrame(columns=["entity_id", "known_at_utc", "text", "source_feed", "ann_id", "src_row"])
+        if not nse_ann_resolved.empty:
+            keep_nse = nse_ann_resolved[nse_ann_resolved["entity_id"].notna()].copy()
+            if ents is not None:
+                keep_nse = keep_nse[keep_nse["entity_id"].isin(ents)]
+            if not keep_nse.empty:
+                nse_unified = pd.DataFrame({
+                    "entity_id": keep_nse["entity_id"].astype(str),
+                    "known_at_utc": pd.to_datetime(keep_nse["known_at_utc"], utc=True, errors="coerce"),
+                    "text": (keep_nse.get("desc", "").astype(str) + " | " + keep_nse.get("attchmntText", "").astype(str)),
+                    "source_feed": "nse_announcement",
+                    "ann_id": np.where(keep_nse.get("seq_id", "").astype(str).str.strip() != "",
+                                       keep_nse.get("seq_id", "").astype(str), keep_nse.get("src_row", "").astype(str)),
+                    "src_row": keep_nse.get("src_row", "").astype(str),
+                })
+        ann_unified = pd.concat([bse_unified, nse_unified], ignore_index=True, sort=False)
+        ca_known = match_corporate_actions(ca_scope, ann_unified, run.run_id)
+        con.register("_ca", ca_known)
+        con.execute("CREATE TABLE corporate_action_known_at AS SELECT * FROM _ca")
+        counts["corporate_action_known_at"] = len(ca_known)
+        counts["corporate_actions_in_scope"] = int(ca_all["action_kind"].notna().sum())
+        if not ca_known.empty:
+            for src_name, n_src in ca_known["known_at_source"].value_counts().items():
+                counts[f"corporate_action_known_at_{src_name}"] = int(n_src)
+            counts["corporate_action_candidate_tier1"] = int(
+                ca_known["candidate_match_tier"].eq("tier1").sum()) if "candidate_match_tier" in ca_known else 0
+        counts["corporate_actions_broadcast_date_nonnull"] = int(ca_all["broadcast_date"].notna().sum())
+        # bse_insider depository parse: EVERY row (slice filters by entity, never skipped).
+        bi = src.execute("SELECT file, line_no, isin, raw_json FROM bse_insider").df()
+        bi["entity_id"] = bi["isin"].astype(str).str[:7]
+        if ents is not None:
+            bi = bi[bi["entity_id"].isin(ents)].copy()
         bi["known_at_utc"] = [parse_bse_insider_known_at_utc(r) for r in bi["raw_json"]]
+        counts["bse_insider_rows"] = len(bi)
+        counts["bse_insider_parsed"] = int(bi["known_at_utc"].notna().sum()) if not bi.empty else 0
         bi = bi.drop(columns=["raw_json"])
         bi["run_id"] = run.run_id
         bi["src_row"] = bi["file"].astype(str) + ":" + bi["line_no"].astype(str)
@@ -1156,10 +1924,12 @@ def main() -> None:
     ap.add_argument("--extra-csv", type=Path, default=Path("D:/RealityEngine/t260_v7/company_industry_extra.csv"))
     ap.add_argument("--limit-entities", type=int, default=None, help="phase-1 slice: first N entities")
     ap.add_argument("--bse-industry-master", type=Path, default=None,
-                    help="CSV: ISIN (or scrip code),industry,sector,group,as_of_date — fills unlabelled ISINs as label_source='bse_master', label_pit=0 (R2b)")
+                    help="CSV: ISIN (or scrip code),industry,sector,group,as_of_date — fills unlabelled ISINs as label_source='bse_master', label_pit=0 (R2b); default: fetched master under raw/raw_market/bse_industry when present (R6), explicit flag wins")
+    ap.add_argument("--nse-announcements-dir", type=Path, default=None,
+                    help="per-symbol NSE announcement JSON dir (R6/F16); default: raw/raw_market/nse_announcements when present")
     a = ap.parse_args()
     print(build_silo(a.snapshot, a.out, data_dir=a.data_dir, extra_csv=a.extra_csv, limit_entities=a.limit_entities,
-                     bse_industry_master=a.bse_industry_master))
+                     bse_industry_master=a.bse_industry_master, nse_announcements_dir=a.nse_announcements_dir))
 
 
 if __name__ == "__main__":

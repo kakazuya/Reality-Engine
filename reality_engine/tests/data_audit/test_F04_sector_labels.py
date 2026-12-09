@@ -40,6 +40,16 @@ def test_F04_canonical_sector_labels(snap, panel_con):
     n_pit1 = snap.execute("SELECT count(*) FROM company_industry WHERE label_pit = 1").fetchone()[0]
     assert n_pit1 >= 500 and n_pit1 >= n // 10, \
         f"F04: only {n_pit1} pit=1 labelled ISINs of {n} (all-static output must fail; R2a dated segment/BSE evidence held)"
+    # R6 (T-271 round 3): the fetched BSE master must actually be consumed as pit=0 fills.
+    # Measured on truth_2026-12-08 with the fetched master: 283 ISINs carry label_source=
+    # 'bse_master' (896 master ISINs mapped, only 'Diversified' unmapped). A build that
+    # ignores the master (0 rows) or marks master fills PIT must fail.
+    n_bm, bm_pit1 = snap.execute("""
+        SELECT count(*) FILTER (WHERE label_source='bse_master'),
+               count(*) FILTER (WHERE label_source='bse_master' AND coalesce(label_pit,0) <> 0)
+        FROM company_industry""").fetchone()
+    assert n_bm >= 200, f"F04/R6: only {n_bm} bse_master-labelled ISINs (fetched master consumed = 283; ignoring it must fail)"
+    assert bm_pit1 == 0, f"F04/R6: {bm_pit1} bse_master rows are marked pit=1 (master fills are static, pit=0 by design)"
     caps = snap.execute("""
         SELECT count(*) FROM (SELECT upper(sector) u FROM company_industry GROUP BY 1
                               HAVING count(DISTINCT sector) > 1)""").fetchone()[0]
@@ -62,9 +72,13 @@ def test_F04_canonical_sector_labels(snap, panel_con):
     truly_unlabelled = panel_ent_set - labelled_ents - unlab_ents - nonequity_ents
     assert not truly_unlabelled, \
         f"F04: {len(truly_unlabelled)} panel entities in neither labelled nor unlabelled tables"
-    # R2: entity-level coverage >= 99% of panel entities must be LABELLED. This FAILS until
-    # the BSE industry master is supplied via --bse-industry-master (csv: ISIN|scrip_code,
-    # industry, sector, group, as_of_date): R2a dated held sources alone reach ~91%.
+    # R2/R6: entity-level coverage >= 99% of panel entities must be LABELLED. R2a dated held
+    # sources alone reach 91.2% (2,103/2,307); with the fetched BSE master (now the default
+    # --bse-industry-master when present) measured coverage is 99.52% (2,296/2,307). The 11
+    # entities still fully unlabelled are: 2 non-equity (INE0410/INE0GGX, excluded above),
+    # 4 in unlabellable_2026-12-09.csv, 2 whose master sector is generic 'Diversified'
+    # (INE034H/INE906Y), and 3 absent from both fetched files (INE164A/INE470A/INE499A) —
+    # named with reasons in docs/research/REBUILD_2026-12.md (Silo C, round 3).
     covered = len(panel_ent_set & labelled_ents)
     coverage = covered / max(1, len(panel_ent_set))
     assert coverage >= 0.99, \

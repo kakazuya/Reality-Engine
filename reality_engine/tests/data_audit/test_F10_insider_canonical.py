@@ -30,6 +30,20 @@ def test_F10_canonical_insider_dedup(snap):
         assert n_sup >= 100, f"F10/R5: only {n_sup} superseded rows (dedup/revision path appears dead; slice alone had 465)"
         assert dups == 0, f"F10: {dups} live person+side+date+value dup groups remain"
         assert blank_person == 0, f"F10: {blank_person} live rows lack normalized person"
+        # C3_check_5: BSE-feed rows must carry real trade dates. The builder once ran
+        # DuckDB-style CASTs in SQLite, where CAST('2019-01-31' AS DATE) = integer 2019,
+        # which pd.to_datetime turned into 1970 for all 150,006 BSE rows.
+        if "source_feed" in cols:
+            bse_n, bse_1970, bse_ge2019 = snap.execute("""
+                SELECT count(*) FILTER (WHERE source_feed='insider_trades_v2_bse'),
+                       count(*) FILTER (WHERE source_feed='insider_trades_v2_bse'
+                                        AND EXTRACT(YEAR FROM trade_from) = 1970),
+                       count(*) FILTER (WHERE source_feed='insider_trades_v2_bse'
+                                        AND EXTRACT(YEAR FROM trade_from) >= 2019)
+                FROM insider_trades_v2""").fetchone()
+            if bse_n > 0:
+                assert bse_1970 == 0, f"F10/C3_check_5: {bse_1970} BSE-feed rows have trade_from in 1970 (SQLite CAST defect)"
+                assert bse_ge2019 >= 100000, f"F10/C3_check_5: only {bse_ge2019} BSE-feed rows have trade_from >= 2019 (of {bse_n})"
         return
     refiled = snap.execute("""
         WITH x AS (
