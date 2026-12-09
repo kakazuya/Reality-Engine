@@ -109,3 +109,33 @@ Per `docs/research/MULTIPLE_TESTING.md` (10 families, family-wise BH and strict 
 1. Finish T-304 check and merge holdout infrastructure; test `D3` staged with `NIFTY SMALLCAP 250 / 200d` and test small-cap/mid-cap-aware gates (e.g. `BSE 250 SmallCap` / `BSE IPO` / composite) on 2018-2020 + 2019-2020 stress + rolling 24m/36m.
 2. Test W2 13-source `predictions.parquet` (`T-306`, once W2 checks PASS) inside `D3` and `score_rev_4q` sleeves.
 3. Finish T-277 classifier fix round 4 + check; re-run v1 (`W3-0115`) and v2 (`W3-0124`) on the W1 rebuilt snapshot when announced, then lock v1 and run its single blind 2026 look.
+
+## Synthesis 4: trials W3-0138 to W3-0160 (10 Dec 2026, 01:30 IST)
+
+Specs: `D:/RealityEngine/w3/specs/phase12_m.json`, `phase13_n.json`, `phase13_n_breadth.json` (plus non-ledger rolling diagnostics `run_v2_rolling.py` and holdout diagnostics `holdout_diag*.py` -> `D:/RealityEngine/w3/robustness/`).
+
+### Results
+
+| Batch | Trials | What was tried | Result |
+|---|---|---|---|
+| M (gates) | 0138-0140 | D3 staged under `NIFTY SMALLCAP 250` (200d, 150d) and `NIFTY MIDCAP 150` (200d) gates | **All 3 pass 5/5**: Smallcap 250/200d +28.8%/1.57/-13.9%; Smallcap 250/150d +31.0%/1.69/-12.8%; Midcap 150/200d **+34.0%/1.77/-14.1%** |
+| M (perms) | 0141-0145 | D3 with `rank_buffer=20` (0141), `tax_aware_hold=30` (0142), `rev+pat` sleeve blend (0143), `50/50` (0144) and `40/60` (0145) sleeve weights | Only `tax_aware_hold=30` passes (0 deferred sells = 0124). `50/50` (-16.40%), `40/60` (-16.8%), `rank_buffer=20` (-16.40%) and `rev+pat` (-17.7%) all fail Sensex DD (4/5) |
+| M, N (Phase 1) | 0146-0147, 0152-0156 | Remaining isolated Phase 1 signals under `NIFTY 500/200` + staged 2%: `roe`, `ocf_to_pat`, `q_pat_yoy`, `pat_accel`, `ttm_rev_yoy`, `op_margin_chg`, `-vol_12m` | **0/7 pass**: `ttm_rev_yoy` +29.5%/-17.9% (2/5), `pat_accel` +26.3%/-16.4% (1/5), `q_pat_yoy` +25.8%/-19.5% (1/5), `op_margin_chg` +27.8%/-22.3% (0/5), `ocf_to_pat` +15.2% (0/5), `roe` +10.7% (0/5), `-vol_12m` +9.9% (0/5) |
+| N (D3 perms) | 0148-0151 | `D3 + sector_cap=4` on Smallcap 250/150 (0148) and Midcap 150/200 (0149); `score_rev_2q` sleeve (0150); `15+15` names (0151) | **All 4 pass 5/5**: `0148` +28.8%/1.63/-12.8% (avg 1.92d, drop Rs 27.8L); `0149` +31.8%/1.70/-14.1% (avg 2.05d); `0150` +31.3%/1.64/-12.8%; `0151` +32.0%/1.76/-15.5% (mean 1.3d) |
+| N (breadth) | 0157-0160 | Warmed (`extended_warmup=True`) 200d universe breadth gate (`0.38/0.45 all_cash`) ± daily brake (`8/16/20d`) on `v1` and `D3` | **0/4 pass**: `D3 + breadth 0.38/0.45` (0159) +27.6%/1.46/-16.1% (4/5, misses Midcap check on 2025 -9.9%); `v1 + breadth` (0157) 0/5 (2025 -12.3%); adding daily brake causes 7k-9k trades and drops CAGR to +20.9%..+22.8% |
+
+### Recurring strengths
+1. **D3 architecture robustness across gates, horizons and capacities:** 11 distinct D3 variants (`0124`, `0126`-`0128`, `0138`-`0140`, `0142`, `0148`-`0151`) now pass `5/5` on all legs under staged 2% execution, across three different index gates (`NIFTY 500`, `Midcap 150`, `Smallcap 250`), three SMA lengths (`100d`, `150d`, `200d`), `2q` and `4q` revenue forecasts, `10+10` and `15+15` holdings, equal and `inv_vol` weights, and `sector_cap=4`.
+2. **Non-ledger rolling 24m/36m confirmation (`run_v2_rolling.py`):** All four tested finalists pass 9/9 rolling 36-month windows (`5/5` indices): `D3 NIFTY 500/200` min 36m `+40.4%/-16.1%`, `D3 Midcap 150/200` min 36m `+40.0%/-14.4%`, `D3 Smallcap 250/150` min 36m `+35.9%/-12.8%`, `v1_0115` min 36m `+28.8%/-15.2%` (vs 24m `9-10/13` passing).
+3. **Rolling/implementation speed & liquidity:** `sector_cap=4` consistently halves dropped-buy cash drag (~Rs 63L -> Rs 28-31L) and trims build time to ~2.0 sessions without losing `5/5`.
+
+### Recurring mistakes and open gaps
+1. **The 2016-2020 vs 2021-2025 gate split:** On 2016-2020 holdout (`T-304` + `holdout_diag2.out`), `v1` with `Sensex 200d` lost in 2018-19 (`+8.6% / -52.2% DD`, `0/2`), whereas `breadth_gate 200d (0.38/0.45 all_cash)` + `brake (8/16/20d)` made `+21.1% / Sh 1.57 / DD -15.97%` (`2/2` beaten). Yet on 2021-2025 (`W3-0157..0160`), that exact `0.38/0.45` breadth gate lagged the 2025 small/mid-cap chop (`-9.8%` to `-12.3%` in 2025) while index SMA gates made `+2.6%` to `+7.8%` in 2025.
+2. **W2 forecaster history stops at `2021-01-29`:** D3 cannot be evaluated on 2019-2020 stress or 2016-2020 holdout until W2 extends historical predictions back using the W4 2010-2020 stores (`T-299..303`).
+3. **Quality and realised-growth standalone signals fail:** None of `roe`, `ocf_to_pat`, `op_margin_chg`, `q_pat_yoy`, `pat_accel`, or `ttm_rev_yoy` clears `5/5` under the daily gate — forward revenue growth (`score_rev_4q`) and insider conviction (`buy_to_prior_holding_3m`) remain the only two proven standalone engines.
+
+### Statistical position and next
+160 W3 trials counted (`m_total = 734`). Strict multiple-testing controls remain unreachable on 5 years alone (`p ~ 0.13-0.26` on D3 variants vs Midcap 150), making the W1 rebuilt snapshot re-run, blind 2026 look, and W2 historical extension the decisive tests.
+1. Merge `T-277` (BSE announcement features) upon Check 4 PASS.
+2. Re-run `v1` (`W3-0115`) and `D3` candidates (`0124`, `0139`, `0140`, `0148`, `0149`) on the W1 rebuilt snapshot once announced (and test W2 13-source `predictions.parquet` once `T-306` passes check).
+3. Lock `v1` (or `D3` if W2 + W1 pass before lock) and run the single blind 2026 check (`strategy_check` + `strategy_cleanroom`).
