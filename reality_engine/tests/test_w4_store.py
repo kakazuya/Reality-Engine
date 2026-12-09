@@ -12,6 +12,7 @@ from reality_engine.ingestion.w4_store import (
     sha256_text,
     write_dated_store,
 )
+from reality_engine.research.build_run import check_source_columns
 from reality_engine.scripts.ssd_write_lint import lint_source
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -116,6 +117,57 @@ def test_merge_preserves_and_deduplicates(tmp_path):
         meta = con.execute("SELECT run_id, row_count, notes FROM w4_build_meta").fetchall()
         assert len(meta) == 1 and meta[0][0] == "run-2" and meta[0][1] == 3
         assert "merge" in meta[0][2] and "top-up" in meta[0][2]
+    finally:
+        con.close()
+
+
+def _table_cols(con, table):
+    return [r[1] for r in con.execute(f"PRAGMA table_info({table})").fetchall()]
+
+
+def test_build_run_audit_trail_and_provenance_columns(tmp_path):
+    db = tmp_path / "news.db"
+    write_dated_store(db, [make_item(), make_item(url="https://example.com/b", title="B")],
+                      run_id="run-1", script_path="s.py", notes="first")
+    con = connect_ro(db)
+    try:
+        # W1 build_run table: one finished row for this build.
+        runs = con.execute(
+            "SELECT run_id, method, script_path, finished_at FROM build_run").fetchall()
+        assert runs == [("run-1", "w4_store.write_dated_store", "s.py", runs[0][3])]
+        assert runs[0][3]
+        # dated_items passes W1's source-column check and every row is stamped.
+        assert check_source_columns(_table_cols(con, "dated_items")) == []
+        rows = con.execute(
+            "SELECT url, run_id, src_doc, src_row FROM dated_items ORDER BY item_id").fetchall()
+        assert len(rows) == 2
+        for url, run_id, src_doc, src_row in rows:
+            assert run_id == "run-1" and src_doc == url and src_row.startswith("livemint:")
+            assert len(src_row) == len("livemint:") + 16
+    finally:
+        con.close()
+
+
+def test_merge_preserves_build_run_history_and_original_run_id(tmp_path):
+    db = tmp_path / "news.db"
+    write_dated_store(db, [make_item()], run_id="run-1", script_path="s.py")
+    merge_into_store(db, [
+        make_item(),  # exact duplicate: must keep its original run-1 stamp
+        make_item(url="https://example.com/c", title="C", published_at="2024-03-06T00:00:00Z"),
+    ], run_id="run-2", script_path="s.py", notes="top-up")
+
+    con = connect_ro(db)
+    try:
+        # Both batch rows survive in build_run (history, not just the latest).
+        run_ids = {r[0] for r in con.execute("SELECT run_id FROM build_run")}
+        assert run_ids == {"run-1", "run-2"}
+        assert check_source_columns(_table_cols(con, "dated_items")) == []
+        by_title = dict(con.execute("SELECT title, run_id FROM dated_items").fetchall())
+        assert by_title == {"Alpha": "run-1", "C": "run-2"}
+        empty = con.execute(
+            "SELECT COUNT(*) FROM dated_items "
+            "WHERE run_id = '' OR src_doc = '' OR src_row = ''").fetchone()[0]
+        assert empty == 0
     finally:
         con.close()
 

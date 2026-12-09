@@ -21,6 +21,16 @@ merge_into_store(W4_ROOT / "news.db", new_items,    # add to an existing store
 
 Both functions return the store `Path`. `merge_into_store` on a missing file is exactly `write_dated_store`.
 
+### W1 audit trail: `build_run` + `run_id`/`src_doc`/`src_row` (T-299)
+
+Every W4 store carries W1's exact audit trail (`reality_engine/research/build_run.py`): a `build_run` table (one row per batch, written via `BuildRun.start`/`write`/`finish` before `journal_mode=DELETE`) alongside the legacy `w4_build_meta`, and provenance columns on every data row. `merge_into_store` reloads the existing `build_run` rows read-only and preserves them, so batch history accumulates across merges instead of keeping only the latest build.
+
+- `dated_items.run_id` — the build batch that wrote the row. New rows take the current build's `run_id`; a row reloaded during a merge keeps its original `run_id`.
+- `dated_items.src_doc` — the source document (the item `url` unless the fetcher supplied one).
+- `dated_items.src_row` — the source row (`<source_name>:<content_hash[:16]>` unless supplied).
+
+`check_source_columns` on `dated_items` returns `[]` (all three columns present and non-empty on every row). The standalone RBI builder (`rbi_archive_fetcher.write_dated_db`) writes the same columns and `build_run` table next to its key/value `w4_build_meta`, handling legacy stores that lack the columns or the table. The PIB/NSDL side tables (`nsdl_fpi_fortnight_flows`, `nsdl_fpi_daily_flows`) carry `run_id`/`src_doc`/`src_row` too (fortnight: `src_doc` = report `url`, `src_row` = `<report_date>|<sector_name>`; daily: `src_doc` = `url`, `src_row` = `<trade_date>|<asset_class>|<route>`), stamped in `write_pib_nsdl_store` with existing values preserved on merge and prior `build_run` rows passed through `write_dated_store`.
+
 ### SSD Protocol A (mandatory, `docs/SSD_WRITE_PROTOCOL.md` A)
 
 Every build, including merges:
@@ -59,8 +69,15 @@ Merges never patch the live file in place: existing rows are read back through `
 | `isins_json` | TEXT NOT NULL | JSON list of ISINs (possibly empty) |
 | `sectors_json` | TEXT NOT NULL | JSON list of sector/industry labels (possibly empty) |
 | `extra_json` | TEXT | Family-specific extras as JSON, when supplied |
+| `run_id` | TEXT NOT NULL | W1 audit: build batch that wrote the row (original batch kept on merge) |
+| `src_doc` | TEXT NOT NULL | W1 audit: source document (item `url` by default) |
+| `src_row` | TEXT NOT NULL | W1 audit: source row (`<source_name>:<content_hash[:16]>` by default) |
 
 Indexes, created after the load: `ux_dated_items_hash_url` (unique, on `source_name, url, content_hash`), `idx_dated_items_pubdate` (on `published_date, source_name, content_hash`), `idx_dated_items_origin` (on `timestamp_origin, published_at`).
+
+## Schema: `build_run` (W1 audit trail)
+
+One row per build batch (W1 `build_run` DDL — merges preserve prior rows, so history accumulates): `run_id` (PK), `method`, `script_path`, `git_commit`, `git_dirty`, `model`, `gateway`, `harness`, `started_at`, `finished_at`, `reason`, `input_files` (JSON), `bytes_written`, `notes`. Written by `BuildRun.start`/`write` at build start and `finish` (with `bytes_written`) before the journal-mode switch. `w4_build_meta` below is kept unchanged for existing readers.
 
 ## Schema: `w4_build_meta`
 
@@ -105,6 +122,6 @@ Every item is tagged with `CompanySectorTagger.from_db()` (graceful empty fallba
 
 ## Tests
 
-- `reality_engine/tests/test_w4_store.py` (run with pytest, stores only under `tmp_path`): Protocol-A build shape (journal mode, indexes, meta row, dedupe, sort order), merge preserving old rows without duplicates, extra tables, tagger hits for tickers/names/ISINs/sectors and the 12-symbol cap, and an `ssd_write_lint` regression asserting 0 findings on `w4_store.py` and `data_inventory.py`.
+- `reality_engine/tests/test_w4_store.py` (run with pytest, stores only under `tmp_path`): Protocol-A build shape (journal mode, indexes, meta row, dedupe, sort order), merge preserving old rows without duplicates, extra tables, tagger hits for tickers/names/ISINs/sectors and the 12-symbol cap, the W1 `build_run`/`run_id`/`src_doc`/`src_row` audit trail (including merge history and original-run-id preservation), and an `ssd_write_lint` regression asserting 0 findings on `w4_store.py` and `data_inventory.py`.
 - `reality_engine/tests/test_w4_sebi.py`: SEBI listing/detail/RSS parsing (all `href` quoting styles, `totalpage`), `s`->`n` pagination with injected HTTP, a `w4_store` write/merge round-trip under `tmp_path`, and an `ssd_write_lint` regression on `sebi_archive_fetcher.py`.
 - `reality_engine/tests/test_w4_policy.py` (T-287, zero network): DGFT table parsing (all three kinds, `DD/MM/YYYY`, PDF URLs), CCI CSRF extraction + POST pagination + `file_content` URL resolution, and CRISIL end-offset pagination (`start`/`limit`) with stop-before-start and credit upgrade/downgrade tagging, plus a `write_dated_store` + `merge_into_store` round-trip and the 0-finding `ssd_write_lint` check on `policy_archive_fetcher.py`.

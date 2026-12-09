@@ -85,11 +85,15 @@ NSDL_UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 
 FORTNIGHT_DDL = """CREATE TABLE nsdl_fpi_fortnight_flows (
     report_date TEXT, sector_name TEXT, auc_equity_cr REAL, auc_total_cr REAL,
-    net_equity_cr REAL, net_total_cr REAL, url TEXT, content_hash TEXT, fetched_at TEXT)"""
+    net_equity_cr REAL, net_total_cr REAL, url TEXT, content_hash TEXT, fetched_at TEXT,
+    run_id TEXT NOT NULL DEFAULT '', src_doc TEXT NOT NULL DEFAULT '',
+    src_row TEXT NOT NULL DEFAULT '')"""
 DAILY_DDL = """CREATE TABLE nsdl_fpi_daily_flows (
     trade_date TEXT, asset_class TEXT, route TEXT, gross_purchase_cr REAL,
     gross_sales_cr REAL, net_cr REAL, net_usd_mn REAL, usdinr REAL,
-    url TEXT, fetched_at TEXT)"""
+    url TEXT, fetched_at TEXT,
+    run_id TEXT NOT NULL DEFAULT '', src_doc TEXT NOT NULL DEFAULT '',
+    src_row TEXT NOT NULL DEFAULT '')"""
 
 FORTNIGHT_KEY = ("report_date", "sector_name")
 DAILY_KEY = ("trade_date", "asset_class", "route")
@@ -820,11 +824,16 @@ def _dedupe(rows: list[dict], key_fields: tuple[str, ...]) -> list[dict]:
     return list(seen.values())
 
 
-def _read_existing(db_path: Path) -> tuple[list[dict], list[dict], list[dict]]:
-    """(dated_items, fortnight_rows, daily_rows) read read-only; [] if absent."""
+def _read_existing(db_path: Path) -> tuple[list[dict], list[dict], list[dict], list[dict]]:
+    """(dated_items, fortnight, daily, prior build_run rows) read-only.
+
+    Legacy stores without ``build_run`` or without the side-table audit
+    columns simply yield [] / rows lacking those keys; stamping at write
+    time fills the gaps."""
     if not db_path.is_file():
-        return [], [], []
+        return [], [], [], []
     items: list[dict] = []
+    priors: list[dict] = []
     extras: dict[str, list[dict]] = {"nsdl_fpi_fortnight_flows": [], "nsdl_fpi_daily_flows": []}
     con = connect_ro(db_path)
     try:
@@ -841,9 +850,36 @@ def _read_existing(db_path: Path) -> tuple[list[dict], list[dict], list[dict]]:
                 col_sql = ", ".join(f'"{c}"' for c in cols)
                 extras[table] = [dict(zip(cols, r))
                                 for r in con.execute(f"SELECT {col_sql} FROM {table}").fetchall()]
+        if "build_run" in tables:
+            cols = [r[1] for r in con.execute("PRAGMA table_info(build_run)").fetchall()]
+            col_sql = ", ".join(f'"{c}"' for c in cols)
+            priors = [dict(zip(cols, r))
+                      for r in con.execute(f"SELECT {col_sql} FROM build_run").fetchall()]
     finally:
         con.close()
-    return items, extras["nsdl_fpi_fortnight_flows"], extras["nsdl_fpi_daily_flows"]
+    return items, extras["nsdl_fpi_fortnight_flows"], extras["nsdl_fpi_daily_flows"], priors
+
+
+def _stamp_fortnight(row: dict, run_id: str) -> dict:
+    """W1 audit trail for one fortnight row; existing values win on merge."""
+    out = dict(row)
+    out["run_id"] = str(out.get("run_id") or run_id or "").strip()
+    out["src_doc"] = str(out.get("src_doc") or out.get("url") or "").strip()
+    out["src_row"] = str(
+        out.get("src_row")
+        or f"{out.get('report_date') or ''}|{out.get('sector_name') or ''}").strip()
+    return out
+
+
+def _stamp_daily(row: dict, run_id: str) -> dict:
+    """W1 audit trail for one daily row; existing values win on merge."""
+    out = dict(row)
+    out["run_id"] = str(out.get("run_id") or run_id or "").strip()
+    out["src_doc"] = str(out.get("src_doc") or out.get("url") or "").strip()
+    out["src_row"] = str(
+        out.get("src_row")
+        or f"{out.get('trade_date') or ''}|{out.get('asset_class') or ''}|{out.get('route') or ''}").strip()
+    return out
 
 
 def write_pib_nsdl_store(out_path, items, fortnight_rows=None, daily_rows=None, *,
@@ -858,10 +894,12 @@ def write_pib_nsdl_store(out_path, items, fortnight_rows=None, daily_rows=None, 
     (``w4_store.merge_into_store`` cannot be used directly: it rebuilds
     without carrying ``extra_tables``.)"""
     out_path = Path(out_path)
+    resolved_run_id = run_id or f"pib-nsdl-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}"
     new_fort = _dedupe(list(fortnight_rows or []), FORTNIGHT_KEY)
     new_daily = _dedupe(list(daily_rows or []), DAILY_KEY)
+    prior_runs: list[dict] = []
     if merge and out_path.is_file():
-        old_items, old_fort, old_daily = _read_existing(out_path)
+        old_items, old_fort, old_daily, prior_runs = _read_existing(out_path)
         combined_items = old_items + list(items or [])
         combined_fort = _dedupe(old_fort + new_fort, FORTNIGHT_KEY)
         combined_daily = _dedupe(old_daily + new_daily, DAILY_KEY)
@@ -871,15 +909,21 @@ def write_pib_nsdl_store(out_path, items, fortnight_rows=None, daily_rows=None, 
     else:
         combined_items = list(items or [])
         combined_fort, combined_daily = new_fort, new_daily
+    # Stamp the W1 audit trail after dedupe (existing rows pass first, so
+    # their non-empty values are preserved); legacy rows lacking the keys
+    # get the current run_id plus derived src_doc/src_row.
+    combined_fort = [_stamp_fortnight(r, resolved_run_id) for r in combined_fort]
+    combined_daily = [_stamp_daily(r, resolved_run_id) for r in combined_daily]
     combined_fort.sort(key=lambda r: (r.get("report_date") or "", r.get("sector_name") or ""))
     combined_daily.sort(key=lambda r: (r.get("trade_date") or "",
                                        r.get("asset_class") or "", r.get("route") or ""))
     write_dated_store(
         out_path, combined_items,
-        run_id=run_id or f"pib-nsdl-{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}",
+        run_id=resolved_run_id,
         script_path="reality_engine/ingestion/pib_nsdl_fetcher.py",
         notes=notes,
         extra_tables=extra_tables_spec(combined_fort, combined_daily),
+        _prior_build_runs=prior_runs,
     )
     return out_path
 

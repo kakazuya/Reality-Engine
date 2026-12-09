@@ -36,6 +36,8 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 from urllib.parse import urljoin, urlparse, parse_qs
 
+from reality_engine.research.build_run import BuildRun
+
 __all__ = [
     "BASE_URL", "NOTIFICATIONS_URL", "PRESS_RELEASES_URL",
     "NOTIFICATIONS_RSS_URL", "PRESS_RELEASES_RSS_URL", "SECTOR_KEYWORDS",
@@ -597,6 +599,7 @@ DATED_ITEMS_COLUMNS = (
     "source_name", "doc_kind", "published_at", "published_date", "timestamp_origin",
     "fetched_at", "url", "pdf_url", "title", "body", "content_hash",
     "symbols_json", "isins_json", "sectors_json", "extra_json",
+    "run_id", "src_doc", "src_row",
 )
 CREATE_DATED_ITEMS = """
 CREATE TABLE dated_items (
@@ -615,7 +618,10 @@ CREATE TABLE dated_items (
     symbols_json TEXT NOT NULL,
     isins_json TEXT NOT NULL,
     sectors_json TEXT NOT NULL,
-    extra_json TEXT
+    extra_json TEXT,
+    run_id TEXT NOT NULL,
+    src_doc TEXT NOT NULL,
+    src_row TEXT NOT NULL
 )
 """
 CREATE_W4_META = "CREATE TABLE w4_build_meta (key TEXT PRIMARY KEY, value TEXT)"
@@ -647,9 +653,18 @@ def _item_identity(item: dict) -> tuple[str, str]:
 
 
 def _prefer(new: dict, old: dict) -> dict:
-    """Richer item wins (body/pdf present), else keep the newer fetch."""
+    """Richer item wins (body/pdf present), else keep the newer fetch.
+
+    W1 audit values (run_id/src_doc/src_row) are carried over from the
+    losing row when the winner lacks them, so a merge never strips the
+    audit trail an existing row already carries."""
     score = lambda d: (1 if d.get("body") else 0) + (1 if d.get("pdf_url") else 0) + len(str(d.get("body") or "")) / 1e9
-    return new if score(new) >= score(old) else old
+    winner, loser = (new, old) if score(new) >= score(old) else (old, new)
+    out = dict(winner)
+    for k in ("run_id", "src_doc", "src_row"):
+        if not out.get(k) and loser.get(k):
+            out[k] = loser[k]
+    return out
 
 
 def _merge_items(existing: list[dict], new_items: list[dict]) -> list[dict]:
@@ -665,7 +680,7 @@ def _merge_items(existing: list[dict], new_items: list[dict]) -> list[dict]:
 
 
 def items_to_rows(items: list[dict], companies: list[dict] | None = None,
-                  fetched_at: str | None = None) -> list[tuple]:
+                  fetched_at: str | None = None, run_id: str = "") -> list[tuple]:
     """Normalize item dicts -> dated_items tuples, deduped + sorted by
     (published_date, source_name, content_hash). Items without a parseable
     published_date are skipped (published_date is NOT NULL)."""
@@ -706,6 +721,8 @@ def items_to_rows(items: list[dict], companies: list[dict] | None = None,
             if item.get(k):
                 extra = {**extra, k: item[k]}
         extra_json = item.get("extra_json") or json.dumps(extra, sort_keys=True)
+        chash = str(item.get("content_hash") or
+                    compute_content_hash(source, kind, url, title, pdate))
         normalized.append({
             "source_name": source, "doc_kind": kind, "published_at": pat,
             "published_date": pdate,
@@ -713,19 +730,25 @@ def items_to_rows(items: list[dict], companies: list[dict] | None = None,
             "fetched_at": str(item.get("fetched_at") or fetched),
             "url": url, "pdf_url": item.get("pdf_url"),
             "title": title, "body": body or None,
-            "content_hash": str(item.get("content_hash") or
-                                compute_content_hash(source, kind, url, title, pdate)),
+            "content_hash": chash,
             "symbols_json": json.dumps(sorted(symbols)),
             "isins_json": json.dumps(sorted(isins)),
             "sectors_json": json.dumps(sorted(sectors)),
             "extra_json": extra_json,
+            "run_id": str(item.get("run_id") or run_id or "").strip(),
+            "src_doc": str(item.get("src_doc") or url).strip(),
+            "src_row": str(item.get("src_row") or f"{source}:{chash[:16]}").strip(),
         })
     merged = _merge_items([], normalized)
     return [tuple(row[c] for c in DATED_ITEMS_COLUMNS) for row in merged]
 
 
 def _load_existing(out: Path) -> list[dict]:
-    """Existing dated_items rows (read-only) as dicts, for incremental merge."""
+    """Existing dated_items rows (read-only) as dicts, for incremental merge.
+
+    Legacy stores built before the W1 audit columns (``run_id``/``src_doc``/
+    ``src_row``) lack those columns: only the columns actually present are
+    selected, and the missing audit keys are filled at write time."""
     if not out.exists():
         return []
     try:
@@ -734,8 +757,11 @@ def _load_existing(out: Path) -> list[dict]:
     except Exception:
         return []
     try:
-        cur = con.execute(f"SELECT {', '.join(DATED_ITEMS_COLUMNS)} FROM dated_items")
-        cols = [d[0] for d in cur.description]
+        present = [r[1] for r in con.execute("PRAGMA table_info(dated_items)").fetchall()]
+        cols = [c for c in DATED_ITEMS_COLUMNS if c in present]
+        if not cols:
+            return []
+        cur = con.execute(f"SELECT {', '.join(cols)} FROM dated_items")
         return [dict(zip(cols, r)) for r in cur.fetchall()]
     except Exception:
         return []
@@ -743,21 +769,68 @@ def _load_existing(out: Path) -> list[dict]:
         con.close()
 
 
+def _load_build_runs(out: Path) -> list[dict]:
+    """Existing ``build_run`` rows (read-only), [] when the table is absent."""
+    if not out.exists():
+        return []
+    try:
+        from reality_engine.db.readonly import connect_ro
+        con = connect_ro(out)
+    except Exception:
+        return []
+    try:
+        cols = [r[1] for r in con.execute("PRAGMA table_info(build_run)").fetchall()]
+        if not cols:
+            return []
+        col_sql = ", ".join(f'"{c}"' for c in cols)
+        return [dict(zip(cols, r))
+                for r in con.execute(f"SELECT {col_sql} FROM build_run").fetchall()]
+    except Exception:
+        return []
+    finally:
+        con.close()
+
+
+def _prior_run_row(row: dict) -> tuple:
+    """One ``build_run`` row tuple (W1 column order) from a prior-run dict."""
+    input_files = row.get("input_files")
+    if not isinstance(input_files, str):
+        input_files = json.dumps(input_files or [])
+    return (
+        row.get("run_id"), row.get("method"), row.get("script_path"),
+        row.get("git_commit"), row.get("git_dirty"), row.get("model"),
+        row.get("gateway"), row.get("harness"), row.get("started_at"),
+        row.get("finished_at"), row.get("reason"), input_files,
+        row.get("bytes_written"), row.get("notes"),
+    )
+
+
 def write_dated_db(items: list[dict], out: str | Path, *,
                    companies: list[dict] | None = None,
                    fetched_at: str | None = None,
-                   meta: dict | None = None) -> int:
+                   meta: dict | None = None,
+                   run_id: str | None = None) -> int:
     """Protocol-A write: merge with any existing store (read-only), build a new
     <out>.tmp file sorted by (published_date, source_name, content_hash),
     bulk-load, index AFTER load, ANALYZE, then atomic os.replace.
+
+    Every row carries the W1 audit trail (``run_id``/``src_doc``/``src_row``)
+    and the store keeps W1's ``build_run`` table (prior runs preserved on
+    merge) alongside the legacy key/value ``w4_build_meta``.
 
     Returns the row count written. Never writes to the live file in place.
     """
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
     existing = _load_existing(out)
+    prior_runs = _load_build_runs(out)
+    current_run = BuildRun.start(
+        method="rbi_archive_fetcher.write_dated_db", script=__file__,
+        reason=str((meta or {}).get("reason") or "W4 RBI dated build"),
+        run_id=run_id,
+    )
     rows = items_to_rows(_merge_items(existing, list(items or [])), companies=companies,
-                         fetched_at=fetched_at)
+                         fetched_at=fetched_at, run_id=current_run.run_id)
     tmp = Path(str(out) + ".tmp")
     if tmp.exists():
         tmp.unlink()
@@ -775,6 +848,17 @@ def write_dated_db(items: list[dict], out: str | Path, *,
         db.execute("PRAGMA temp_store=MEMORY")
         db.execute(CREATE_DATED_ITEMS)
         db.execute(CREATE_W4_META)
+        current_run.write(db)  # creates W1's build_run table
+        prior_rows = [
+            _prior_run_row(r) for r in prior_runs
+            if str(r.get("run_id") or "") != current_run.run_id
+        ]
+        for i in range(0, len(prior_rows), BATCH_ROWS):
+            db.executemany(
+                "INSERT OR REPLACE INTO build_run VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                prior_rows[i:i + BATCH_ROWS],
+            )
+        db.commit()
         db.execute("BEGIN")
         for i in range(0, len(rows), BATCH_ROWS):
             db.executemany(INSERT_DATED, rows[i:i + BATCH_ROWS])
@@ -789,6 +873,11 @@ def write_dated_db(items: list[dict], out: str | Path, *,
                    "ON dated_items (published_date, source_name)")
         db.execute("CREATE INDEX idx_dated_items_url ON dated_items (url)")
         db.execute("ANALYZE")
+        db.commit()
+        _notes = (meta or {}).get("notes")
+        current_run.finish(
+            db, bytes_written=tmp.stat().st_size,
+            notes=str(_notes) if _notes else None)
         db.commit()
         db.execute("PRAGMA journal_mode=DELETE")
     except Exception:
