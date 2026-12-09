@@ -49,6 +49,7 @@ One row per line, kept in its section.
 - T-272 | OPEN W1 orchestrator | P1 | W1-D scoped store hygiene (F18 F24 F27 F28 F29 F31 F32 F33 F34 F35-F39) | accept: python -m pytest -q reality_engine/tests/data_audit -k 'F18 or F24 or F27 or F28 or F29 or F31 or F32 or F33 or F34 or F35 or F36 or F37 or F38 or F39' | from: OBJECTIVE W1, Shivam 9 Dec | opened 2026-12-09
 - T-274 | OPEN W1 orchestrator | P1 | W1-audit-trail: build_run table plus run_id and source on every rebuilt row | accept: python -c "import pathlib,sys;sys.exit(0 if pathlib.Path('reality_engine/research/build_run.py').exists() else 1)" | from: OBJECTIVE W1, Shivam 9 Dec | opened 2026-12-09
 - T-290 | OPEN W1 orchestrator | P1 | W1-gaps: raw inputs the rebuild lacks (NSE corporate announcements for NSE-only listings, corporate-action broadcast dates, pre-2022-09 XBRL balance sheets, NSE bhavcopy 2022-08-08) | accept: python -c "import pathlib,sys;sys.exit(0 if pathlib.Path('docs/research/REBUILD_2026-12.md').exists() else 1)" | from: W1 silo C report | opened 2026-12-09
+- T-307 | OPEN W1 orchestrator | P1 | W1 assembly: one rebuilt snapshot truth_2026-12-10 from silos A B C D | accept: python -m pytest -q reality_engine/tests/data_audit (W1_AUDIT=1, W1_DATA=<snapshot dir>) passes on truth_2026-12-10.duckdb | from: OBJECTIVE W1, Shivam 9 Dec | opened 2026-12-10
 
 ## OCR and extraction
 
