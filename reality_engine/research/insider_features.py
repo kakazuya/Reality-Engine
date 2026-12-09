@@ -4,7 +4,9 @@ Builds deduplicated trade events from the snapshot tables ``nse_insider``,
 ``nse_pit_filings`` + ``nse_pit_xbrl_facts`` and ``bse_insider``, then monthly
 month-end features per company at each panel (rebalance) date. Every event
 carries ``known_at`` = earliest source-published time, never the trade date;
-an event counts from the first trading session on/after ``known_at``.
+an event counts at signal date D only if ``known_at`` is at or before 15:30
+IST on D (session close) — anything published after 15:30 IST counts from
+the next trading session.
 
 Reads snapshot tables by name so it re-runs on the W1-rebuilt snapshot.
 Output is one new parquet written once (sorted), plus a coverage JSON.
@@ -29,6 +31,7 @@ import numpy as np
 import pandas as pd
 
 IST_OFFSET = pd.Timedelta(hours=5, minutes=30)
+SESSION_CLOSE_IST = pd.Timedelta(hours=15, minutes=30)
 PROMOTER_GROUPS = ("promoter", "promoter_group")
 DIRECTOR_KMP_GROUPS = ("director", "kmp")
 
@@ -175,8 +178,11 @@ def dedupe_events(events: pd.DataFrame) -> pd.DataFrame:
     Revision chains are collapsed before loading (XBRL); here the same
     disclosure arriving from two sources (e.g. a BSE row also present in
     ``nse_insider``) is merged on (entity, person, qty, acq_from, txn_class).
-    The kept row has the earliest ``known_at``; a real published time beats
-    the BSE shard fallback at equal times.
+    A row with a real published time always beats a row whose ``known_at``
+    is the BSE shard-month fallback (``known_at_quality='shard_fallback'``),
+    even when the shard time is earlier: the shard time is not a publication
+    time and can precede the true publication. Among published rows the
+    earliest ``known_at`` wins.
     """
     if events.empty:
         return events.copy()
@@ -185,8 +191,9 @@ def dedupe_events(events: pd.DataFrame) -> pd.DataFrame:
     ev["txn_class"] = ev["txn_class"].fillna("other")
     ev["acq_from"] = pd.to_datetime(ev["acq_from"], errors="coerce")
     ev["known_at"] = pd.to_datetime(ev["known_at"], errors="coerce")
-    ev["_quality_rank"] = np.where(ev["known_at_quality"].eq("published"), 0, 1)
-    ev = ev.sort_values(["known_at", "_quality_rank", "source"]).drop_duplicates(
+    ev["_quality_rank"] = np.where(
+        ev["known_at_quality"].eq("published") & ev["known_at"].notna(), 0, 1)
+    ev = ev.sort_values(["_quality_rank", "known_at", "source"]).drop_duplicates(
         subset=["entity_id", "person_norm", "qty", "acq_from", "txn_class"], keep="first")
     ev = ev.drop(columns=["_quality_rank"]).sort_values(
         ["entity_id", "known_at", "source", "source_id"]).reset_index(drop=True)
@@ -194,9 +201,20 @@ def dedupe_events(events: pd.DataFrame) -> pd.DataFrame:
 
 
 def first_session_on_or_after(known_at: pd.Series, sessions: pd.DatetimeIndex) -> pd.Series:
-    """First trading session date on/after each known_at (IST date)."""
-    ist_day = (known_at + IST_OFFSET).dt.normalize()
-    pos = np.searchsorted(sessions.values, ist_day.values, side="left")
+    """First trading session at/after each ``known_at`` under the session-close rule.
+
+    An event counts at a signal date D only if its ``known_at_utc`` is at or
+    before 15:30 IST on D. Published at/before 15:30 IST: effective the
+    first session on/after that IST day. Published after 15:30 IST: defer
+    one calendar day, then the first session on/after that (so an event at
+    16:00 IST on a month-end is excluded that month-end and included at the
+    next signal date). Exactly 15:30 IST counts the same day.
+    """
+    ist = known_at + IST_OFFSET
+    ist_day = ist.dt.normalize()
+    after_close = ist > (ist_day + SESSION_CLOSE_IST)
+    candidate = ist_day.where(~after_close.fillna(False), ist_day + pd.Timedelta(days=1))
+    pos = np.searchsorted(sessions.values, candidate.values, side="left")
     out = pd.Series(pd.NaT, index=known_at.index, dtype="datetime64[ns]")
     valid = pos < len(sessions)
     out.loc[valid] = sessions.values[pos[valid]]
@@ -356,10 +374,16 @@ def load_bse_insider(con, entities) -> pd.DataFrame:
     The snapshot's BSE rows carry no published/disseminated time
     (``known_at_utc`` is NULL on all rows in truth_2026-12-08) and the JSON
     holds only the credit/debit (trade) date. ``known_at`` therefore falls
-    back to the monthly shard end date — a conservative upper bound, flagged
-    ``known_at_quality='shard_fallback'``. Rows that duplicate an
-    ``nse_insider`` disclosure are merged by ``dedupe_events`` onto the real
-    published time.
+    back to the shard end date (23:59 IST on the last date in the shard
+    file's ``YYYY-MM-DD_YYYY-MM-DD.csv`` range; every shard in this snapshot
+    is a calendar month, so that date is the month-end), flagged
+    ``known_at_quality='shard_fallback'``. That fallback is NOT a guaranteed
+    upper bound on the true publication time: 523 deduped events kept a BSE
+    shard row over a published NSE/XBRL duplicate because the shard time
+    was earlier than the true publication (117 of them market trades).
+    ``dedupe_events`` therefore always prefers a real
+    published row over a shard-fallback row; BSE-only rows still carry the
+    shard time.
     """
     raw = con.execute("SELECT file, line_no, isin, person, raw_json FROM bse_insider").df()
     parsed = pd.json_normalize(raw["raw_json"].map(lambda s: json.loads(s) if isinstance(s, str) else {}))
@@ -396,7 +420,7 @@ def load_bse_insider(con, entities) -> pd.DataFrame:
 # --------------------------------------------------------------------------- #
 # Monthly features
 # --------------------------------------------------------------------------- #
-FEATURE_COLUMNS = [
+BASE_FEATURE_COLUMNS = [
     "entity_id", "date",
     "insider_net_to_mcap", "insider_net_1m_to_mcap", "insider_net_3m_to_mcap",
     "insider_net_6m_to_mcap", "promoter_net_1m_to_mcap", "promoter_net_3m_to_mcap",
@@ -408,18 +432,39 @@ FEATURE_COLUMNS = [
     "nonmarket_net_6m_to_mcap", "has_insider_event_6m",
 ]
 
+# Every market-cap ratio (all ``*_to_mcap`` columns). Missing/invalid market
+# cap -> NaN for these (never 0.0); counts and flags stay 0/False.
+RATIO_FEATURES = [c for c in BASE_FEATURE_COLUMNS if c.endswith("_to_mcap")]
+CLIP_FEATURES = [f"{c}_clip" for c in RATIO_FEATURES]
+FEATURE_COLUMNS = BASE_FEATURE_COLUMNS + CLIP_FEATURES
+
+INSIDER_WARNINGS = [
+    "Raw *_to_mcap ratios can be extreme: the worst row is INE284S "
+    "(insider_net_6m_to_mcap reaches about -2945 in early 2024), driven by a "
+    "single source sell value of Rs 5.499e13 (5.498689e13 in nse_insider, "
+    "SJS / Evergraph Holdings, acq_from 2023-08-22) divided by a normal "
+    "market cap of about Rs 2.13e10 at 2023-08-31 — a huge source value, "
+    "not a tiny market cap. Books must use the <feature>_clip columns "
+    "(winsorised to [-1, 1]) or apply their own guard; do not feed the raw "
+    "ratio columns into a book unguarded."
+]
+
 
 def build_monthly_features(events: pd.DataFrame, panel: pd.DataFrame,
                            sessions: pd.DatetimeIndex) -> pd.DataFrame:
     """Month-end features for every (entity_id, date) row of ``panel``.
 
     ``panel`` needs ``entity_id, date, mcap``. Windows use the event's
-    effective date (first trading session on/after ``known_at``): an event
-    counts at signal date D iff ``D - months < effective <= D`` — strictly
-    point-in-time. Net features are 0.0 when no qualifying event falls in
-    the window; ``n_market_events_6m``/``has_insider_event_6m`` distinguish
+    effective date (see ``first_session_on_or_after``: ``known_at`` at or
+    before 15:30 IST counts that session, after 15:30 IST the next): an
+    event counts at signal date D iff ``D - months < effective <= D`` —
+    strictly point-in-time. Market-cap ratios are 0.0 when no qualifying
+    event falls in the window and the market cap is known, and NaN when the
+    market cap is missing/invalid (counts and flags stay 0/False);
+    ``n_market_events_6m``/``has_insider_event_6m`` distinguish
     "no trades" from "no coverage". ``insider_net_to_mcap`` is the 3-month
-    all-insider column under the old panel's name.
+    all-insider column under the old panel's name. Every ratio also gets a
+    ``<feature>_clip`` companion winsorised to [-1, 1]; raw columns are kept.
     """
     ev = events.copy()
     ev["known_at"] = pd.to_datetime(ev["known_at"], errors="coerce")
@@ -453,9 +498,20 @@ def build_monthly_features(events: pd.DataFrame, panel: pd.DataFrame,
         dates = grp["date"].to_numpy(dtype="datetime64[ns]")
         rec = {"entity_id": eid, "date": grp["date"]}
         if g is None:
-            for c in FEATURE_COLUMNS[2:]:
-                rec[c] = (0 if c.startswith("n_") else False if c.startswith(("cluster", "promoter_sell", "has_"))
-                          else np.nan if c == "days_since_last_buy" else 0.0)
+            mcaps_none = (pd.to_numeric(grp["mcap"], errors="coerce") if "mcap" in grp
+                          else pd.Series(np.nan, index=grp.index))
+            mcap_ok = (mcaps_none.notna() & (mcaps_none > 0)).to_numpy()
+            for c in BASE_FEATURE_COLUMNS[2:]:
+                if c in RATIO_FEATURES:
+                    rec[c] = np.where(mcap_ok, 0.0, np.nan)
+                elif c.startswith("n_"):
+                    rec[c] = 0
+                elif c.startswith(("cluster", "promoter_sell_veto", "has_")):
+                    rec[c] = False
+                elif c == "days_since_last_buy":
+                    rec[c] = np.nan
+                else:
+                    rec[c] = 0.0
             rows.append(pd.DataFrame(rec))
             continue
         eff = g["effective"].to_numpy(dtype="datetime64[ns]")
@@ -472,7 +528,7 @@ def build_monthly_features(events: pd.DataFrame, panel: pd.DataFrame,
         buy_eff = eff[g["is_buy"].to_numpy()]
         buy_person = g.loc[g["is_buy"], "person_code"].to_numpy()
         is_mkt = g["txn_class"].isin(["market_buy", "market_sell"]).to_numpy()
-        cols = {c: [] for c in FEATURE_COLUMNS[2:]}
+        cols = {c: [] for c in BASE_FEATURE_COLUMNS[2:]}
         mcaps = grp["mcap"].to_numpy() if "mcap" in grp else np.full(len(grp), np.nan)
         for d, mc_raw in zip(dates, mcaps):
             mc = float(mc_raw) if pd.notna(mc_raw) and float(mc_raw) > 0 else np.nan
@@ -504,12 +560,14 @@ def build_monthly_features(events: pd.DataFrame, panel: pd.DataFrame,
             vals["days_since_last_buy"] = (float((pd.Timestamp(d) - pd.Timestamp(buy_eff[b30 - 1])).days)
                                            if b30 > 0 else np.nan)
             vals["insider_net_to_mcap"] = vals["insider_net_3m_to_mcap"]
-            for c in FEATURE_COLUMNS[2:]:
+            for c in BASE_FEATURE_COLUMNS[2:]:
                 cols[c].append(vals.get(c, np.nan))
         rec.update(cols)
         rows.append(pd.DataFrame(rec))
-    out = pd.concat(rows, ignore_index=True) if rows else pd.DataFrame(columns=FEATURE_COLUMNS)
+    out = pd.concat(rows, ignore_index=True) if rows else pd.DataFrame(columns=BASE_FEATURE_COLUMNS)
     out["date"] = pd.to_datetime(out["date"])
+    for c in RATIO_FEATURES:
+        out[f"{c}_clip"] = out[c].clip(lower=-1.0, upper=1.0)
     return out.sort_values(["entity_id", "date"]).reset_index(drop=True)[FEATURE_COLUMNS]
 
 
@@ -573,9 +631,13 @@ def coverage_report(events: pd.DataFrame, features: pd.DataFrame, load_stats: di
     return {"load_stats": load_stats, "by_year": by_year, "by_source": by_source,
             "feature_share_by_year": share, "source_known_at_max": ends,
             "published_sources": {s: v for s, v in ends.items() if s != "bse_insider"},
+            "warnings": INSIDER_WARNINGS,
+            "ratio_features": RATIO_FEATURES, "clip_features": CLIP_FEATURES,
             "bse_note": ("bse_insider has no published time in the snapshot "
                          "(known_at_utc NULL); shard month-end fallback, "
-                         "used only where it does not duplicate a published row.")}
+                         "used only for BSE-only rows — a published duplicate "
+                         "always wins in dedupe, even when the shard time is "
+                         "earlier than the true publication.")}
 
 
 def compare_with_old(features: pd.DataFrame, panel: pd.DataFrame) -> dict:
@@ -608,7 +670,9 @@ def signal_check(features: pd.DataFrame, panel: pd.DataFrame) -> dict:
     ``ret_ex_6m``/``ret_ex_12m`` are targets only. Labelled signal discovery,
     not a book result. Splits: 2021-2023 and 2024-2025.
     """
-    cols = [c for c in FEATURE_COLUMNS[2:]
+    # Base features only: the *_clip companions are winsorised copies of the
+    # raw ratios, not separate signals, so they are not scored here.
+    cols = [c for c in BASE_FEATURE_COLUMNS[2:]
             if c not in ("promoter_sell_veto_6m", "cluster_buy_flag", "has_insider_event_6m")]
     keep = ["entity_id", "date", *[c for c in ("ret_ex_6m", "ret_ex_12m") if c in panel]]
     m = features.merge(panel[keep], on=["entity_id", "date"], how="inner")
@@ -636,6 +700,25 @@ def signal_check(features: pd.DataFrame, panel: pd.DataFrame) -> dict:
 # --------------------------------------------------------------------------- #
 # CLI
 # --------------------------------------------------------------------------- #
+def write_features_parquet(features: pd.DataFrame, path: Path,
+                           warnings: list[str] | None = None) -> None:
+    """Write parquet with the extreme-ratio warnings in the file metadata."""
+    warns = INSIDER_WARNINGS if warnings is None else warnings
+    try:
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+    except ImportError:
+        features.to_parquet(path, index=False)
+        return
+    table = pa.Table.from_pandas(features, preserve_index=False)
+    meta = dict(table.schema.metadata or {})
+    payload = json.dumps(warns).encode("utf-8")
+    meta[b"insider_features_warnings"] = payload
+    meta[b"warnings"] = payload
+    table = table.replace_schema_metadata(meta)
+    pq.write_table(table, path)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--snapshot", required=True, help="DuckDB snapshot (explicit; no default)")
@@ -680,9 +763,11 @@ def main(argv=None) -> int:
     if out_path.exists() and not args.overwrite:
         print(f"refusing to overwrite existing output (written once): {out_path}", file=sys.stderr)
         return 3
-    tmp = out_path.with_suffix(".tmp.parquet")
-    features.to_parquet(tmp, index=False)
-    tmp.replace(out_path)
+    # Build both outputs to temp files in the same folder, then replace —
+    # a failed run leaves the previous outputs untouched.
+    tmp = out_path.with_name(f"{out_path.stem}.tmp.parquet")
+    cov_tmp = cov_path.with_name(f"{cov_path.stem}.tmp.json")
+    write_features_parquet(features, tmp)
 
     report = coverage_report(events, features, load_stats)
     report["snapshot"] = str(snap)
@@ -691,7 +776,9 @@ def main(argv=None) -> int:
     report["rows"] = int(len(features))
     report["old_vs_new"] = compare_with_old(features, panel)
     report["signal_check"] = signal_check(features, panel)
-    cov_path.write_text(json.dumps(report, indent=1, default=str), encoding="utf-8")
+    cov_tmp.write_text(json.dumps(report, indent=1, default=str), encoding="utf-8")
+    tmp.replace(out_path)
+    cov_tmp.replace(cov_path)
     print(f"wrote {out_path} ({len(features):,} rows)")
     print(f"wrote {cov_path}")
     return 0

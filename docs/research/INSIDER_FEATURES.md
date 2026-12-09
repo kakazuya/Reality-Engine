@@ -1,7 +1,7 @@
 # Insider and promoter trade features, point in time (T-276, W3)
 
 Code: `reality_engine/research/insider_features.py`. Tests:
-`reality_engine/tests/test_insider_features.py` (9 passed).
+`reality_engine/tests/test_insider_features.py` (14 passed).
 
 ```bash
 PYTHONPATH=. python -m reality_engine.research.insider_features \
@@ -34,24 +34,63 @@ After dedupe: 368,013 events.
 
 - **known_at** is the earliest source-published time (`known_at_utc`, already
   resolved from `disseminated_at`/`broadcast_at` in the snapshot), never the
-  trade date. An event counts from the first trading session on/after
-  `known_at` (sessions from `px_daily`).
+  trade date. An event counts at signal date D only if its `known_at` is at
+  or before 15:30 IST on D (the session close): published at/before 15:30
+  IST it counts from the first trading session on/after that IST day;
+  published after 15:30 IST it counts from the next trading session
+  (sessions from `px_daily`). An event at 16:00 IST on a month-end is
+  therefore excluded at that month-end and included at the next. (Round-1
+  fix: the old IST-date normalisation counted same-day after-close
+  publications; the checker found 20,082 market events published after
+  15:30 IST on a panel date.)
 - **XBRL** (`nse_pit_*`): one event per `Disclosure<N>` context — acquirer
   (`NameOfThePerson`), category (`CategoryOfPerson`), transaction type and
   mode, quantity, value, prior holding, from/to dates; company ISIN from the
   `MainI` context. `prev_app_id` chains collapse to the latest revision
   only; its events carry the revision's `known_at_utc` (revised values were
-  not public earlier). Derivative-only contexts are skipped.
+  not public earlier). **In this snapshot that logic never fires**: all 14
+  distinct `prev_app_id` values (15 rows) point outside `nse_pit_filings`
+  and 0 rows have their previous filing present, so no revision chain with
+  both ends exists here — latest-revision handling is covered only by the
+  unit test (`test_revision_chain_counts_once`). Derivative-only contexts
+  are skipped.
 - **BSE** (`bse_insider.raw_json`): the snapshot rows carry **no published
   time at all** (`known_at_utc` is NULL on all 179,679 rows) and the JSON
-  holds only the credit/debit trade date. `known_at` therefore falls back
-  to the monthly shard end date, flagged
-  `known_at_quality='shard_fallback'`. BSE rows duplicating an
-  `nse_insider` disclosure merge onto the real published time in dedupe, so
-  the fallback only ever applies to BSE-only rows, and always late, never
-  early.
+  holds only the credit/debit trade date. BSE-only rows therefore still
+  carry the shard fallback time, flagged
+  `known_at_quality='shard_fallback'`: 23:59 IST on the last date in the
+  shard file's `YYYY-MM-DD_YYYY-MM-DD.csv` range. What the evidence shows:
+  every one of the 65 shard files in this snapshot is a calendar month
+  (2017-02-01_2017-02-28 through 2022-06-01_2022-06-30), so the fallback
+  date is a month-end — but it is **not** a guaranteed upper bound on the
+  true publication time, and the earlier "always late, never early" claim
+  was wrong. 523 deduped events (117 market trades) duplicated a published
+  NSE/XBRL disclosure but, under the old earliest-time ordering, kept the
+  BSE row because its shard time was earlier than the true publication —
+  i.e. the fallback precedes the truth for those rows (767 BSE duplicate
+  rows in total have a shard time before the earliest published time in
+  their dedupe group). Dedupe now always prefers the real published row
+  over a shard-fallback row, so those 523 duplicates use the true
+  publication time (kept BSE events fall 48,942 → 48,419 and
+  `nse_insider` rises by the same 523; total events unchanged at
+  368,013); for BSE-only rows the
+  shard time cannot be verified against any publication time in the
+  snapshot and remains a residual point-in-time risk.
 - **Dedupe**: same trade in several sources merges on (entity, person,
-  qty, acq_from, txn_class), keeping the earliest published time.
+  qty, acq_from, txn_class). Rows with a real published time rank before
+  shard-fallback rows, then earliest published time wins — so among
+  published duplicates the earliest published time is kept, which is
+  point-in-time safe. **Open risk for W1**: this key can also collapse
+  distinct same-filing tranches, because it carries neither the source
+  context nor the value. Example: app 1730 (LAMOSAIC, 2026-07-07) has 24
+  `Disclosure` contexts of 30,000 sold each by the same person with the
+  same `acq_from` (values stepping 1,230,000 / 1,233,000 / 1,236,000 and
+  prior holdings stepping down by 30,000 per context — sequential
+  tranches, not duplicates) and they collapse to 1 event. In total 6,521
+  dedupe key groups contain rows with differing `value_inr` (counting a
+  missing value as distinct). Resolving
+  tranche identity (source context / prior holding) is left to W1; this
+  round does not change the key, so the event count is unchanged.
 - **Company resolution**: by ISIN, never symbol alone. `nse_insider` has no
   ISIN column, so symbol+known-date windows (`nse_symbol_isin` union
   `symbol_isin_history`) map to the ISIN the symbol denoted that day, then
@@ -82,12 +121,23 @@ date, strictly `effective <= date`:
 - `days_since_last_buy`, `n_market_events_6m`, `has_insider_event_6m`.
 - Separate: `esop_buy_6m_to_mcap`, `pledge_create_6m_to_mcap`,
   `nonmarket_net_6m_to_mcap` (off-market/gift/inter-se signed).
+- Every `*_to_mcap` ratio above also has a `<feature>_clip` companion
+  winsorised to [-1, 1] (raw columns kept unchanged).
 
-Net features are 0.0 when no qualifying event falls in the window;
-`has_insider_event_6m`/`n_market_events_6m` separate "no trades" from "no
-coverage". Ratios are NaN where panel market cap is missing. **Extremes are
-kept, not clipped**: `insider_net_3m_to_mcap` ranges to −2618 (tiny or
-wrong market caps in the panel) — clip or guard before any book use.
+Net features are 0.0 when no qualifying event falls in the window and the
+market cap is known; `has_insider_event_6m`/`n_market_events_6m` separate
+"no trades" from "no coverage". **Every market-cap ratio is NaN (never
+0.0) where panel market cap is missing or invalid** — including
+entity-months with no events at all (2,891 such entity-months were 0.0 in
+round 1); counts and flags stay 0/False there. **Extremes are kept in the
+raw columns, with winsorised companions**: each ratio also has a
+`<feature>_clip` column clipped to [-1, 1]. The worst raw row is not a
+tiny-market-cap artefact: INE284S reaches −2618 on
+`insider_net_3m_to_mcap` (2023-10-31) because one source sell value is
+Rs 5.499e13 (`nse_insider` SJS / Evergraph Holdings, 5.498689e13,
+acq_from 2023-08-22) divided by a normal market cap of about Rs 2.13e10.
+The same warning is written into the coverage JSON (`warnings`) and the
+parquet metadata: books must use the `_clip` columns or their own guard.
 
 ## Coverage and continuity
 
@@ -95,8 +145,8 @@ Events and companies with ≥1 event, by year (after dedupe):
 
 | Year | Events | Companies | Share of month-ends with any event in prior 6m |
 |---|---|---|---|
-| 2021 | 40,057 | 1,484 | 0.581 |
-| 2022 | 23,171 | 1,321 | 0.520 |
+| 2021 | 40,059 | 1,484 | 0.577 |
+| 2022 | 23,180 | 1,321 | 0.525 |
 | 2023 | 17,220 | 859 | 0.348 |
 | 2024 | 15,665 | 914 | 0.320 |
 | 2025 | 12,804 | 987 | 0.297 |
@@ -118,35 +168,36 @@ mode Buy/Sell incl. ESOP, 91-day window) vs new 3-month market-only net:
 
 | Year | Rows | Old non-blank | Spearman corr | Old blank, new non-zero | Old blank, any new event (6m) |
 |---|---|---|---|---|---|
-| 2021 | 11,421 | 3,818 | 0.680 | 593 | 2,819 |
-| 2022 | 12,039 | 3,064 | 0.710 | 653 | 3,198 |
-| 2023 | 13,513 | 2,921 | 0.788 | 26 | 1,784 |
-| 2024 | 17,038 | 3,306 | 0.793 | 24 | 2,147 |
-| 2025 | 16,124 | 2,722 | 0.764 | 31 | 2,060 |
-| 2026 | 15,506 | 1,160 | 0.782 | 1,092 | 3,219 |
+| 2021 | 11,421 | 3,818 | 0.690 | 588 | 2,774 |
+| 2022 | 12,039 | 3,064 | 0.704 | 671 | 3,257 |
+| 2023 | 13,513 | 2,921 | 0.792 | 27 | 1,788 |
+| 2024 | 17,038 | 3,306 | 0.792 | 22 | 2,143 |
+| 2025 | 16,124 | 2,722 | 0.768 | 23 | 2,054 |
+| 2026 | 15,506 | 1,160 | 0.790 | 1,079 | 3,219 |
 
 Correlation is high where both exist; the differences are the ESOP/mode
 exclusion, dedupe, and ISIN resolution. In 2026 the old column dies
-(non-blank falls to 1,160) while the new one keeps 1,092 non-zero values
+(non-blank falls to 1,160) while the new one keeps 1,079 non-zero values
 the old left blank — the XBRL handover working as intended.
 
 ## Signal check (signal discovery, not a book result)
 
 Mean per-month Spearman rank correlation with next 6/12-month excess return
 (panel `ret_ex_6m`/`ret_ex_12m` as target only), 36 months in 2021–2023,
-24/21 months in 2024–2025:
+24/21 months in 2024–2025. Base features only — the `_clip` companions are
+winsorised copies and are not scored separately:
 
 | Feature | 2021–23 →6m | 2021–23 →12m | 2024–25 →6m | 2024–25 →12m |
 |---|---|---|---|---|
-| insider_net_6m_to_mcap | +0.057 | +0.070 | +0.004 | +0.009 |
-| insider_net_3m_to_mcap | +0.051 | +0.064 | +0.012 | +0.015 |
-| promoter_net_6m_to_mcap | +0.036 | +0.040 | −0.005 | +0.002 |
-| nonprom_dir_kmp_net_6m_to_mcap | +0.021 | +0.036 | +0.012 | +0.008 |
-| n_buyers_6m | +0.021 | +0.016 | +0.016 | +0.019 |
-| buy_to_prior_holding_3m | +0.024 | +0.019 | +0.018 | +0.026 |
-| days_since_last_buy | −0.025 | −0.027 | −0.036 | −0.047 |
-| esop_buy_6m_to_mcap | −0.046 | −0.067 | +0.004 | +0.009 |
-| pledge_create_6m_to_mcap | −0.018 | −0.032 | +0.021 | +0.033 |
+| insider_net_6m_to_mcap | +0.061 | +0.073 | +0.008 | +0.013 |
+| insider_net_3m_to_mcap | +0.052 | +0.065 | +0.017 | +0.020 |
+| promoter_net_6m_to_mcap | +0.038 | +0.041 | −0.005 | +0.002 |
+| nonprom_dir_kmp_net_6m_to_mcap | +0.023 | +0.037 | +0.015 | +0.011 |
+| n_buyers_6m | +0.021 | +0.015 | +0.015 | +0.019 |
+| buy_to_prior_holding_3m | +0.022 | +0.018 | +0.018 | +0.026 |
+| days_since_last_buy | −0.023 | −0.025 | −0.036 | −0.047 |
+| esop_buy_6m_to_mcap | −0.049 | −0.072 | −0.000 | +0.003 |
+| pledge_create_6m_to_mcap | −0.021 | −0.036 | +0.019 | +0.030 |
 
 Honest read: insider net buying carried a real but modest rank signal in
 2021–2023 and faded to near zero in 2024–2025; recency of the last buy
@@ -160,5 +211,18 @@ objective it must be re-run on the rebuilt snapshot before acceptance.
   not present in this worktree; the brief's stated finding (old column reads
   only `nse_insider`, ending 2 May 2026) was re-verified directly against
   the snapshot tables above.
-- BSE shard-end `known_at` is an upper-bound fallback, not a publish time.
-- Extreme ratios from panel market caps (see above) are flagged, unclipped.
+- BSE-only rows carry the shard-month-end fallback `known_at` (no BSE
+  publish times exist in the snapshot). It is not a verified upper bound:
+  523 deduped events kept a BSE shard row over a published duplicate
+  because the shard time was earlier than the true publication (those now
+  dedupe onto the published time); BSE-only rows cannot be checked and
+  remain a residual point-in-time risk.
+- No `prev_app_id` chain with both ends present exists in this snapshot
+  (14 distinct values, all outside `nse_pit_filings`), so latest-revision
+  logic is unit-test-only here.
+- The dedupe key may collapse distinct same-filing tranches (app 1730:
+  24 contexts × 30,000 sold → 1 event; 6,521 key groups with differing
+  `value_inr`) — open risk for W1, listed above with counts.
+- Extreme raw ratios (see above) are flagged in the coverage JSON and
+  parquet metadata; raw columns are kept and `<feature>_clip` companions
+  are provided — books must use the `_clip` columns or their own guard.

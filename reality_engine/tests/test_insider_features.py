@@ -5,8 +5,9 @@ import pandas as pd
 import pytest
 
 from reality_engine.research.insider_features import (
-    EVENT_COLUMNS, build_monthly_features, classify_person, classify_txn,
-    dedupe_events, latest_revision_app_ids, map_symbol_to_entity,
+    CLIP_FEATURES, EVENT_COLUMNS, RATIO_FEATURES, build_monthly_features,
+    classify_person, classify_txn, dedupe_events, latest_revision_app_ids,
+    map_symbol_to_entity,
 )
 
 SESSIONS = pd.bdate_range("2024-01-01", "2024-12-31")
@@ -154,3 +155,64 @@ def test_no_events_company_gets_zero_features():
     assert row["insider_net_3m_to_mcap"] == 0.0
     assert np.isnan(row["days_since_last_buy"])
     assert bool(row["has_insider_event_6m"]) is False
+
+
+def test_after_close_on_month_end_excluded_then_included_next():
+    # 10:30 UTC = 16:00 IST on Fri 2024-03-29, a panel (month-end) date:
+    # published after the 15:30 IST close, so it must not count that day.
+    p = panel(dates=("2024-02-29", "2024-03-29", "2024-04-30"))
+    f = feats([ev(known="2024-03-29 10:30")], p=p)
+    assert at(f, "2024-03-29")["insider_net_3m_to_mcap"] == 0.0
+    assert at(f, "2024-04-30")["insider_net_3m_to_mcap"] == pytest.approx(0.01)
+    # Exactly 15:30 IST (10:00 UTC) is at the close and counts the same day.
+    f2 = feats([ev(known="2024-03-29 10:00")], p=p)
+    assert at(f2, "2024-03-29")["insider_net_3m_to_mcap"] == pytest.approx(0.01)
+
+
+def test_dedupe_published_beats_earlier_shard_fallback():
+    bse = ev(known="2024-03-31 18:29", source="bse_insider", sid="bse:1")
+    bse["known_at_quality"] = "shard_fallback"
+    pub = ev(known="2024-04-02 05:00", source="nse_insider", sid="nse:1")
+    deduped = dedupe_events(pd.DataFrame([bse, pub], columns=EVENT_COLUMNS))
+    assert len(deduped) == 1
+    assert deduped.iloc[0]["source"] == "nse_insider"
+    assert deduped.iloc[0]["known_at"] == pd.Timestamp("2024-04-02 05:00")
+
+
+def test_missing_mcap_no_events_ratios_nan_counts_zero():
+    f = feats([ev(entity="OTHER")], p=panel(mcap=np.nan))
+    row = at(f, "2024-03-31")
+    for c in RATIO_FEATURES + CLIP_FEATURES:
+        assert np.isnan(row[c]), c
+    assert row["n_buyers_3m"] == 0
+    assert row["n_market_events_6m"] == 0
+    assert row["buy_to_prior_holding_3m"] == 0.0
+    assert bool(row["cluster_buy_flag"]) is False
+    assert bool(row["promoter_sell_veto_6m"]) is False
+    assert bool(row["has_insider_event_6m"]) is False
+    assert np.isnan(row["days_since_last_buy"])
+
+
+def test_missing_mcap_with_event_ratios_nan_not_zero():
+    f = feats([ev()], p=panel(mcap=np.nan))
+    row = at(f, "2024-03-31")
+    assert np.isnan(row["insider_net_3m_to_mcap"])
+    assert np.isnan(row["insider_net_3m_to_mcap_clip"])
+    assert bool(row["has_insider_event_6m"]) is True
+    assert row["n_buyers_3m"] == 1
+
+
+def test_clip_companions_winsorise_extreme_ratios():
+    events = [ev(person="Promoter Ltd", group="promoter", txn="market_sell",
+                 value=2_500_000.0)]
+    f = feats(events)
+    assert set(CLIP_FEATURES) <= set(f.columns)
+    row = at(f, "2024-03-31")
+    assert row["insider_net_3m_to_mcap"] == pytest.approx(-2.5)
+    assert row["insider_net_3m_to_mcap_clip"] == pytest.approx(-1.0)
+    assert row["promoter_net_selling_6m_to_mcap"] == pytest.approx(2.5)
+    assert row["promoter_net_selling_6m_to_mcap_clip"] == pytest.approx(1.0)
+    # In-range ratios pass through unchanged.
+    row2 = at(feats([ev()]), "2024-03-31")
+    assert row2["insider_net_3m_to_mcap_clip"] == pytest.approx(
+        row2["insider_net_3m_to_mcap"])
