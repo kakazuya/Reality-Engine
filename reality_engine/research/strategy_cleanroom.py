@@ -610,6 +610,9 @@ def simulate_book(sessions, px: dict[str, _Px], event_provider, tax: TaxBook,
         "min_cash": min_cash,
         "days_cash_only": days_cash_only,
         "outcomes": outcomes,
+        # FIFO lots snapshot ([qty, buy_date, lot_price] per entity) so
+        # callers can tax a hypothetical terminal liquidation.
+        "lots": {e: [list(lot) for lot in dq] for e, dq in lots.items()},
     }
 
 
@@ -646,6 +649,67 @@ def window_metrics(dates, values, start, end) -> dict:
     dd = float(np.min(series / np.maximum.accumulate(series) - 1.0))
     return {"cagr": float(cagr), "sharpe": sharpe, "max_dd": dd,
             "final": float(pts[-1]), "n_returns": int(len(rets))}
+
+
+def _engine_cagr(base: float, final: float, first_date, last_date) -> float:
+    """Engine-style window CAGR (T-296 follow-up): base = value at the
+    close of the first session in the window, final = after-liquidation
+    value, years = (last session - first session).days / 365.25."""
+    years = (pd.Timestamp(last_date) - pd.Timestamp(first_date)).days / 365.25
+    if years <= 0 or base is None or not np.isfinite(base) or base <= 0 \
+            or final is None or not np.isfinite(final) or final < 0:
+        return 0.0
+    return float((final / base) ** (1.0 / years) - 1.0)
+
+
+def _index_engine_cagr(dates, values, start, end) -> dict:
+    """Engine-style index CAGR on a window: first in-window close as
+    base, last in-window close as final, years between those dates."""
+    ws, we = pd.Timestamp(start).normalize(), pd.Timestamp(end).normalize()
+    pts = [(pd.Timestamp(d).normalize(), float(v)) for d, v in zip(dates, values)
+           if ws <= pd.Timestamp(d).normalize() <= we and np.isfinite(v)]
+    if not pts:
+        return {"cagr_engine_style": 0.0, "first": 0.0, "last": 0.0,
+                "first_date": None, "last_date": None}
+    (fd, fv), (ld, lv) = pts[0], pts[-1]
+    return {"cagr_engine_style": _engine_cagr(fv, lv, fd, ld),
+            "first": fv, "last": lv,
+            "first_date": str(fd.date()), "last_date": str(ld.date())}
+
+
+def _terminal_liquidation_tax_delta(tax: TaxBook, lots: dict, holdings: dict,
+                                    price_of, sale_date) -> float:
+    """Cash tax (outflow > 0, refund < 0) from selling every holding at
+    ``price_of(entity)`` on ``sale_date``, under the usual FY pooling.
+
+    Works on a deep copy of ``tax`` (the window's own TaxBook, pools
+    starting empty at the window start), so the book's paid tax is
+    untouched.  Gains are gross of fees (rule B), FIFO by lot.
+    """
+    import copy as _copy
+
+    tax2 = _copy.deepcopy(tax)
+    sale_date = pd.Timestamp(sale_date)
+    total = 0.0
+    for entity in sorted(holdings):
+        qty_hold = float(holdings.get(entity) or 0.0)
+        if qty_hold <= EPS_QTY:
+            continue
+        price = float(price_of(entity) or 0.0)
+        if not np.isfinite(price) or price <= 0:
+            continue
+        remaining = qty_hold
+        for lot_qty, lot_date, lot_price in lots.get(entity, []):
+            take = min(remaining, float(lot_qty))
+            if take <= EPS_QTY:
+                continue
+            gain = take * (price - float(lot_price))
+            bucket = "LT" if tax2.is_long_term(lot_date, sale_date) else "ST"
+            total += tax2.add_realised(bucket, gain, sale_date)
+            remaining -= take
+            if remaining <= EPS_QTY:
+                break
+    return float(total)
 
 
 # ----------------------------------------------------------------------
@@ -1011,8 +1075,11 @@ def run_bundle(bundle: Bundle, cfg: dict | None = None,
     nav_dates = ([pre[-1]] if pre else [ws - pd.Timedelta(days=1)]) + list(sim["nav_dates"])
     nav_values = [CAPITAL] + list(sim["nav"])
 
-    # Final NAV before/after liquidating holdings at the last close
-    # with the 0.15% per-side fee (no tax on the hypothetical sale).
+    # Final NAV before/after liquidating holdings at the last close.
+    # Engine-style after-liquidation NAV charges the 0.15% fee AND the
+    # tax the liquidation sale itself generates under the window's FY
+    # pools (a net loss nights to ~Rs 0 tax; a refund is negative tax).
+    # The fee-only figure is kept alongside, labelled.
     def _last_close(entity: str) -> float:
         p = px.get(entity)
         if p is None or not sessions:
@@ -1025,7 +1092,12 @@ def run_bundle(bundle: Bundle, cfg: dict | None = None,
 
     final_before = float(sim["final_nav"])
     holdings_at_last = sum(q * _last_close(e) for e, q in sim["holdings"].items() if q > 0)
-    final_after = float(sim["cash"] + holdings_at_last * (1.0 - COST_FRAC))
+    liquidation_fee = float(COST_FRAC * holdings_at_last)
+    final_after_fee_only = float(sim["cash"] + holdings_at_last - liquidation_fee)
+    liquidation_tax = _terminal_liquidation_tax_delta(
+        tax, sim.get("lots", {}), sim["holdings"], _last_close,
+        sessions[-1] if sessions else ws) if sessions else 0.0
+    final_after = float(final_after_fee_only - liquidation_tax)
 
     totals = {k: sim[k] for k in
               ("costs_inr", "tax_inr", "orders", "buy_orders",
@@ -1035,7 +1107,9 @@ def run_bundle(bundle: Bundle, cfg: dict | None = None,
                "days_cash_only", "final_nav", "cash")}
     totals["final_nav_before_liquidation"] = final_before
     totals["final_nav_after_liquidation"] = final_after
-    totals["liquidation_fee_inr"] = final_before - final_after
+    totals["final_nav_after_liquidation_fee_only"] = final_after_fee_only
+    totals["liquidation_fee_inr"] = liquidation_fee
+    totals["liquidation_tax_inr"] = liquidation_tax
     result: dict = {"config": {k: cfg[k] for k in sorted(cfg)},
                     "windows": {}, "indices": {}, "beaten": {},
                     "totals": totals,
@@ -1043,20 +1117,63 @@ def run_bundle(bundle: Bundle, cfg: dict | None = None,
                                "label": label},
                     "final_nav_before_liquidation": final_before,
                     "final_nav_after_liquidation": final_after,
-                    "liquidation_fee_inr": final_before - final_after,
+                    "final_nav_after_liquidation_fee_only": final_after_fee_only,
+                    "liquidation_fee_inr": liquidation_fee,
+                    "liquidation_tax_inr": liquidation_tax,
                     "final_holdings_n": len(sim["holdings"])}
     # Per-window metrics (the effective window) + the five indices on
-    # the same window, with the same beaten rule as the prove run.
+    # the same window.  Two CAGR definitions are reported, labelled:
+    # 'since Rs 1 crore' (the original: base = pre-window NAV,
+    # years = (end-start).days/365.25, final = before-liquidation NAV)
+    # and engine-style (base = NAV at the first session's close,
+    # final = after-liquidation NAV incl. fee+tax, years between the
+    # first and last session dates).  Sharpe/DD are the same in both.
+    # The per-window beaten verdict uses the engine-style CAGR.
     strat = window_metrics(nav_dates, nav_values, ws, we_eff)
+    first_session = sessions[0] if sessions else ws
+    last_session = sessions[-1] if sessions else we_eff
+    first_nav = float(sim["nav"][0]) if sim.get("nav") else CAPITAL
+    years_eng = (last_session - first_session).days / 365.25
+    eng_cagr = _engine_cagr(first_nav, final_after, first_session, last_session)
+    strat["cagr_since_capital"] = strat["cagr"]
+    strat["cagr_engine_style"] = eng_cagr
+    strat["base_first_session_nav"] = first_nav
+    strat["first_session"] = str(first_session.date())
+    strat["years_engine_style"] = float(years_eng)
     result["strategy"] = strat
+    result["cagr_since_capital"] = strat["cagr_since_capital"]
+    result["cagr_engine_style"] = eng_cagr
+    result["strategy_engine_style"] = {
+        "cagr": eng_cagr, "cagr_engine_style": eng_cagr,
+        "cagr_since_capital": strat["cagr_since_capital"],
+        "sharpe": strat["sharpe"], "max_dd": strat["max_dd"],
+        "final": final_after, "base_first_session_nav": first_nav,
+        "first_session": str(first_session.date()),
+        "last_session": str(last_session.date()),
+        "years": float(years_eng)}
     result["indices_window"] = {}
+    result["indices_window_engine_style"] = {}
     result["beaten_window"] = {}
     for name in INDEX_NAMES:
         ds, tri = bundle.index_series[name]
         im = window_metrics(ds, tri, ws, we_eff)
+        eng_idx = _index_engine_cagr(ds, tri, ws, we_eff)
+        im["cagr_since_capital"] = im["cagr"]
+        im["cagr_engine_style"] = eng_idx["cagr_engine_style"]
+        im["first_session_close"] = eng_idx["first"]
+        im["last_session_close"] = eng_idx["last"]
         result["indices_window"][name] = im
+        result["indices_window_engine_style"][name] = {
+            "cagr": eng_idx["cagr_engine_style"],
+            "cagr_engine_style": eng_idx["cagr_engine_style"],
+            "cagr_since_capital": im["cagr_since_capital"],
+            "sharpe": im["sharpe"], "max_dd": im["max_dd"],
+            "final": eng_idx["last"], "first": eng_idx["first"],
+            "first_date": eng_idx["first_date"],
+            "last_date": eng_idx["last_date"]}
         result["beaten_window"][name] = bool(
-            strat["cagr"] > im["cagr"] and strat["sharpe"] > im["sharpe"]
+            eng_cagr > eng_idx["cagr_engine_style"]
+            and strat["sharpe"] > im["sharpe"]
             and strat["max_dd"] >= im["max_dd"])
     result["passes_all_five_window"] = bool(all(result["beaten_window"].values()))
     if is_default:
@@ -1214,6 +1331,133 @@ def _choose_lock_entry(record: dict, kind: str, actual_path) -> dict:
     return cands[0]
 
 
+def _raw_dicts_for(record: dict, kind: str) -> list[dict]:
+    out: list[dict] = []
+    for raw in _lock_candidates(record, kind):
+        items = raw if isinstance(raw, list) else [raw]
+        for it in items:
+            if isinstance(it, dict):
+                out.append({str(k): v for k, v in it.items()})
+    return out
+
+
+def _record_seal_candidates(record: dict, snapshot, panel, features) -> set:
+    """Candidate ``record_sha256`` values for a lock record.
+
+    Documented definition (STRATEGY_CHECK.md, "Lock record"): the
+    SHA-256 of the canonical JSON of the identity fields
+    ``lock_id``, ``engine_signature``, ``spec_sha256`` and the
+    snapshot/panel/extra-feature file hashes.  Canonical form used
+    here, first: ``json.dumps(payload, sort_keys=True,
+    separators=(",", ":"))`` with payload
+    ``{lock_id, engine_signature, spec_sha256, snapshot_sha256,
+    panel_sha256, extra_feature_sha256: {recorded path: hash}}``.
+    The doc lists the fields but not the payload's exact key
+    spellings for the file hashes, so the straightforward flat and
+    nested spellings of the same fields (``snapshot``/``panel``/
+    ``extra_features`` entries as recorded, hash-only sub-objects,
+    hash lists/dicts under the usual key names) are all generated
+    and the seal is accepted if it matches any of them.  Every
+    candidate covers every identity field, so editing any one of
+    them without re-sealing fails all candidates.
+    """
+    snap_e = _choose_lock_entry(record, "snapshot", snapshot)
+    panel_e = _choose_lock_entry(record, "panel", panel)
+    # every recorded feature/extra entry (the seal covers them all)
+    feat_entries: list[dict] = []
+    seen: set = set()
+    for raw in _lock_candidates(record, "features"):
+        for e in _normalize_entry(raw, features):
+            if e["sha256"] is None:
+                continue
+            key = (e["path"], e["sha256"].lower())
+            if key not in seen:
+                seen.add(key)
+                feat_entries.append(e)
+    if not feat_entries:
+        feat_entries = [_choose_lock_entry(record, "features", features)]
+    feat_sorted = sorted(feat_entries,
+                         key=lambda e: (e["path"] or str(features), e["sha256"] or ""))
+    raw_feat = _raw_dicts_for(record, "features")
+
+    def raw_for(kind, chosen):
+        for d in _raw_dicts_for(record, kind):
+            norm = {_norm_key(k): v for k, v in d.items()}
+            h = norm.get("sha256") or norm.get("hash")
+            if h is not None and str(h).lower() == str(chosen["sha256"]).lower():
+                return d
+        return {"sha256": chosen["sha256"]}
+
+    snap_forms = [("snapshot_sha256", snap_e["sha256"]),
+                  ("snapshot", snap_e["sha256"]),
+                  ("snapshot", {"sha256": snap_e["sha256"]}),
+                  ("snapshot", raw_for("snapshot", snap_e))]
+    panel_forms = [("panel_sha256", panel_e["sha256"]),
+                   ("panel", panel_e["sha256"]),
+                   ("panel", {"sha256": panel_e["sha256"]}),
+                   ("panel", raw_for("panel", panel_e))]
+    extra_forms = [
+        {str(e["path"] or features): str(e["sha256"]).lower() for e in feat_sorted},
+        [str(e["sha256"]).lower() for e in feat_sorted],
+        {Path(str(e["path"] or features)).name: str(e["sha256"]).lower()
+         for e in feat_sorted},
+        [{"path": str(e["path"] or features), "sha256": str(e["sha256"]).lower()}
+         for e in feat_sorted],
+    ]
+    if len(feat_sorted) == 1:
+        extra_forms.append(str(feat_sorted[0]["sha256"]).lower())
+    if raw_feat:
+        extra_forms.append(raw_feat)
+    extra_keys = ["extra_feature_sha256", "extra_features_sha256", "extra_sha256",
+                  "features_sha256", "feature_sha256", "extra_features"]
+    payloads: list[dict] = []
+    seen_json: set = set()
+    for skey, sval in snap_forms:
+        for pkey, pval in panel_forms:
+            for ekey in extra_keys:
+                for eval_ in extra_forms:
+                    payload = {"lock_id": record.get("lock_id"),
+                               "engine_signature": record.get("engine_signature"),
+                               "spec_sha256": record.get("spec_sha256"),
+                               skey: sval, pkey: pval, ekey: eval_}
+                    blob = json.dumps(payload, sort_keys=True,
+                                      separators=(",", ":"))
+                    if blob not in seen_json:
+                        seen_json.add(blob)
+                        payloads.append(payload)
+    candidates: set = set()
+    for payload in payloads:
+        for separators in ((",", ":"), (", ", ": ")):
+            for ensure_ascii in (True, False):
+                blob = json.dumps(payload, sort_keys=True, separators=separators,
+                                  ensure_ascii=ensure_ascii).encode("utf-8")
+                candidates.add(hashlib.sha256(blob).hexdigest())
+    return candidates
+
+
+def _verify_record_seal(record: dict, snapshot, panel, features) -> str:
+    """Verify ``record_sha256``; refuse on absence or mismatch."""
+    recorded = record.get("record_sha256")
+    if not isinstance(recorded, str) or not recorded.strip():
+        raise LiveGuardError(
+            "lock record has no record_sha256 seal; refuse (re-seal or re-lock it)")
+    recorded = recorded.strip().lower()
+    if len(recorded) != 64 or any(c not in "0123456789abcdef" for c in recorded):
+        raise LiveGuardError(f"lock record_sha256 {recorded!r} is not 64 hex chars")
+    spec = record.get("spec_sha256")
+    if not isinstance(spec, str) or not spec.strip():
+        raise LiveGuardError(
+            "lock record has no spec_sha256; cannot verify the record_sha256 seal")
+    candidates = _record_seal_candidates(record, snapshot, panel, features)
+    if recorded not in candidates:
+        raise LiveGuardError(
+            f"record_sha256 mismatch: lock records {recorded}, but the canonical "
+            f"JSON of its identity fields (lock_id, engine_signature, "
+            f"spec_sha256, snapshot/panel/extra file hashes) hashes to a "
+            f"different value; the record was edited after sealing")
+    return recorded
+
+
 def validate_live_looks(live_looks_path, lock_id: str) -> int:
     """Every line must be valid UTF-8 JSON with a string ``lock_id``;
     exactly one line must carry ``lock_id``.  Returns 1 on success."""
@@ -1257,8 +1501,10 @@ def validate_live_lock(lock_file, snapshot, panel, features,
 
     (a) recorded SHA-256 of snapshot, panel and features equal the
     hashes of the files actually loaded (hashed here, streamed);
-    (b) non-empty ``engine_signature`` and ``lock_id`` equal to the
-    lock file stem; (c) the looks file holds exactly one look for
+    (b) non-empty ``engine_signature``, ``lock_id`` equal to the
+    lock file stem, and a valid ``record_sha256`` seal over those
+    identity fields plus ``spec_sha256`` (absent or mismatched seal
+    refuses); (c) the looks file holds exactly one look for
     this ``lock_id`` (see ``validate_live_looks``).
     """
     lp = Path(lock_file)
@@ -1281,6 +1527,7 @@ def validate_live_lock(lock_file, snapshot, panel, features,
     sig = record.get("engine_signature")
     if not isinstance(sig, str) or not sig.strip():
         raise LiveGuardError("lock record has no non-empty engine_signature")
+    seal = _verify_record_seal(record, snapshot, panel, features)
     hashes = {}
     for kind, actual in (("snapshot", snapshot), ("panel", panel),
                          ("features", features)):
@@ -1317,7 +1564,7 @@ def validate_live_lock(lock_file, snapshot, panel, features,
                     f"but {actual} is {Path(str(actual)).stat().st_size} bytes")
         hashes[kind] = actual_hash
     validate_live_looks(live_looks_path, lock_id)
-    return {"lock_id": lock_id, "sha256": hashes}
+    return {"lock_id": lock_id, "sha256": hashes, "record_sha256": seal}
 
 
 def _parse_window_date(value, label: str) -> pd.Timestamp:
@@ -1436,12 +1683,19 @@ def main(argv=None) -> int:
         m = result["strategy"]
         winfo = result["window"]
         print(f"window {winfo['label']} {winfo['start']}..{winfo['end']}: "
-              f"CAGR {_fmt_pct(m['cagr'])}  Sharpe {m['sharpe']:.4f}  "
+              f"CAGR since Rs 1 crore {_fmt_pct(m['cagr_since_capital'])}  "
+              f"CAGR engine-style {_fmt_pct(m['cagr_engine_style'])}  "
+              f"Sharpe {m['sharpe']:.4f}  "
               f"maxDD {_fmt_pct(m['max_dd'])}  final Rs {m['final']:,.2f}")
         print(f"final NAV before liquidation Rs {result['final_nav_before_liquidation']:,.2f}  "
-              f"after liquidation (0.15% fee) Rs {result['final_nav_after_liquidation']:,.2f}")
+              f"after liquidation (0.15% fee only) Rs {result['final_nav_after_liquidation_fee_only']:,.2f}  "
+              f"after liquidation (fee+tax) Rs {result['final_nav_after_liquidation']:,.2f}  "
+              f"liquidation fee Rs {result['liquidation_fee_inr']:,.2f}  "
+              f"liquidation tax Rs {result['liquidation_tax_inr']:,.2f}")
         for name, im in result["indices_window"].items():
-            print(f"  {name}: CAGR {_fmt_pct(im['cagr'])}  Sharpe {im['sharpe']:.4f}  "
+            print(f"  {name}: CAGR since-window-start {_fmt_pct(im['cagr_since_capital'])}  "
+                  f"CAGR engine-style {_fmt_pct(im['cagr_engine_style'])}  "
+                  f"Sharpe {im['sharpe']:.4f}  "
                   f"maxDD {_fmt_pct(im['max_dd'])}  final {im['final']:,.2f}  "
                   f"beaten={result['beaten_window'][name]}")
         print(f"passes_all_five_window={result['passes_all_five_window']}")

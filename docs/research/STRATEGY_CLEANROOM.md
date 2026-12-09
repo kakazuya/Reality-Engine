@@ -302,15 +302,27 @@ costs and tax are exactly as above, except the fiscal-year tax
 pools start empty at the window start (a window inside a fiscal
 year is taxed only on gains realised inside the window).
 
-Output adds, for that one window: final NAV before liquidation
-and after liquidating holdings at the last close with the 0.15%
-fee (no tax is charged on the hypothetical liquidation), CAGR on
-the window length (`years = (end − start).days / 365.25`, base
-Rs 1 crore, as in decision 19 above; the reported CAGR is on the
-before-liquidation NAV series), Sharpe, maximum drawdown, costs,
-tax, orders, dropped buys, and the five indices on the same
-window with a per-window verdict (`passes_all_five_window`: the
-same beaten rule as decision 19, applied to this one window).
+Output adds, for that one window: final NAV before liquidation;
+after liquidating every holding at the last close with the 0.15%
+fee only; and after liquidating with the fee **and the tax that
+liquidation sale generates** under the window's fiscal-year
+pools (gains gross of fees, FIFO lots; a net loss nets to ~Rs 0
+and can refund tax already paid in the window, shown as a
+negative liquidation tax). Two CAGRs are reported, labelled:
+**CAGR since Rs 1 crore** (the original definition: base Rs 1
+crore pre-window, final = before-liquidation NAV,
+`years = (end − start).days / 365.25`) and **CAGR engine-style**
+(base = NAV at the close of the first session of the window,
+final = after-liquidation NAV including fee+tax,
+`years = (last session − first session).days / 365.25`). Sharpe
+and maximum drawdown are the same under both. The five indices
+get both CAGRs too (engine-style: their first and last in-window
+closes as base/final, years between those dates), and the
+per-window verdict (`passes_all_five_window`) uses the
+engine-style CAGR with the same beaten rule as decision 19.
+Costs, tax, orders and dropped buys are as above; tax here is
+the in-window realised tax (the liquidation tax is reported
+separately, see above).
 
 ### Guarded live mode: `--window live`
 
@@ -336,22 +348,43 @@ before any data is loaded beyond hashing:
    changed snapshot cannot pass on stat alone. If the record also
    carries a path or a size for a file, those must match the file
    loaded (path compared by basename).
-2. **Lock identity.** The record has a non-empty
+2. **Lock identity and seal.** The record has a non-empty
    `engine_signature` and a `lock_id` equal to the lock file stem
-   (the filename without `.json`).
+   (the filename without `.json`), and a valid `record_sha256`
+   seal (absent or mismatched refuses). Per
+   `docs/research/STRATEGY_CHECK.md` ("Lock record") the seal is
+   the SHA-256 of the canonical JSON of its identity fields
+   (`lock_id`, `engine_signature`, `spec_sha256`, and the
+   snapshot/panel/extra-feature file hashes); the primary
+   canonical form implemented here is
+   `json.dumps(payload, sort_keys=True, separators=(",", ":"))`
+   over `{lock_id, engine_signature, spec_sha256,
+   snapshot_sha256, panel_sha256, extra_feature_sha256:
+   {recorded path: hash}}`, UTF-8 encoded. Because the doc lists
+   the fields but not the payload's exact key spellings for the
+   file hashes, the straightforward flat/nested spellings of the
+   same fields are also generated and the seal is accepted if it
+   matches any of them; every candidate covers every identity
+   field, so editing any one of them without re-sealing fails.
+   A record with no `spec_sha256` cannot be sealed and refuses.
 3. **One logged look.** The looks file (default
    `D:/RealityEngine/objective/live_looks.jsonl`) contains exactly
    one line with that exact `lock_id`, and every line is valid
    UTF-8 JSON with a string `lock_id`.
 
-Canonical lock record (nested `files`/`hashes` containers and
-`{path, sha256, size}` entries are also accepted, but this is the
-form to write):
+A real lock record (as written by `factor_loop lock` /
+`strategy_check lock` + seal; flat `*_sha256` keys and nested
+`files`/`hashes` containers are also accepted for the hashes):
 
 ```json
 {"lock_id": "<file stem>", "engine_signature": "<non-empty>",
- "snapshot_sha256": "<64 hex>", "panel_sha256": "<64 hex>",
- "features_sha256": "<64 hex>"}
+ "spec_sha256": "<64 hex>", "record_sha256": "<64 hex>",
+ "snapshot": {"name": "...", "path": "...", "sha256": "<64 hex>",
+              "size_bytes": 0},
+ "panel": {"name": "...", "path": "...", "sha256": "<64 hex>",
+           "size_bytes": 0},
+ "extra_features": [{"name": "...", "path": "...",
+                     "sha256": "<64 hex>", "size_bytes": 0}]}
 ```
 
 Any window touching 2026 without `--window live` is refused
@@ -365,37 +398,42 @@ only read, never written.
 
 | Metric | Clean-room | Engine fresh-book | Difference (ours − engine) |
 |---|---|---|---|
-| Final NAV after liquidation (Rs) | 96,94,848.27 | 97,24,104.05 | −29,255.78 |
+| Final NAV after liquidation, fee+tax (Rs) | 97,26,540.72 | 97,24,104.05 | +2,436.67 |
 | Final NAV before liquidation (Rs) | 97,09,367.25 | — | — |
-| CAGR | −5.7168% | −4.68% | −1.0368 pp |
+| Final NAV after liquidation, fee only (Rs) | 96,94,848.27 | — | — |
+| Liquidation tax (Rs) | −31,692.46 (full refund) | ≈0 net (loss) | — |
+| CAGR engine-style | −4.6309% | −4.68% | +0.0491 pp |
+| CAGR since Rs 1 crore | −5.7168% | — | — |
 | Sharpe | −0.3080 | −0.285 | −0.0230 |
 | Max drawdown | −11.4441% | −11.45% | +0.0059 pp |
 | Costs (Rs) | 64,483.50 | 79,083.21 | −14,599.71 |
+| Tax in-window / net incl. liquidation (Rs) | 31,692.46 / 0.00 | ≈0 | — |
 | Orders | 150 | 150 | 0 |
 | Dropped buys | 21 | 21 | 0 |
 
-Orders, dropped buys and maximum drawdown match; the money
-differences (final NAV, costs, Sharpe) are attributed to the
-known sizing-to-cash residual described under Attribution above:
-under rule (A) this tool scales the day's planned buys pro rata
-when cash is short, so it executes less buy value (hence Rs
-14,599.71 less in slice fees) than an engine that sizes orders to
-cash at creation. That attribution is by consistency with the
-T-293 measurements, not proof.
+With the engine-style CAGR definition (first-session-close base
+Rs 99,60,374.07, after-liquidation final including fee+tax,
+183/365.25 years) the CAGR gap closes from −1.0368 pp (old
+definition) to +0.0491 pp, and the final NAV lands Rs 2,436.67
+(+0.025%) from the engine's. The liquidation sale nets a loss:
+it refunds the Rs 31,692.46 of in-window tax, so net tax
+including liquidation is Rs 0.00, matching the engine's ≈Rs 0.
 
-CAGR is unexplained in part, and say so plainly: ours is on the
-before-liquidation series over (end − start).days/365.25 from a
-Rs 1 crore base (decision 19). Annualising the engine's own
-after-liquidation final NAV over the same 183 days gives −5.43%,
-not its reported −4.68%, so at least 0.75 pp of the 1.0368 pp
-gap is a CAGR-definition difference between the two reports that
-the numbers given do not explain. Against that final-implied
-−5.43%, the remaining gap is −0.29 pp (before-liquidation basis),
-consistent with the sizing-to-cash residual above.
+Remaining differences, attributed to the known sizing-to-cash
+residual described under Attribution above: orders, dropped
+buys, maximum drawdown and engine-style CAGR match (CAGR within
+0.05 pp); costs are Rs 14,599.71 lower here because under rule
+(A) this tool scales the day's planned buys pro rata when cash
+is short, executing less buy value (hence fewer slice fees)
+than an engine that sizes orders to cash at creation, and the
+Sharpe gap (−0.0230, similar to the prove-window −0.029) is the
+same residual's path effect. That attribution is by consistency
+with the T-293 measurements, not proof; no other difference is
+left unexplained on this window.
 
 ## Verification
 
-- `test_strategy_cleanroom.py`: 15 tests pass — the 6 original
+- `test_strategy_cleanroom.py`: 17 tests pass — the 6 original
   hand-computed tests (staged buy/sell with hand-computed NAV,
   costs and ST tax; pro-rata cash scaling; buy dropped at the
   session cap; FY tax netting with refund and LT exemption;
@@ -403,13 +441,18 @@ consistent with the sizing-to-cash residual above.
   pre-window-then-in-window signal dates by hand; a two-stock
   window-start run by hand (pre-window signal trades session 1,
   Rs 1 crore start, hand-computed orders/costs/final NAV before
-  and after liquidation); each live-guard refusal (snapshot/
-  panel/features hash mismatch or missing, empty/missing
-  signature, lock_id ≠ file stem, looks file with zero/two
+  and after liquidation, engine-style CAGR from the hand-computed
+  first-session base); terminal liquidation tax by hand (gain
+  taxed at 20% ST, loss refunding tax already paid, window book
+  untouched); each live-guard refusal (snapshot/panel/features
+  hash mismatch or missing, empty/missing signature,
+  `record_sha256` seal tampered/absent/wrong and missing
+  `spec_sha256`, lock_id ≠ file stem, looks file with zero/two
   matching lines, invalid JSON, missing/non-string lock_id,
   invalid UTF-8, empty file); the 2026-without-live refusal at
   API and CLI (exit 2); live-without-lock and bad-lock CLI
-  refusals (exit 2).
+  refusals (exit 2). The default prove run is unchanged after
+  the T-296 follow-ups (same numbers as the primary row above).
 - Real-data run reproduces the ledger's session count (1,240) and
   return count (1,239); cash minimum is Rs 0 under rule (A).
 - Snapshot opened read-only; no ledger, lock or live-store writes.

@@ -20,6 +20,7 @@ from reality_engine.research.strategy_cleanroom import (
     _Px,
     _RateRow,
     _signal_dates_for_window,
+    _terminal_liquidation_tax_delta,
     adv20,
     main,
     run_bundle,
@@ -272,11 +273,48 @@ def test_window_start_uses_pre_window_signal_by_hand():
     assert result["totals"]["costs_inr"] == pytest.approx(3_000.0)
     assert result["totals"]["tax_inr"] == pytest.approx(0.0)
     assert result["final_nav_before_liquidation"] == pytest.approx(9_997_000.0)
-    # liquidation fee 0.15% x Rs 20,00,000 holdings = Rs 3,000
+    # liquidation fee 0.15% x Rs 20,00,000 holdings = Rs 3,000; lots were
+    # bought at Rs 100 and liquidated at Rs 100, so liquidation tax = 0
+    # and fee-only and fee+tax finals coincide here.
     assert result["liquidation_fee_inr"] == pytest.approx(3_000.0)
+    assert result["liquidation_tax_inr"] == pytest.approx(0.0)
+    assert result["final_nav_after_liquidation_fee_only"] == pytest.approx(9_994_000.0)
     assert result["final_nav_after_liquidation"] == pytest.approx(9_994_000.0)
     assert result["strategy"]["final"] == pytest.approx(9_997_000.0)
     assert result["final_holdings_n"] == 2
+    # Engine-style CAGR by hand: base = NAV at the first session's close
+    # (2025-07-01: cash 99,59,400 + 4,000 sh x Rs 100 = Rs 99,99,400),
+    # final = after-liquidation Rs 99,94,000, years = 6/365.25.
+    assert result["strategy_engine_style"]["base_first_session_nav"] == \
+        pytest.approx(9_999_400.0)
+    expected_eng = (9_994_000.0 / 9_999_400.0) ** (365.25 / 6) - 1.0
+    assert result["cagr_engine_style"] == pytest.approx(expected_eng)
+    assert result["strategy"]["cagr_engine_style"] == pytest.approx(expected_eng)
+    # flat index series: engine-style index CAGR is exactly 0
+    for im in result["indices_window"].values():
+        assert im["cagr_engine_style"] == pytest.approx(0.0)
+
+
+def test_terminal_liquidation_tax_by_hand():
+    # ST rate in 2025 from the fixture schedule is 20%.
+    # Gain case: 2 x 10,000 sh bought at 100, liquidated at 120 on
+    # 2025-12-31 (held 183 days, ST): gain Rs 4,00,000, tax Rs 80,000.
+    tax = TaxBook(_tax_rules())
+    lots = {e: [[10_000.0, D("2025-07-01"), 100.0]] for e in ("A", "B")}
+    delta = _terminal_liquidation_tax_delta(
+        tax, lots, {"A": 10_000.0, "B": 10_000.0}, lambda e: 120.0, D("2025-12-31"))
+    assert delta == pytest.approx(80_000.0)
+    # the window's own book is untouched (deep copy)
+    assert tax.total_paid == pytest.approx(0.0)
+    # Loss/refund case: earlier ST gain Rs 1,00,000 in FY25-26 already
+    # paid Rs 20,000 tax; liquidation at 80 loses Rs 2,00,000, net ST in
+    # the FY is a Rs 1,00,000 loss, so FY tax falls to 0: refund -20,000.
+    tax2 = TaxBook(_tax_rules())
+    assert tax2.add_realised("ST", 100_000.0, D("2025-08-01")) == pytest.approx(20_000.0)
+    delta2 = _terminal_liquidation_tax_delta(
+        tax2, {"A": [[10_000.0, D("2025-07-01"), 100.0]]}, {"A": 10_000.0},
+        lambda e: 80.0, D("2025-12-31"))
+    assert delta2 == pytest.approx(-20_000.0)
 
 
 def _tiny_live_files(tmp_path):
@@ -293,14 +331,42 @@ def _sha(p):
     return hashlib.sha256(p.read_bytes()).hexdigest()
 
 
+def _seal_lock_record(rec):
+    """Seal per STRATEGY_CHECK.md: record_sha256 = SHA-256 of the
+    canonical JSON (sort_keys, compact separators) of {lock_id,
+    engine_signature, spec_sha256, snapshot_sha256, panel_sha256,
+    extra_feature_sha256: {recorded path: hash}}."""
+    payload = {
+        "lock_id": rec["lock_id"],
+        "engine_signature": rec["engine_signature"],
+        "spec_sha256": rec["spec_sha256"],
+        "snapshot_sha256": rec["snapshot"]["sha256"],
+        "panel_sha256": rec["panel"]["sha256"],
+        "extra_feature_sha256": {e["path"]: e["sha256"]
+                                 for e in rec["extra_features"]},
+    }
+    rec["record_sha256"] = hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    return rec
+
+
 def _lock_record(snap, panel, feats, lock_id="mylock", sig="engine-sig-1"):
-    return {
+    # Real-record shape (STRATEGY_CHECK.md "Lock record"): nested
+    # snapshot/panel entries and an extra_features list.
+    rec = {
         "lock_id": lock_id,
         "engine_signature": sig,
-        "snapshot_sha256": _sha(snap),
-        "panel_sha256": _sha(panel),
-        "features_sha256": _sha(feats),
+        "spec_sha256": hashlib.sha256(b"tiny spec").hexdigest(),
+        "snapshot": {"name": snap.name, "path": str(snap),
+                     "sha256": _sha(snap), "size_bytes": snap.stat().st_size},
+        "panel": {"name": panel.name, "path": str(panel),
+                  "sha256": _sha(panel), "size_bytes": panel.stat().st_size},
+        "extra_features": [{"name": feats.name, "path": str(feats),
+                            "sha256": _sha(feats),
+                            "size_bytes": feats.stat().st_size}],
     }
+    return _seal_lock_record(rec)
 
 
 def _write_lock(tmp_path, record, name="mylock.json"):
@@ -322,27 +388,64 @@ def _write_looks(tmp_path, rows, name="looks.jsonl"):
 
 def test_live_lock_valid_passes(tmp_path):
     snap, panel, feats = _tiny_live_files(tmp_path)
-    lock = _write_lock(tmp_path, _lock_record(snap, panel, feats))
+    rec = _lock_record(snap, panel, feats)
+    lock = _write_lock(tmp_path, rec)
     # one line for this lock; a valid line for another lock is allowed
     looks = _write_looks(tmp_path, [{"lock_id": "other"}, {"lock_id": "mylock"}])
     guard = validate_live_lock(lock, snap, panel, feats, looks)
     assert guard["lock_id"] == "mylock"
+    assert guard["record_sha256"] == rec["record_sha256"]
     assert guard["sha256"] == {"snapshot": _sha(snap), "panel": _sha(panel),
                                "features": _sha(feats)}
+
+
+def test_record_seal_tamper_absence_refused(tmp_path):
+    snap, panel, feats = _tiny_live_files(tmp_path)
+    looks = _write_looks(tmp_path, [{"lock_id": "mylock"}])
+    # edit an identity field after sealing, without re-sealing
+    for mutate in (
+            lambda r: r.update(engine_signature="forged-sig"),
+            lambda r: r.update(spec_sha256="0" * 64),
+            lambda r: r["snapshot"].update(sha256="0" * 64),
+            lambda r: r.update(record_sha256="0" * 64)):
+        rec = _lock_record(snap, panel, feats)
+        mutate(rec)
+        lock = _write_lock(tmp_path, rec)
+        with pytest.raises(LiveGuardError, match="record_sha256"):
+            validate_live_lock(lock, snap, panel, feats, looks)
+    # seal absent entirely
+    rec = _lock_record(snap, panel, feats)
+    del rec["record_sha256"]
+    lock = _write_lock(tmp_path, rec)
+    with pytest.raises(LiveGuardError, match="record_sha256"):
+        validate_live_lock(lock, snap, panel, feats, looks)
+    # spec hash absent: the seal cannot be verified
+    rec = _lock_record(snap, panel, feats)
+    del rec["spec_sha256"]
+    lock = _write_lock(tmp_path, rec)
+    with pytest.raises(LiveGuardError, match="spec_sha256"):
+        validate_live_lock(lock, snap, panel, feats, looks)
 
 
 def test_live_lock_hash_mismatch_each_file_refused(tmp_path):
     snap, panel, feats = _tiny_live_files(tmp_path)
     looks = _write_looks(tmp_path, [{"lock_id": "mylock"}])
-    for key, kind in (("snapshot_sha256", "snapshot"), ("panel_sha256", "panel"),
-                      ("features_sha256", "features")):
+    # re-seal after tampering the hash, so the file-hash check itself
+    # (not the seal) is what refuses
+    for kind in ("snapshot", "panel", "extra_features"):
         rec = _lock_record(snap, panel, feats)
-        rec[key] = "0" * 64
+        if kind == "extra_features":
+            rec["extra_features"][0]["sha256"] = "0" * 64
+            expect = "features"
+        else:
+            rec[kind]["sha256"] = "0" * 64
+            expect = kind
+        _seal_lock_record(rec)
         lock = _write_lock(tmp_path, rec)
-        with pytest.raises(LiveGuardError, match=kind):
+        with pytest.raises(LiveGuardError, match=expect):
             validate_live_lock(lock, snap, panel, feats, looks)
     rec = _lock_record(snap, panel, feats)
-    del rec["panel_sha256"]
+    del rec["panel"]
     lock = _write_lock(tmp_path, rec)
     with pytest.raises(LiveGuardError, match="panel"):
         validate_live_lock(lock, snap, panel, feats, looks)
@@ -416,9 +519,10 @@ def test_live_cli_refusals_exit_2(tmp_path, capsys):
     # unknown --window value
     assert main(base + ["--window", "bogus"]) == 2
     assert "--window" in capsys.readouterr().err
-    # live with a bad hash: refused before any data load
+    # live with a bad (re-sealed) hash: refused before any data load
     rec = _lock_record(snap, panel, feats)
-    rec["snapshot_sha256"] = "0" * 64
+    rec["snapshot"]["sha256"] = "0" * 64
+    _seal_lock_record(rec)
     lock = _write_lock(tmp_path, rec)
     looks = _write_looks(tmp_path, [{"lock_id": "mylock"}])
     rc = main(base + ["--window", "live", "--lock-file", str(lock),
