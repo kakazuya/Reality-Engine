@@ -212,6 +212,119 @@ def test_scoring_parity_vs_score_predictions():
     assert row23["n_months"] == 8
 
 
+def _synth_err_df(n_months=60, n_ent=80, seed=3):
+    """err_df via _error_frame on a synthetic panel; 'perfect' := true W2 error."""
+    from reality_engine.research.growth_forecaster import TARGET_NAMES
+    rng = np.random.default_rng(seed)
+    dates = pd.date_range("2019-01-31", periods=n_months, freq="ME")
+    ents = [f"E{i:03d}" for i in range(n_ent)]
+    ent_eff = rng.normal(size=n_ent)
+    base_rows, panel_rows, feat_rows = [], [], []
+    for d in dates:
+        y = ent_eff + rng.normal(size=n_ent) * 0.7
+        s = 0.3 * y + rng.normal(size=n_ent)
+        for i, e in enumerate(ents):
+            brow = {"date": d, "entity_id": e}
+            prow = {"date": d, "entity_id": e,
+                    "known_date_2q": d + pd.DateOffset(months=6),
+                    "known_date_4q": d + pd.DateOffset(months=12),
+                    "known_date_8q": d + pd.DateOffset(months=24)}
+            frow = {"date": d, "entity_id": e, "perfect": 0.0,
+                    "noise_a": float(rng.normal()), "noise_b": float(rng.normal())}
+            for tgt in TARGET_NAMES:
+                brow[f"target_{tgt}"] = float(y[i])
+                brow[f"score_{tgt}"] = float(s[i])
+            base_rows.append(brow); panel_rows.append(prow); feat_rows.append(frow)
+    edf = op._error_frame(pd.DataFrame(base_rows), pd.DataFrame(panel_rows),
+                          pd.DataFrame(feat_rows), ["perfect", "noise_a", "noise_b"])
+    edf["perfect"] = edf["_err_rev_2q"]
+    return edf
+
+
+def _mean_ic(frame, score_col, target_col="target_rev_2q", since="2022-01-01"):
+    vals = []
+    for _, g in frame[frame["date"] >= since].groupby("date"):
+        x = pd.to_numeric(g[score_col], errors="coerce").to_numpy(dtype=float)
+        y = pd.to_numeric(g[target_col], errors="coerce").to_numpy(dtype=float)
+        ok = np.isfinite(x) & np.isfinite(y)
+        if ok.sum() >= 20:
+            vals.append(spearman_ic(x[ok], y[ok]))
+    return float(np.nanmean(vals))
+
+
+def test_wf_selection_no_lookahead_horizon():
+    rng = np.random.default_rng(11)
+    dates = pd.date_range("2019-01-31", periods=48, freq="ME")
+    ents = [f"E{i:03d}" for i in range(60)]
+    rows = []
+    for d in dates:
+        err = rng.normal(size=len(ents))
+        for i, e in enumerate(ents):
+            rows.append({
+                "date": d, "entity_id": e, "_err_rev_2q": float(err[i]),
+                # predictive (== error) only from 2021-06; constant before
+                "late": float(err[i]) if d >= pd.Timestamp("2021-06-30") else 0.0,
+                "known_date_2q": d + pd.DateOffset(months=6),
+            })
+    err_df = pd.DataFrame(rows)
+    mics = op._monthly_error_ics(err_df, ["late"], targets=("rev_2q",))
+    row = mics[mics["date"] == pd.Timestamp("2021-06-30")].iloc[0]
+    # the predictive month's IC is usable only 6 months (2 quarters) later
+    assert pd.Timestamp("2021-11-30") < row["usable_at"] <= pd.Timestamp("2022-01-31")
+    sel_early, _ = op.select_wf_features(mics, "rev_2q", pd.Timestamp("2021-11-30"))
+    assert "late" not in sel_early  # by Nov-21 only pre-predictive months are known
+    sel_mid, _ = op.select_wf_features(mics, "rev_2q", pd.Timestamp("2022-06-30"))
+    assert "late" not in sel_mid  # <12 predictive months known yet
+    sel_late, _ = op.select_wf_features(mics, "rev_2q", pd.Timestamp("2023-06-30"))
+    assert "late" in sel_late
+
+
+def test_wf_unchanged_where_features_missing():
+    edf = _synth_err_df()
+    mask = (edf["entity_id"] == "E000") & (edf["date"] >= "2022-01-01")
+    edf.loc[mask, ["perfect", "noise_a", "noise_b"]] = np.nan
+    out, _log = op.walk_forward_selected_correction(
+        edf, ["perfect", "noise_a", "noise_b"])
+    base_rank = out["_rankw2_rev_2q"].to_numpy(dtype=float) - 0.5
+    corr = out["corr_rev_2q"].to_numpy(dtype=float)
+    covered = out["_wf_covered_rev_2q"].to_numpy(dtype=bool)
+    fin = np.isfinite(base_rank) & mask.to_numpy()
+    assert fin.any()
+    assert np.allclose(corr[fin], base_rank[fin], atol=1e-12)  # W2 score unchanged
+    assert not covered[fin].any()
+    # an entity with the perfect feature present IS corrected late in sample
+    other = (out["entity_id"] == "E001") & (out["date"] >= "2022-01-01")
+    assert covered[other.to_numpy()].any()
+
+
+def test_synthetic_perfect_feature_beats_w2():
+    edf = _synth_err_df()
+    w2_ic = _mean_ic(edf, "score_rev_2q")
+    wf_out, _log = op.walk_forward_selected_correction(
+        edf, ["perfect", "noise_a", "noise_b"])
+    assert _mean_ic(wf_out, "corr_rev_2q") > w2_ic + 0.05
+    exp_out = op.expanding_error_correction(
+        edf, ["perfect", "noise_a", "noise_b"], model="ridge")
+    assert _mean_ic(exp_out, "corr_rev_2q") > w2_ic + 0.05
+
+
+def test_coverage_table_and_date_shift():
+    feats = pd.DataFrame({
+        "date": pd.to_datetime(["2021-01-31", "2021-01-31", "2021-02-28"]),
+        "entity_id": ["AAA", "BBB", "AAA"],
+        "onto_qty_order_book_to_rev": [1.0, np.nan, 2.0],
+    })
+    records, sparse = op.feature_coverage(feats)
+    rec = [r for r in records if r["feature"] == "onto_qty_order_book_to_rev"
+           and r["year"] == 2021][0]
+    assert rec["n_companies"] == 1  # AAA non-null twice; BBB is NaN
+    assert rec["share_nonnull"] == pytest.approx(2 / 3)
+    assert rec["n_months_ge20"] == 0
+    assert any(s["feature"] == "onto_qty_order_book_to_rev" for s in sparse)
+    shifted = op.shift_feature_dates(feats, months=12)
+    assert shifted["date"].min() == pd.Timestamp("2022-01-31")
+
+
 def test_channel_partition_covers_all_features():
     chans = op.channel_columns()
     flat = [c for cols in chans.values() for c in cols]

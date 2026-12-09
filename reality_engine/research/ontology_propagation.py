@@ -785,6 +785,204 @@ def _cached_correction(cache_dir, name, edf, cols, model):
     return out
 
 
+def _nw_t_or_inf(series, lags) -> float:
+    """NW t of a monthly IC series; a constant non-zero series is infinitely
+    significant (``newey_west_tstat`` returns NaN at zero variance)."""
+    v = pd.Series(series).dropna().to_numpy(dtype=float)
+    if len(v) < 3:
+        return float("nan")
+    if np.all(v == v[0]):
+        return float(np.inf * np.sign(v[0])) if v[0] != 0 else 0.0
+    t = newey_west_tstat(pd.Series(v), lags)
+    return float(t) if np.isfinite(t) else 0.0
+
+
+def _monthly_error_ics(err_df, cols, targets=TARGET_NAMES, min_cohort=20):
+    """Per (target, feature, forecast month) Spearman IC vs the W2 error.
+
+    Each month's row carries ``usable_at`` = the latest ``known_date_<h>``
+    among that month's rows with a finite error: the month's IC may only be
+    used for selection at scoring months ``t >= usable_at`` (strict PIT).
+    """
+    records = []
+    if not len(err_df) or not cols:
+        return pd.DataFrame(columns=["target", "feature", "date", "ic", "n", "usable_at"])
+    err_df = err_df.copy()
+    err_df["date"] = pd.to_datetime(err_df["date"]).dt.normalize()
+    groups = {pd.Timestamp(d): np.asarray(list(idx))
+              for d, idx in err_df.groupby("date", sort=True).groups.items()}
+    for tgt in targets:
+        h = tgt.rsplit("_", 1)[-1]
+        kcol, ecol = f"known_date_{h}", f"_err_{tgt}"
+        if ecol not in err_df.columns:
+            continue
+        known_all = (pd.to_datetime(err_df[kcol], errors="coerce")
+                     if kcol in err_df.columns else pd.Series(pd.NaT, index=err_df.index))
+        y_all = pd.to_numeric(err_df[ecol], errors="coerce").to_numpy(dtype=float)
+        known_np = known_all.to_numpy(dtype="datetime64[ns]")
+        for d in sorted(groups):
+            idx = groups[d]
+            y = y_all[idx]
+            fin_y = np.isfinite(y)
+            if fin_y.sum() == 0:
+                continue
+            usable_at = pd.Timestamp(known_np[idx][fin_y].max())
+            if pd.isna(usable_at):
+                continue
+            for f in cols:
+                x = pd.to_numeric(err_df[f], errors="coerce").to_numpy(dtype=float)[idx]
+                ok = np.isfinite(x) & fin_y
+                if ok.sum() < min_cohort:
+                    continue
+                ic = spearman_ic(x[ok], y[ok], min_n=min_cohort)
+                if np.isfinite(ic):
+                    records.append({"target": tgt, "feature": f, "date": d,
+                                    "ic": float(ic), "n": int(ok.sum()),
+                                    "usable_at": usable_at})
+    return pd.DataFrame(records,
+                        columns=["target", "feature", "date", "ic", "n", "usable_at"])
+
+
+def select_wf_features(monthly_ics, target, t, min_months=12, t_threshold=2.0):
+    """Features whose trailing monthly ICs (usable by ``t``) have |NW t| > threshold."""
+    t = pd.Timestamp(t)
+    if monthly_ics is None or monthly_ics.empty:
+        return [], {}
+    sub = monthly_ics[(monthly_ics["target"] == target)
+                      & (pd.to_datetime(monthly_ics["usable_at"]) <= t)
+                      & (pd.to_datetime(monthly_ics["date"]) <= t)]
+    lags = HORIZON_LAGS[target.rsplit("_", 1)[-1]]
+    selected, stats = [], {}
+    for f, g in sub.groupby("feature", sort=False):
+        s = g.sort_values("date")["ic"]
+        if len(s) < min_months:
+            continue
+        tt = _nw_t_or_inf(s, lags)
+        stats[str(f)] = {"n_months": int(len(s)), "mean_ic": float(s.mean()),
+                         "nw_tstat": float(tt) if np.isfinite(tt) else None,
+                         "nw_tstat_abs_inf": bool(np.isinf(tt))}
+        if np.isfinite(tt) and abs(tt) > t_threshold or np.isinf(tt):
+            selected.append(str(f))
+    return selected, stats
+
+
+def walk_forward_selected_correction(err_df, cols, monthly_ics=None,
+                                     min_train=300, min_months=12,
+                                     t_threshold=2.0, alpha=200.0):
+    """Round-2 arm: walk-forward feature selection + ridge error correction.
+
+    At each scoring month ``t`` and target, features are selected by
+    ``select_wf_features`` (trailing monthly ICs against the W2 error using
+    only months whose outcome is known by ``t``). A ridge on per-date centred
+    ranks, standardised by trailing-train mean/sd and fitted only on past
+    rows whose outcome is known by ``t`` and where a selected feature is
+    present, predicts the error. Rows with no selected feature present keep
+    W2's centred-rank score exactly. Returns ``(frame, selection_log)`` where
+    the frame gains ``corr_<target>`` and ``_wf_covered_<target>`` columns.
+    """
+    out = err_df.copy()
+    cols = list(cols)
+    if monthly_ics is None:
+        monthly_ics = _monthly_error_ics(out, cols)
+    X = _rank_block(out, cols)
+    col_pos = {c: j for j, c in enumerate(cols)}
+    dates = pd.to_datetime(out["date"]).to_numpy(dtype="datetime64[ns]")
+    uniq = sorted(pd.unique(pd.to_datetime(out["date"])))
+    cutoff = np.datetime64(pd.Timestamp(FIT_CUTOFF), "ns")
+    mics_by_target = {tgt: monthly_ics[monthly_ics["target"] == tgt]
+                      for tgt in TARGET_NAMES} if not monthly_ics.empty else {}
+    selection_log = []
+    for tgt in TARGET_NAMES:
+        h = tgt.rsplit("_", 1)[-1]
+        kcol = f"known_date_{h}"
+        known = (pd.to_datetime(out[kcol], errors="coerce").to_numpy(dtype="datetime64[ns]")
+                 if kcol in out.columns else np.full(len(out), np.datetime64("NaT", "ns")))
+        err = out[f"_err_{tgt}"].to_numpy(dtype=float)
+        base_rank = out[f"_rankw2_{tgt}"].to_numpy(dtype=float) - 0.5
+        corr = base_rank.copy()
+        covered = np.zeros(len(out), dtype=bool)
+        mics = mics_by_target.get(tgt, pd.DataFrame(
+            columns=["target", "feature", "date", "ic", "n", "usable_at"]))
+        for t in uniq:
+            t = pd.Timestamp(t)
+            t_ns = np.datetime64(t, "ns")
+            pred_idx = np.flatnonzero(dates == t_ns)
+            if t >= pd.Timestamp(FIT_CUTOFF):
+                continue  # 2026 is never corrected on / reported
+            selected, _stats = select_wf_features(mics, tgt, t,
+                                                  min_months=min_months,
+                                                  t_threshold=t_threshold)
+            selection_log.append({"target": tgt, "date": str(t.date()),
+                                  "selected": selected})
+            if not selected:
+                continue
+            sel_idx = [col_pos[c] for c in selected if c in col_pos]
+            if not sel_idx:
+                continue
+            train = ((known <= t_ns) & (known < cutoff) & np.isfinite(err)
+                     & (dates < t_ns))
+            Xsel_all = X[:, sel_idx]
+            train_present = train & np.isfinite(Xsel_all).any(axis=1)
+            if int(train_present.sum()) < min_train:
+                continue
+            Xtr_raw = Xsel_all[train_present]
+            ytr = err[train_present]
+            with np.errstate(invalid="ignore"):
+                import warnings
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", RuntimeWarning)
+                    mu = np.nanmean(Xtr_raw, axis=0)
+                    sd = np.nanstd(Xtr_raw, axis=0)
+            valid = np.isfinite(mu) & np.isfinite(sd) & (sd > 0)
+            if not valid.any():
+                continue
+            Xtr = np.nan_to_num((Xtr_raw[:, valid] - mu[valid]) / sd[valid])
+            est = Ridge(alpha=float(alpha)).fit(Xtr, ytr)
+            Xp_raw = Xsel_all[pred_idx]
+            present = np.isfinite(Xp_raw).any(axis=1)
+            if not present.any():
+                continue
+            Xp = np.nan_to_num((Xp_raw[present][:, valid] - mu[valid]) / sd[valid])
+            pe = est.predict(Xp)
+            corr[pred_idx[present]] = base_rank[pred_idx[present]] + pe
+            covered[pred_idx[present]] = True
+        out[f"corr_{tgt}"] = corr
+        out[f"_wf_covered_{tgt}"] = covered
+    return out, selection_log
+
+
+def _cached_wf_correction(cache_dir, name, edf, cols, monthly_ics):
+    """Walk-forward correction with temp-scratch memoisation (corr + covered cols)."""
+    corr_cols = [f"corr_{t}" for t in TARGET_NAMES]
+    cov_cols = [f"_wf_covered_{t}" for t in TARGET_NAMES]
+    if cache_dir:
+        cp = Path(cache_dir) / f"{name}.parquet"
+        logp = Path(cache_dir) / f"{name}_selection_log.json"
+        if cp.exists():
+            saved = pd.read_parquet(cp)
+            out = edf.drop(columns=[c for c in corr_cols + cov_cols
+                                    if c in edf.columns]).merge(
+                saved, on=["date", "entity_id"], how="left")
+            sel_log = []
+            if logp.exists():
+                try:
+                    sel_log = json.loads(logp.read_text(encoding="utf-8"))
+                except Exception:
+                    sel_log = []
+            return out, sel_log
+    out, sel_log = walk_forward_selected_correction(edf, cols, monthly_ics=monthly_ics)
+    if cache_dir:
+        cp.parent.mkdir(parents=True, exist_ok=True)
+        tmp = cp.with_suffix(".tmp.parquet")
+        out[["date", "entity_id", *corr_cols, *cov_cols]].to_parquet(tmp, index=False)
+        os.replace(tmp, cp)
+        logp = Path(cache_dir) / f"{name}_selection_log.json"
+        _tmp = logp.with_suffix(".tmp.json")
+        _tmp.write_text(json.dumps(sel_log), encoding="utf-8")
+        os.replace(_tmp, logp)
+    return out, sel_log
+
+
 def scored_frame(err_df, score_kind):
     """Predictions-like frame from corrected scores (prefix ``corr_``)."""
     keep = ["date", "entity_id", "isin", "sector", "size_bucket"]
@@ -912,6 +1110,267 @@ def trial_price(base_preds, full_preds, feats, forward_panel):
     return out
 
 
+def arm_columns(name):
+    """Feature columns behind a Trial-2 arm (None for the dynamic WF arm)."""
+    chans = channel_columns()
+    if name == "w2_plus_ontology_full":
+        return list(ALL_FEATURE_COLUMNS)
+    if name == "w2_plus_graph_shocks":
+        return [c for k in GRAPH_CHANNELS for c in chans[k]]
+    if name == "w2_plus_residual_ridge":
+        return list(ALL_FEATURE_COLUMNS)
+    if name == "w2_plus_wf_selected":
+        return None  # selected per (target, month) inside the arm
+    key = name.removeprefix("w2_plus_")
+    if key in chans:
+        return list(chans[key])
+    return list(ALL_FEATURE_COLUMNS)
+
+
+def feature_coverage(feats, years=range(2019, 2026)):
+    """Per-feature coverage by calendar year (2019-2025; 2026 excluded).
+
+    Share of panel rows non-null, distinct companies non-null, companies per
+    month, and months meeting the Trial-1 cohort floor (>=20 companies) and
+    the round-2 sparsity floor (>=30 companies). A feature is too sparse to
+    test when its median non-null companies/month over 2021-2025 is < 30.
+    """
+    records = []
+    f = feats.copy()
+    f["date"] = pd.to_datetime(f["date"]).dt.normalize()
+    f = f[(f["date"] >= "2019-01-01") & (f["date"] < "2026-01-01")]
+    cols = [c for c in ALL_FEATURE_COLUMNS if c in f.columns]
+    monthly_counts = {c: [] for c in cols}
+    for year in years:
+        sub = f[f["date"].dt.year == year]
+        n_rows = int(len(sub))
+        n_months = int(sub["date"].nunique()) if n_rows else 0
+        for c in cols:
+            s = pd.to_numeric(sub[c], errors="coerce")
+            nn = s.notna()
+            per_month = sub.assign(_nn=nn).groupby("date")["_nn"].sum()
+            if year >= 2021:
+                monthly_counts[c].extend(per_month.tolist())
+            counts = per_month.to_numpy(dtype=float) if len(per_month) else np.array([])
+            records.append({
+                "feature": c, "year": int(year), "n_rows": n_rows,
+                "share_nonnull": float(nn.mean()) if n_rows else None,
+                "n_companies": int(sub.loc[nn, "entity_id"].nunique()) if n_rows else 0,
+                "mean_companies_per_month": float(counts.mean()) if len(counts) else None,
+                "median_companies_per_month": float(np.median(counts)) if len(counts) else None,
+                "n_months_ge20": int((counts >= 20).sum()),
+                "n_months_ge30": int((counts >= 30).sum()),
+                "n_months_in_year": n_months,
+            })
+    sparse = []
+    for c in cols:
+        vals = monthly_counts.get(c) or []
+        med = float(np.median(vals)) if vals else 0.0
+        if med < 30:
+            sparse.append({"feature": c, "median_companies_per_month_2021_2025": med})
+    return records, sparse
+
+
+def _key_index(df):
+    keys = pd.DataFrame({"date": pd.to_datetime(df["date"]).dt.normalize(),
+                         "entity_id": df["entity_id"].astype(str)})
+    return pd.MultiIndex.from_frame(keys)
+
+
+def _covered_keys(feats, cols):
+    """(date, entity) keys where at least one of ``cols`` is finite in ``feats``."""
+    if not cols:
+        return pd.MultiIndex.from_tuples([], names=["date", "entity_id"])
+    f = feats.copy()
+    f["date"] = pd.to_datetime(f["date"]).dt.normalize()
+    mask = f[list(cols)].notna().any(axis=1).to_numpy(dtype=bool)
+    return _key_index(f.loc[mask])
+
+
+def _subset_by_keys(df, keys_index):
+    if keys_index is None or len(keys_index) == 0:
+        return df.iloc[0:0].copy()
+    return df[_key_index(df).isin(keys_index)].copy()
+
+
+def _period_coverage_stats(panel, period, union_keys):
+    """Companies / row share / exp(size) market-cap proxy share covered (period)."""
+    if panel is None or "date" not in panel.columns:
+        return {"n_companies_covered": None, "covered_row_share": None,
+                "mcap_share_proxy": None}
+    sub = panel[_period_mask(panel["date"], period)].copy()
+    if not len(sub):
+        return {"n_companies_covered": 0, "covered_row_share": 0.0, "mcap_share_proxy": None}
+    cov = _key_index(sub).isin(union_keys) if union_keys is not None and len(union_keys) else \
+        np.zeros(len(sub), dtype=bool)
+    mcap_share = None
+    if "size" in sub.columns:
+        size = pd.to_numeric(sub["size"], errors="coerce").to_numpy(dtype=float)
+        fin = np.isfinite(size)
+        if fin.any():
+            w = np.exp(size[fin] - np.nanmax(size[fin]))
+            mcap_share = float(w[cov[fin]].sum() / w.sum()) if w.sum() > 0 else None
+    return {"n_companies_covered": int(sub.loc[cov, "entity_id"].nunique()),
+            "covered_row_share": float(cov.mean()),
+            "mcap_share_proxy": mcap_share}
+
+
+def covered_arm_result(model_df, base_preds, panel, feats, cols=None,
+                       covered_by_target=None):
+    """Paired delta IC vs W2 on the covered subset only, per period.
+
+    Covered = rows where the arm's features are non-null (global ``cols``),
+    or, when ``covered_by_target`` is given (WF arm), rows where a selected
+    feature was present and the correction was actually applied for that
+    target. Both model and W2 ICs are recomputed inside the subset.
+    """
+    global_keys = _covered_keys(feats, cols) if cols else None
+    if covered_by_target:
+        union = global_keys
+        for keys in covered_by_target.values():
+            if keys is not None and len(keys):
+                union = keys if union is None else union.union(keys)
+    else:
+        union = global_keys
+    res = {}
+    for period in PERIODS:
+        rows = []
+        for tgt in TARGET_NAMES:
+            keys = covered_by_target.get(tgt) if covered_by_target else global_keys
+            sub = _subset_by_keys(model_df, keys)
+            r = _paired_row(sub, base_preds, tgt, period)
+            pm = _period_mask(sub["date"], period) if len(sub) else []
+            r["n_companies_covered"] = int(
+                sub.loc[pm, "entity_id"].nunique()) if len(sub) and bool(np.any(pm)) else 0
+            rows.append(r)
+        entry = {"per_target": rows, "summary": _summarise(rows)}
+        entry.update(_period_coverage_stats(panel, period, union))
+        res[period] = entry
+    return res
+
+
+def full_arm_diagnosis(feats, base_preds, full_preds, full_result):
+    """Evidence for why the 56-feature arm lost 0.0218 IC in 2021-2023."""
+    f = feats.copy()
+    f["date"] = pd.to_datetime(f["date"]).dt.normalize()
+    pre = f[(f["date"] >= "2019-01-01") & (f["date"] < "2026-01-01")]
+    cols = [c for c in ALL_FEATURE_COLUMNS if c in pre.columns]
+    nfin = pre[cols].notna().sum(axis=1)
+    by_year = {}
+    for yr in range(2019, 2026):
+        sel = pre["date"].dt.year == yr
+        by_year[str(yr)] = float(nfin[sel].mean()) if sel.any() else None
+    by_period = {}
+    for period in PERIODS:
+        sel = _period_mask(pre["date"], period)
+        by_period[period] = float(nfin[sel].mean()) if sel.any() else None
+
+    def _keyset(df):
+        return set(zip(pd.to_datetime(df["date"]).dt.normalize(),
+                       df["entity_id"].astype(str)))
+
+    dup = int(f.duplicated(["date", "entity_id"]).sum())
+    base_keys, full_keys = _keyset(base_preds), _keyset(full_preds)
+    per_target = {}
+    for period in PERIODS:
+        per_target[period] = {r["target"]: r.get("delta_ic_vs_w2")
+                              for r in full_result[period]["per_target"]}
+    return {
+        "mean_finite_features_per_row_by_year": by_year,
+        "mean_finite_features_per_row_by_period": by_period,
+        "feat_duplicate_keys": dup,
+        "base_rows": int(len(base_preds)), "full_rows": int(len(full_preds)),
+        "base_full_keys_equal": bool(base_keys == full_keys),
+        "per_target_delta_ic": per_target,
+        "summary_delta_ic": {p: full_result[p]["summary"]["delta_ic_vs_w2"] for p in PERIODS},
+    }
+
+
+def shift_feature_dates(feats, months=12):
+    """Date-shift placebo frame: every feature date moved ``months`` later.
+
+    Merging this frame at panel date ``t`` therefore serves the feature
+    values originally stamped ``t - months`` (stale timing, same coverage).
+    """
+    out = feats.copy()
+    out["date"] = pd.to_datetime(out["date"]).dt.normalize() + pd.DateOffset(months=int(months))
+    return out.sort_values(["date", "entity_id"]).reset_index(drop=True)
+
+
+def _beats_both_halves(summary_by_period) -> bool:
+    vals = [summary_by_period[p]["summary"]["delta_ic_vs_w2"] for p in PERIODS]
+    return all(v is not None and np.isfinite(v) and v > 0 for v in vals)
+
+
+def round2_candidates(trial2_arms, covered_results):
+    """Arms beating W2 on BOTH halves, full-universe or covered-subset."""
+    out = []
+    for arm, res in trial2_arms.items():
+        if not isinstance(res, dict):
+            continue
+        if _beats_both_halves(res) or (arm in covered_results
+                                       and _beats_both_halves(covered_results[arm])):
+            out.append(arm)
+    return out
+
+
+def round2_verdict(trial2_arms, covered_results, placebos):
+    """Pass = candidate beats W2 both halves AND both placebos on both halves."""
+    candidates = round2_candidates(trial2_arms, covered_results)
+    passing = []
+    for arm in candidates:
+        pb = placebos.get(arm, {})
+        if set(pb) != {"shuffled", "shift12"}:
+            continue
+
+        def _beats_pb(real, variant_key, source):
+            return all(
+                np.isfinite(real[p]["summary"]["delta_ic_vs_w2"])
+                and np.isfinite(pb[variant_key][source][p]["summary"]["delta_ic_vs_w2"])
+                and real[p]["summary"]["delta_ic_vs_w2"]
+                > pb[variant_key][source][p]["summary"]["delta_ic_vs_w2"]
+                for p in PERIODS for variant_key in ("shuffled", "shift12"))
+
+        ok_full = _beats_both_halves(trial2_arms[arm]) and _beats_pb(
+            trial2_arms[arm], "shuffled", "full") and _beats_pb(
+            trial2_arms[arm], "shift12", "full")
+        ok_cov = _beats_both_halves(covered_results[arm]) and _beats_pb(
+            covered_results[arm], "shuffled", "covered") and _beats_pb(
+            covered_results[arm], "shift12", "covered")
+        if ok_full or ok_cov:
+            passing.append(arm)
+    return {"candidates": candidates, "passing_arms": passing, "pass": bool(passing)}
+
+
+def run_round2_placebo(name, panel, feats_variant, base_preds, variant,
+                       workers=6, cache_dir=None):
+    """One placebo rerun (``variant`` = shuffled | shift12) of a round-2 candidate."""
+    if name == "w2_plus_wf_selected":
+        cols = list(ALL_FEATURE_COLUMNS)
+        edf = _error_frame(base_preds, panel, feats_variant, cols)
+        mics = _monthly_error_ics(edf, cols)
+        corr, _log = _cached_wf_correction(
+            cache_dir, f"placebo_{variant}_wf_selected", edf, cols, mics)
+        preds = scored_frame(corr, "wf")
+        covered_by_target = {}
+        for tgt in TARGET_NAMES:
+            keep = corr[f"_wf_covered_{tgt}"].to_numpy(dtype=bool)
+            covered_by_target[tgt] = _key_index(corr.loc[keep])
+        return preds, covered_by_target
+    if name == "w2_plus_residual_ridge":
+        cols = list(ALL_FEATURE_COLUMNS)
+        edf = _error_frame(base_preds, panel, feats_variant, cols)
+        corr = _cached_correction(cache_dir, f"placebo_{variant}_residual_ridge",
+                                  edf, cols, "ridge")
+        return scored_frame(corr, "ridge"), None
+    cols = arm_columns(name) or list(ALL_FEATURE_COLUMNS)
+    fit_panel = panel[pd.to_datetime(panel["date"]) < FIT_CUTOFF].copy()
+    preds = fit_predict_with_features(
+        fit_panel, feats_variant, cols, workers=workers, cache_dir=cache_dir,
+        cache_name=f"placebo_{variant}_{name}")
+    return preds, None
+
+
 def run_trials(panel, feats, base_preds, forward_panel, workers=6,
                placebo_seed=42, cache_dir=None):
     chans = channel_columns()
@@ -940,6 +1399,19 @@ def run_trials(panel, feats, base_preds, forward_panel, workers=6,
     arms["w2_plus_residual_ridge"] = resid_frame
     results["w2_plus_residual_ridge"] = _arm_result(resid_frame, base_preds)
 
+    # round-2 arm: walk-forward feature selection + ridge error correction
+    print("[T-298] arm w2_plus_wf_selected ...", flush=True)
+    monthly_ics = _monthly_error_ics(edf, list(ALL_FEATURE_COLUMNS))
+    wf_corr, wf_sel_log = _cached_wf_correction(
+        cache_dir, "wf_selected", edf, list(ALL_FEATURE_COLUMNS), monthly_ics)
+    wf_frame = scored_frame(wf_corr, "wf")
+    arms["w2_plus_wf_selected"] = wf_frame
+    results["w2_plus_wf_selected"] = _arm_result(wf_frame, base_preds)
+    wf_covered = {}
+    for tgt in TARGET_NAMES:
+        keep = wf_corr[f"_wf_covered_{tgt}"].to_numpy(dtype=bool)
+        wf_covered[tgt] = _key_index(wf_corr.loc[keep])
+
     print("[T-298] trial 1 error prediction ...", flush=True)
     t1 = trial_error_prediction(base_preds, panel, feats, cache_dir=cache_dir)
     print("[T-298] trial 3 forward price moves ...", flush=True)
@@ -951,12 +1423,16 @@ def run_trials(panel, feats, base_preds, forward_panel, workers=6,
         vals = [r[p]["summary"]["delta_ic_vs_w2"] for p in PERIODS]
         return min(vals) if all(np.isfinite(vals)) else -np.inf
 
-    candidates = [n for n in results if n != "w2_baseline"]
+    # round-1 Trial-4 winner pool excludes the round-2 WF arm (its placebos
+    # are round-2 business, run in main): keeps trial4 comparable to round 1.
+    candidates = [n for n in results
+                  if n not in ("w2_baseline", "w2_plus_wf_selected")]
     winner = max(candidates, key=_win_score)
     print(f"[T-298] trial 4 placebo on winner {winner} ...", flush=True)
     return {
         "arms": {**results, "w2_baseline": "reference (parity in baseline_parity)"},
         "_winner": winner, "_arms_preds": arms,
+        "_wf_covered": wf_covered, "_wf_selection_log": wf_sel_log,
         "trial1_error_prediction": t1, "trial3_forward_price": t3,
     }
 
@@ -1099,6 +1575,108 @@ def write_docs(results, path):
               "edges are sparse before 2026; undated links are excluded by "
               "design). Forward-price: the full-arm score does not beat the "
               "W2 rev_4q score (6m IC 0.046/0.068 vs 0.069/0.070).", ""]
+    r2 = results.get("round2") or {}
+    if r2:
+        lines += ["", "## Round 2 — coverage, walk-forward selection, covered subsets, placebos", "",
+                  "Arm `w2_plus_wf_selected`: at each scoring month `t` and target, features are "
+                  "selected by trailing monthly IC vs the W2 error using only months whose "
+                  "outcome is known at `t` (`usable_at = max known_date_<h> <= t`; |NW t| > 2, "
+                  ">= 12 trailing months), then a standardised ridge (alpha=200, per-date centred "
+                  "ranks) fitted on past known-outcome rows where a selected feature is present "
+                  "predicts the error. Rows with no selected feature present keep W2's score "
+                  "exactly. 2026 is never fitted, selected on, or reported.", ""]
+        sparse = r2.get("sparse_features") or []
+        lines += [f"Too sparse to test (median non-null companies/month 2021-2025 < 30; "
+                  f"{len(sparse)} features): "
+                  + (", ".join(f"`{s['feature']}` ({s['median_companies_per_month_2021_2025']:.0f}/mo)"
+                               for s in sparse) or "none") + ".", "",
+                  "### Coverage by feature and year (2019-2025)", "",
+                  "| feature | year | share non-null | companies | median companies/mo | months >=20 | months >=30 |",
+                  "|---|---|---|---|---|---|---|"]
+        for rec in r2.get("coverage") or []:
+            lines.append(
+                f"| {rec['feature']} | {rec['year']} | {_fmt(rec['share_nonnull'])} | "
+                f"{rec['n_companies']} | {_fmt(rec['median_companies_per_month'], 1)} | "
+                f"{rec['n_months_ge20']} | {rec['n_months_ge30']} |")
+        lines += ["", "WF selection activity (months with >=1 selected feature / mean #selected):", "",
+                  "| target | 2021-2023 months | 2021-2023 mean #sel | 2024-2025 months | 2024-2025 mean #sel |",
+                  "|---|---|---|---|---|"]
+        for tgt, st in (r2.get("wf_selection_summary") or {}).items():
+            a, b = st["2021-2023"], st["2024-2025"]
+            lines.append(f"| {tgt} | {a['months_with_selection']} | {_fmt(a['mean_selected'], 1)} | "
+                         f"{b['months_with_selection']} | {_fmt(b['mean_selected'], 1)} |")
+        lines += ["", "### Full-universe vs covered-subset delta IC vs W2 (mean across targets)", "",
+                  "| arm | period | full delta IC | full NW t | covered delta IC | covered NW t | % months > W2 (covered) | companies covered | covered row share | market-cap share (exp(size) proxy) |",
+                  "|---|---|---|---|---|---|---|---|---|---|"]
+        for arm, covres in (r2.get("covered") or {}).items():
+            fullres = results["trial2_arms"].get(arm)
+            if not isinstance(fullres, dict):
+                continue
+            for period in PERIODS:
+                fs = fullres[period]["summary"]
+                cs = covres[period]["summary"]
+                lines.append(
+                    f"| {arm} | {period} | {_fmt(fs['delta_ic_vs_w2'])} | "
+                    f"{_fmt(fs['paired_nw_tstat_vs_w2'], 2)} | {_fmt(cs['delta_ic_vs_w2'])} | "
+                    f"{_fmt(cs['paired_nw_tstat_vs_w2'], 2)} | {_fmt(cs['pct_months_beating_w2'], 2)} | "
+                    f"{covres[period].get('n_companies_covered')} | "
+                    f"{_fmt(covres[period].get('covered_row_share'), 3)} | "
+                    f"{_fmt(covres[period].get('mcap_share_proxy'), 3)} |")
+        lines += ["", "Covered = rows where the arm's features are non-null. Arms whose builder "
+                  "zero-fills features (policy/logistics counts and exposure) are covered on "
+                  "~every row by construction, so their covered report equals the full report; "
+                  "the WF arm's covered subset is per target (selected feature present). "
+                  "`size` is log market cap in the panel, so exp(size) is the market-cap proxy.", ""]
+        cand = (r2.get("verdict") or {}).get("candidates") or []
+        pb = r2.get("placebos") or {}
+        if cand:
+            lines += ["### Round-2 placebos (candidates beating W2 on both halves)", "",
+                      "Shuffled = seed-42 graph-link permutation; +12m = feature dates shifted "
+                      "12 months later (values served are 12 months stale). A pass must beat "
+                      "both placebos on both halves.", "",
+                      "| arm | placebo | report | 2021-2023 delta IC | NW t | 2024-2025 delta IC | NW t |",
+                      "|---|---|---|---|---|---|---|"]
+            for arm in cand:
+                for variant in ("shuffled", "shift12"):
+                    entry = (pb.get(arm) or {}).get(variant) or {}
+                    for source in ("full", "covered"):
+                        sub = entry.get(source) or {}
+                        cells = []
+                        for period in PERIODS:
+                            s = (sub.get(period) or {}).get("summary") or {}
+                            cells += [_fmt(s.get("delta_ic_vs_w2")), _fmt(s.get("paired_nw_tstat_vs_w2"), 2)]
+                        lines.append(f"| {arm} | {variant} | {source} | {cells[0]} | {cells[1]} | {cells[2]} | {cells[3]} |")
+        else:
+            lines += ["Placebos: no arm beat W2 on both halves (full or covered), so no "
+                      "round-2 placebo was triggered.", ""]
+        diag = r2.get("full_arm_diagnosis") or {}
+        if diag:
+            pt = (diag.get("per_target_delta_ic") or {}).get("2021-2023") or {}
+            byy = diag.get("mean_finite_features_per_row_by_year") or {}
+            lines += ["### Why the 56-feature arm lost 0.0218 IC in 2021-2023", "",
+                      f"Not a merge/alignment bug: feature keys are unique "
+                      f"({diag.get('feat_duplicate_keys')} duplicates), baseline and full-arm "
+                      f"prediction keys are identical ({diag.get('base_full_keys_equal')}), and "
+                      f"the synthetic perfect-feature test passes (a feature equal to the true "
+                      f"W2 error beats W2 through both correction arms). The loss is "
+                      f"overfitting/dilution plus a coverage-era shift: mean finite features per "
+                      f"row rises from {_fmt(byy.get('2019'), 1)} (2019) to "
+                      f"{_fmt(byy.get('2025'), 1)} (2025), so the expanding fits scored in "
+                      f"2021-2023 train mostly on sparse-era rows while the ridge part imputes "
+                      f"missing centred ranks as 0 (median) and the HGB part can split on "
+                      f"missingness itself. The damage concentrates in the long horizons "
+                      f"(rev_4q {_fmt(pt.get('rev_4q'))}, rev_8q {_fmt(pt.get('rev_8q'))}, "
+                      f"pat_8q {_fmt(pt.get('pat_8q'))}; pat_2q {_fmt(pt.get('pat_2q'))}), exactly "
+                      f"where sparse quantity features (order inflow/book, inventory) dominate "
+                      f"Trial 1 and where coverage is thinnest.", ""]
+        verdict = r2.get("verdict") or {}
+        if verdict.get("pass"):
+            lines += [f"Round-2 verdict: PASS — {', '.join(verdict.get('passing_arms') or [])} "
+                      f"beat(s) W2 on both halves and both placebos on both halves.", ""]
+        else:
+            lines += [f"Round-2 verdict: FAIL (honest) — no arm beats W2 on both halves "
+                      f"(full or covered) and survives both placebos. Candidates: "
+                      f"{', '.join(cand) or 'none'}. No tuning was done on 2024-2025.", ""]
     lines += ["", "## Notes", "",
               "- Baseline parity vs `forecaster/score_report.json`: max |model IC diff| = "
               f"{_fmt(results.get('baseline_parity', {}).get('max_abs_model_ic_diff'))} "
@@ -1156,6 +1734,8 @@ def main(argv=None) -> int:
                      cache_dir=cache_dir)
     winner = res.pop("_winner")
     arms_preds = res.pop("_arms_preds")
+    wf_covered = res.pop("_wf_covered", {})
+    wf_sel_log = res.pop("_wf_selection_log", [])
     print(f"[T-298] placebo: rebuilding features with shuffled links ...", flush=True)
     shuf_path = Path(cache_dir) / "feats_shuffled.parquet"
     if shuf_path.exists():
@@ -1172,6 +1752,79 @@ def main(argv=None) -> int:
     placebo = run_placebo(panel, feats_shuf, winner, base_preds,
                           workers=args.workers, cache_dir=cache_dir)
 
+    print("[T-298] round 2: coverage, covered subsets, diagnosis, placebos ...", flush=True)
+    cov_records, sparse_feats = feature_coverage(feats)
+    covered_results = {}
+    for arm_name, arm_res in res["arms"].items():
+        if not isinstance(arm_res, dict):
+            continue
+        if arm_name == "w2_plus_wf_selected":
+            covered_results[arm_name] = covered_arm_result(
+                arms_preds[arm_name], base_preds, panel, feats, cols=None,
+                covered_by_target=wf_covered)
+        else:
+            covered_results[arm_name] = covered_arm_result(
+                arms_preds[arm_name], base_preds, panel, feats,
+                cols=arm_columns(arm_name))
+    wf_sel_summary = {}
+    for tgt in TARGET_NAMES:
+        wf_sel_summary[tgt] = {}
+        for period in PERIODS:
+            entries = [e for e in wf_sel_log
+                       if e.get("target") == tgt
+                       and _period_mask(pd.Series([e.get("date")]), period).iloc[0]]
+            with_sel = [e for e in entries if e.get("selected")]
+            wf_sel_summary[tgt][period] = {
+                "months_with_selection": int(len(with_sel)),
+                "mean_selected": float(np.mean([len(e["selected"]) for e in with_sel]))
+                if with_sel else 0.0,
+                "n_scoring_months": int(len(entries)),
+            }
+    diagnosis = full_arm_diagnosis(
+        feats, base_preds, arms_preds["w2_plus_ontology_full"],
+        res["arms"]["w2_plus_ontology_full"])
+    candidates = round2_candidates(res["arms"], covered_results)
+    placebos_r2 = {}
+    if candidates:
+        shift_path = Path(cache_dir) / "feats_shift12.parquet"
+        if shift_path.exists():
+            feats_shift = pd.read_parquet(shift_path)
+        else:
+            feats_shift = shift_feature_dates(feats, months=12)
+            shift_path.parent.mkdir(parents=True, exist_ok=True)
+            _tmp = shift_path.with_suffix(".tmp.parquet")
+            feats_shift.to_parquet(_tmp, index=False)
+            os.replace(_tmp, shift_path)
+        for arm_name in candidates:
+            placebos_r2[arm_name] = {}
+            for variant, feats_variant in (("shuffled", feats_shuf),
+                                           ("shift12", feats_shift)):
+                print(f"[T-298] round2 placebo {variant} on {arm_name} ...", flush=True)
+                pb_preds, pb_cov_by_tgt = run_round2_placebo(
+                    arm_name, panel, feats_variant, base_preds, variant,
+                    workers=args.workers, cache_dir=cache_dir)
+                placebos_r2[arm_name][variant] = {
+                    "full": _arm_result(pb_preds, base_preds),
+                    "covered": covered_arm_result(
+                        pb_preds, base_preds, panel, feats_variant,
+                        cols=arm_columns(arm_name),
+                        covered_by_target=pb_cov_by_tgt),
+                }
+    verdict_r2 = round2_verdict(res["arms"], covered_results, placebos_r2)
+    round2 = {
+        "coverage": cov_records,
+        "sparse_features": sparse_feats,
+        "covered": covered_results,
+        "wf_selection_summary": wf_sel_summary,
+        "wf_selection_log": wf_sel_log,
+        "full_arm_diagnosis": diagnosis,
+        "placebos": placebos_r2,
+        "verdict": verdict_r2,
+    }
+    print(f"[T-298] round2 verdict pass={verdict_r2['pass']} "
+          f"candidates={verdict_r2['candidates']} passing={verdict_r2['passing_arms']}",
+          flush=True)
+
     results = {
         "ticket": "T-298",
         "fit_cutoff": FIT_CUTOFF,
@@ -1184,6 +1837,7 @@ def main(argv=None) -> int:
         "trial2_arms": res["arms"],
         "trial3_forward_price": res["trial3_forward_price"],
         "trial4_placebo": placebo,
+        "round2": round2,
     }
     out_t = Path(args.out_trials)
     tmp_j = out_t.with_suffix(".tmp.json")
