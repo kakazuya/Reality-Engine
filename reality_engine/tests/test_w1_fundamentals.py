@@ -416,7 +416,7 @@ def test_B7_causal_scale_clean_trial_examples():
                    [8.3718e7, 1.25611e8, 1.13668e8, 1.44211e8, 1.15199e8, 3.866817e12, 4.4973e7, 5.9705e7, 6.2544e7],
                    deps=[1.1429e7, 1.2039e7, 1.2039e7, 1.2039e7, 1.2039e7, 1.203922e12, 1.2039e7, 1.2039e7, 1.2039e7],
                    fcs=[4.127e6, 2.833e6, 2.436e6, 1.011e6, 9.02e5, 9.85307e10, 9.75e5, 9.95e5, 1.118e6])
-    assert pd.isna(out["rev"].iloc[5]) and out["rev_suspect_reason"].iloc[5] == "scale_suspect_unconfirmed"
+    assert pd.isna(out["rev"].iloc[5]) and out["rev_suspect_reason"].iloc[5] == "unconfirmed_expired"  # round 5: expired after 2 disagreeing later values
     assert (out["rev_scale_fix"].fillna(0) == 0).all()
     assert out["rev"].iloc[4] == 9.8267e7 and out["rev"].iloc[6] == 3.4648e7  # neighbours untouched
     # INE093B Consolidated lakhs dip (2018-12-31 prints 1.0e4; every flow line /1e5)
@@ -498,7 +498,7 @@ def test_B8_genuine_persistent_shift_patterns():
     # Isolated spike: only the spike is quarantined, neighbours untouched.
     revs = [1e8] * 4 + [1e11] + [1e8] * 4
     out = _cleaned(revs, flat_pat(len(revs)), flat_exp(len(revs)))
-    assert pd.isna(out["rev"].iloc[4]) and out["rev_suspect_reason"].iloc[4] == "scale_suspect_unconfirmed"
+    assert pd.isna(out["rev"].iloc[4]) and out["rev_suspect_reason"].iloc[4] == "unconfirmed_expired"  # round 5 expiry
     assert (out["rev_scale_fix"].fillna(0) == 0).all()
     assert out["rev"].iloc[3] == 1e8 and out["rev"].iloc[5] == 1e8
 
@@ -606,30 +606,41 @@ def test_B9_lakhs_crores_era_stays_quarantined_never_rescaled():
 
 
 def test_B9_out_of_order_arrival_vf_never_before_own_known():
-    """B_check_4 defect 2 synthetic, exactly: period5 filed 2024-06-10 and
-    period6 filed 2023-11-15, both at the new level. Round 3 set period5's
-    valid_from to 2023-11-15 (< its known) and served period6 from period5's
-    not-yet-public filing. Round 4 processes in known order: period6 is the
-    pending suspect, period5 confirms it, and both serve only from
-    2024-06-10. A late-filed earlier-period restatement likewise cannot be
-    served before its own known_at."""
+    """B_check_4 defect 2 synthetic: period5 filed 2024-06-10, period6 filed
+    2023-11-15, both at the new level, plus an intervening period4 filing
+    (2024-02-14). Round 3 set period5 vf=2023-11-15 (< known) and served
+    period6 from period5's not-yet-public filing. Round 4 (known order)
+    fixed the vf direction; round 5 expiry adds: period6's only possible
+    confirmer arrives 208d after its known_at and after one disagreeing
+    later-known filing... it is within 2 later-known values but beyond
+    200 days, so period6 EXPIRES and period5 stays unconfirmed -- both NULL,
+    neither ever served before its own known_at (the safe side). A variant
+    with the confirmer at 2024-05-01 (168d, 2nd later-known value) confirms
+    both from 2024-05-01. A late-filed earlier-period restatement likewise
+    cannot be served before its own known_at."""
     ends = ["2023-03-31", "2023-06-30", "2023-09-30", "2023-12-31", "2024-03-31", "2024-06-30"]
-    knowns = ["2023-05-15T10:00", "2023-08-14T10:00", "2023-11-14T10:00",
-              "2024-02-14T10:00", "2024-06-10T10:00", "2023-11-15T10:00"]
     revs = [1e8, 1e8, 1e8, 1e8, 1e11, 1.05e11]
-    fr = _scale_frame(ends, knowns, revs, [1e7] * 6, [8e7] * 6)
-    out, _bad, _meta = ffs.quarantine_scale_glitches(fr)
-    out = out.sort_values("period_end").reset_index(drop=True)
-    p5, p6 = out.iloc[4], out.iloc[5]
-    confirm = pd.Timestamp("2024-06-10T10:00", tz="UTC")
-    assert p5["rev_suspect_reason"] == "confirmed_new_level" and p6["rev_suspect_reason"] == "confirmed_new_level"
-    assert p5["rev_valid_from_utc"] == confirm and p6["rev_valid_from_utc"] == confirm
-    assert p5["rev_valid_from_utc"] >= p5["known_at_utc"] and p6["rev_valid_from_utc"] >= p6["known_at_utc"]
-    # Served at 2023-12-31 (after p6's known, before p5's): both still NULL.
-    asof = pd.Timestamp("2023-12-31", tz="UTC")
-    served = lambda r: r["rev"] if pd.notna(r["rev_valid_from_utc"]) and r["rev_valid_from_utc"] <= asof else np.nan
-    assert pd.isna(served(p5)) and pd.isna(served(p6))
-    _assert_vf_ge_known(out)
+    for p5_known, expect in (("2024-06-10T10:00", "expired"), ("2024-05-01T10:00", "confirmed")):
+        knowns = ["2023-05-15T10:00", "2023-08-14T10:00", "2023-11-14T10:00",
+                  "2024-02-14T10:00", p5_known, "2023-11-15T10:00"]
+        fr = _scale_frame(ends, knowns, revs, [1e7] * 6, [8e7] * 6)
+        out, _bad, _meta = ffs.quarantine_scale_glitches(fr)
+        out = out.sort_values("period_end").reset_index(drop=True)
+        p5, p6 = out.iloc[4], out.iloc[5]
+        if expect == "confirmed":
+            confirm = pd.Timestamp(p5_known, tz="UTC")
+            assert p5["rev_suspect_reason"] == "confirmed_new_level" and p6["rev_suspect_reason"] == "confirmed_new_level"
+            assert p5["rev_valid_from_utc"] == confirm and p6["rev_valid_from_utc"] == confirm
+            assert p5["rev_valid_from_utc"] >= p5["known_at_utc"] and p6["rev_valid_from_utc"] >= p6["known_at_utc"]
+        else:
+            assert p6["rev_suspect_reason"] == "unconfirmed_expired" and pd.isna(p6["rev"])
+            assert p5["rev_suspect_reason"] == "scale_suspect_unconfirmed" and pd.isna(p5["rev"])
+            assert pd.isna(p5["rev_valid_from_utc"]) and pd.isna(p6["rev_valid_from_utc"])
+        # Served at 2023-12-31 (after p6's known, before p5's): both still NULL.
+        asof = pd.Timestamp("2023-12-31", tz="UTC")
+        served = lambda r: r["rev"] if pd.notna(r["rev_valid_from_utc"]) and r["rev_valid_from_utc"] <= asof else np.nan
+        assert pd.isna(served(p5)) and pd.isna(served(p6))
+        _assert_vf_ge_known(out)
     # Late restatement of an earlier period, filed after later periods:
     # judged only at its own known_at, never confirmed by earlier-known rows.
     ends2 = ["2023-03-31", "2023-06-30", "2023-09-30", "2023-12-31"]
@@ -668,7 +679,7 @@ def test_B9_accepted_value_does_not_clear_disagreeing_pending():
     # (accepted, 1.03 dec away from the first) -> first stays quarantined.
     revs = [1e8] * 4 + [3e5, 3.24e6, 3.1e6]
     out = _cleaned(revs, [1e7] * len(revs), [8e7] * len(revs))
-    assert pd.isna(out["rev"].iloc[4]) and out["rev_suspect_reason"].iloc[4] == "scale_suspect_unconfirmed"
+    assert pd.isna(out["rev"].iloc[4]) and out["rev_suspect_reason"].iloc[4] == "unconfirmed_expired"  # round 5 expiry
     assert out["rev"].iloc[5] == 3.24e6 and out["rev_suspect_reason"].iloc[5] == "accepted"
     # Agreeing: first shift -1.72 dec (suspect), second -1.49 dec (accepted,
     # 0.23 dec away) -> first is confirmed by it, served from its known_at.
@@ -701,3 +712,111 @@ def test_B9_truncation_equivalence_served_values():
         served_full = np.where(mask, full["rev"].to_numpy(dtype=float), np.nan)
         served_full = served_full[:len(t_out)]
         assert np.allclose(served_full, t_out["rev"].to_numpy(dtype=float), equal_nan=True), f"truncation diff at row {j}"
+
+
+def test_B10_rev_pending_does_not_blank_pat_per_line():
+    """B_check_5 defect 1: each line's clean value depends only on its own
+    judgement. A pending (later expired) revenue spike must not blank the
+    same filing's accepted PAT -- in the full run or a truncated run."""
+    revs = [1e8] * 3 + [1e11] + [1e8] * 2
+    pats = [1e7] * 6
+    out = _cleaned(revs, pats, [8e7] * 6)
+    assert pd.isna(out["rev"].iloc[3]) and out["rev_suspect_reason"].iloc[3] == "unconfirmed_expired"
+    assert out["pat"].iloc[3] == 1e7 and (out["pat_suspect_reason"] == "accepted").all()
+    # Truncated at the spike filing's known_at: PAT served identically.
+    fr = _scale_filings(revs, pats, [8e7] * 6)
+    trunc = fr.iloc[:4]
+    t_out, _b, _m = ffs.quarantine_scale_glitches(trunc)
+    t_out = t_out.sort_values("period_end").reset_index(drop=True)
+    assert t_out["pat"].iloc[3] == 1e7 and pd.isna(t_out["rev"].iloc[3])
+    assert pd.notna(t_out["pat_valid_from_utc"].iloc[3])
+
+
+def test_B10_pending_expires_365d_outlier_cannot_confirm():
+    """B_check_5 defect 3: pending suspects expire (2 later-known judged
+    values or 200 days). An agreeing value 365 days later cannot confirm the
+    first; it starts its own cluster and confirms with its own neighbour."""
+    ends = ["2023-03-31", "2023-06-30", "2023-09-30", "2023-12-31",
+            "2024-03-31", "2024-06-30", "2024-09-30"]
+    knowns = ["2023-05-15T10:00", "2023-08-14T10:00", "2023-11-14T10:00",
+              "2024-02-14T10:00", "2024-05-15T10:00", "2025-05-14T10:00", "2025-08-14T10:00"]
+    revs = [1e8] * 4 + [1e11, 1.05e11, 1.02e11]
+    fr = _scale_frame(ends, knowns, revs, [1e7] * 7, [8e7] * 7)
+    out, _bad, meta = ffs.quarantine_scale_glitches(fr)
+    out = out.sort_values("period_end").reset_index(drop=True)
+    first = out.iloc[4]
+    assert first["rev_suspect_reason"] == "unconfirmed_expired" and pd.isna(first["rev"]) and pd.isna(first["rev_valid_from_utc"])
+    assert out["rev"].iloc[5] == 1.05e11 and out["rev_suspect_reason"].iloc[5] == "confirmed_new_level"
+    assert out["rev_valid_from_utc"].iloc[5] == out["known_at_utc"].iloc[6]
+    assert meta["rev_expired"] == 1
+    _assert_vf_ge_known(out)
+
+
+def _consumer_con(rows):
+    import duckdb as _dd
+    con = _dd.connect()
+    con.execute("CREATE TABLE isin_entity (isin VARCHAR, entity_id VARCHAR)")
+    con.execute("INSERT INTO isin_entity VALUES ('INE0001', 'INE0001')")
+    con.register("_rk", pd.DataFrame(rows))
+    con.execute("CREATE TABLE results_key AS SELECT * FROM _rk")
+    return con
+
+
+def _consumer_rows(shift_pat_clean, shift_pat_vf, n=8):
+    ends = pd.period_range("2022-03-31", periods=n, freq="Q").end_time.normalize()
+    rows = []
+    for i, pe in enumerate(ends):
+        known = pe + pd.Timedelta(days=45)
+        last = i == n - 1
+        rows.append({
+            "trading_isin": "INE0001", "consolidated": "Standalone",
+            "period_start": pe - pd.Timedelta(days=89), "period_end": pe,
+            "fy_start": pd.Timestamp("2021-04-01"), "known_at_utc": known,
+            "RevenueFromOperations": 1e8, "RevenueFromOperations_clean": 1e8,
+            "ProfitLossForPeriod": shift_pat_clean if last else 1e7,
+            "ProfitLossForPeriod_clean": shift_pat_clean if last else 1e7,
+            "InterestEarned": np.nan, "Expenses": 8e7, "FinanceCosts": 1e6,
+            "DepreciationDepletionAndAmortisationExpense": 1e6,
+            "ytd_RevenueFromOperations": np.nan, "ytd_RevenueFromOperations_clean": np.nan,
+            "ytd_ProfitLossForPeriod": np.nan, "ytd_ProfitLossForPeriod_clean": np.nan,
+            "PaidUpValueOfEquityShareCapital": 100.0, "PaidUpValueOfEquityShareCapital_clean": 100.0,
+            "FaceValueOfEquityShareCapital": 10.0, "FaceValueOfEquityShareCapital_clean": 10.0,
+            "rev_valid_from_utc": known if not last else known,
+            "pat_valid_from_utc": shift_pat_vf if last else known,
+        })
+    return rows
+
+
+def test_B10_factor_weights_build_facts_gates_on_valid_from():
+    """Consumer test (factor_weights.build_facts): cleaned columns are read
+    (never raw) and availability is gated by pat_valid_from."""
+    from reality_engine.research import factor_weights as fw
+    ends = pd.period_range("2022-03-31", periods=8, freq="Q").end_time.normalize()
+    shift_known = ends[-1] + pd.Timedelta(days=45)
+    vf = shift_known + pd.Timedelta(days=90)
+    con = _consumer_con(_consumer_rows(-1e8, vf))
+    cal = pd.DataFrame({"date": pd.bdate_range("2022-01-01", "2025-12-31")})
+    cal["i"] = range(len(cal))
+    facts, _meta = fw.build_facts(con, cal)
+    con.close()
+    shift = facts[facts["period_end"] == ends[-1]]
+    assert len(shift), "no facts row for the shift quarter"
+    assert pd.to_datetime(shift["avail_date"]).min() >= vf.normalize(), (
+        "PAT served before its valid_from through factor_weights.build_facts")
+
+
+def test_B10_flow_signals_results_events_gates_on_valid_from():
+    """Consumer test (flow_signals.results_events): a bad quarter whose PAT
+    confirms late produces its event only from valid_from."""
+    from reality_engine.research import flow_signals as fls
+    ends = pd.period_range("2022-03-31", periods=8, freq="Q").end_time.normalize()
+    shift_known = ends[-1] + pd.Timedelta(days=45)
+    vf = shift_known + pd.Timedelta(days=90)
+    con = _consumer_con(_consumer_rows(-1e8, vf))
+    cal = pd.DataFrame({"date": pd.bdate_range("2022-01-01", "2025-12-31")})
+    cal["i"] = range(len(cal))
+    ev = fls.results_events(con, cal, "2022-01-01")
+    con.close()
+    assert len(ev), "bad-quarter event not produced at all"
+    assert pd.to_datetime(ev["date_known"]).min() >= vf.normalize(), (
+        "flow_signals event served before pat_valid_from")

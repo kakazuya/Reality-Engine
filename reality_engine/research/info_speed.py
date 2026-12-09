@@ -156,6 +156,15 @@ def pick_results(rows: pd.DataFrame) -> pd.DataFrame:
     """
     if rows.empty:
         return rows.assign(basis=[], pat_prev=[], d_pat=[])
+    # F09 round 5 (B_check_5 defect 2): a confirmed PAT serves only from its
+    # valid_from, never its filing known_at. Gate the whole frame here so the
+    # causal-basis choice, the year-earlier as-of join and the output
+    # known_at all use the effective (gated) known_at.
+    if "pat_valid_from_utc" in rows:
+        rows = rows.copy()
+        _kn = pd.to_datetime(rows["known_at_utc"], utc=True, errors="coerce")
+        _vf = pd.to_datetime(rows["pat_valid_from_utc"], utc=True, errors="coerce")
+        rows["known_at_utc"] = pd.concat([_kn, _vf], axis=1).max(axis=1, skipna=True)
     r = rows.copy()
     key_col = "entity_id" if "entity_id" in r else "isin"
     r["period_end"] = pd.to_datetime(r["period_end"])
@@ -314,9 +323,15 @@ def load_results(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
     have = {r[0] for r in con.execute(
         "SELECT column_name FROM information_schema.columns WHERE table_name='results_key'").fetchall()}
     clean = lambda col: clean_expr(col, have)  # noqa: E731
+    # F09 round 5: PAT is the cleaned column when present (never the raw
+    # attributable fallback -- a quarantined/pending PAT must stay NULL here);
+    # pat_valid_from_utc gates serving in pick_results / below.
+    pat_expr = (f"{clean('ProfitLossForPeriod')} AS pat" if "ProfitLossForPeriod_clean" in have
+                else "coalesce(ProfitOrLossAttributableToOwnersOfParent, ProfitLossForPeriod) AS pat")
+    vf_pat = ", pat_valid_from_utc" if "pat_valid_from_utc" in have else ""
     rows = con.execute(f"""
-        SELECT trading_isin AS isin, consolidated, period_start, period_end, known_at_utc,
-               coalesce(ProfitOrLossAttributableToOwnersOfParent, ProfitLossForPeriod) AS pat,
+        SELECT trading_isin AS isin, consolidated, period_start, period_end, known_at_utc{vf_pat},
+               {pat_expr},
                {clean('PaidUpValueOfEquityShareCapital')} AS pu, {clean('FaceValueOfEquityShareCapital')} AS fv
         FROM results_key
         WHERE known_at_utc IS NOT NULL AND trading_isin IS NOT NULL
@@ -339,6 +354,10 @@ def load_results(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
     picked = picked.merge(early, on="rid", how="left")
     picked["xbrl_at"] = picked["known_at_utc"]
     picked["known_at_utc"] = picked[["known_at_utc", "ann_at"]].min(axis=1)
+    if "pat_valid_from_utc" in picked:  # the ann min must never pull service before valid_from
+        _kn = pd.to_datetime(picked["known_at_utc"], utc=True, errors="coerce")
+        _vf = pd.to_datetime(picked["pat_valid_from_utc"], utc=True, errors="coerce")
+        picked["known_at_utc"] = pd.concat([_kn, _vf], axis=1).max(axis=1, skipna=True)
     picked["shares"] = clean_shares(picked["pu"], picked["fv"])
     out = picked.merge(isin_entity(con), on="isin", how="inner")
     out["etype"] = "results"

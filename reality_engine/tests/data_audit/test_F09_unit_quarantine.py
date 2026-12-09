@@ -11,16 +11,19 @@ are larger than the pivot counts (B_check defect 2 recompute: >1000 = 476 rows,
 Clean state: results_key carries unit_quarantine + *_clean columns and results_facts
 carries a per-fact suspect flag + value_clean (NULL when suspect) from the silo build;
 no unflagged row has FaceValue>1000 or |EPS|>10000 in either store, cleaned Revenue
-has zero non-persistent adjacent jumps >=2.5 decades within (entity, basis) from an
-established base (|prev| >= Rs 1 crore, mirroring the cleaner's GLITCH_MIN_REF;
-jumps from a tiny base are startup/shutdown, counted apart), rev/pat_valid_from_utc
-bitemporal acceptance columns exist, and a stated minimum count/share of good values
-survives -- flagging or blanking everything cannot pass (B_check defect 6).
-Causal-cleaner evidence on trial extracts (B_check_4 round 4, no-rescale):
-rev rescaled 0, quarantined 161 (unit-slip 3 + unconfirmed 158), confirmed 216;
-pat rescaled 0, quarantined 127 (8 + 119), confirmed 146; cleaned-Revenue jumps
-at <=200d: established slips 19 (raw 47), established persistent 10 (raw 19),
-startup 38 (raw 55); EPS residual jumps 238, PaidUp 1,003 (paths unchanged).
+has at most a small stated number of non-persistent adjacent jumps >=2.5 decades
+within (entity, basis) from an established base (|prev| >= Rs 1 crore, mirroring
+the cleaner's GLITCH_MIN_REF; jumps from a tiny base are startup/shutdown,
+counted apart), no valid_from precedes its own known_at, nothing is rescaled,
+rev/pat_valid_from_utc bitemporal acceptance columns exist, and a stated minimum
+count/share of good values survives -- flagging or blanking everything cannot
+pass (B_check defect 6).
+Causal-cleaner evidence on trial extracts (B_check_5 round 5, no-rescale +
+pending expiry): rev rescaled 0, quarantined 203 (unit-slip 3 + expired 160 +
+unconfirmed 40), confirmed 172; pat rescaled 0, quarantined 211 (13 + 177 + 21),
+confirmed 61; cleaned-Revenue jumps at <=200d: established slips 14 (raw 47),
+established persistent 10 (raw 19), startup 35 (raw 55); EPS residual jumps 238,
+PaidUp 1,003 (paths unchanged).
 """
 from __future__ import annotations
 
@@ -89,8 +92,8 @@ def test_F09_unit_quarantine_clean_series(snap):
     # A SLIP is a non-persistent jump from an ESTABLISHED base (|prev| >= Rs 1
     # crore, the cleaner's GLITCH_MIN_REF): jumps from a tiny base are
     # startup/shutdown (e.g. INE065J 2.5e5 -> 2.6e8), counted apart with a ceiling.
-    # Trial extracts through the round-4 production cleaner: established slips
-    # 47 raw -> 19, established persistent 19 raw -> 10, startup 55 raw -> 38.
+    # Trial extracts through the round-5 production cleaner: established slips
+    # 47 raw -> 14, established persistent 19 raw -> 10, startup 55 raw -> 35.
     def _jump_counts(col):
         return snap.execute(f"""
             WITH s0 AS (
@@ -113,25 +116,24 @@ def test_F09_unit_quarantine_clean_series(snap):
         """).fetchone()
 
     persistent, slips, startup = _jump_counts("RevenueFromOperations_clean")
-    # Round-4 bound change (0 -> 25): under the no-rescale design a rebuilt
-    # value is right or empty, never multiplied back. A 2-quarter dip era
-    # whose filing shows <3 money lines at a unit factor cannot be told from
-    # a genuine 2-quarter level shift, so the confirming later-known value
-    # accepts it as filed; it then shows here as a non-persistent jump (the
-    # F09 persistent test needs the next two values at the new level).
-    # Trial extracts through the round-4 cleaner: raw slips 47 -> 19 (was
-    # 3 -> 0 under round-3 rescaling, which B_check_4 proved invents wrong
-    # values on era runs). 25 leaves headroom for a fuller correct build.
-    assert slips <= 25, (
+    # Round-5 bound (25 -> 17 = measured 14 + margin 3): under the no-rescale
+    # design a rebuilt value is right or empty, never multiplied back. Pending
+    # suspects now expire (2 later-known values / 200 days -- the 365-443d
+    # confirmations that kept round-4 slips alive are rejected), leaving the
+    # measured 14: prompt 2-quarter dip eras that confirm within the window
+    # (indistinguishable from genuine 2-quarter shifts without rescaling) plus
+    # 4 never-suspect-vs-median values. Trial extracts: raw 47 -> round-5
+    # cleaned 14.
+    assert slips <= 17, (
         f"F09: {slips} non-persistent cleaned-Revenue jumps >=2.5 decades remain at <=200d adjacency "
-        f"from an established base (>= Rs 1 crore prev) (trial extracts raw 47 -> round-4 cleaned 19; "
+        f"from an established base (>= Rs 1 crore prev) (trial extracts raw 47 -> round-5 cleaned 14; "
         f"persistent shifts {persistent}, startup jumps {startup} counted apart)")
     assert persistent <= 25, (
         f"F09: {persistent} persistent established Revenue level shifts at <=200d adjacency "
         f"(trial extracts raw 19 -> round-4 cleaned 10); a count this large means slips are being kept as shifts")
     assert startup <= 60, (
         f"F09: {startup} jumps from a tiny (< Rs 1 crore) base at <=200d adjacency "
-        f"(trial extracts raw 55 -> round-4 cleaned 38; genuine startups like INE065J live here, "
+        f"(trial extracts raw 55 -> round-5 cleaned 35; genuine startups like INE065J live here, "
         f"but wholesale acceptance of tiny-base slips cannot pass)")
     assert {"rev_valid_from_utc", "pat_valid_from_utc", "rev_suspect_reason"} <= cols, (
         f"F09: results_key lacks bitemporal acceptance columns rev/pat_valid_from_utc + "

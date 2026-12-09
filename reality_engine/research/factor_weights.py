@@ -669,20 +669,40 @@ def build_price_panel(
 
 
 def build_facts(con: duckdb.DuckDBPyConnection, cal: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
-    """Filing facts per company-quarter, with their PIT availability date."""
+    """Filing facts per company-quarter, with their PIT availability date.
+
+    F09 round 5 (B_check_5 defect 2): when the snapshot carries silo
+    ``<Concept>_clean`` + ``*_valid_from_utc`` columns, the cleaned values are
+    authoritative (quarantined stays NULL, never raw) and the known_at fed
+    downstream is max(known_at, rev/pat valid_from) -- the same gating as
+    forward_fundamentals_store.quarter_series. Old snapshots without the
+    columns keep the raw behaviour unchanged.
+    """
+    have = {r[0] for r in con.execute(
+        "SELECT column_name FROM information_schema.columns WHERE table_name='results_key'").fetchall()}
+
+    def _ce(col, alias):
+        return f"r.{col}_clean AS {alias}" if f"{col}_clean" in have else f"r.{col} AS {alias}"
+
+    vf_cols = "".join(f", r.{c} AS {c}" for c in ("rev_valid_from_utc", "pat_valid_from_utc") if c in have)
     raw = con.execute(
-        """SELECT r.trading_isin, r.consolidated, r.period_end, r.fy_start, r.known_at_utc,
-                  r.RevenueFromOperations AS rev, r.ProfitLossForPeriod AS pat,
+        f"""SELECT r.trading_isin, r.consolidated, r.period_end, r.fy_start, r.known_at_utc{vf_cols},
+                  {_ce('RevenueFromOperations', 'rev')}, {_ce('ProfitLossForPeriod', 'pat')},
                   r.InterestEarned AS interest, r.Expenses AS expense,
                   r.FinanceCosts AS fin_cost,
                   r.DepreciationDepletionAndAmortisationExpense AS dep,
-                  r.ytd_RevenueFromOperations AS ytd_rev, r.ytd_ProfitLossForPeriod AS ytd_pat,
-                  r.PaidUpValueOfEquityShareCapital AS pu, r.FaceValueOfEquityShareCapital AS fv
+                  {_ce('ytd_RevenueFromOperations', 'ytd_rev')}, {_ce('ytd_ProfitLossForPeriod', 'ytd_pat')},
+                  {_ce('PaidUpValueOfEquityShareCapital', 'pu')}, {_ce('FaceValueOfEquityShareCapital', 'fv')}
            FROM results_key r WHERE r.period_end >= '2016-01-01'"""
     ).df()
     raw = raw.merge(_isin_entity(con), left_on="trading_isin", right_on="isin", how="left")
     unmapped = int(raw["entity_id"].isna().sum())
     raw = raw.dropna(subset=["entity_id", "period_end", "known_at_utc"])
+    for _vf in ("rev_valid_from_utc", "pat_valid_from_utc"):
+        if _vf in raw:
+            _kn = pd.to_datetime(raw["known_at_utc"], utc=True, errors="coerce")
+            _v = pd.to_datetime(raw[_vf], utc=True, errors="coerce")
+            raw["known_at_utc"] = pd.concat([_kn, _v], axis=1).max(axis=1, skipna=True)
     raw["rev"] = raw["rev"].fillna(raw["interest"])  # a bank reports interest earned, not revenue
     raw["avail_date"] = pit_sessions(raw["known_at_utc"], pd.DatetimeIndex(cal["date"])).to_numpy()
     raw["fy_start"] = raw["fy_start"].astype(str)

@@ -74,6 +74,26 @@ def test_pick_results_prefers_consolidated_first_filing_and_seasonal_change():
     assert last["pat"] == 50.0 and last["pat_prev"] == 90.0 and last["d_pat"] == -40.0
 
 
+def test_pick_results_gates_pat_on_valid_from():
+    """B_check_5 defect 2: a confirmed PAT serves only from pat_valid_from,
+    never its filing known_at; a quarantined (NULL clean) PAT gives NaN d_pat."""
+    rows = pd.DataFrame({
+        "isin": ["I1"] * 4,
+        "consolidated": ["Non-Consolidated"] * 4,
+        "period_start": ["2022-04-01", "2023-04-01", "2023-07-01", "2023-10-01"],
+        "period_end": ["2022-06-30", "2023-06-30", "2023-09-30", "2023-12-31"],
+        "known_at_utc": pd.to_datetime(["2022-08-01", "2023-08-01", "2023-11-01", "2024-02-01"], utc=True),
+        "pat_valid_from_utc": pd.to_datetime(["2022-08-01", "2023-11-01", "2023-11-01", None], utc=True),
+        "pat": [90.0, 50.0, 55.0, np.nan],  # clean PAT: confirmed value, then quarantined NULL
+    })
+    got = s.pick_results(rows).sort_values("period_end").reset_index(drop=True)
+    confirmed = got[got["period_end"] == pd.Timestamp("2023-06-30")].iloc[0]
+    assert confirmed["known_at_utc"] == pd.Timestamp("2023-11-01", tz="UTC")  # gated, not 2023-08-01
+    assert confirmed["pat"] == 50.0 and confirmed["pat_prev"] == 90.0 and confirmed["d_pat"] == -40.0
+    quar = got[got["period_end"] == pd.Timestamp("2023-12-31")].iloc[0]
+    assert pd.isna(quar["pat"]) and pd.isna(quar["d_pat"])
+
+
 def test_net_by_day_sign_and_zero_dropped():
     fr = pd.DataFrame({"company": ["A", "A", "B", "B"], "day": [1, 1, 1, 1], "value": [5.0, -2.0, 3.0, -3.0],
                        "known_at_utc": pd.to_datetime(["2024-01-02"] * 4)})

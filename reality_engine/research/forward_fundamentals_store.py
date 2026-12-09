@@ -237,7 +237,7 @@ def decade_glitch_flags(
     return flags
 
 
-# Causal (point-in-time) scale cleaning (F09 round 4, B_check_4 defects 1-3).
+# Causal (point-in-time) scale cleaning (F09 round 5, B_check_5 defects 1-3).
 # A rebuilt value must be either right or empty: this cleaner NEVER invents a
 # number. There is no rescale path. A suspected unit slip is quarantined
 # (clean NULL, original kept in the raw column, suspect_reason and
@@ -257,7 +257,9 @@ SCALE_REF_WINDOW = 3  # median of the last 3 accepted values (odd window: no bet
 SCALE_UNIT_DECADES = (3, 5, 7)  # abs decade factors that are currency-style units (1e3/1e5/1e7)
 SCALE_UNIT_TOL_DECADES = 0.15  # step must sit within this of the unit factor
 SCALE_UNIT_MIN_LINES = 3  # money lines (incl. the judged line) sharing one unit factor
-QUARANTINE_REASONS = ("scale_suspect_unconfirmed", "scale_suspect_unit_slip")
+SCALE_PENDING_MAX_LATER = 2  # later-known judged values within which a pending suspect must confirm
+SCALE_PENDING_MAX_NS = int(200 * 86400 * 1e9)  # ...or within 200 days of its own known_at (B_check_5 defect 3)
+QUARANTINE_REASONS = ("scale_suspect_unconfirmed", "scale_suspect_unit_slip", "unconfirmed_expired")
 
 
 def _scale_suspect(v_abs: float, ref: float, min_ref: float):
@@ -271,7 +273,7 @@ def _scale_suspect(v_abs: float, ref: float, min_ref: float):
 
 
 def causal_scale_clean(d: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
-    """Point-in-time power-of-ten cleaning of a latest-filing-per-period frame (F09 round 4).
+    """Point-in-time power-of-ten cleaning of a latest-filing-per-period frame (F09 round 5).
 
     No value is ever rescaled (orchestrator rule: a rebuilt value is right or
     empty; era-flip rescaling falsely flipped genuine eras, B_check_4 defect
@@ -319,6 +321,19 @@ def causal_scale_clean(d: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     (float, NaN unless suspect), rev/pat_valid_from_utc and
     rev/pat_suspect_reason columns, and counts. YTD / recurring-PAT lines
     are blanked where the quarter value is quarantined.
+
+    Round 5 (B_check_5): each line's clean value depends ONLY on that line's
+    own judgement -- a pending/quarantined revenue no longer blanks the same
+    filing's PAT (whole-filing blanking broke per-line truncation
+    equivalence; the filing-level OCF/equity drop still happens at serve
+    time via bad_files in quarantine_scale_glitches/silo facts). And pending
+    suspects EXPIRE: a quarantined value not confirmed within
+    SCALE_PENDING_MAX_LATER later-known judged values of the same line or
+    SCALE_PENDING_MAX_NS (200 days) after its own known_at is REJECTED
+    (reason 'unconfirmed_expired', clean NULL forever, never confirmable by
+    a value months later -- the 365-443d confirmations behind most of the
+    round-4 trial slips). A genuine shift confirms within 1-2 filings, so
+    expiry does not touch it.
     """
     out = d.copy()
     series_key = (out["entity_id"].astype(str) + "|" + out["basis"].astype(str)
@@ -362,6 +377,23 @@ def causal_scale_clean(d: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
         last = vals[pend_idx]
         return bool(np.isfinite(last) and last != 0 and np.isfinite(v_abs) and v_abs > 0
                     and abs(np.log10(v_abs / abs(last))) < SCALE_CONFIRM_TOL_DECADES)
+
+    def _expire(ln, cl):
+        # Rejected forever (round 5): clean NULL, reason recorded, never confirmable later.
+        for j in cl["rows"]:
+            reason[ln][j] = "unconfirmed_expired"
+            clean[ln][j] = np.nan
+
+    def _too_old(cl, t_ns):
+        return t_ns != i_nat and cl["first_ns"] != i_nat and (t_ns - cl["first_ns"]) > SCALE_PENDING_MAX_NS
+
+    def _miss(ln, cl):
+        """Count one later-known judged value that did not confirm cl; expire at the limit."""
+        cl["misses"] += 1
+        if cl["misses"] >= SCALE_PENDING_MAX_LATER:
+            _expire(ln, cl)
+            return False
+        return True
 
     for _, grp in out.groupby("_series", sort=False):
         # Known order, never period order (defect 2): a later period filed
@@ -440,40 +472,59 @@ def causal_scale_clean(d: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
                     continue
                 if not susp:
                     # Accepted as-is. Confirms only the pending clusters it
-                    # actually agrees with (defect 3); the rest stay pending.
+                    # actually agrees with (defect 3); the rest stay pending
+                    # but accrue a miss, and expire on the 2nd miss or >200d.
                     still = []
-                    for cluster in pending[ln]:
-                        if _agrees(vals, cluster[-1], abs(v)):
-                            for j in cluster:
+                    for cl in pending[ln]:
+                        if _too_old(cl, t_ns):
+                            _expire(ln, cl)
+                        elif _agrees(vals, cl["rows"][-1], abs(v)):
+                            for j in cl["rows"]:
                                 vf_j = max(int(known_ns[j]), t_ns)
                                 vfrom_ns[ln][j] = vf_j
                                 reason[ln][j] = "confirmed_new_level"
                                 hist[ln].append((int(known_ns[j]), vf_j, abs(vals[j])))
-                        else:
-                            still.append(cluster)
+                        elif _miss(ln, cl):
+                            still.append(cl)
                     pending[ln] = still
                     vfrom_ns[ln][i] = t_ns
                     reason[ln][i] = "accepted"
                     hist[ln].append((t_ns, t_ns, abs(v)))
                     continue
                 # Suspect: join an agreeing pending cluster, else start one.
-                # Non-agreeing clusters are retained (never silently dropped).
+                # Clusters too old (>200d) expire first and cannot be confirmed
+                # by this row; other non-agreeing clusters accrue a miss.
+                live = []
+                for cl in pending[ln]:
+                    if _too_old(cl, t_ns):
+                        _expire(ln, cl)
+                    else:
+                        live.append(cl)
+                pending[ln] = live
                 joined = None
-                for cluster in pending[ln]:
-                    if _agrees(vals, cluster[-1], abs(v)):
-                        joined = cluster
+                for cl in pending[ln]:
+                    if _agrees(vals, cl["rows"][-1], abs(v)):
+                        joined = cl
                         break
+                rest = []
+                for cl in pending[ln]:
+                    if cl is joined:
+                        continue
+                    if _miss(ln, cl):
+                        rest.append(cl)
                 if joined is None:
-                    pending[ln].append([i])
+                    pending[ln] = rest + [{"rows": [i], "first_ns": t_ns, "misses": 0}]
                     continue
-                joined.append(i)
-                if len(joined) >= SCALE_CONFIRM_N:
-                    for j in joined:
+                joined["rows"].append(i)
+                if len(joined["rows"]) >= SCALE_CONFIRM_N:
+                    for j in joined["rows"]:
                         vf_j = max(int(known_ns[j]), t_ns)
                         vfrom_ns[ln][j] = vf_j
                         reason[ln][j] = "confirmed_new_level"
                         hist[ln].append((int(known_ns[j]), vf_j, abs(vals[j])))
-                    pending[ln] = [c for c in pending[ln] if c is not joined]
+                else:
+                    rest.append(joined)
+                pending[ln] = rest
 
     # Quantify per line; unconfirmed and unit-slip-suspect values are quarantined (NULL clean).
     meta = {}
@@ -481,18 +532,19 @@ def causal_scale_clean(d: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     for ln in ("rev", "pat"):
         vals = lines[ln][0]
         q = np.isfinite(vals) & (vals != 0) & (reason[ln] == "")
-        quar[ln] = q | (reason[ln] == "scale_suspect_unit_slip")
+        quar[ln] = q | np.isin(reason[ln], ("scale_suspect_unit_slip", "unconfirmed_expired"))
         clean[ln][quar[ln]] = np.nan
         reason[ln][q] = "scale_suspect_unconfirmed"
         meta[f"{ln}_rescaled"] = 0  # no-rescale design: nothing is ever rescaled
         meta[f"{ln}_quarantined"] = int(quar[ln].sum())
         meta[f"{ln}_unit_slip"] = int((reason[ln] == "scale_suspect_unit_slip").sum())
+        meta[f"{ln}_expired"] = int((reason[ln] == "unconfirmed_expired").sum())
         meta[f"{ln}_unconfirmed"] = int(q.sum())
         meta[f"{ln}_confirmed"] = int((reason[ln] == "confirmed_new_level").sum())
     for ln in ("expense", "dep", "fin_cost"):
         vals = lines[ln][0]
         q = np.isfinite(vals) & (vals != 0) & (reason[ln] == "")
-        clean[ln][q | (reason[ln] == "scale_suspect_unit_slip")] = np.nan
+        clean[ln][q | np.isin(reason[ln], ("scale_suspect_unit_slip", "unconfirmed_expired"))] = np.nan
 
     rev_present = pd.to_numeric(out["rev"], errors="coerce").notna().to_numpy() if "rev" in out else np.zeros(len(out), bool)
     pat_present = pd.to_numeric(out["pat"], errors="coerce").notna().to_numpy() if "pat" in out else np.zeros(len(out), bool)
@@ -510,14 +562,12 @@ def causal_scale_clean(d: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
         out.loc[quar["pat"], "pat_rec"] = np.nan
     if "ytd_pat_rec" in out:
         out.loc[quar["pat"], "ytd_pat_rec"] = np.nan
-    # Whole filing blanked where REVENUE stays quarantined (revenue carries
-    # the filing's unit; its OCF/equity facts are unusable too). A PAT-only
-    # quarantine blanks only the PAT lines above, never a good revenue.
-    bad_row = quar["rev"]
-    for col in ("rev", "pat", "pat_rec", "interest", "expense", "fin_cost", "dep",
-                "ytd_rev", "ytd_pat", "ytd_pat_rec"):
-        if col in out:
-            out.loc[bad_row, col] = np.nan
+    # Round 5: NO whole-filing blanking of clean values (B_check_5 defect 1).
+    # Each line's clean value depends only on its own judgement, so a pending
+    # revenue cannot blank a good PAT and per-line truncation holds. The
+    # filing-level exclusion of OCF/equity/pu/fv facts for revenue-quarantined
+    # filings still happens at serve time via bad_files (quarantine_scale_glitches
+    # caller / silo results_facts), gated by valid_from at read time.
     for ln in ("rev", "pat"):
         vals = lines[ln][0]
         # Legacy column: kept so existing readers keep working; always NULL
@@ -529,6 +579,8 @@ def causal_scale_clean(d: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
         out[f"{ln}_suspect_reason"] = reason[ln]
     out = out.drop(columns=["_series", "_known_ts"], errors="ignore")
     return out, meta
+
+
 def _quarter_equivalent(rows: pd.DataFrame, value: str, ytd: str) -> pd.Series:
     """Quarter value, else the year-to-date value divided by the quarters it spans."""
     quarters = ((pd.to_datetime(rows["period_end"]) - pd.to_datetime(rows["fy_start"], errors="coerce")).dt.days
