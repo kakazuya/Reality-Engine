@@ -150,6 +150,19 @@ def test_F05_resolve_rename_same_issuer_ignores_window():
     assert got["isin_resolved"].iloc[0] == "INE001A01010"
 
 
+def test_R3_split_unresolved_insider_moves_null_isin_with_reason():
+    df = pd.DataFrame({
+        "isin_resolved": pd.array(["INE001A01010", None, None, "INE002B01011"], dtype="string"),
+        "resolve_rule": ["single_entity_window", "unmatched", "reused_unresolved", "reused_window"],
+        "symbol": ["AAA", "NOPE", "CREATIVE", "BBB"], "src_row": ["r1", "r2", "r3", "r4"]})
+    canon, unres = silo.split_unresolved_insider(df)
+    assert canon["src_row"].tolist() == ["r1", "r4"]
+    assert canon["isin_resolved"].notna().all()
+    assert unres["src_row"].tolist() == ["r2", "r3"]
+    assert unres["unresolved_reason"].tolist() == [
+        "symbol_not_in_any_window", "reused_symbol_outside_all_windows"]
+
+
 def test_F06_value_validation_quarantine_and_replace():
     df = pd.DataFrame({
         "securities_qty": [100.0, 100.0, 100.0, 100.0],

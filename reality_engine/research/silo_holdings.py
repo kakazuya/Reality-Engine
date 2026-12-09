@@ -30,7 +30,7 @@ import pandas as pd
 from reality_engine.research.build_run import BuildRun
 
 SILO_NAME = "holdings"
-OWNED_TABLES = ["company_industry", "unlabelled_entities", "insider_trades_v2", "shp_index_clean", "shp_index_events",
+OWNED_TABLES = ["company_industry", "unlabelled_entities", "insider_trades_v2", "insider_unresolved", "shp_index_clean", "shp_index_events",
                 "reg30_entity_map", "symbol_isin_history", "corporate_action_known_at",
                 "bse_insider_known_at", "policy_events_reject"]
 BSE_DEPOSITORY_KEY = "Date of credit/debit of shares in depository account/ transfer of physical shares"
@@ -292,6 +292,28 @@ def resolve_insider_entities(ins: pd.DataFrame, windows: pd.DataFrame) -> pd.Dat
     out["entity_id"] = out["isin_resolved"].str[:7]
     out["resolve_rule"] = pd.Series(rule_arr, index=out.index, dtype="string")
     return out
+
+
+def split_unresolved_insider(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """R3: canonical insider rows must never carry a NULL ISIN.
+
+    Rows whose symbol resolved to no ISIN (~57 full-canon nse_insider rows: symbols in
+    no symbol window) move to `insider_unresolved` with a per-row reason derived from
+    resolve_rule; the returned canonical frame keeps only ISIN-resolved rows.
+    """
+    out = df.copy()
+    isin = out["isin_resolved"] if "isin_resolved" in out else pd.Series(pd.NA, index=out.index, dtype="string")
+    unresolved_mask = isin.isna() | (isin.astype(str).str.strip() == "") | (isin.astype(str) == "<NA>")
+    resolved = out[~unresolved_mask].copy()
+    unres = out[unresolved_mask].copy()
+    rule = unres.get("resolve_rule", pd.Series("", index=unres.index)).astype(str)
+    unres["unresolved_reason"] = np.where(
+        rule.eq("reused_unresolved"), "reused_symbol_outside_all_windows",
+        np.where(rule.eq("unmatched"), "symbol_not_in_any_window", "isin_unresolved"))
+    for c, default in (("is_superseded", False), ("superseded_by", pd.NA)):
+        if c not in unres.columns:
+            unres[c] = default
+    return resolved, unres
 
 
 def validate_insider_values(df: pd.DataFrame) -> pd.DataFrame:
@@ -873,6 +895,10 @@ def build_silo(snapshot: Path, out: Path, data_dir: Path | None = None, extra_cs
             fill = canon["isin_resolved"].isna() & canon["isin_v2"].notna()
             canon.loc[fill, "isin_resolved"] = canon.loc[fill, "isin_v2"]
             canon["entity_id"] = canon["isin_resolved"].astype("string").str[:7]
+        # R3: NULL-ISIN rows leave the canonical table for insider_unresolved (reason
+        # per row). Split before the slice filter: unresolved rows have no entity, so a
+        # slice cannot attribute them — the table shows the global unresolved set.
+        canon, canon_unres = split_unresolved_insider(canon)
         if ents is not None:
             canon = canon[canon["entity_id"].isin(ents)].copy()
         # Same-day close per entity for value validation (F06), NSE preferred by window join.
@@ -903,6 +929,16 @@ def build_silo(snapshot: Path, out: Path, data_dir: Path | None = None, extra_cs
         counts["insider_trades_v2"] = len(canon_out)
         counts["insider_quarantined"] = int(canon_out["value_quarantined"].sum()) if "value_quarantined" in canon_out else 0
         counts["insider_superseded"] = int(canon_out["is_superseded"].sum())
+        canon_unres = validate_insider_values(canon_unres)
+        canon_unres["isin"] = canon_unres.get("isin_resolved", pd.Series(pd.NA, index=canon_unres.index, dtype="string"))
+        canon_unres["value_signed_clean"] = np.where(canon_unres["transaction_type"].eq("Buy"),
+                                                     canon_unres["securities_value_clean"], -canon_unres["securities_value_clean"])
+        unres_cols = [c for c in keep_cols if c in canon_unres.columns] + ["unresolved_reason"]
+        unres_out = canon_unres[unres_cols].copy()
+        unres_out["run_id"] = run.run_id
+        con.register("_ins_unres", unres_out)
+        con.execute("CREATE TABLE insider_unresolved AS SELECT * FROM _ins_unres")
+        counts["insider_unresolved"] = len(unres_out)
 
         # --- shp_index_clean / shp_index_events (F13) ---
         shp = src.execute("SELECT record_id, symbol, isin, quarter_end, promoter_pct, public_pct, known_at_utc FROM shp_index").df()

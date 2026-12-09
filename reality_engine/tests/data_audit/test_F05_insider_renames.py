@@ -15,6 +15,15 @@ def test_F05_insider_rename_resolution(snap):
             FROM insider_trades_v2 WHERE known_at_utc IS NOT NULL""").fetchone()
         assert live >= 200000, f"F05: only {live} live canonical rows (blanked output must fail)"
         assert unresolved == 0, f"F05: {unresolved} canonical rows still unresolved to an ISIN (no exemption)"
+        # R3: unresolved rows live in insider_unresolved (reason per row), <= 0.1% of rows.
+        assert "insider_unresolved" in _tables(snap), \
+            "F05/R3: no insider_unresolved table — unresolved rows must move there, not stay NULL in canonical"
+        n_unres, n_noreason = snap.execute("""
+            SELECT count(*), count(*) FILTER (WHERE unresolved_reason IS NULL OR trim(unresolved_reason)='')
+            FROM insider_unresolved""").fetchone()
+        assert n_noreason == 0, f"F05/R3: {n_noreason} insider_unresolved rows lack a reason"
+        assert n_unres <= 0.001 * max(1, n + n_unres), \
+            f"F05/R3: insider_unresolved rows {n_unres} exceed 0.1% of {n + n_unres} canonical+unresolved rows"
         out_win = snap.execute("""
             SELECT count(*) FROM insider_trades_v2 WHERE resolve_rule = 'reused_nearest'""").fetchone()[0]
         assert out_win == 0, f"F05: {out_win} rows carry the removed reused_nearest guess (D6)"
