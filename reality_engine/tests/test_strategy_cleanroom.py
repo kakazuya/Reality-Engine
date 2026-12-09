@@ -142,6 +142,32 @@ def test_two_stock_staged_buy_then_forced_sell_by_hand():
     assert "B" not in sim["holdings"]
 
 
+def test_pro_rata_cash_scaling_no_leverage_by_hand():
+    # Rule (A): cash Rs 20,030; two planned buys of Rs 20,000 each
+    # (2% of Rs 10 lakh previous value, price 100) plus 0.15% fees =
+    # Rs 40,060 all-in. Cash covers exactly half, so one pro-rata
+    # factor 20,030/40,060 = 0.5 scales both buys to Rs 10,000
+    # (100 shares, fee Rs 15) each; cash ends at exactly 0 and the
+    # next session fills nothing (no cash), remainders carry.
+    dates = [D("2020-12-31"), D("2021-01-04"), D("2021-01-05")]
+    px = {e: _px(dates, [100] * 3, [100] * 3, [1_000_000] * 3) for e in ("A", "B")}
+
+    def provider(sdate, nav_history):
+        if sdate == D("2021-01-04"):
+            return ({"A": 50_000.0, "B": 50_000.0}, D("2020-12-31"))
+        return None
+
+    sim = simulate_book(dates[1:], px, provider, TaxBook(_tax_rules()),
+                        capital=20_030.0)
+    assert sim["holdings"]["A"] == pytest.approx(100.0)
+    assert sim["holdings"]["B"] == pytest.approx(100.0)
+    assert sim["cash"] == pytest.approx(0.0)
+    assert sim["min_cash"] == pytest.approx(0.0)
+    assert sim["costs_inr"] == pytest.approx(30.0)
+    assert sim["executed_slices"] == 2
+    assert sim["final_nav"] == pytest.approx(20_000.0)
+
+
 def test_unfilled_buy_dropped_at_session_cap(monkeypatch):
     import reality_engine.research.strategy_cleanroom as sc
 

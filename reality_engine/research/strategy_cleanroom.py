@@ -85,9 +85,18 @@ def default_config() -> dict:
         # Alternatives: 'exec_open' sizes quantity at the first open;
         # 'value' carries a remaining Rs value instead of a quantity.
         "target_qty_basis": "event_close",
-        # Limit buy fills to cash on hand.  Literal spec is silent;
-        # default allows the cash account to go negative intraday.
-        "cash_limit_buys": False,
+        # Rule (A) (T-293 round 2): NO LEVERAGE.  Buys execute only for
+        # what cash on hand can pay including the fee; sells settle
+        # (net of fee and sale tax) before any buy; planned buys of a
+        # day are scaled down pro rata (one factor for all names) if
+        # cash is short, the remainder carrying unfilled.  Alternative
+        # 'sequential' allocates cash greedily in entity order;
+        # cash_limit_buys=False is the pre-rule literal reading.
+        "cash_limit_buys": True,
+        "buy_cash_scaling": "pro_rata",
+        # 'sells_first' (rule A) or 'mixed_entity' (entity-sorted
+        # interleaved fills, sequential cash) — attribution variant.
+        "fill_order": "sells_first",
         # With cash-limited buys: 'same_session' (default) lets today's
         # sell proceeds fund today's buys; 'opening' only opening cash.
         "buy_funding": "same_session",
@@ -412,84 +421,118 @@ def simulate_book(sessions, px: dict[str, _Px], event_provider, tax: TaxBook,
                 else:
                     n_sells += 1
 
-        # --- open: staged fills (sells first, then buys; entity sorted) -
+        # --- open: staged fills ---------------------------------------
+        # Plan every pending order's participation-capped fill first,
+        # then settle sells (proceeds net of fee and sale tax), then
+        # buys.  Rule (A): if cash after sells cannot pay for the
+        # day's planned buys including fees, all planned buys scale
+        # down by one pro-rata factor; remainders carry unfilled.
         pending_tax = 0.0
         buy_budget = cash if cfg.get("buy_funding") == "opening" else None
         today_ix = {e: px[e].idx_on(sdate) for e in pending if e in px}
-        for side in ("sell", "buy"):
-            for entity in sorted([e for e, o in pending.items() if o.side == side]):
-                order = pending[entity]
-                p = px.get(entity)
-                ix = today_ix.get(entity)
-                if cfg["session_count_mode"] == "market" or ix is not None:
-                    order.sessions_used += 1
-                if p is None or ix is None:
-                    continue
-                price = float(p.exec_price[ix])
-                if not np.isfinite(price) or price <= 0:
-                    continue
-                if order.forced:
-                    cap_value = np.inf
-                else:
-                    cap_value = PARTICIPATION * p.prev_value(sdate)
-                if order.is_value:
-                    fill_value = min(order.remaining, cap_value)
-                    if side == "buy" and cfg["cash_limit_buys"]:
-                        src = buy_budget if buy_budget is not None else cash
-                        fill_value = min(fill_value, max(src, 0.0) / (1 + COST_FRAC))
-                    fill_qty = fill_value / price
-                    if side == "sell":
-                        fill_qty = min(fill_qty, holdings.get(entity, 0.0))
-                        if fill_qty <= EPS_QTY:
-                            order.remaining = 0.0
-                            continue
-                        fill_value = fill_qty * price
+        plans: list[list] = []  # [entity, order, price, fill_qty, fill_value]
+        for entity in sorted(pending):
+            order = pending[entity]
+            p = px.get(entity)
+            ix = today_ix.get(entity)
+            if cfg["session_count_mode"] == "market" or ix is not None:
+                order.sessions_used += 1
+            if p is None or ix is None:
+                continue
+            price = float(p.exec_price[ix])
+            if not np.isfinite(price) or price <= 0:
+                continue
+            cap_value = np.inf if order.forced else PARTICIPATION * p.prev_value(sdate)
+            if order.is_value:
+                fill_value = min(order.remaining, cap_value)
+                fill_qty = fill_value / price
+                if order.side == "sell":
+                    fill_qty = min(fill_qty, holdings.get(entity, 0.0))
                     if fill_qty <= EPS_QTY:
-                        continue
-                    order.remaining -= fill_value
-                else:
-                    fill_qty = min(order.remaining, cap_value / price)
-                    if side == "buy" and cfg["cash_limit_buys"]:
-                        src = buy_budget if buy_budget is not None else cash
-                        fill_qty = min(fill_qty, max(src, 0.0) / (1 + COST_FRAC) / price)
-                    if fill_qty <= EPS_QTY:
+                        order.remaining = 0.0
                         continue
                     fill_value = fill_qty * price
-                    order.remaining -= fill_qty
-                cost = COST_FRAC * fill_value
-                costs += cost
-                n_slices += 1
-                if buy_budget is not None and side == "buy":
-                    buy_budget -= fill_value + cost
-                if side == "buy":
-                    cash -= fill_value + cost
-                    holdings[entity] = holdings.get(entity, 0.0) + fill_qty
-                    lot_price = price * (1 + COST_FRAC) if cfg["tax_cost_in_basis"] in (True, "buy") else price
-                    lots.setdefault(entity, deque()).append(
-                        [fill_qty, sdate, lot_price])
-                else:
-                    cash += fill_value - cost
-                    holdings[entity] = holdings.get(entity, 0.0) - fill_qty
-                    sell_price = price * (1 - COST_FRAC) if cfg["tax_cost_in_basis"] in (True, "sell") else price
-                    dq = lots.setdefault(entity, deque())
-                    left = fill_qty
-                    while left > EPS_QTY and dq:
-                        lot_qty, lot_date, lot_price = dq[0]
-                        take = min(left, lot_qty)
-                        gain = take * (sell_price - lot_price)
-                        bucket = "LT" if tax.is_long_term(lot_date, sdate) else "ST"
-                        delta_tax = tax.add_realised(bucket, gain, sdate)
-                        if cfg.get("tax_timing") == "end_of_day":
-                            pending_tax += delta_tax
-                        else:
-                            cash -= delta_tax
-                            tax_cash += delta_tax
-                        left -= take
-                        if take >= lot_qty - EPS_QTY:
-                            dq.popleft()
-                        else:
-                            dq[0][0] = lot_qty - take
-                min_cash = min(min_cash, cash)
+            else:
+                fill_qty = min(order.remaining, cap_value / price)
+                fill_value = fill_qty * price
+            if fill_qty > EPS_QTY:
+                plans.append([entity, order, price, fill_qty, fill_value])
+
+        def execute_fill(entity, order, price, fill_qty, fill_value):
+            nonlocal cash, costs, n_slices, tax_cash, min_cash, pending_tax, buy_budget
+            if fill_qty <= EPS_QTY or fill_value <= 0:
+                return
+            cost = COST_FRAC * fill_value
+            costs += cost
+            n_slices += 1
+            if buy_budget is not None and order.side == "buy":
+                buy_budget -= fill_value + cost
+            if order.is_value:
+                order.remaining -= fill_value
+            else:
+                order.remaining -= fill_qty
+            if order.side == "buy":
+                cash -= fill_value + cost
+                holdings[entity] = holdings.get(entity, 0.0) + fill_qty
+                lot_price = price * (1 + COST_FRAC) if cfg["tax_cost_in_basis"] in (True, "buy") else price
+                lots.setdefault(entity, deque()).append(
+                    [fill_qty, sdate, lot_price])
+            else:
+                cash += fill_value - cost
+                holdings[entity] = holdings.get(entity, 0.0) - fill_qty
+                # Rule (B): gain gross of fees.
+                sell_price = price * (1 - COST_FRAC) if cfg["tax_cost_in_basis"] in (True, "sell") else price
+                dq = lots.setdefault(entity, deque())
+                left = fill_qty
+                while left > EPS_QTY and dq:
+                    lot_qty, lot_date, lot_price = dq[0]
+                    take = min(left, lot_qty)
+                    gain = take * (sell_price - lot_price)
+                    bucket = "LT" if tax.is_long_term(lot_date, sdate) else "ST"
+                    delta_tax = tax.add_realised(bucket, gain, sdate)
+                    if cfg.get("tax_timing") == "end_of_day":
+                        pending_tax += delta_tax
+                    else:
+                        cash -= delta_tax
+                        tax_cash += delta_tax
+                    left -= take
+                    if take >= lot_qty - EPS_QTY:
+                        dq.popleft()
+                    else:
+                        dq[0][0] = lot_qty - take
+            min_cash = min(min_cash, cash)
+
+        def sequential_cap(plan):
+            entity, order, price, fill_qty, fill_value = plan
+            if order.side == "buy" and cfg["cash_limit_buys"]:
+                src = buy_budget if buy_budget is not None else cash
+                afford_value = max(src, 0.0) / (1 + COST_FRAC)
+                if fill_value > afford_value:
+                    fill_value = afford_value
+                    fill_qty = fill_value / price
+            return fill_qty, fill_value
+
+        sell_plans = [pl for pl in plans if pl[1].side == "sell"]
+        buy_plans = [pl for pl in plans if pl[1].side == "buy"]
+        if cfg.get("fill_order") == "mixed_entity":
+            for pl in plans:  # plans are entity-sorted
+                fq, fv = sequential_cap(pl)
+                execute_fill(pl[0], pl[1], pl[2], fq, fv)
+        else:
+            for pl in sell_plans:
+                execute_fill(pl[0], pl[1], pl[2], pl[3], pl[4])
+            if cfg["cash_limit_buys"] and cfg.get("buy_cash_scaling") == "pro_rata" and buy_budget is None:
+                total_planned = sum(pl[4] * (1 + COST_FRAC) for pl in buy_plans)
+                factor = 1.0
+                if total_planned > cash and total_planned > 0:
+                    factor = max(cash, 0.0) / total_planned
+                for pl in buy_plans:
+                    fv = pl[4] * factor
+                    execute_fill(pl[0], pl[1], pl[2], fv / pl[2], fv)
+            else:
+                for pl in buy_plans:
+                    fq, fv = sequential_cap(pl)
+                    execute_fill(pl[0], pl[1], pl[2], fq, fv)
 
         if pending_tax:
             cash -= pending_tax
