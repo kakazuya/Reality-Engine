@@ -129,7 +129,15 @@ class SqliteSources:
             if f"{alias}.{table}" not in self.counts:
                 self._copy(alias, table)
 
-    def _copy(self, alias: str, table: str) -> None:
+    def load_filtered(self, alias: str, table: str, where: str | None = None, params: tuple = ()) -> None:
+        """Copy one table through a WHERE filter (W1 silo slice dry runs: copy only the slice,
+        not the whole live table, when the DuckDB sqlite extension is unavailable)."""
+        if self.native:
+            return
+        if f"{alias}.{table}" not in self.counts:
+            self._copy(alias, table, where, params)
+
+    def _copy(self, alias: str, table: str, where: str | None = None, params: tuple = ()) -> None:
         ref, t0 = f"{alias}.{table}", time.time()
         src = connect_ro(self.paths[alias], READ_BUDGET_S)
         try:
@@ -138,10 +146,11 @@ class SqliteSources:
                 return   # not a table (a file name such as bse_ann.db inside a string); DuckDB reports a real miss
             cols = [(r[1], column_kind(r[2])) for r in info]
             as_text: set[str] = set()
-            before = src.execute(f"SELECT count(*) FROM {_q(table)}").fetchone()[0]
+            filt = f" WHERE {where}" if where else ""
+            before = src.execute(f"SELECT count(*) FROM {_q(table)}{filt}", params).fetchone()[0]
             while True:
                 try:
-                    self._stream(src, alias, table, cols, as_text)
+                    self._stream(src, alias, table, cols, as_text, filt, params)
                     break
                 except _Mismatch as e:
                     as_text.add(e.column)
@@ -153,7 +162,8 @@ class SqliteSources:
         self.text_columns += [f"{ref}.{c}" for c in sorted(as_text)]
         self.log(f"  copied {ref}: {before:,} rows ({time.time() - t0:.0f}s)")
 
-    def _stream(self, src, alias: str, table: str, cols: list[tuple[str, str]], as_text: set[str]) -> None:
+    def _stream(self, src, alias: str, table: str, cols: list[tuple[str, str]], as_text: set[str],
+                filt: str = "", params: tuple = ()) -> None:
         cols = [(name, "VARCHAR" if name in as_text else kind) for name, kind in cols]
         # SQLite itself renders text and bytes, so a number in a text column reads exactly as SQLite prints it.
         select = ", ".join(
@@ -163,7 +173,7 @@ class SqliteSources:
             f"CAST({_q(n)} AS {k}) AS {_q(n)}" if k in ("DATE", "TIMESTAMP") else _q(n) for n, k in cols)
         target = f"{alias}.{_q(table)}"
         self.con.execute(f"CREATE OR REPLACE TABLE {target} (" + ", ".join(f"{_q(n)} {k}" for n, k in cols) + ")")
-        cur = src.execute(f"SELECT {select} FROM {_q(table)}")
+        cur = src.execute(f"SELECT {select} FROM {_q(table)}{filt}", params)
         names = [n for n, _ in cols]
         while rows := cur.fetchmany(BATCH):
             arrays = [_array(k, values, n) for (n, k), values in zip(cols, zip(*rows))]

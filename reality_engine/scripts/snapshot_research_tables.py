@@ -353,6 +353,7 @@ def add_isin_entity(con, log=print):
     WITH priced AS (SELECT isin, any_value(entity_id) AS entity_id FROM px_daily WHERE isin IS NOT NULL GROUP BY isin),
          company AS (SELECT DISTINCT entity_id FROM px_daily WHERE entity_id IS NOT NULL),
          other AS (SELECT isin FROM ({union}) WHERE regexp_matches(isin, '{EQUITY_ISIN_RE}')
+                   AND substr(isin, 8, 2) = '01' AND isin <> 'INE111111111'
                    EXCEPT SELECT isin FROM priced)
     SELECT isin, entity_id FROM priced
     UNION ALL
