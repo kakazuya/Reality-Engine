@@ -170,7 +170,7 @@ def pick_results(rows: pd.DataFrame) -> pd.DataFrame:
 CANONICAL_INSIDER_TABLE = "insider_trades_v2"
 
 
-def canonical_insider_events(con: duckdb.DuckDBPyConnection) -> pd.DataFrame | None:
+def canonical_insider_events(con: duckdb.DuckDBPyConnection, include_superseded: bool = False) -> pd.DataFrame | None:
     """Canonical PIT insider events when the F10 table is present, else None (legacy fallback).
 
     wf08_candidates.promoter_events (branch t3/wf-08-candidate-books, not on main) should
@@ -185,7 +185,9 @@ def canonical_insider_events(con: duckdb.DuckDBPyConnection) -> pd.DataFrame | N
         f"SELECT column_name FROM information_schema.columns WHERE table_name='{CANONICAL_INSIDER_TABLE}'").fetchall()}
     if not {"isin", "known_at_utc"} <= cols:
         return None
-    return con.execute(f"SELECT * FROM {CANONICAL_INSIDER_TABLE}").df()
+    # D5: superseded (deduped/revised-away) rows are excluded unless explicitly asked.
+    where = "" if include_superseded or "is_superseded" not in cols else "WHERE NOT is_superseded"
+    return con.execute(f"SELECT * FROM {CANONICAL_INSIDER_TABLE} {where}").df()
 
 
 def net_by_day(frame: pd.DataFrame, keys: list[str]) -> pd.DataFrame:

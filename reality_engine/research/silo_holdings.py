@@ -30,9 +30,9 @@ import pandas as pd
 from reality_engine.research.build_run import BuildRun
 
 SILO_NAME = "holdings"
-OWNED_TABLES = ["company_industry", "insider_trades_v2", "shp_index_clean", "shp_index_events",
+OWNED_TABLES = ["company_industry", "unlabelled_entities", "insider_trades_v2", "shp_index_clean", "shp_index_events",
                 "reg30_entity_map", "symbol_isin_history", "corporate_action_known_at",
-                "bse_insider_known_at"]
+                "bse_insider_known_at", "policy_events_reject"]
 BSE_DEPOSITORY_KEY = "Date of credit/debit of shares in depository account/ transfer of physical shares"
 EQUITY_ISIN_RE = r"^IN[E9F][A-Z0-9]{9}$"
 
@@ -109,6 +109,54 @@ def parse_date_mixed(value):
     return ts
 
 
+MONTHS = {m: i + 1 for i, m in enumerate(
+    ["january", "february", "march", "april", "may", "june", "july", "august",
+     "september", "october", "november", "december"])}
+
+
+def parse_policy_date(value):
+    """D7: parse every effective_date format held in policy_events; (date, format) or (NaT, None).
+
+    Formats found in the held data (2026-12-09 inventory): ISO date/datetime, YYYY-MM,
+    dotted DD.MM.YYYY, month-name YYYY, FY ranges ('2019-2020', '2026 - 27', 'FY2022-23',
+    'financial year 2019-20', '2020-21 (BE)', 'FY24') -> FY start 1 Apr of first year.
+    Free text with no date ('date of assent...', 'next year') returns NaT -> reject table.
+    """
+    if value is None or (isinstance(value, float) and np.isnan(value)):
+        return pd.NaT, None
+    s = str(value).strip()
+    if not s:
+        return pd.NaT, None
+    m = re.match(r"(\d{4})-(\d{2})-(\d{2})", s)
+    if m:
+        return pd.Timestamp(int(m.group(1)), int(m.group(2)), int(m.group(3))), "iso_date"
+    m = re.match(r"(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{4})", s)
+    if m:
+        a, b, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        for day, mon in ((a, b), (b, a)):  # held values include both DD.MM.YYYY and swapped rows
+            try:
+                return pd.Timestamp(y, mon, day), "dotted_dmy"
+            except ValueError:
+                continue
+        return pd.NaT, None
+    m = re.search(r"(january|february|march|april|may|june|july|august|september|october|november|december)\s+(\d{4})", s, re.I)
+    if m:
+        return pd.Timestamp(int(m.group(2)), MONTHS[m.group(1).lower()], 1), "month_name"
+    m = re.match(r"(\d{4})-(\d{2})(?!\d)", s)
+    if m and not re.match(r"\d{4}-\d{4}", s) and 1 <= int(m.group(2)) <= 12:
+        return pd.Timestamp(int(m.group(1)), int(m.group(2)), 1), "yyyy_mm"
+    m = re.search(r"(?:fy|financial year|tax year|assessment year)?\s*(20\d{2})\s*[-–]\s*(\d{2,4})", s, re.I)
+    if m:
+        return pd.Timestamp(int(m.group(1)), 4, 1), "fy_range_start"
+    m = re.search(r"\bfy\s?(\d{2})\b", s, re.I)
+    if m:
+        return pd.Timestamp(2000 + int(m.group(1)), 4, 1), "fy_short"
+    m = re.search(r"\bby\s+(20\d{2})\b", s, re.I)
+    if m:
+        return pd.Timestamp(int(m.group(1)), 1, 1), "by_year"
+    return pd.NaT, None
+
+
 def corporate_action_known_at_utc(broadcast_date, fetched_at=None):
     """F21 parse for silo A (prices) to call: broadcast_date -> UTC end-of-day bound.
 
@@ -175,12 +223,10 @@ def resolve_insider_entities(ins: pd.DataFrame, windows: pd.DataFrame) -> pd.Dat
         if sym in reused:
             if inside:
                 pick, rule = inside[0], "reused_window"
-            else:  # nearest window by distance to the trade day
-                def dist(c):
-                    if pd.isna(day) or pd.isna(c.first_date):
-                        return pd.Timedelta.max
-                    return abs(pd.Timestamp(day) - c.first_date) if pd.Timestamp(day) < c.first_date else abs(pd.Timestamp(day) - c.last_date)
-                pick, rule = min(cand, key=dist), "reused_nearest"
+            else:  # D6: no guessing — outside every window the row stays unresolved
+                isin_arr[pos] = None
+                rule_arr[pos] = "reused_unresolved"
+                continue
         elif inside:
             pick, rule = inside[0], "single_entity_window"
         else:
@@ -246,18 +292,36 @@ def dedup_canonical_insider(df: pd.DataFrame) -> pd.DataFrame:
         sup_idx = order[dup_mask.to_numpy()]
         out.loc[sup_idx, "is_superseded"] = True
         out.loc[sup_idx, "superseded_by"] = [str(keeper_of[tuple(key.loc[i].tolist())]) for i in sup_idx]
-    # Revision chain: a filing whose prev_app_id names an earlier filing supersedes it.
-    if "prev_app_id" in out and "src_row" in out:
-        by_src = {str(s): i for i, s in zip(out.index, out["src_row"].astype(str))}
-        prevs = out["prev_app_id"].to_numpy(dtype=object)
-        srcs = out["src_row"].astype(str).to_numpy()
+    # Revision supersession (D4): XBRL rows carry app_id; a filing whose prev_app_id
+    # names an earlier app_id supersedes it. Held prev_app_ids are legacy NSE ids that do
+    # not join to current app_ids (0/15 today, checked 2026-12-09), so also: a
+    # submission_type='Revision' row supersedes the earliest-known earlier row with the
+    # same started key (entity, person, side, trade_from) — the audit_02 revision rule.
+    if "app_id" in out.columns:
+        by_app = {str(a): i for i, a in zip(out.index, out["app_id"].astype(str)) if pd.notna(a)}
         for pos, idx in enumerate(out.index):
-            prev = prevs[pos]
-            if pd.notna(prev) and str(prev) in by_src:
-                old = by_src[str(prev)]
-                if old != idx:
+            prev = out["prev_app_id"].to_numpy(dtype=object)[pos] if "prev_app_id" in out else None
+            if prev is not None and pd.notna(prev) and str(prev) in by_app:
+                old = by_app[str(prev)]
+                if old != idx and not out.at[old, "is_superseded"]:
                     out.loc[old, "is_superseded"] = True
                     out.loc[old, "superseded_by"] = str(idx)
+    if "submission_type" in out.columns:
+        rev = out["submission_type"].fillna("").astype(str).str.contains("revision", case=False)
+        if rev.any():
+            skey = pd.DataFrame({"e": out["isin_resolved"].astype(str), "p": out["person_norm"].astype(str),
+                                 "s": out["transaction_type"].astype(str),
+                                 "d": pd.to_datetime(out["trade_from"], errors="coerce").dt.normalize().astype(str)})
+            first_by_key: dict[tuple, object] = {}
+            for idx in out.sort_values("known_at_utc", kind="mergesort").index:
+                k = tuple(skey.loc[idx].tolist())
+                if bool(rev.loc[idx]):
+                    old = first_by_key.get(k)
+                    if old is not None and old != idx and not out.at[old, "is_superseded"]:
+                        out.loc[old, "is_superseded"] = True
+                        out.loc[old, "superseded_by"] = str(idx)
+                else:
+                    first_by_key.setdefault(k, idx)
     return out
 
 
@@ -310,15 +374,19 @@ def clean_shp_frame(shp: pd.DataFrame, windows: pd.DataFrame, isin_entity: pd.Da
     out["value_quarantined"] = (prom > 100).fillna(False)
     out["promoter_pct"] = prom.where(~out["value_quarantined"])
     is_quarter = out["quarter_end"].dt.month.isin([3, 6, 9, 12]) & out["quarter_end"].notna()
+    has_isin = out["isin_resolved"].notna() & (out["isin_resolved"].astype(str).str.strip() != "")
     cols = ["isin_resolved", "entity_id", "symbol", "quarter_end", "promoter_pct", "promoter_pct_raw",
             "public_pct", "known_at_utc", "value_quarantined"]
     cols = [c for c in cols if c in out.columns]
-    clean = out[is_quarter & ~out["value_quarantined"]].copy()
-    events = out[~(is_quarter & ~out["value_quarantined"])].copy()
-    events["event_kind"] = np.where(events["value_quarantined"], "quarantined_scale",
-                                    np.where(events["quarter_end"].dt.month.isin([3, 6, 9, 12]), "quarterly_unresolved", "mid_quarter_event"))
+    # D2: clean requires a resolvable ISIN; unresolved quarterly rows are quarantined in events.
+    clean = out[is_quarter & ~out["value_quarantined"] & has_isin].copy()
+    events = out[~(is_quarter & ~out["value_quarantined"] & has_isin)].copy()
+    events["event_kind"] = np.where(~events["isin_resolved"].notna() | (events["isin_resolved"].astype(str).str.strip() == ""), "unresolved_isin",
+                                    np.where(events["value_quarantined"], "quarantined_scale",
+                                             np.where(events["quarter_end"].dt.month.isin([3, 6, 9, 12]), "quarterly_unresolved", "mid_quarter_event")))
     rename = {"isin_resolved": "isin"}
-    return clean.rename(columns=rename), events.rename(columns=rename)
+    return (clean.drop(columns=["isin"], errors="ignore").rename(columns=rename),
+            events.drop(columns=["isin"], errors="ignore").rename(columns=rename))
 
 
 def _sqlite_frame(data_dir: Path, table: str, sql: str, params=()) -> pd.DataFrame:
@@ -345,12 +413,16 @@ def _windows_from(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
 
 
 def _segment_labels(src: duckdb.DuckDBPyConnection, isins: set[str] | None) -> pd.DataFrame:
-    """Decision-8 own label input: top AR segment-revenue item per isin (latest fiscal year)."""
+    """Decision-8 own label input: top AR segment-revenue item per isin (latest fiscal year).
+
+    Also returns ``segment_known_at`` = earliest ar_facts known_at_utc among that FY's
+    segment items for the isin (the filing-date bound the label becomes known, D1).
+    """
     seg = src.execute("""
-        SELECT isin, fiscal_year, item, value FROM ar_facts
+        SELECT isin, fiscal_year, item, value, known_at_utc FROM ar_facts
         WHERE lower(item) LIKE '%segment revenue%' AND value IS NOT NULL""").df()
     if seg.empty:
-        return pd.DataFrame(columns=["isin", "top_segment", "top_segment_share", "segment_fiscal_year"])
+        return pd.DataFrame(columns=["isin", "top_segment", "top_segment_share", "segment_fiscal_year", "segment_known_at"])
     if isins is not None:
         seg = seg[seg["isin"].isin(isins)]
     seg["value"] = pd.to_numeric(seg["value"], errors="coerce")
@@ -360,9 +432,11 @@ def _segment_labels(src: duckdb.DuckDBPyConnection, isins: set[str] | None) -> p
     seg = seg[seg["value"] > 0]
     tot = seg.groupby("isin")["value"].transform("sum")
     seg["share"] = seg["value"] / tot.where(tot > 0)
+    known = seg.groupby("isin")["known_at_utc"].min().rename("segment_known_at")
     top = seg.loc[seg.groupby("isin")["share"].idxmax()]
-    return pd.DataFrame({"isin": top["isin"].values, "top_segment": top["item"].values,
-                         "top_segment_share": top["share"].values, "segment_fiscal_year": top["fiscal_year"].values})
+    out = pd.DataFrame({"isin": top["isin"].values, "top_segment": top["item"].values,
+                        "top_segment_share": top["share"].values, "segment_fiscal_year": top["fiscal_year"].values})
+    return out.merge(known, on="isin", how="left")
 
 
 def _build_company_industry(src, data_dir: Path, ents: set | None, extra_csv: Path | None) -> pd.DataFrame:
@@ -376,6 +450,8 @@ def _build_company_industry(src, data_dir: Path, ents: set | None, extra_csv: Pa
     # extra.csv is the same NSE scrape schema; when both hold a sector the values agree by source.
     lab = labels.dropna(subset=["isin"]).sort_values("fetched_at", kind="mergesort").drop_duplicates("isin", keep="last")
     ie = src.execute("SELECT isin, entity_id FROM isin_entity").df()
+    # D3: equity universe only (sec_type '01' = ISIN chars 9-10), no synthetic ISINs.
+    ie = ie[ie["isin"].astype(str).str[7:9].eq("01") & ~ie["isin"].astype(str).str.startswith("INE_AUTO")]
     if ents is not None:
         ie = ie[ie["entity_id"].isin(ents)]
     out = ie.merge(lab, on="isin", how="left", suffixes=("", "_lab"))
@@ -411,7 +487,13 @@ def _build_company_industry(src, data_dir: Path, ents: set | None, extra_csv: Pa
                row_number() OVER (PARTITION BY substr(trading_isin,1,7) ORDER BY count(*) DESC) rn
         FROM results_key WHERE trading_isin IS NOT NULL AND taxonomy IS NOT NULL
         GROUP BY 1,2) WHERE rn = 1""").df()
+    tax_known = src.execute("""SELECT substr(trading_isin,1,7) ent, min(known_at_utc) AS taxonomy_known_at
+                               FROM results_key WHERE trading_isin IS NOT NULL GROUP BY 1""").df()
     out = out.merge(tax, left_on="entity_id", right_on="ent", how="left")
+    out = out.merge(tax_known, on="ent", how="left")
+    bm_known = src.execute("""SELECT isin, min(known_at_utc) AS bse_kw_known_at FROM board_meetings
+                              WHERE known_at_utc IS NOT NULL GROUP BY 1""").df()
+    out = out.merge(bm_known, on="isin", how="left")
     bse_kw = []
     for v in out.get("bse_industry", pd.Series([None] * len(out))):
         s = None
@@ -424,14 +506,33 @@ def _build_company_industry(src, data_dir: Path, ents: set | None, extra_csv: Pa
     out["sector_bse_kw"] = bse_kw
     out["sector_taxonomy"] = np.where(out.get("taxonomy", "").astype(str).str.upper().isin(
         ["BANKING", "NBFC", "INSURANCE", "HOUSING FINANCE"]), "Financial Services", None)
-    out["sector"] = (out["sector_ours"].fillna(out["sector_nse"]).fillna(out["sector_bse_kw"])
-                     .fillna(out["sector_taxonomy"]).fillna(out["bse_sector"].map(canonical_sector)))
-    out["label_source"] = np.where(out["sector_ours"].notna(), "segment_revenue",
-                                   np.where(out["sector_nse"].notna(), "nse_label",
-                                            np.where(out["sector_bse_kw"].notna(), "bse_industry_keyword",
-                                                     np.where(out["sector_taxonomy"].notna(), "xbrl_taxonomy",
-                                                              np.where(out["sector"].notna(), "bse_macro", "none")))))
-    out["sector"] = out["sector"].fillna("unknown")
+    # D1 point-in-time contract. Precedence for `sector`: ours > nse > bse_kw > taxonomy > macro.
+    # label_pit=1 only for dated-evidence sources (segment filing, BSE industry evidence,
+    # XBRL taxonomy first filing): known_at is that evidence date and effective_from=known_at.
+    # label_pit=0 for static scrapes (nse_label/bse_macro, known only at fetched_at): the label
+    # is a static fallback applied to all dates but flagged; consumers must not treat it as PIT.
+    # sector_static always carries the static fallback label for dates before known_at.
+    out["sector_static"] = (out["sector_nse"].fillna(out["sector_taxonomy"])
+                            .fillna(out["bse_sector"].map(canonical_sector)))
+    nse_known = pd.to_datetime(out.get("fetched_at"), errors="coerce")
+    picks = []
+    for i, r in out.iterrows():
+        if pd.notna(r.get("sector_ours")):
+            picks.append((r["sector_ours"], "segment_revenue", 1, r.get("segment_known_at")))
+        elif pd.notna(r.get("sector_nse")):
+            picks.append((r["sector_nse"], "nse_label", 0, nse_known.loc[i] if i in nse_known.index else pd.NaT))
+        elif pd.notna(r.get("sector_bse_kw")):
+            picks.append((r["sector_bse_kw"], "bse_industry_keyword", 1, r.get("bse_kw_known_at")))
+        elif pd.notna(r.get("sector_taxonomy")):
+            picks.append((r["sector_taxonomy"], "xbrl_taxonomy", 1, r.get("taxonomy_known_at")))
+        elif pd.notna(r.get("bse_sector")) and canonical_sector(r.get("bse_sector")) is not None:
+            picks.append((canonical_sector(r.get("bse_sector")), "bse_macro", 0, nse_known.loc[i] if i in nse_known.index else pd.NaT))
+        else:
+            picks.append((None, "none", 0, pd.NaT))
+    out["sector"] = [p[0] for p in picks]
+    out["label_source"] = [p[1] for p in picks]
+    out["label_pit"] = [p[2] for p in picks]
+    out["known_at"] = pd.to_datetime([p[3] for p in picks], errors="coerce")
     out["industry"] = out["industry_nse"].fillna(out.get("industry"))
     # Effective window by ISIN (never symbol): listing/first-trade to last-trade/window end.
     sm = src.execute("""SELECT isin, nse_listing_date, first_trade, last_trade FROM security_master""").df()
@@ -453,13 +554,24 @@ def _build_company_industry(src, data_dir: Path, ents: set | None, extra_csv: Pa
             return None
         m = max(cand)
         return None if m >= pd.Timestamp("2025-12-31") else pd.Timestamp(m).date()  # still listed ~ open-ended
-    out["effective_from"] = [first_date(r) for _, r in out.iterrows()]
+    listing_from = [first_date(r) for _, r in out.iterrows()]
     out["effective_to"] = [last_date(r) for _, r in out.iterrows()]
+    # D1: pit=1 rows are effective only from known_at; pit=0 static rows from listing/first trade.
+    out["effective_from"] = [ (r["known_at"].date() if (r["label_pit"] == 1 and pd.notna(r.get("known_at"))) else lf)
+                             for (_, r), lf in zip(out.iterrows(), listing_from) ]
     keep = ["isin", "entity_id", "symbol", "series", "macro", "sector", "industry", "basic_industry",
             "index_list", "listing_date", "fetched_at", "sector_ours", "top_segment", "top_segment_share",
-            "segment_fiscal_year", "bse_sector", "bse_industry", "label_source", "effective_from", "effective_to"]
+            "segment_fiscal_year", "bse_sector", "bse_industry", "label_source", "sector_static",
+            "label_pit", "known_at", "effective_from", "effective_to"]
     keep = [c for c in keep if c in out.columns]
-    return out[keep].copy()
+    labelled = out[out["sector"].notna() & (out["sector"].astype(str).str.strip() != "")].copy()
+    # D3: equity entities with no label source go to unlabelled_entities with a reason (no 'unknown').
+    unlab = out[~(out.index.isin(labelled.index))].copy()
+    unlabelled = pd.DataFrame({
+        "entity_id": unlab["entity_id"].values if "entity_id" in unlab else [],
+        "isin": unlab["isin"].values, "reason": "no_segment_nse_bse_taxonomy_label",
+        "src_row": "company_industry_unlabelled:" + unlab["isin"].astype(str).values})
+    return labelled[keep].copy(), unlabelled
 
 
 def _xbrl_insider(src) -> pd.DataFrame:
@@ -542,12 +654,16 @@ def build_silo(snapshot: Path, out: Path, data_dir: Path | None = None, extra_cs
         windows = _windows_from(src)
 
         # --- company_industry (canonical labels, dated, by ISIN) ---
-        ci = _build_company_industry(src, data_dir, ents, extra_csv)
+        ci, unlab = _build_company_industry(src, data_dir, ents, extra_csv)
         ci["run_id"] = run.run_id
         ci["src_row"] = ("company_industry:" + ci["isin"].astype(str))
         con.register("_ci", ci)
         con.execute("CREATE TABLE company_industry AS SELECT * FROM _ci")
         counts["company_industry"] = len(ci)
+        unlab["run_id"] = run.run_id
+        con.register("_unlab", unlab)
+        con.execute("CREATE TABLE unlabelled_entities AS SELECT * FROM _unlab")
+        counts["unlabelled_entities"] = len(unlab)
 
         # --- canonical insider: nse_insider + XBRL PIT + BSE rows of insider_trades_v2 ---
         ins = src.execute("""SELECT symbol, acquirer_name AS person_raw, person_category, transaction_type,
@@ -605,7 +721,7 @@ def build_silo(snapshot: Path, out: Path, data_dir: Path | None = None, extra_cs
                      "transaction_type", "acquisition_mode", "securities_qty", "securities_value",
                      "securities_value_clean", "value_signed_clean", "value_quarantined", "implied_price",
                      "close_used", "trade_from", "intimation_date", "known_at_utc", "source_feed",
-                     "src_row", "prev_app_id", "is_superseded", "superseded_by", "resolve_rule"]
+                     "src_row", "prev_app_id", "app_id", "submission_type", "is_superseded", "superseded_by", "resolve_rule"]
         canon_out = canon[[c for c in keep_cols if c in canon.columns]].copy()
         canon_out["run_id"] = run.run_id
         con.register("_ins", canon_out)
@@ -724,13 +840,24 @@ def build_silo(snapshot: Path, out: Path, data_dir: Path | None = None, extra_cs
 
         pol = _sqlite_frame(data_dir, "policy_events", "SELECT * FROM policy_events")
         pol["effective_date_raw"] = pol["effective_date"]
-        pol["effective_date_iso"] = pd.to_datetime(pol["effective_date"], format="%Y-%m-%d", errors="coerce")
-        pol["end_date_iso"] = pd.to_datetime(pol["end_date"], format="%Y-%m-%d", errors="coerce")
+        parsed = [parse_policy_date(v) for v in pol["effective_date"]]
+        pol["effective_date_iso"] = [p[0] for p in parsed]
+        pol["effective_date_format"] = [p[1] for p in parsed]
+        pol["end_date_iso"] = [parse_policy_date(v)[0] for v in pol["end_date"]]
         pol["run_id"] = run.run_id
         pol["src_row"] = "policy_events:" + pol["id"].astype(str)
         con.register("_pol", pol)
         con.execute("CREATE TABLE policy_events_clean AS SELECT * FROM _pol")
         counts["policy_events_clean"] = len(pol)
+        # D7: unparseable non-blank effective_dates go to an explicit reject table with reason.
+        rej_mask = pol["effective_date_raw"].notna() & pol["effective_date_iso"].isna()
+        rej = pol.loc[rej_mask, ["id", "effective_date_raw"]].copy()
+        rej["reject_reason"] = "unparseable_effective_date_format"
+        rej["run_id"] = run.run_id
+        rej["src_row"] = "policy_events_reject:" + rej["id"].astype(str)
+        con.register("_polrej", rej)
+        con.execute("CREATE TABLE policy_events_reject AS SELECT * FROM _polrej")
+        counts["policy_events_reject"] = len(rej)
 
         smc = _sqlite_frame(data_dir, "security_master", "SELECT * FROM security_master")
         smc["nse_listing_date_raw"] = smc["nse_listing_date"]

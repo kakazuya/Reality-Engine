@@ -1,4 +1,4 @@
-"""F13: shp_index mixes 2,443 mid-quarter event filings, 1,654 NULL ISINs, promoter_pct>100."""
+"""F13: shp_index_clean = calendar quarter-ends, ISIN resolved, pct<=100, with coverage."""
 from __future__ import annotations
 
 
@@ -8,12 +8,16 @@ def _tables(snap):
 
 def test_F13_shp_clean_quarterly(snap):
     if "shp_index_clean" in _tables(snap):
-        bad = snap.execute("""
-            SELECT (SELECT count(*) FROM shp_index_clean
-                     WHERE extract(month FROM quarter_end) NOT IN (3,6,9,12)),
-                   (SELECT count(*) FROM shp_index_clean WHERE isin IS NULL OR trim(isin)=''),
-                   (SELECT count(*) FROM shp_index_clean WHERE promoter_pct > 100)""").fetchone()
-        assert bad == (0, 0, 0), f"F13: shp_index_clean still has non-quarter/null-isin/>100 rows: {bad}"
+        n, nonq, nullisin, over = snap.execute("""
+            SELECT count(*),
+                   count(*) FILTER (WHERE extract(month FROM quarter_end) NOT IN (3,6,9,12)),
+                   count(*) FILTER (WHERE isin IS NULL OR trim(isin)=''),
+                   count(*) FILTER (WHERE promoter_pct > 100)
+            FROM shp_index_clean""").fetchone()
+        assert n >= 30000, f"F13: only {n} clean rows (blanked output must fail; old quarterly subset ~49k)"
+        assert nonq == 0, f"F13: {nonq} non-quarter rows in clean"
+        assert nullisin == 0, f"F13: {nullisin} NULL-ISIN rows in clean (checker slice case: 22/181)"
+        assert over == 0, f"F13: {over} promoter_pct>100 rows in clean"
         return
     bad = snap.execute("""
         SELECT (SELECT count(*) FROM shp_index WHERE TRY_CAST(quarter_end AS DATE) IS NOT NULL
@@ -22,6 +26,5 @@ def test_F13_shp_clean_quarterly(snap):
                (SELECT count(*) FROM shp_index WHERE promoter_pct > 100),
                (SELECT count(*) FROM shp_index)""").fetchone()
     raise AssertionError(
-        f"F13: no shp_index_clean. Old shp_index: {bad[0]} non-quarter rows (audit 2443), {bad[1]} NULL ISIN "
-        f"(audit 1654), {bad[2]} promoter_pct>100 (audit 1: 7405.0), of {bad[3]} rows. "
-        f"Expected calendar quarter-ends only, ISIN resolved via symbol, events in shp_index_events.")
+        f"F13: no shp_index_clean. Old shp_index: {bad[0]} non-quarter (audit 2443), {bad[1]} NULL ISIN (1654), "
+        f"{bad[2]} pct>100 (1: 7405.0), of {bad[3]}. Expected quarter-ends only, ISIN resolved, events flagged.")

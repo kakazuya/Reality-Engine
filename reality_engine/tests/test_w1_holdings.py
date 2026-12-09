@@ -34,19 +34,22 @@ def test_F04_canonical_sector_casing_and_generic():
 
 def test_F05_resolve_renames_and_reused_symbols():
     ins = pd.DataFrame({
-        "symbol": ["LTM", "LTM", "CREATIVE", "CREATIVE", "NOPE"],
+        "symbol": ["LTM", "LTM", "CREATIVE", "CREATIVE", "NOPE", "CREATIVE"],
         "known_at_utc": pd.to_datetime(["2021-06-01T10:00Z", "2024-06-01T10:00Z",
-                                          "2020-06-01T10:00Z", "2023-06-01T10:00Z", "2024-01-01T10:00Z"], utc=True),
+                                          "2020-06-01T10:00Z", "2023-06-01T10:00Z", "2024-01-01T10:00Z",
+                                          "2017-01-01T10:00Z"], utc=True),
     })
     got = silo.resolve_insider_entities(ins, _windows())
-    # LTM single entity (same prefix INE111/INE222 differ -> two entities? prefixes differ:
-    # INE111A vs INE222B are different issuer prefixes, so LTM is REUSED by prefix rule.)
-    # Pre-2024 row must resolve to the old issuer window, post-2024 to the new one.
+    # LTM prefixes differ (INE111A vs INE222B) so it is REUSED by prefix rule:
+    # in-window rows resolve to their window's issuer.
     assert got["isin_resolved"].iloc[0] == "INE111A01011"
     assert got["isin_resolved"].iloc[1] == "INE222B01012"
     assert got["isin_resolved"].iloc[2] == "INE333C01013"
     assert got["isin_resolved"].iloc[3] == "INE444D01014"
     assert pd.isna(got["isin_resolved"].iloc[4])
+    # D6: reused symbol outside every window stays unresolved (no nearest guess).
+    assert pd.isna(got["isin_resolved"].iloc[5])
+    assert got["resolve_rule"].iloc[5] == "reused_unresolved"
 
 
 def test_F05_resolve_rename_same_issuer_ignores_window():
@@ -89,6 +92,24 @@ def test_F10_dedup_person_side_and_revision():
     assert superseded == ["r2"]  # same person+side+date+value refiled; different person/side kept
 
 
+def test_F10_revision_supersession_numeric_app_id():
+    # D4: real prev_app_id values are numeric NSE app ids matched against app_id.
+    df = pd.DataFrame({
+        "isin_resolved": ["INE001A01010"] * 3, "person_raw": ["A Shah"] * 3,
+        "person_norm": ["A SHAH"] * 3, "transaction_type": ["Buy"] * 3,
+        "acquisition_mode": ["Market Purchase"] * 3,
+        "securities_value_clean": [1000.0, 1200.0, 900.0],
+        "trade_from": pd.to_datetime(["2024-01-05"] * 3), "intimation_date": pd.to_datetime(["2024-01-06"] * 3),
+        "known_at_utc": pd.to_datetime(["2024-01-06T10:00Z", "2024-01-08T10:00Z", "2024-01-09T10:00Z"], utc=True),
+        "app_id": ["23520", "24001", "24002"], "prev_app_id": [pd.NA, "23520", pd.NA],
+        "submission_type": ["Original", "Revision", "Original"],
+        "src_row": ["x1", "x2", "x3"]})
+    out = silo.dedup_canonical_insider(df)
+    sup = out[out["is_superseded"]]["src_row"].tolist()
+    assert "x1" in sup  # superseded by the revision naming its app_id (and revision key)
+    assert out.loc[out["src_row"] == "x1", "superseded_by"].iloc[0] is not None
+
+
 def test_F13_shp_clean_split_and_quarantine():
     shp = pd.DataFrame({
         "record_id": ["a", "b", "c", "d"], "symbol": ["AAA", "AAA", "BBB", "CCC"],
@@ -100,11 +121,37 @@ def test_F13_shp_clean_split_and_quarantine():
                       "first_date": ["2020-01-01"] * 3, "last_date": ["2026-12-31"] * 3})
     ie = pd.DataFrame({"isin": w["isin"], "entity_id": w["isin"].str[:7]})
     clean, events = silo.clean_shp_frame(shp, w, ie)
-    assert clean["record_id"].tolist() if "record_id" in clean else clean["symbol"].tolist() == ["AAA", "CCC"]
+    assert clean["symbol"].tolist() == ["AAA", "CCC"]
     assert len(clean) == 2 and len(events) == 2
     assert events["event_kind"].tolist()[0] == "mid_quarter_event"
     assert "quarantined_scale" in events["event_kind"].tolist()
     assert clean["promoter_pct"].max() <= 100
+    assert clean["isin"].notna().all()
+
+
+def test_F13_shp_unresolved_isin_quarantined():
+    # D2: quarterly row with no resolvable ISIN must not enter clean.
+    shp = pd.DataFrame({
+        "record_id": ["z"], "symbol": ["NOPE"], "isin": [None],
+        "quarter_end": ["2024-03-31"], "promoter_pct": [50.0], "public_pct": [50.0],
+        "known_at_utc": pd.to_datetime(["2024-04-10T10:00Z"], utc=True)})
+    w = pd.DataFrame({"symbol": ["AAA"], "isin": ["INE001A01010"],
+                      "first_date": ["2020-01-01"], "last_date": ["2026-12-31"]})
+    ie = pd.DataFrame({"isin": w["isin"], "entity_id": w["isin"].str[:7]})
+    clean, events = silo.clean_shp_frame(shp, w, ie)
+    assert len(clean) == 0
+    assert events["event_kind"].tolist() == ["unresolved_isin"]
+
+
+def test_F30_policy_date_formats():
+    assert str(silo.parse_policy_date("2024-01-05")[0])[:10] == "2024-01-05"
+    assert str(silo.parse_policy_date("2024-01-05 10:00:00")[0])[:10] == "2024-01-05"
+    assert str(silo.parse_policy_date("2026-27")[0])[:10] == "2026-04-01"
+    assert str(silo.parse_policy_date("FY2022-23")[0])[:10] == "2022-04-01"
+    assert str(silo.parse_policy_date("June 2021")[0])[:10] == "2021-06-01"
+    assert str(silo.parse_policy_date("1. 10. 2024")[0])[:10] == "2024-10-01"
+    assert silo.parse_policy_date("date of assent to the Finance Bill")[1] is None
+    assert silo.parse_policy_date("next year")[1] is None
 
 
 def test_F21_date_parses():
@@ -146,17 +193,30 @@ def test_F05_F06_F10_load_insider_and_build_ownership_tiny():
         ('LTM','B Patel',100,'Market Purchase','2019-01-02 10:00:00','Buy',1000,'-'),
         ('LTM','A Shah',100,'Market Purchase','2019-01-02 10:00:00','Buy',1000000,'2019-01-03')""")
     con.execute("INSERT INTO t118_rebal VALUES ('2019-01-31')")
+    con.execute("""CREATE TABLE shp_index_clean (isin VARCHAR, entity_id VARCHAR, quarter_end VARCHAR,
+        promoter_pct DOUBLE, known_at_utc TIMESTAMP)""")
     sessions = pd.DatetimeIndex(pd.to_datetime(["2019-01-02", "2019-01-31"]))
     out = ffs.load_insider(con, sessions)
     # Both persons kept (dedup includes person); '-' intimation falls back to known_at;
     # the 1000x row is replaced by qty x close = 1000. Net = 3000 in the 91d window.
     assert out["insider_net_3m"].tolist() == [3000.0]
-    con.execute("INSERT INTO shp_index VALUES ('INE001A01010','2019-03-31',50.0,'2019-04-10 10:00:00')")
+    con.execute("INSERT INTO shp_index_clean VALUES ('INE001A01010','INE001A','2019-03-31',50.0,'2019-04-10 10:00:00')")
     cal = pd.DataFrame({"date": sessions})
     promoter, insider = fw.build_ownership(con, cal)
     assert len(promoter) == 1
-    # build_ownership dedups/renames-resolves but does not px-validate: raw 1000+1000+1000000.
-    assert insider["insider_net_3m"].tolist() == [1002000.0]
+    # D5: build_ownership px-validates too (never raw): same 3000 net as load_insider.
+    assert insider["insider_net_3m"].tolist() == [3000.0]
+    con.close()
+
+
+def test_D5_build_ownership_requires_shp_clean():
+    from reality_engine.research import factor_weights as fw
+
+    con = _tiny_con()  # no shp_index_clean table
+    sessions = pd.DatetimeIndex(pd.to_datetime(["2019-01-02"]))
+    cal = pd.DataFrame({"date": sessions})
+    with pytest.raises(RuntimeError, match="shp_index_clean"):
+        fw.build_ownership(con, cal)
     con.close()
 
 
@@ -165,8 +225,10 @@ def test_F10_hook_none_then_table():
 
     con = duckdb.connect(":memory:")
     assert ispd.canonical_insider_events(con) is None
-    con.execute("CREATE TABLE insider_trades_v2 (isin VARCHAR, known_at_utc TIMESTAMP)")
-    con.execute("INSERT INTO insider_trades_v2 VALUES ('INE001A01010','2019-01-02 10:00:00')")
+    con.execute("CREATE TABLE insider_trades_v2 (isin VARCHAR, known_at_utc TIMESTAMP, is_superseded BOOLEAN)")
+    con.execute("INSERT INTO insider_trades_v2 VALUES ('INE001A01010','2019-01-02 10:00:00',false),"
+                "('INE001A01010','2019-01-03 10:00:00',true)")
     got = ispd.canonical_insider_events(con)
-    assert len(got) == 1
+    assert len(got) == 1  # D5: superseded excluded by default
+    assert len(ispd.canonical_insider_events(con, include_superseded=True)) == 2
     con.close()

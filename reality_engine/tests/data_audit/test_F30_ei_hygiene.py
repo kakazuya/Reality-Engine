@@ -1,4 +1,4 @@
-"""F30: synthetic ISINs, unparsed policy/security dates, index_membership survivorship."""
+"""F30: corrected EI copies non-empty/clean; policy dates parsed or explicitly rejected."""
 from __future__ import annotations
 
 
@@ -8,12 +8,31 @@ def _tables(snap):
 
 def test_F30_ei_remaining_tables(snap, sqlite_ro):
     tabs = _tables(snap)
-    if {"bulk_block_deals_clean", "policy_events_clean", "security_master_clean", "index_membership_pit"} <= tabs:
-        synth = snap.execute("""
-            SELECT (SELECT count(*) FROM bulk_block_deals_clean WHERE isin LIKE 'INE_AUTO%'),
-                   (SELECT count(*) FROM security_master_clean WHERE nse_listing_date_raw IS NOT NULL AND nse_listing_date_iso IS NULL)"""
-        ).fetchone()
-        assert synth[0] == 0, f"F30: {synth[0]} synthetic ISINs remain in bulk_block_deals_clean"
+    need = {"bulk_block_deals_clean", "policy_events_clean", "security_master_clean",
+            "index_membership_pit", "tg_order_schedule_clean", "policy_events_reject"}
+    if need <= tabs:
+        nbulk, synth = snap.execute("""
+            SELECT count(*), count(*) FILTER (WHERE isin LIKE 'INE_AUTO%' OR isin IS NULL)
+            FROM bulk_block_deals_clean""").fetchone()
+        assert nbulk >= 200000, f"F30: bulk clean has only {nbulk} rows (blanked output must fail)"
+        assert synth == 0, f"F30: {synth} synthetic/NULL ISINs remain in bulk clean"
+        sm_bad = snap.execute("""
+            SELECT count(*) FROM security_master_clean
+            WHERE nse_listing_date_raw IS NOT NULL AND nse_listing_date_iso IS NULL""").fetchone()[0]
+        assert sm_bad == 0, f"F30: {sm_bad} security_master listing dates still unparsed"
+        nsm = snap.execute("SELECT count(*) FROM security_master_clean").fetchone()[0]
+        assert nsm >= 8000, f"F30: security_master_clean has only {nsm} rows"
+        npol, pol_iso, nrej = snap.execute("""
+            SELECT (SELECT count(*) FROM policy_events_clean),
+                   (SELECT count(*) FROM policy_events_clean WHERE effective_date_iso IS NOT NULL),
+                   (SELECT count(*) FROM policy_events_reject)""").fetchone()
+        assert npol >= 20000, f"F30: policy clean has only {npol} rows"
+        assert pol_iso + nrej >= 8000, f"F30: policy dates parsed={pol_iso} + rejected={nrej} too low (non-blank raw ~8.5k)"
+        ntg = snap.execute("SELECT count(*) FROM tg_order_schedule_clean WHERE isin IS NOT NULL").fetchone()[0]
+        assert ntg >= 800, f"F30: tg clean has only {ntg} rows with ISIN"
+        nim = snap.execute("""
+            SELECT count(*) FROM index_membership_pit WHERE pit_guard = 'current_only_not_historical'""").fetchone()[0]
+        assert nim >= 290, f"F30: index_membership_pit guarded rows={nim} (expected 300)"
         return
     ei = sqlite_ro("equity_intelligence.db")
     dpd = ei.execute("SELECT count(*) FROM daily_price_delivery WHERE isin LIKE 'INE_AUTO%'").fetchone()[0]
@@ -23,7 +42,6 @@ def test_F30_ei_remaining_tables(snap, sqlite_ro):
                         AND effective_date NOT GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*'""").fetchone()[0]
     sm = ei.execute("SELECT count(*) FROM security_master WHERE nse_listing_date IS NOT NULL AND nse_listing_date NOT GLOB '[0-9][0-9][0-9][0-9]-*'").fetchone()[0]
     raise AssertionError(
-        f"F30: no corrected copies in snapshot. Old equity_intelligence.db: daily_price_delivery synthetic="
-        f"{dpd} (audit 46165), bulk_block_deals synth/null={bulk} (audit 2695), tg_order_schedule={tg} (audit 228), "
-        f"policy_events non-ISO effective_date={pol} (audit ~3570), security_master non-ISO listing dates={sm} "
-        f"(audit 2596 stored DD-MON-YYYY). index_membership (300 rows) is current-only: guard against historical joins.")
+        f"F30: no corrected copies. Old EI: daily_price_delivery synth={dpd} (46165), bulk={bulk} (2695), "
+        f"tg={tg} (228), policy non-ISO={pol} (audit ~3570 strict-ISO; checker: 3570 stay NULL under ISO-only parse), "
+        f"security_master non-ISO={sm} (2596). index_membership 300 rows current-only.")
