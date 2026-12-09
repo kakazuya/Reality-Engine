@@ -406,10 +406,10 @@ def _cleaned(revs, pats, exps, deps=None, fcs=None):
 
 
 def test_B7_causal_scale_clean_trial_examples():
-    """Real trial patterns under the causal cleaner (B_check_3): INE160H paise
-    spike quarantined (neighbours untouched), INE093B lakhs dip rescaled on
-    multi-line evidence, INE147P genuine shifts kept (never rescaled),
-    INE126M restart kept."""
+    """Real trial patterns under the causal cleaner (B_check_3/4): INE160H
+    paise spike quarantined (neighbours untouched), INE093B lakhs dip
+    quarantined as a same-filing unit slip (round 4: never rescaled),
+    INE147P genuine shifts kept (never rescaled), INE126M restart kept."""
     # INE160H Standalone spike (trial silo latest series, 2020-06-30 prints 2.78e12)
     out = _cleaned([1.18947e8, 1.25954e8, 9.5114e7, 1.24687e8, 9.8267e7, 2.778105e12, 3.4648e7, 6.9723e7, 5.6021e7],
                    [4.9804e7, 3.128e6, 1.746e6, -5.08e6, 3.3099e7, -9.977501e11, -6.548e6, 1.1564e7, 1.8801e7],
@@ -425,9 +425,15 @@ def test_B7_causal_scale_clean_trial_examples():
                    [1.089591e9, 1.227807e9, 1.2e4, 1.077889e9, 1.129812e9],
                    deps=[9.4887e7, 8.3872e7, 1000.0, 8.344e7, 6.8616e7],
                    fcs=[1.3874e8, 1.44067e8, 1000.0, 1.46014e8, 1.41583e8])
-    assert out["rev_scale_fix"].iloc[2] == -5 and out["rev_suspect_reason"].iloc[2] == "rescaled_same_filing"
-    assert 3e8 <= out["rev"].iloc[2] <= 3e9  # rescaled back to the entity's own level
-    assert out["rev_valid_from_utc"].iloc[2] == out["known_at_utc"].iloc[2]  # served at own known_at
+    # Round 4 (no rescale): every flow line sat /1e5 in this filing (a unit
+    # factor), so the slip is confirmed as a slip and revenue is quarantined,
+    # never multiplied back. Original stays in the raw series (this test's
+    # input); the decade ratio is recorded in rev_suspect_factor.
+    assert out["rev_suspect_reason"].iloc[2] == "scale_suspect_unit_slip"
+    assert pd.isna(out["rev"].iloc[2]) and out["rev_scale_fix"].isna().all()
+    assert 10 ** -5.15 < out["rev_suspect_factor"].iloc[2] < 10 ** -4.85
+    assert pd.isna(out["rev_valid_from_utc"].iloc[2])  # quarantined: never served
+    assert out["rev"].iloc[1] == 1.006763e9 and out["rev"].iloc[3] == 8.29196e8  # neighbours untouched
     # INE147P Consolidated: tiny era, genuine jump, then genuine downsized era. Nothing rescaled.
     out = _cleaned([2.413e6, 2.4e6, 2.4e6, 2.4e6, 2.4e6, 2.4e6, 1.6e6, 1.759298e9, 6.120506e9, 6.199973e9,
                     7.608174e9, 6.769913e9, 7.466437e9, 8.258209e9, 9.052343e9, 7.37e7, 7.463e7, 7.4356e7, 1.3778e8],
@@ -542,11 +548,156 @@ def test_B8_lookahead_confirmed_value_served_only_after_confirmation():
 
 
 def test_B8_two_line_evidence_does_not_rescale():
-    """Revenue + expense alone sharing a factor is not enough to rescale:
-    the era confirms as a genuine level shift (kept as filed, bitemporal)."""
+    """Revenue + expense alone sharing a factor is not enough to confirm a
+    unit slip (round 4 needs >=3 lines at a unit factor): the era confirms
+    as a genuine level shift (kept as filed, bitemporal), never rescaled."""
     revs = [1e9, 1.05e9, 1e4, 1.02e4, 9.8e3, 1.01e9, 1.03e9]
     exps = [8e8, 8.4e8, 8000.0, 8160.0, 7840.0, 8.08e8, 8.24e8]
     out = _cleaned(revs, [1e8] * 7, exps)
     assert (out["rev_scale_fix"].fillna(0) == 0).all()
     assert out["rev"].iloc[2] == 1e4 and out["rev_suspect_reason"].iloc[2] == "confirmed_new_level"
     assert out["rev_valid_from_utc"].iloc[2] == out["known_at_utc"].iloc[3]
+
+
+def _scale_frame(ends, knowns, revs, pats, exps, deps=None, fcs=None, entity="E"):
+    n = len(revs)
+    return pd.DataFrame({
+        "entity_id": entity, "basis": "Consolidated",
+        "period_end": pd.to_datetime(ends),
+        "fy_start": "2021-04-01",
+        "known_at_utc": pd.to_datetime(knowns, utc=True),
+        "file": [f"{entity}{i}.xml" for i in range(n)],
+        "rev": revs, "pat": pats, "ytd_rev": np.nan, "ytd_pat": np.nan,
+        "expense": exps,
+        "dep": deps if deps is not None else [1e6] * n,
+        "fin_cost": fcs if fcs is not None else [1e6] * n,
+        "pu": 100.0, "fv": 10.0,
+    })
+
+
+def _assert_vf_ge_known(out, ln="rev"):
+    vf = pd.to_datetime(out[f"{ln}_valid_from_utc"], utc=True, errors="coerce")
+    kn = pd.to_datetime(out["known_at_utc"], utc=True, errors="coerce")
+    assert not ((vf.notna()) & (vf < kn)).any(), f"{ln} valid_from earlier than own known_at"
+
+
+def test_B9_lakhs_crores_era_stays_quarantined_never_rescaled():
+    """Round 4: a 4-quarter era filed in lakhs against a crores-rupees base
+    (every money line /1e5) is quarantined quarter by quarter. The round-3
+    rescaler flipped exactly such eras (38/113 production rescales were in
+    era runs >=3, B_check_4 defect 1); no number is ever invented now."""
+    base_rev, base_exp, base_pat, base_dep, base_fc = 1e9, 8e8, 1e8, 1e7, 1e7
+    revs = [base_rev] * 4 + [1e4, 1.02e4, 9.8e3, 1.01e4] + [base_rev] * 2
+    exps = [base_exp] * 4 + [8000.0, 8160.0, 7840.0, 8080.0] + [base_exp] * 2
+    pats = [base_pat] * 4 + [1000.0, 1020.0, 980.0, 1010.0] + [base_pat] * 2
+    deps = [base_dep] * 4 + [100.0, 102.0, 98.0, 101.0] + [base_dep] * 2
+    fcs = [base_fc] * 4 + [100.0, 102.0, 98.0, 101.0] + [base_fc] * 2
+    out, _bad, meta = ffs.quarantine_scale_glitches(
+        _scale_filings(revs, pats, exps, deps=deps, fcs=fcs))
+    out = out.sort_values("period_end").reset_index(drop=True)
+    era = out.iloc[4:8]
+    assert era["rev"].isna().all()  # quarantined, never rescaled back to ~1e9
+    assert (era["rev_suspect_reason"] == "scale_suspect_unit_slip").all()
+    assert era["rev_valid_from_utc"].isna().all()
+    assert ((era["rev_suspect_factor"] > 10 ** -5.15) & (era["rev_suspect_factor"] < 10 ** -4.85)).all()
+    assert out["rev_scale_fix"].isna().all() and meta["rev_rescaled"] == 0 and meta["pat_rescaled"] == 0
+    assert out["rev"].iloc[3] == base_rev and out["rev"].iloc[8] == base_rev  # bracketing quarters untouched
+    _assert_vf_ge_known(out)
+
+
+def test_B9_out_of_order_arrival_vf_never_before_own_known():
+    """B_check_4 defect 2 synthetic, exactly: period5 filed 2024-06-10 and
+    period6 filed 2023-11-15, both at the new level. Round 3 set period5's
+    valid_from to 2023-11-15 (< its known) and served period6 from period5's
+    not-yet-public filing. Round 4 processes in known order: period6 is the
+    pending suspect, period5 confirms it, and both serve only from
+    2024-06-10. A late-filed earlier-period restatement likewise cannot be
+    served before its own known_at."""
+    ends = ["2023-03-31", "2023-06-30", "2023-09-30", "2023-12-31", "2024-03-31", "2024-06-30"]
+    knowns = ["2023-05-15T10:00", "2023-08-14T10:00", "2023-11-14T10:00",
+              "2024-02-14T10:00", "2024-06-10T10:00", "2023-11-15T10:00"]
+    revs = [1e8, 1e8, 1e8, 1e8, 1e11, 1.05e11]
+    fr = _scale_frame(ends, knowns, revs, [1e7] * 6, [8e7] * 6)
+    out, _bad, _meta = ffs.quarantine_scale_glitches(fr)
+    out = out.sort_values("period_end").reset_index(drop=True)
+    p5, p6 = out.iloc[4], out.iloc[5]
+    confirm = pd.Timestamp("2024-06-10T10:00", tz="UTC")
+    assert p5["rev_suspect_reason"] == "confirmed_new_level" and p6["rev_suspect_reason"] == "confirmed_new_level"
+    assert p5["rev_valid_from_utc"] == confirm and p6["rev_valid_from_utc"] == confirm
+    assert p5["rev_valid_from_utc"] >= p5["known_at_utc"] and p6["rev_valid_from_utc"] >= p6["known_at_utc"]
+    # Served at 2023-12-31 (after p6's known, before p5's): both still NULL.
+    asof = pd.Timestamp("2023-12-31", tz="UTC")
+    served = lambda r: r["rev"] if pd.notna(r["rev_valid_from_utc"]) and r["rev_valid_from_utc"] <= asof else np.nan
+    assert pd.isna(served(p5)) and pd.isna(served(p6))
+    _assert_vf_ge_known(out)
+    # Late restatement of an earlier period, filed after later periods:
+    # judged only at its own known_at, never confirmed by earlier-known rows.
+    ends2 = ["2023-03-31", "2023-06-30", "2023-09-30", "2023-12-31"]
+    knowns2 = ["2023-05-15T10:00", "2024-07-01T10:00", "2023-08-14T10:00", "2023-11-14T10:00"]
+    revs2 = [1e8, 1e11, 1e8, 1e8]  # period2's latest filing arrives 2024-07-01 at a new level
+    fr2 = _scale_frame(ends2, knowns2, revs2, [1e7] * 4, [8e7] * 4)
+    out2, _bad2, _m2 = ffs.quarantine_scale_glitches(fr2)
+    out2 = out2.sort_values("period_end").reset_index(drop=True)
+    late = out2.iloc[1]
+    assert late["rev_suspect_reason"] == "scale_suspect_unconfirmed" and pd.isna(late["rev"])
+    assert out2["rev"].iloc[2] == 1e8 and out2["rev"].iloc[3] == 1e8  # earlier-known rows untouched
+    _assert_vf_ge_known(out2)
+
+
+def test_B9_ine677h_era_never_rescaled():
+    """Real INE677H Consolidated pattern (trial silo latest series): revenue
+    falls from ~5.5e8 (2019) to ~3-8e6 (2020-2022). Round 3 rescaled the
+    2020-06..2021-06 quarters x100 while the same raw level later confirmed
+    genuine (B_check_4 defect 1, proven wrong). Round 4 keeps every value
+    exactly as filed and confirms the new level bitemporally."""
+    revs = [5.29281e8, 5.58692e8, 3.3e6, 3.96e6, 4.603e6, 4.42e6, 5.258e6, 6.186e6, 8.061e6]
+    out = _cleaned(revs, [1e8] * len(revs), [5e8] * len(revs))
+    assert out["rev"].tolist() == [float(r) for r in revs]
+    assert out["rev_scale_fix"].isna().all()
+    assert out["rev_suspect_reason"].iloc[2] == "confirmed_new_level"
+    assert out["rev_valid_from_utc"].iloc[2] == out["known_at_utc"].iloc[3] > out["known_at_utc"].iloc[2]
+    _assert_vf_ge_known(out)
+
+
+def test_B9_accepted_value_does_not_clear_disagreeing_pending():
+    """B_check_4 defect 3: a non-suspect accepted value must not clear the
+    pending suspect state of an earlier value it does not agree with (the
+    INE495B pattern lost a genuine shift quarter this way). It clears only
+    pending values it agrees with within 0.5 decades."""
+    # Disagreeing: first shift -2.52 dec (suspect), second -1.49 dec
+    # (accepted, 1.03 dec away from the first) -> first stays quarantined.
+    revs = [1e8] * 4 + [3e5, 3.24e6, 3.1e6]
+    out = _cleaned(revs, [1e7] * len(revs), [8e7] * len(revs))
+    assert pd.isna(out["rev"].iloc[4]) and out["rev_suspect_reason"].iloc[4] == "scale_suspect_unconfirmed"
+    assert out["rev"].iloc[5] == 3.24e6 and out["rev_suspect_reason"].iloc[5] == "accepted"
+    # Agreeing: first shift -1.72 dec (suspect), second -1.49 dec (accepted,
+    # 0.23 dec away) -> first is confirmed by it, served from its known_at.
+    revs2 = [1e9] * 4 + [1.9e7, 3.236e7, 3.1e7]
+    out2 = _cleaned(revs2, [1e7] * len(revs2), [8e8] * len(revs2))
+    assert out2["rev"].iloc[4] == 1.9e7 and out2["rev_suspect_reason"].iloc[4] == "confirmed_new_level"
+    assert out2["rev_valid_from_utc"].iloc[4] == out2["known_at_utc"].iloc[5] > out2["known_at_utc"].iloc[4]
+    _assert_vf_ge_known(out)
+    _assert_vf_ge_known(out2)
+
+
+def test_B9_truncation_equivalence_served_values():
+    """No future dependence (B_check_4 truncation proof, synthetic): for
+    random as-of dates, cleaning the series truncated at known_at <= as-of
+    serves exactly the full-series values gated by valid_from <= as-of.
+    Raw clean values of pending rows may differ (pending -> confirmed later),
+    but served values never do."""
+    revs = [1e8, 1.05e8, 9.5e7, 1e8, 1e11, 1.05e11, 9.8e10, 1e11, 1e8, 3e11, 1.01e8, 1.02e8]
+    fr = _scale_filings(revs, [1e7] * len(revs), [8e7] * len(revs))
+    full, _b, _m = ffs.quarantine_scale_glitches(fr)
+    full = full.sort_values("period_end").reset_index(drop=True)
+    knowns = pd.to_datetime(full["known_at_utc"], utc=True)
+    vf = pd.to_datetime(full["rev_valid_from_utc"], utc=True, errors="coerce")
+    for j in (3, 5, 7, 9):
+        asof = knowns.iloc[j]
+        trunc = fr[pd.to_datetime(fr["known_at_utc"], utc=True) <= asof]
+        t_out, _b2, _m2 = ffs.quarantine_scale_glitches(trunc)
+        t_out = t_out.sort_values("period_end").reset_index(drop=True)
+        mask = (vf <= asof).fillna(False).to_numpy(dtype=bool) & knowns.notna().to_numpy()
+        served_full = np.where(mask, full["rev"].to_numpy(dtype=float), np.nan)
+        served_full = served_full[:len(t_out)]
+        assert np.allclose(served_full, t_out["rev"].to_numpy(dtype=float), equal_nan=True), f"truncation diff at row {j}"

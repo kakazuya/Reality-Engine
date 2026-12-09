@@ -368,14 +368,17 @@ def _results_key_transform(src: duckdb.DuckDBPyConnection, ent_map: pd.DataFrame
     rk["unit_quarantine"] = (file_bad | fv_bad | pu_bad | eps_bad).fillna(False)
     rk["RevenueFromOperations_clean"] = rk["RevenueFromOperations"].where(~file_bad)
     rk["ProfitLossForPeriod_clean"] = rk["ProfitLossForPeriod"].where(~file_bad)
-    # F09 round 3: the causal cleaned latest frame is authoritative for its
-    # files -- quarantined values are NaN there, same-filing-evidence slips
-    # are rescaled (original kept raw) with rev/pat_scale_fix, and confirmed
-    # level shifts carry rev/pat_valid_from_utc (the confirming filing's
-    # known_at; readers must not serve the value before it). Non-latest
+    # F09 round 4: the causal cleaned latest frame is authoritative for its
+    # files -- quarantined values are NaN there (never rescaled; the legacy
+    # rev/pat_scale_fix column is always NULL, decade ratios live in
+    # rev/pat_suspect_factor), and confirmed level shifts carry
+    # rev/pat_valid_from_utc = max(own known_at, confirming filing's
+    # known_at); readers must not serve the value before it. Non-latest
     # revisions keep the raw file_bad rule above (as-filed history).
-    rk["rev_scale_fix"] = pd.array([0] * len(rk), dtype="Int64")
-    rk["pat_scale_fix"] = pd.array([0] * len(rk), dtype="Int64")
+    rk["rev_scale_fix"] = pd.array([pd.NA] * len(rk), dtype="Int64")
+    rk["pat_scale_fix"] = pd.array([pd.NA] * len(rk), dtype="Int64")
+    rk["rev_suspect_factor"] = pd.Series(np.nan, index=rk.index, dtype=float)
+    rk["pat_suspect_factor"] = pd.Series(np.nan, index=rk.index, dtype=float)
     rk["rev_valid_from_utc"] = pd.Series(pd.NaT, index=rk.index, dtype="datetime64[ns, UTC]")
     rk["pat_valid_from_utc"] = pd.Series(pd.NaT, index=rk.index, dtype="datetime64[ns, UTC]")
     rk["rev_suspect_reason"] = pd.Series([""] * len(rk), index=rk.index, dtype="string")
@@ -396,6 +399,10 @@ def _results_key_transform(src: duckdb.DuckDBPyConnection, ent_map: pd.DataFrame
                 rk.loc[hit, "rev_scale_fix"] = rk.loc[hit, "file"].map(cmap["rev_scale_fix"]).astype("Int64")
             if "pat_scale_fix" in cmap:
                 rk.loc[hit, "pat_scale_fix"] = rk.loc[hit, "file"].map(cmap["pat_scale_fix"]).astype("Int64")
+            if "rev_suspect_factor" in cmap:
+                rk.loc[hit, "rev_suspect_factor"] = rk.loc[hit, "file"].map(cmap["rev_suspect_factor"]).astype(float)
+            if "pat_suspect_factor" in cmap:
+                rk.loc[hit, "pat_suspect_factor"] = rk.loc[hit, "file"].map(cmap["pat_suspect_factor"]).astype(float)
             if "rev_valid_from_utc" in cmap:
                 rk.loc[hit, "rev_valid_from_utc"] = pd.to_datetime(
                     rk.loc[hit, "file"].map(cmap["rev_valid_from_utc"]), utc=True, errors="coerce").to_numpy()
@@ -460,9 +467,11 @@ def build_quarter_facts_from_silo(con: duckdb.DuckDBPyConnection,
     d["pu"] = d["pu_c"]
     d["fv"] = d["fv_c"]
     d["fy_start"] = d["fy_start"].astype("string")
-    # F09 round 3: serve a confirmed level shift only from its valid_from
-    # (the confirming filing's known_at), never from the filing's own
-    # known_at. quarter_facts session-shifts this effective known_at itself.
+    # F09 round 4: serve a confirmed level shift only from its valid_from
+    # (= max(own known_at, confirming filing's known_at)), never earlier.
+    # quarter_facts session-shifts this effective known_at itself. The joint
+    # max is conservative (a PAT confirmation delays the same filing's
+    # revenue) -- safe side, by design.
     eff = pd.to_datetime(d["known_at_utc"], utc=True, errors="coerce")
     for col in ("rev_valid_from_utc", "pat_valid_from_utc"):
         if col in d:
@@ -529,16 +538,18 @@ def build_silo(snapshot: Path, out: Path, limit_entities: int | None = None,
                    trading_isin AS filed_trading_isin, identity_reason AS reason,
                    '{run.run_id}' AS run_id, CAST(file AS VARCHAR) AS src_row
             FROM _fil WHERE identity_quarantined""")
-        # F09 round 3: bitemporal acceptance log for judged latest values.
+        # F09 round 4: bitemporal acceptance log for judged latest values.
         # valid_from_utc is the first instant the clean value may be served
-        # (own known_at, or the confirming filing's known_at for confirmed
-        # level shifts; NULL = quarantined, never served).
+        # (own known_at, or max(own, confirming) known_at for confirmed level
+        # shifts; NULL = quarantined, never served). scale_fix is legacy and
+        # always NULL (no rescale); suspect_factor is the decade ratio of a
+        # suspect value to its reference.
         _log_parts = []
-        for _vt, _raw, _cln, _fix, _vf, _rs in (
+        for _vt, _raw, _cln, _fix, _vf, _rs, _sf in (
                 ("rev", "RevenueFromOperations", "RevenueFromOperations_clean", "rev_scale_fix",
-                 "rev_valid_from_utc", "rev_suspect_reason"),
+                 "rev_valid_from_utc", "rev_suspect_reason", "rev_suspect_factor"),
                 ("pat", "ProfitLossForPeriod", "ProfitLossForPeriod_clean", "pat_scale_fix",
-                 "pat_valid_from_utc", "pat_suspect_reason")):
+                 "pat_valid_from_utc", "pat_suspect_reason", "pat_suspect_factor")):
             _sub = rk[rk["is_latest_revision"] & rk[_rs].fillna("").astype(str).ne("")].copy()
             _sub["value_type"] = _vt
             _sub["raw_value"] = _sub[_raw]
@@ -546,9 +557,10 @@ def build_silo(snapshot: Path, out: Path, limit_entities: int | None = None,
             _sub["scale_fix"] = _sub[_fix]
             _sub["valid_from_utc"] = _sub[_vf]
             _sub["suspect_reason"] = _sub[_rs]
+            _sub["suspect_factor"] = _sub[_sf] if _sf in _sub else np.nan
             _log_parts.append(_sub[["entity_id", "period_end", "basis_family", "file", "value_type",
                                     "known_at_utc", "raw_value", "clean_value", "scale_fix",
-                                    "valid_from_utc", "suspect_reason"]])
+                                    "valid_from_utc", "suspect_reason", "suspect_factor"]])
         _log = pd.concat(_log_parts, ignore_index=True) if _log_parts else pd.DataFrame()
         _log["run_id"] = run.run_id
         _log["src_row"] = _log["file"].astype("string") if "file" in _log else pd.Series(dtype="string")

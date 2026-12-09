@@ -237,19 +237,27 @@ def decade_glitch_flags(
     return flags
 
 
-# Causal (point-in-time) scale cleaning (F09 round 3, B_check_3 defects 1-2).
-# A value is judged only at its own known_at, against earlier periods of the
-# same (entity, basis) already public then, plus the same filing's other
-# lines. No later quarter influences an earlier decision. The default for a
-# suspected slip is quarantine (clean NULL, original kept); rescale only
-# with same-filing multi-line evidence; a suspected genuine level shift is
-# accepted retroactively from the confirming filing's known_at (valid_from).
+# Causal (point-in-time) scale cleaning (F09 round 4, B_check_4 defects 1-3).
+# A rebuilt value must be either right or empty: this cleaner NEVER invents a
+# number. There is no rescale path. A suspected unit slip is quarantined
+# (clean NULL, original kept in the raw column, suspect_reason and
+# suspect_factor = the decade ratio of the value to its reference recorded);
+# the legacy *_scale_fix column is kept for readers but is always NULL.
+# Values are processed in KNOWN_AT order per (entity, basis), never period
+# order, and judged only against values already public at their own known_at.
+# A quarantined value is confirmed (accepted as filed) ONLY by a later-known
+# value of the same entity and basis that agrees with it within 0.5 decades;
+# its valid_from is then max(its own known_at, the confirming filing's
+# known_at), so valid_from >= own known_at always. An accepted value never
+# clears pending suspects it does not agree with.
 SCALE_MIN_REF = {"rev": GLITCH_MIN_REF, "pat": 1e6, "expense": 1e6, "dep": 1e5, "fin_cost": 1e6}
-SCALE_CONFIRM_TOL_DECADES = 0.5  # consecutive suspected values agree within this (about 3.2x)
-SCALE_CONFIRM_N = 2  # suspected values at the new level needed to confirm it
-SCALE_RESCALE_LANDING_DECADES = 0.544  # rescaled value within 3.5x of its reference level
-SCALE_RESCALE_MIN_LINES = 3  # money lines (incl. revenue) sharing the same decade factor
+SCALE_CONFIRM_TOL_DECADES = 0.5  # agreeing values within this (about 3.2x)
+SCALE_CONFIRM_N = 2  # values at the new level needed to confirm it (suspect + confirmer)
 SCALE_REF_WINDOW = 3  # median of the last 3 accepted values (odd window: no between-levels median)
+SCALE_UNIT_DECADES = (3, 5, 7)  # abs decade factors that are currency-style units (1e3/1e5/1e7)
+SCALE_UNIT_TOL_DECADES = 0.15  # step must sit within this of the unit factor
+SCALE_UNIT_MIN_LINES = 3  # money lines (incl. the judged line) sharing one unit factor
+QUARANTINE_REASONS = ("scale_suspect_unconfirmed", "scale_suspect_unit_slip")
 
 
 def _scale_suspect(v_abs: float, ref: float, min_ref: float):
@@ -263,36 +271,54 @@ def _scale_suspect(v_abs: float, ref: float, min_ref: float):
 
 
 def causal_scale_clean(d: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
-    """Point-in-time power-of-ten cleaning of a latest-filing-per-period frame (F09 round 3).
+    """Point-in-time power-of-ten cleaning of a latest-filing-per-period frame (F09 round 4).
 
-    `d` rows (entity_id, basis, period_end, known_at_utc, rev, pat, ytd_rev,
-    ytd_pat, expense, fin_cost, dep, optionally pat_rec) are processed in
-    period order per (entity, basis). Each value is judged at its own
-    known_at against the median of the last SCALE_REF_WINDOW accepted values
-    of earlier periods already public at that instant (their known_at and
-    valid_from both <= t), same basis only:
+    No value is ever rescaled (orchestrator rule: a rebuilt value is right or
+    empty; era-flip rescaling falsely flipped genuine eras, B_check_4 defect
+    1). `d` rows (entity_id, basis, period_end, known_at_utc, rev, pat,
+    ytd_rev, ytd_pat, expense, fin_cost, dep, optionally pat_rec) are
+    processed in known_at order per (entity, basis) -- never period order --
+    so a filing is judged only with data public at its own known_at, and a
+    confirmation can only come from a filing public at/after its own
+    known_at. Each line is judged against the median of the last
+    SCALE_REF_WINDOW accepted values of earlier-known filings of the same
+    series whose known_at and valid_from are both <= t:
 
-    - not suspect: accepted as-is from its own known_at;
-    - suspect with same-filing evidence (at least SCALE_RESCALE_MIN_LINES
-      money lines sharing the same decade factor, each landing within 3.5x
-      of its reference after rescaling): rescaled, original kept in the raw
-      column, scale_fix exponent recorded, accepted from its own known_at;
-    - suspect without that evidence: quarantined (clean NULL) unless a later
-      suspected value agrees within SCALE_CONFIRM_TOL_DECADES, confirming a
-      genuine new level: every pending value is then accepted as-is from
-      the confirming filing's known_at (valid_from), never earlier, so no
-      as-of read can serve it before confirmation existed;
-    - never confirmed (isolated spike or end-of-series jump): stays NULL.
+    - not suspect: accepted as-is from its own known_at. It confirms (and
+      clears) only those pending suspects it agrees with within
+      SCALE_CONFIRM_TOL_DECADES; other pending suspects stay pending
+      (B_check_4 defect 3: an accepted value must not silently clear an
+      earlier suspect it does not agree with);
+    - suspect with same-filing unit-slip evidence (at least
+      SCALE_UNIT_MIN_LINES money lines, PAT only when pat_big, sharing one
+      decade factor whose abs is in SCALE_UNIT_DECADES and whose step sits
+      within SCALE_UNIT_TOL_DECADES of that factor, judged against the
+      entity's earlier values): the slip is confirmed AS A SLIP, so the
+      value stays quarantined forever (reason
+      'scale_suspect_unit_slip') -- a unit slip is not a real value, and no
+      later agreeing filing at the slipped unit confirms it as genuine;
+    - suspect without unit-slip evidence: quarantined pending confirmation.
+      A later-known value of the same series agreeing within
+      SCALE_CONFIRM_TOL_DECADES confirms it as a genuine new level: every
+      value in the agreeing cluster is accepted as filed with
+      valid_from = max(its own known_at, the confirming filing's
+      known_at) -- valid_from is never earlier than its own known_at
+      (B_check_4 defect 2, out-of-order arrivals), so no as-of read can
+      serve it before confirmation existed;
+    - never confirmed (isolated spike, end-of-series jump, disagreement):
+      stays quarantined (clean NULL, reason 'scale_suspect_unconfirmed').
 
-    Revenue/PAT are judged on quarter-equivalents (YTD-derived where the
-    quarter line is absent); PAT is judged only when it also exceeds twice
-    the revenue level (pat_big, as before). Zero/NaN values are left as-is
-    and never enter a reference. Returns the patched frame (sorted by
-    series, period) with rev/pat_scale_fix (Int64, NA where quarantined),
-    rev/pat_valid_from_utc and rev/pat_suspect_reason columns, and counts.
-    YTD / recurring-PAT / other quarter lines are blanked where the quarter
-    value is quarantined (a cumulative line mixes units across quarters)
-    and rescaled same-factor lines are rescaled in place.
+    suspect_factor records, for every suspect value (confirmed, unit-slip
+    or unconfirmed), the decade ratio |value| / reference (10**step);
+    accepted values carry NaN. Revenue/PAT are judged on quarter-equivalents
+    (YTD-derived where the quarter line is absent); PAT is judged only when
+    it also exceeds twice the revenue level (pat_big, as before). Zero/NaN
+    values are left as-is and never enter a reference. Returns the patched
+    frame (sorted by series, period) with rev/pat_scale_fix (Int64, always
+    NULL -- kept only so existing readers keep working), rev/pat_suspect_factor
+    (float, NaN unless suspect), rev/pat_valid_from_utc and
+    rev/pat_suspect_reason columns, and counts. YTD / recurring-PAT lines
+    are blanked where the quarter value is quarantined.
     """
     out = d.copy()
     series_key = (out["entity_id"].astype(str) + "|" + out["basis"].astype(str)
@@ -323,19 +349,27 @@ def causal_scale_clean(d: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
         "fin_cost": (_col("fin_cost"), SCALE_MIN_REF["fin_cost"]),
     }
     clean = {ln: vals.copy() for ln, (vals, _) in lines.items()}
-    fix = {ln: np.zeros(len(out), dtype=int) for ln in lines}
     vfrom_ns = {ln: np.full(len(out), i_nat, dtype=np.int64) for ln in lines}
     reason = {ln: np.full(len(out), "", dtype=object) for ln in lines}
+    factor = {ln: np.full(len(out), np.nan) for ln in lines}
 
     def _ref_at(hist, t_ns):
         vals = [a for (kn, vf, a) in hist
                 if (kn == i_nat or t_ns == i_nat or kn <= t_ns) and (vf == i_nat or t_ns == i_nat or vf <= t_ns)]
         return float(np.median(vals[-SCALE_REF_WINDOW:])) if vals else np.nan
 
+    def _agrees(vals, pend_idx, v_abs):
+        last = vals[pend_idx]
+        return bool(np.isfinite(last) and last != 0 and np.isfinite(v_abs) and v_abs > 0
+                    and abs(np.log10(v_abs / abs(last))) < SCALE_CONFIRM_TOL_DECADES)
+
     for _, grp in out.groupby("_series", sort=False):
-        idxs = grp.index.to_numpy()
-        hist = {ln: [] for ln in lines}    # (known_ns, valid_from_ns, abs clean value)
-        pending = {ln: [] for ln in lines}  # row positions suspected at a new level
+        # Known order, never period order (defect 2): a later period filed
+        # earlier is judged and confirmed before a late-filed earlier period,
+        # and no confirmation can predate the confirmed row's own known_at.
+        idxs = grp.sort_values(["_known_ts", "period_end"], kind="mergesort").index.to_numpy()
+        hist = {ln: [] for ln in lines}     # (known_ns, valid_from_ns, abs accepted value), known order
+        pending = {ln: [] for ln in lines}  # clusters (lists of row positions) suspected at a new level
         for i in idxs:
             t_ns = int(known_ns[i])
             info = {}
@@ -351,79 +385,114 @@ def causal_scale_clean(d: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
             pat_big = bool(np.isfinite(qpat[i])
                            and abs(qpat[i]) > 2.0 * np.fmax(abs(qrev[i]) if np.isfinite(qrev[i]) else 0.0,
                                                              ref_rev if np.isfinite(ref_rev) else 0.0))
-            rescale_k = None
-            rev_info = info.get("rev")
-            if rev_info and rev_info[4]:
-                k_rev = rev_info[3]
-                others = []
-                for ln in ("pat", "expense", "dep", "fin_cost"):
-                    inf = info.get(ln)
-                    if not inf or not inf[4] or inf[3] != k_rev or (ln == "pat" and not pat_big):
-                        continue
-                    if not np.isfinite(inf[1]) or inf[1] <= 0:
-                        continue
-                    landed = abs(inf[0]) / (10.0 ** k_rev)
-                    if abs(np.log10(landed / inf[1])) < SCALE_RESCALE_LANDING_DECADES:
-                        others.append(ln)
-                if len(others) + 1 >= SCALE_RESCALE_MIN_LINES:
-                    landed_rev = abs(rev_info[0]) / (10.0 ** k_rev)
-                    if np.isfinite(ref_rev) and ref_rev > 0 and \
-                            abs(np.log10(landed_rev / ref_rev)) < SCALE_RESCALE_LANDING_DECADES:
-                        rescale_k = k_rev
+
+            def _judged(ln):
+                inf = info.get(ln)
+                if not inf or not inf[4]:
+                    return None
+                if ln == "pat" and not pat_big:
+                    return None
+                return inf
+
+            # Same-filing unit-slip evidence (confirmed slip -> stays quarantined).
+            unit_slip = {}
+            slip_ks = set()
+            for target in ("rev", "pat"):
+                inf = _judged(target)
+                if not inf:
+                    continue
+                k_t, step_t = inf[3], inf[2]
+                if abs(k_t) not in SCALE_UNIT_DECADES or abs(step_t - k_t) > SCALE_UNIT_TOL_DECADES:
+                    continue
+                n_lines = 0
+                for ln in lines:
+                    o = _judged(ln)
+                    if o and o[3] == k_t and abs(o[2] - k_t) <= SCALE_UNIT_TOL_DECADES:
+                        n_lines += 1
+                if n_lines >= SCALE_UNIT_MIN_LINES:
+                    unit_slip[target] = k_t
+                    slip_ks.add(k_t)
+            # Every line sharing the confirmed unit factor is part of the slip:
+            # none of them enters history or pending, so corroborating lines
+            # cannot confirm each other at the slipped level and erase the
+            # evidence for later quarters of the same era.
+            slip_lines = {ln for ln in lines
+                          if (o := _judged(ln)) and o[3] in slip_ks
+                          and abs(o[2] - o[3]) <= SCALE_UNIT_TOL_DECADES}
+            slip_lines |= {ln for ln in lines
+                           if (o := info.get(ln)) and o[4] and o[3] in slip_ks
+                           and abs(o[2] - o[3]) <= SCALE_UNIT_TOL_DECADES}
+            unit_slip.update({ln: info[ln][3] for ln in slip_lines})
             for ln, (vals, _) in lines.items():
                 inf = info.get(ln)
                 if inf is None:
                     continue  # zero/NaN: as-is, no history, pending unchanged
-                v, _ref, _step, k, susp = inf
+                v, _ref, step, k, susp = inf
                 if ln == "pat" and susp and not pat_big:
                     susp = False
-                if rescale_k is not None and susp and k == rescale_k and not (ln == "pat" and not pat_big):
-                    clean[ln][i] = v / (10.0 ** rescale_k)
-                    fix[ln][i] = rescale_k
-                    vfrom_ns[ln][i] = t_ns
-                    reason[ln][i] = "rescaled_same_filing"
-                    hist[ln].append((t_ns, t_ns, abs(clean[ln][i])))
-                    pending[ln] = []
+                if susp and np.isfinite(step):
+                    factor[ln][i] = float(10.0 ** step)
+                if ln in unit_slip:
+                    # Confirmed unit slip: quarantined, never pending, never in
+                    # history, and it neither confirms nor clears other pending.
+                    reason[ln][i] = "scale_suspect_unit_slip"
+                    clean[ln][i] = np.nan
                     continue
                 if not susp:
+                    # Accepted as-is. Confirms only the pending clusters it
+                    # actually agrees with (defect 3); the rest stay pending.
+                    still = []
+                    for cluster in pending[ln]:
+                        if _agrees(vals, cluster[-1], abs(v)):
+                            for j in cluster:
+                                vf_j = max(int(known_ns[j]), t_ns)
+                                vfrom_ns[ln][j] = vf_j
+                                reason[ln][j] = "confirmed_new_level"
+                                hist[ln].append((int(known_ns[j]), vf_j, abs(vals[j])))
+                        else:
+                            still.append(cluster)
+                    pending[ln] = still
                     vfrom_ns[ln][i] = t_ns
                     reason[ln][i] = "accepted"
                     hist[ln].append((t_ns, t_ns, abs(v)))
-                    pending[ln] = []
                     continue
-                pend = pending[ln]
-                agrees = False
-                if pend:
-                    last_raw = vals[pend[-1]]
-                    agrees = bool(np.isfinite(last_raw) and last_raw != 0
-                                  and abs(np.log10(abs(v) / abs(last_raw))) < SCALE_CONFIRM_TOL_DECADES)
-                if agrees:
-                    pend.append(i)
-                    if len(pend) >= SCALE_CONFIRM_N:
-                        for j in pend:
-                            vfrom_ns[ln][j] = t_ns
-                            reason[ln][j] = "confirmed_new_level"
-                            hist[ln].append((int(known_ns[j]), t_ns, abs(vals[j])))
-                        pending[ln] = []
+                # Suspect: join an agreeing pending cluster, else start one.
+                # Non-agreeing clusters are retained (never silently dropped).
+                joined = None
+                for cluster in pending[ln]:
+                    if _agrees(vals, cluster[-1], abs(v)):
+                        joined = cluster
+                        break
+                if joined is None:
+                    pending[ln].append([i])
                     continue
-                pending[ln] = [i]
+                joined.append(i)
+                if len(joined) >= SCALE_CONFIRM_N:
+                    for j in joined:
+                        vf_j = max(int(known_ns[j]), t_ns)
+                        vfrom_ns[ln][j] = vf_j
+                        reason[ln][j] = "confirmed_new_level"
+                        hist[ln].append((int(known_ns[j]), vf_j, abs(vals[j])))
+                    pending[ln] = [c for c in pending[ln] if c is not joined]
 
-    # Quantify per line; unconfirmed suspected values are quarantined (NULL clean).
+    # Quantify per line; unconfirmed and unit-slip-suspect values are quarantined (NULL clean).
     meta = {}
     quar = {}
     for ln in ("rev", "pat"):
         vals = lines[ln][0]
         q = np.isfinite(vals) & (vals != 0) & (reason[ln] == "")
-        quar[ln] = q
-        clean[ln][q] = np.nan
+        quar[ln] = q | (reason[ln] == "scale_suspect_unit_slip")
+        clean[ln][quar[ln]] = np.nan
         reason[ln][q] = "scale_suspect_unconfirmed"
-        meta[f"{ln}_rescaled"] = int((fix[ln] != 0).sum())
-        meta[f"{ln}_quarantined"] = int(q.sum())
+        meta[f"{ln}_rescaled"] = 0  # no-rescale design: nothing is ever rescaled
+        meta[f"{ln}_quarantined"] = int(quar[ln].sum())
+        meta[f"{ln}_unit_slip"] = int((reason[ln] == "scale_suspect_unit_slip").sum())
+        meta[f"{ln}_unconfirmed"] = int(q.sum())
         meta[f"{ln}_confirmed"] = int((reason[ln] == "confirmed_new_level").sum())
     for ln in ("expense", "dep", "fin_cost"):
         vals = lines[ln][0]
         q = np.isfinite(vals) & (vals != 0) & (reason[ln] == "")
-        clean[ln][q] = np.nan
+        clean[ln][q | (reason[ln] == "scale_suspect_unit_slip")] = np.nan
 
     rev_present = pd.to_numeric(out["rev"], errors="coerce").notna().to_numpy() if "rev" in out else np.zeros(len(out), bool)
     pat_present = pd.to_numeric(out["pat"], errors="coerce").notna().to_numpy() if "pat" in out else np.zeros(len(out), bool)
@@ -432,20 +501,15 @@ def causal_scale_clean(d: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
     for ln, col in (("expense", "expense"), ("dep", "dep"), ("fin_cost", "fin_cost")):
         if col in out:
             out[col] = clean[ln]
-    # YTD / recurring lines: blank where the quarter line is quarantined or rescaled.
+    # YTD / recurring lines: blank where the quarter line is quarantined.
     if "ytd_rev" in out:
-        bad_q = quar["rev"] | (fix["rev"] != 0)
-        out.loc[bad_q, "ytd_rev"] = np.nan
+        out.loc[quar["rev"], "ytd_rev"] = np.nan
     if "ytd_pat" in out:
-        bad_q = quar["pat"] | (fix["pat"] != 0)
-        out.loc[bad_q, "ytd_pat"] = np.nan
+        out.loc[quar["pat"], "ytd_pat"] = np.nan
     if "pat_rec" in out:
         out.loc[quar["pat"], "pat_rec"] = np.nan
-        resc = fix["pat"] != 0
-        if resc.any():
-            out.loc[resc, "pat_rec"] = pd.to_numeric(out.loc[resc, "pat_rec"], errors="coerce") / (10.0 ** fix["pat"][resc])
     if "ytd_pat_rec" in out:
-        out.loc[quar["pat"] | (fix["pat"] != 0), "ytd_pat_rec"] = np.nan
+        out.loc[quar["pat"], "ytd_pat_rec"] = np.nan
     # Whole filing blanked where REVENUE stays quarantined (revenue carries
     # the filing's unit; its OCF/equity facts are unusable too). A PAT-only
     # quarantine blanks only the PAT lines above, never a good revenue.
@@ -456,13 +520,15 @@ def causal_scale_clean(d: pd.DataFrame) -> tuple[pd.DataFrame, dict]:
             out.loc[bad_row, col] = np.nan
     for ln in ("rev", "pat"):
         vals = lines[ln][0]
-        fix_col = np.where(quar[ln] | ~np.isfinite(vals), np.nan, fix[ln].astype(float))
+        # Legacy column: kept so existing readers keep working; always NULL
+        # under the no-rescale design (decade ratio lives in *_suspect_factor).
+        fix_col = np.full(len(out), np.nan)
         out[f"{ln}_scale_fix"] = pd.array(fix_col, dtype="Int64")
+        out[f"{ln}_suspect_factor"] = factor[ln]
         out[f"{ln}_valid_from_utc"] = pd.to_datetime(vfrom_ns[ln], utc=True)
         out[f"{ln}_suspect_reason"] = reason[ln]
     out = out.drop(columns=["_series", "_known_ts"], errors="ignore")
     return out, meta
-
 def _quarter_equivalent(rows: pd.DataFrame, value: str, ytd: str) -> pd.Series:
     """Quarter value, else the year-to-date value divided by the quarters it spans."""
     quarters = ((pd.to_datetime(rows["period_end"]) - pd.to_datetime(rows["fy_start"], errors="coerce")).dt.days
@@ -471,22 +537,24 @@ def _quarter_equivalent(rows: pd.DataFrame, value: str, ytd: str) -> pd.Series:
 
 
 def quarantine_scale_glitches(last: pd.DataFrame) -> tuple[pd.DataFrame, set, dict]:
-    """Blank whole filings whose revenue (or PAT) is a power-of-ten unit slip (F09 round 3).
+    """Blank whole filings whose revenue (or PAT) is a power-of-ten unit slip (F09 round 4).
 
     `last`: one filing per (entity_id, period_end, basis). Cleaning is causal
-    (see causal_scale_clean): a suspected slip is quarantined by default,
-    rescaled only on same-filing multi-line evidence, and a suspected genuine
-    level shift is accepted from the confirming filing's known_at
-    (rev/pat_valid_from_utc). Returns the cleaned filings, the set of files
-    with unconfirmed quarantined revenue (their cash-flow, equity and
-    paid-up/face facts are dropped by callers too; a PAT-only quarantine
-    keeps the filing with PAT clean NULL) and counts. Face-value /
-    paid-up defects blank only pu/fv (clean_share_counts then falls back).
+    and never rescales (see causal_scale_clean): a suspected slip is
+    quarantined (clean NULL, original kept raw, suspect_reason +
+    suspect_factor recorded); a suspected genuine level shift is accepted
+    as filed only when a later-known agreeing value confirms it, served
+    from max(own known_at, confirming known_at) (rev/pat_valid_from_utc).
+    Returns the cleaned filings, the set of files with quarantined revenue
+    (their cash-flow, equity and paid-up/face facts are dropped by callers
+    too; a PAT-only quarantine keeps the filing with PAT clean NULL) and
+    counts. Face-value / paid-up defects blank only pu/fv
+    (clean_share_counts then falls back).
     """
     d, meta = causal_scale_clean(last)
     # Bad files = revenue-quarantined filings (whole filing unusable). A
     # PAT-only quarantine keeps the filing; its PAT clean column stays NULL.
-    unacc = d["rev_suspect_reason"].eq("scale_suspect_unconfirmed").to_numpy()
+    unacc = d["rev_suspect_reason"].isin(QUARANTINE_REASONS).to_numpy()
     # F09: swapped/invalid face values (a share count pasted into FaceValue, or <=0)
     # blank only pu/fv; clean_share_counts then falls back to the last verified count.
     fv = pd.to_numeric(d["fv"], errors="coerce") if "fv" in d else pd.Series(np.nan, index=d.index)
@@ -495,9 +563,9 @@ def quarantine_scale_glitches(last: pd.DataFrame) -> tuple[pd.DataFrame, set, di
     if "pu" in d and "fv" in d:
         d.loc[fv_bad | pu_bad.fillna(False) | unacc, ["pu", "fv"]] = np.nan
     meta.update({"filings_checked": int(len(d)),
-                 "revenue_unit_slips": int(d["rev_suspect_reason"].eq("scale_suspect_unconfirmed").sum()),
-                 "pat_unit_slips": int((d["pat_suspect_reason"].eq("scale_suspect_unconfirmed")
-                                        & ~d["rev_suspect_reason"].eq("scale_suspect_unconfirmed")).sum()),
+                 "revenue_unit_slips": int(d["rev_suspect_reason"].isin(QUARANTINE_REASONS).sum()),
+                 "pat_unit_slips": int((d["pat_suspect_reason"].isin(QUARANTINE_REASONS)
+                                        & ~d["rev_suspect_reason"].isin(QUARANTINE_REASONS)).sum()),
                  "filings_quarantined": int(unacc.sum()),
                  "face_value_quarantined": int(fv_bad.sum()),
                  "paidup_nonpos_quarantined": int(pu_bad.fillna(False).sum())})
@@ -1553,8 +1621,12 @@ def load_filings(con, sessions: pd.DatetimeIndex) -> tuple[pd.DataFrame, dict]:
         "SELECT column_name FROM information_schema.columns WHERE table_name='results_key'").fetchall()}
     clean = lambda col, alias: clean_expr(col, alias, have)  # noqa: E731
     gnpa = ", PercentageOfGrossNpa AS gnpa_pct" if "PercentageOfGrossNpa" in have else ""
+    # B_check_4 minor: carry the silo's bitemporal acceptance columns when
+    # present so quarter_series gating does not depend solely on assemble
+    # re-running causal_scale_clean (which regenerates them).
+    vf_cols = "".join(f", {c} AS {c}" for c in ("rev_valid_from_utc", "pat_valid_from_utc") if c in have)
     raw = con.execute(
-        f"""SELECT file, trading_isin, taxonomy, consolidated, period_end, fy_start, known_at_utc, known_at_precision,
+        f"""SELECT file, trading_isin, taxonomy, consolidated, period_end, fy_start, known_at_utc, known_at_precision{vf_cols},
                   {clean('RevenueFromOperations', 'rev')}, {clean('ProfitLossForPeriod', 'pat')},
                   InterestEarned AS interest,
                   Expenses AS expense, FinanceCosts AS fin_cost,
