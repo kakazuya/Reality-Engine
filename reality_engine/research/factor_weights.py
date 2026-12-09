@@ -612,28 +612,41 @@ def nse_symbol_windows(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
 
 
 def build_ownership(con: duckdb.DuckDBPyConnection, cal: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Promoter series and 3-month insider net buy per (rebalance date, company)."""
+    """Promoter series and 3-month insider net buy per (rebalance date, company).
+
+    W1 F10/F13 (T-271): insider dedup includes person and side (the old key without them
+    collapsed multi-person groups, 7,188 valid rows dropped); symbol resolution goes
+    through ``silo_holdings.resolve_insider_entities`` (renamed symbols resolve by issuer,
+    reused symbols stay windowed) with intimation_date falling back to known_at_utc.
+    Promoter history reads ``shp_index_clean`` (calendar quarter-ends only, ISIN resolved)
+    when that Silo-C table is present, else the legacy shp_index.
+    """
+    from reality_engine.research.silo_holdings import normalize_person, resolve_insider_entities
+
     isin_map = _isin_entity(con)
     sessions = pd.DatetimeIndex(cal["date"])
-    shp = con.execute("SELECT isin, quarter_end, promoter_pct, known_at_utc FROM shp_index").df()
-    shp = shp.merge(isin_map, on="isin", how="inner")
+    tables = {r[0] for r in con.execute("SELECT table_name FROM information_schema.tables").fetchall()}
+    if "shp_index_clean" in tables:
+        shp = con.execute("SELECT isin, entity_id, quarter_end, promoter_pct, known_at_utc FROM shp_index_clean").df()
+    else:
+        shp = con.execute("SELECT isin, quarter_end, promoter_pct, known_at_utc FROM shp_index").df()
+        shp = shp.merge(isin_map, on="isin", how="inner")
     promoter = promoter_history(shp, sessions)
 
     ins = con.execute(
-        """SELECT symbol, known_at_utc, transaction_type, securities_value
+        """SELECT symbol, acquirer_name, known_at_utc, transaction_type, securities_value
            FROM nse_insider
            WHERE known_at_utc IS NOT NULL AND securities_value > 0
              AND transaction_type IN ('Buy', 'Sell')
-             AND TRY_CAST(intimation_date AS DATE) >= DATE '2018-10-01'"""
+             AND coalesce(TRY_CAST(intimation_date AS DATE),
+                          CAST(known_at_utc + INTERVAL 330 MINUTE AS DATE)) >= DATE '2018-10-01'"""
     ).df()
     hist = nse_symbol_windows(con)
-    ins = ins.merge(hist, on="symbol", how="inner")
-    trade_date = ist_date(ins["known_at_utc"])
-    ins = ins[(trade_date >= ins["first_date"]) & (trade_date <= ins["last_date"])]
-    ins = ins.sort_values(
-        ["n_days", "symbol", "known_at_utc", "transaction_type", "securities_value", "isin"],
-        ascending=[False, True, True, True, True, True],
-    ).drop_duplicates(["symbol", "known_at_utc", "securities_value"])
+    ins = resolve_insider_entities(ins, hist).dropna(subset=["isin_resolved"]).drop(columns=["entity_id"], errors="ignore")
+    ins["isin"] = ins["isin_resolved"]
+    ins["person_norm"] = ins["acquirer_name"].map(normalize_person)
+    ins = ins.sort_values(["known_at_utc"], kind="mergesort").drop_duplicates(
+        ["isin", "known_at_utc", "securities_value", "transaction_type", "person_norm"], keep="first")
     ins = ins.merge(isin_map, on="isin", how="inner")
     ins["avail_date"] = pit_sessions(ins["known_at_utc"], sessions).to_numpy()
     ins["net_value"] = np.where(ins["transaction_type"].eq("Buy"), ins["securities_value"], -ins["securities_value"])

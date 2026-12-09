@@ -1373,25 +1373,51 @@ def load_insider(con, sessions: pd.DatetimeIndex) -> pd.DataFrame:
     Not fw.build_ownership: it maps symbols through symbol_isin_history alone, which
     in truth_2026-12-05 starts only in 2024-07 (most NSE windows in 2026-11), so it
     returns no rows at all. nse_symbol_isin carries the older windows.
+
+    W1 F05/F06/F10 (T-271): NSE overwrites ``symbol`` with the current ticker on renames,
+    so resolution is by issuer (``silo_holdings.resolve_insider_entities``: single-entity
+    symbols ignore the window, reused symbols stay windowed). Rows whose intimation_date
+    is NULL/'-' fall back to known_at_utc (cutoff on the coalesced date). Dedup includes
+    person and side. Open-market values outside 0.2x..5x of qty x same-day close are
+    replaced by qty x close (``silo_holdings.validate_insider_values``); the canonical
+    table keeps the quarantined raw rows flagged.
     """
+    from reality_engine.research.silo_holdings import resolve_insider_entities, validate_insider_values
+
     ins = con.execute(
-        """SELECT symbol, known_at_utc, transaction_type, securities_value FROM nse_insider
+        """SELECT symbol, acquirer_name, securities_qty, acquisition_mode, known_at_utc,
+                  transaction_type, securities_value FROM nse_insider
            WHERE known_at_utc IS NOT NULL AND securities_value > 0
              AND transaction_type IN ('Buy', 'Sell')
-             AND TRY_CAST(intimation_date AS DATE) >= DATE '2018-10-01'"""
+             AND coalesce(TRY_CAST(intimation_date AS DATE),
+                          CAST(known_at_utc + INTERVAL 330 MINUTE AS DATE)) >= DATE '2018-10-01'"""
     ).df()
     columns = "symbol, isin, TRY_CAST(first_date AS DATE) AS first_date, TRY_CAST(last_date AS DATE) AS last_date"
     windows = symbol_windows(
         con.execute(f"SELECT {columns} FROM nse_symbol_isin").df(),
         con.execute(f"SELECT {columns} FROM symbol_isin_history WHERE exchange = 'NSE'").df(),
     )
-    ins = ins.merge(windows, on="symbol", how="inner")
-    day = fw.ist_date(ins["known_at_utc"])
-    ins = ins[(day >= ins["first_date"]) & (day <= ins["last_date"])]
-    ins = ins.sort_values(
-        ["symbol", "known_at_utc", "securities_value", "last_date", "isin", "transaction_type"]
-    ).drop_duplicates(["symbol", "known_at_utc", "securities_value"], keep="last")
+    ins = resolve_insider_entities(ins, windows).dropna(subset=["isin_resolved"]).drop(columns=["entity_id"], errors="ignore")
+    ins["asin"] = ins["isin_resolved"]
+    ins = ins.rename(columns={"asin": "isin"})
+    ins["person_norm"] = ins["acquirer_name"].astype(str).str.upper().str.replace(r"\s+", " ", regex=True).str.strip()
+    ins = ins.sort_values(["known_at_utc"], kind="mergesort").drop_duplicates(
+        ["isin", "known_at_utc", "securities_value", "transaction_type", "person_norm"], keep="first")
     ins = ins.merge(fw._isin_entity(con), on="isin", how="inner")
+    # F06 value validation against same-day NSE close.
+    ins["_day"] = fw.ist_date(ins["known_at_utc"])
+    keys = ins[["entity_id", "_day"]].drop_duplicates()
+    con.register("_t260_ins_keys", keys)
+    try:
+        px = con.execute("""SELECT k.entity_id, k._day AS day, any_value(p.close) AS close
+                            FROM _t260_ins_keys k JOIN px_daily p
+                              ON p.entity_id = k.entity_id AND p.date = k._day AND p.exch = 'NSE'
+                            GROUP BY 1, 2""").df()
+    finally:
+        con.unregister("_t260_ins_keys")
+    ins = ins.merge(px, left_on=["entity_id", "_day"], right_on=["entity_id", "day"], how="left")
+    ins = validate_insider_values(ins)
+    ins["securities_value"] = ins["securities_value_clean"]
     ins["avail_date"] = fw.pit_sessions(ins["known_at_utc"], sessions)
     ins["net_value"] = np.where(ins["transaction_type"].eq("Buy"), ins["securities_value"], -ins["securities_value"])
     events = ins.dropna(subset=["avail_date", "entity_id"])[["entity_id", "avail_date", "net_value"]]
