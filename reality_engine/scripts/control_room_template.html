@@ -1,0 +1,253 @@
+<title>Reality Engine Control Room</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta charset="utf-8">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;800&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: an engineering status board for one owner, read on a laptop and a phone
+   IDEA a metro map of the project: two lines (data build, strategy research), stations are stages, the train is where we are
+   PICTURE the metro map drawn large, every station coloured by its status, with the current station ringed
+   COLOUR white ground, near-black ink, line colours blue and red, status green / amber / black, grey for not started
+   TYPE Figtree 800 for titles and figures, Figtree 400-600 for text
+   LAYOUT laptop: title row with figures right, map full width, then decisions beside the reading gates; phone: map turns vertical */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0e1116);--ink:light-dark(#111418,#eef1f5);--mute:light-dark(#5b6470,#9aa4b2);--rule:light-dark(#e3e6ea,#262c35);--panel:light-dark(#f6f7f9,#151a21);--blue:#0a5cff;--red:#e6261f;--green:#00a05a;--amber:#ffb400;--black:light-dark(#111418,#eef1f5);--todo:light-dark(#c3c9d1,#4a525e)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Figtree,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(22px,3vw,44px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+h1{font-weight:800;font-size:clamp(32px,4.4vw,48px);line-height:1.05;letter-spacing:-.02em;margin:0}
+h2{font-weight:800;font-size:24px;line-height:1.15;letter-spacing:-.01em;margin:0 0 12px}
+p{margin:0}
+.mute{color:var(--mute)}
+.small{font-size:14px}
+.top{display:grid;grid-template-columns:minmax(0,1fr);gap:18px;border-bottom:3px solid var(--ink);padding-bottom:16px}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(9em,1fr));gap:10px 22px}
+.fig-n{font-weight:800;font-size:clamp(26px,3vw,36px);line-height:1;font-variant-numeric:tabular-nums}
+.fig-l{font-size:13px;color:var(--mute)}
+.alert .fig-n{color:var(--red)}
+.map{margin-top:22px}
+.line-h{display:flex;gap:10px;align-items:center;font-weight:600;margin:18px 0 4px}
+.sw{width:28px;height:8px;border-radius:4px}
+.fig{position:relative;height:150px}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+svg text{paint-order:stroke;stroke:var(--bg);stroke-width:4px;fill:var(--ink);font:600 14px Figtree,system-ui,sans-serif}
+.legend{display:flex;flex-wrap:wrap;gap:6px 18px;font-size:14px;margin-top:10px}
+.dot{display:inline-block;width:12px;height:12px;border-radius:50%;vertical-align:-1px;margin-right:6px;border:2px solid var(--ink)}
+.cols{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:28px}
+.panel{background:var(--panel);border:1px solid var(--rule);border-radius:10px;padding:16px 18px}
+.ask{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;padding:10px 0;border-top:1px solid var(--rule)}
+.ask:first-of-type{border-top:0}
+.ask b{font-weight:600}
+.ask .small{overflow-wrap:anywhere}
+.num{font-weight:800;color:var(--red);font-size:20px;line-height:1.2}
+.pill{display:inline-block;font-size:13px;font-weight:600;padding:1px 9px;border-radius:99px;white-space:nowrap;border:1.5px solid currentColor}
+.s-done{color:var(--green)}
+.s-doing,.s-testing{color:light-dark(#9a6b00,var(--amber))}
+.s-waiting,.s-blocked{color:var(--red)}
+.s-todo{color:var(--mute)}
+.gate{display:grid;grid-template-columns:9em auto minmax(0,1fr);gap:4px 12px;align-items:baseline;padding:8px 0;border-top:1px solid var(--rule)}
+.gate:first-of-type{border-top:0}
+.tabs{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}
+button{font:600 14px Figtree,system-ui,sans-serif;color:var(--ink);background:var(--bg);border:1.5px solid var(--rule);border-radius:8px;padding:8px 14px;min-height:40px;cursor:pointer}
+button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+button:focus-visible,input:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+input{font:16px Figtree,system-ui,sans-serif;padding:8px 12px;border:1.5px solid var(--rule);border-radius:8px;background:var(--bg);color:var(--ink);width:min(320px,100%);min-height:40px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th{text-align:left;font-weight:600;color:var(--mute);border-bottom:2px solid var(--ink);padding:6px 8px}
+td{border-bottom:1px solid var(--rule);padding:7px 8px;vertical-align:top}
+td.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.id{font-weight:600;white-space:nowrap}
+.units{display:flex;flex-wrap:wrap;gap:4px;margin:6px 0 14px}
+.unit{width:22px;height:22px;border-radius:4px;font-size:10px;color:#fff;display:grid;place-items:center;font-weight:600}
+.bars .row{display:grid;grid-template-columns:11em minmax(0,1fr) 7em;gap:10px;align-items:center;padding:3px 0;font-size:14px}
+.bar{height:14px;background:var(--blue);border-radius:3px}
+details{margin-top:12px}
+summary{cursor:pointer;font-weight:600}
+.feed li{padding:6px 0;border-bottom:1px solid var(--rule);list-style:none}
+.feed{padding:0;margin:0}
+.when{color:var(--mute);font-size:13px;white-space:nowrap;margin-right:8px;font-variant-numeric:tabular-nums}
+footer{border-top:3px solid var(--ink);font-size:14px}
+@media(max-width:860px){.cols{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:8px;border-bottom:1px solid var(--rule)}.stack td{display:flex;justify-content:space-between;gap:12px;border:0;padding:2px 0}.stack td::before{content:attr(data-l);color:var(--mute);flex:none}.bars .row{grid-template-columns:7.5em minmax(0,1fr) 5.5em}.gate{grid-template-columns:minmax(0,1fr) auto}.gate .mute{grid-column:1/-1}}
+@media(prefers-reduced-motion:no-preference){.pulse{animation:pulse 1.6s ease-in-out infinite}@keyframes pulse{50%{r:17}}}
+</style>
+
+<div class="band"><div class="wrap">
+  <div class="top">
+    <div>
+      <h1 id="headline">Reality Engine control room</h1>
+      <p class="mute small" id="built"></p>
+    </div>
+    <div class="figs" id="figs"></div>
+  </div>
+  <div class="map" id="map"></div>
+  <div class="legend" id="legend"></div>
+</div></div>
+
+<div class="band" style="padding-top:0"><div class="wrap cols">
+  <section class="panel"><h2 id="ask-h">Waiting for you</h2><div id="asks"></div></section>
+  <section class="panel"><h2>Reading gates by document type</h2><div id="gates"></div>
+    <p class="small mute" style="margin-top:10px">A document type goes to the full run only after its gate passes (golden order, step 5).</p></section>
+</div></div>
+
+<div class="band" style="padding-top:0"><div class="wrap">
+  <h2>Strategy map: tickets 01 to 10</h2>
+  <div class="scroll"><table class="stack"><thead><tr><th>Ticket</th><th>Status</th><th>Mode</th><th>Assignee</th><th>Gist</th></tr></thead><tbody id="maprows"></tbody></table></div>
+</div></div>
+
+<div class="band" style="padding-top:0"><div class="wrap">
+  <h2>Ticket board</h2>
+  <div class="tabs" id="tfilter"></div>
+  <input id="tsearch" type="search" placeholder="Search tickets" aria-label="Search tickets">
+  <div class="scroll" style="margin-top:10px"><table class="stack"><thead><tr><th>Ticket</th><th>State</th><th>Owner</th><th>Pri</th><th>Title</th><th>Opened</th></tr></thead><tbody id="trows"></tbody></table></div>
+</div></div>
+
+<div class="band" style="padding-top:0"><div class="wrap">
+  <h2>Activity</h2>
+  <div class="tabs" id="afilter"></div>
+  <div id="activity"></div>
+</div></div>
+
+<div class="band" style="padding-top:0"><div class="wrap cols">
+  <section>
+    <h2 id="audit-h">Data audit</h2>
+    <div class="units" id="units"></div>
+    <div class="scroll"><table class="stack"><thead><tr><th>Id</th><th>Severity</th><th>Store</th><th>What is wrong</th><th>Fix</th></tr></thead><tbody id="frows"></tbody></table></div>
+  </section>
+  <section>
+    <h2>Stores by rows held</h2>
+    <p class="small mute" id="inv-gen"></p>
+    <div class="bars" id="bars"></div>
+    <details><summary>Every table</summary><div class="scroll"><table class="stack"><thead><tr><th>Database</th><th>Table</th><th>Rows</th></tr></thead><tbody id="invrows"></tbody></table></div></details>
+  </section>
+</div></div>
+
+<footer class="band"><div class="wrap">
+  <p><b>How this page works.</b> It holds no data of its own: <code>python -m reality_engine.scripts.control_room build --sync</code> reads the ticket board, git, the run ledger, the store-edit log, the audit and the store inventory, writes this file and copies it to Drive. The heartbeat rebuilds it every 55 minutes. Every store edit, swap, rebuild and merge is logged with <code>control_room log</code>, so it appears under Activity.</p>
+  <p class="mute" style="margin-top:8px">To give an instruction from the phone, comment on this page or write in the T3 Code thread.</p>
+</div></footer>
+
+<script id="data" type="application/json">__DATA__</script>
+<script>
+{
+const D = JSON.parse(document.getElementById('data').textContent);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const $ = id => document.getElementById(id);
+const fmt = n => Number(n).toLocaleString('en-IN');
+const STATUS = {done:'Done', doing:'Building', testing:'Testing', waiting:'Waiting for you', blocked:'Blocked', todo:'Not started'};
+const fill = {done:'var(--green)', doing:'var(--amber)', testing:'var(--bg)', waiting:'var(--red)', blocked:'var(--black)', todo:'var(--bg)'};
+const ring = {done:'var(--green)', doing:'var(--amber)', testing:'var(--amber)', waiting:'var(--red)', blocked:'var(--black)', todo:'var(--todo)'};
+const pill = s => `<span class="pill s-${esc(s)}">${esc(STATUS[s] || s)}</span>`;
+
+$('built').textContent = 'Built ' + D.built + ' from the project records. Stage map last edited ' + D.stages.updated + '.';
+
+// headline figures
+const t = D.tickets.counts, F = D.findings, sev = k => F.filter(f => f.severity === k).length;
+const runs7 = Object.values(D.runs.by_model_7d || {}).reduce((a, b) => a + b, 0);
+const figs = [
+  ['Waiting for you', D.stages.decisions.length, true],
+  ['Tickets in progress', (t.DOING || 0) + (t.LOOKING || 0)],
+  ['Tickets open', t.OPEN || 0],
+  ['Critical + high audit findings', sev('Critical') + sev('High'), true],
+  ['Commits, 7 days', D.commit_count ?? D.commits.length],
+  ['Model runs, 7 days', runs7],
+];
+$('figs').innerHTML = figs.map(([l, n, a]) => `<div class="${a && n ? 'alert' : ''}"><div class="fig-n">${fmt(n)}</div><div class="fig-l">${esc(l)}</div></div>`).join('');
+
+// metro map
+const lines = D.stages.lines;
+$('map').innerHTML = lines.map((L, i) => `<div class="line-h"><span class="sw" style="background:${esc(L.color)}"></span>${esc(L.name)}</div><div class="fig" id="fig${i}"><svg></svg></div>`).join('');
+const current = L => { const i = L.stations.findIndex(s => s.status !== 'done'); return i < 0 ? L.stations.length - 1 : i; };
+lines.forEach((L, i) => {
+  const box = $('fig' + i), svg = box.querySelector('svg');
+  const draw = () => {
+    const W = box.clientWidth, n = L.stations.length, cur = current(L), vertical = W < 620;
+    if (vertical) box.style.height = (n * 64 + 20) + 'px'; else box.style.height = '150px';
+    const H = box.clientHeight;
+    const pos = k => vertical ? [24, 26 + k * 64] : [40 + k * (W - 80) / (n - 1), 54];
+    const a = pos(0), b = pos(n - 1);
+    let s = `<line x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" stroke="${esc(L.color)}" stroke-width="10" stroke-linecap="round"/>`;
+    L.stations.forEach((st, k) => {
+      const [x, y] = pos(k), here = k === cur;
+      if (here) s += `<circle class="pulse" cx="${x}" cy="${y}" r="20" fill="none" stroke="${esc(L.color)}" stroke-width="3" opacity=".5"/>`;
+      s += `<circle cx="${x}" cy="${y}" r="12" fill="${fill[st.status] || 'var(--bg)'}" stroke="${ring[st.status] || 'var(--ink)'}" stroke-width="4"><title>${esc(st.note)}</title></circle>`;
+      if (st.status === 'done') s += `<path d="M${x - 5} ${y} l4 4 l7 -8" fill="none" stroke="#fff" stroke-width="2.5"/>`;
+      if (st.status === 'waiting') s += `<text x="${x}" y="${y + 5}" text-anchor="middle" style="fill:#fff;stroke:none;font-weight:800">!</text>`;
+      const name = esc(st.name), stat = esc(STATUS[st.status] || st.status);
+      if (vertical) s += `<text x="${x + 26}" y="${y - 2}">${name}</text><text x="${x + 26}" y="${y + 17}" style="font-weight:400;fill:var(--mute)">${stat}${st.checked ? '' : ' (from docs)'}</text>`;
+      else {
+        const anchor = k === 0 ? 'start' : k === n - 1 ? 'end' : 'middle', dx = k === 0 ? -12 : k === n - 1 ? 12 : 0;
+        s += `<text x="${x + dx}" y="${y + 40}" text-anchor="${anchor}" style="font-weight:${here ? 800 : 600}">${name}</text><text x="${x + dx}" y="${y + 60}" text-anchor="${anchor}" style="font-weight:400;fill:var(--mute)">${stat}</text>`;
+      }
+    });
+    svg.innerHTML = s;
+  };
+  const ro = new ResizeObserver(draw); ro.observe(box);
+});
+$('legend').innerHTML = Object.keys(STATUS).map(k => `<span><span class="dot" style="background:${fill[k]};border-color:${ring[k]}"></span>${STATUS[k]}</span>`).join('') + '<span class="mute">Ringed station = where that line is now. Hover a station for its note.</span>';
+
+// decisions and gates
+const asks = D.stages.decisions;
+$('ask-h').textContent = asks.length ? `Waiting for you (${asks.length})` : 'Nothing waiting for you';
+$('asks').innerHTML = asks.map((a, i) => `<div class="ask"><span class="num">${i + 1}</span><div><b>${esc(a.what)}</b><div class="small mute">${esc(a.where)} · since ${esc(a.since)}</div></div></div>`).join('');
+$('gates').innerHTML = D.stages.gates.map(g => `<div class="gate"><b>${esc(g.doc)}</b>${pill(g.status === 'done' ? 'done' : g.status)}<span class="small mute">${esc(g.note)}</span></div>`).join('');
+
+// strategy map tickets
+const mapState = s => /closed/i.test(s) ? 'done' : /resolved/i.test(s) ? 'testing' : /claimed/i.test(s) ? 'doing' : 'todo';
+$('maprows').innerHTML = D.map.map(m => `<tr><td data-l="Ticket"><b>${esc(m.title)}</b></td><td data-l="Status">${pill(mapState(m.status))}</td><td data-l="Mode">${esc(m.mode)}</td><td data-l="Assignee">${esc(m.assignee)}</td><td data-l="Gist" class="small">${esc(m.gist)}</td></tr>`).join('') || '<tr><td>No strategy map found on this machine.</td></tr>';
+
+// ticket board
+let tf = 'DOING', tq = '';
+const tstate = {DOING: 'doing', LOOKING: 'testing', OPEN: 'todo'};
+const drawT = () => {
+  const rows = D.tickets.board.filter(r => (tf === 'ALL' || r.state === tf || (tf === 'DOING' && r.state === 'LOOKING')) && (!tq || (r.id + ' ' + r.title + ' ' + r.owner).toLowerCase().includes(tq)));
+  $('trows').innerHTML = rows.map(r => `<tr><td data-l="Ticket" class="id">${esc(r.id)}</td><td data-l="State">${pill(tstate[r.state])}</td><td data-l="Owner">${esc(r.owner)}</td><td data-l="Pri">${esc(r.priority)}</td><td data-l="Title">${esc(r.title)}</td><td data-l="Opened" class="n">${esc(r.opened)}</td></tr>`).join('') || '<tr><td colspan="6" class="mute">No tickets match.</td></tr>';
+  [...$('tfilter').children].forEach(b => b.setAttribute('aria-pressed', b.dataset.k === tf));
+};
+const tcount = k => D.tickets.board.filter(r => k === 'ALL' || r.state === k || (k === 'DOING' && r.state === 'LOOKING')).length;
+$('tfilter').innerHTML = [['DOING', 'In progress'], ['OPEN', 'Open'], ['ALL', 'All live']].map(([k, l]) => `<button data-k="${k}" aria-pressed="false">${l} (${tcount(k)})</button>`).join('');
+$('tfilter').onclick = e => { const b = e.target.closest('button'); if (b) { tf = b.dataset.k; drawT(); } };
+$('tsearch').oninput = e => { tq = e.target.value.trim().toLowerCase(); drawT(); };
+drawT();
+
+// activity
+const short = s => String(s || '').replace('T', ' ').slice(0, 16);
+const A = {
+  commits: ['Commits', D.commits.map(c => `<li><span class="when">${esc(short(c.at))}</span><b>${esc(c.hash)}</b> ${esc(c.subject)}</li>`)],
+  events: ['Store edits and merges', D.events.map(e => `<li><span class="when">${esc(e.at)}</span>${pill(e.kind === 'decision' ? 'waiting' : 'done').replace(/>[^<]*</, '>' + esc(e.kind) + '<')} ${esc(e.what)} <span class="mute small">${esc(e.store)} ${esc(e.ticket)} ${esc(e.by)}</span></li>`)],
+  runs: ['Model runs', D.runs.recent.map(r => `<li><span class="when">${esc(short(r.started))}</span><b>${esc(r.model)}</b> ${esc(r.kind)} ${esc(r.ticket || '')} <span class="mute small">${esc(r.outcome || '')}${r.seconds ? ' · ' + Math.round(r.seconds / 60) + ' min' : ''}</span></li>`)],
+  reviews: ['Worker verdicts', D.reviews.map(r => `<li><span class="when">${esc(short(r.at))}</span><b>${esc(r.verdict)}</b> ${esc(r.task)} <span class="mute small">${esc(r.worker)}</span></li>`)],
+};
+let af = 'commits';
+const drawA = () => {
+  const items = A[af][1];
+  $('activity').innerHTML = items.length ? `<ul class="feed">${items.join('')}</ul>` : '<p class="mute">Nothing logged yet. Store edits appear here once agents run <code>control_room log</code>.</p>';
+  [...$('afilter').children].forEach(b => b.setAttribute('aria-pressed', b.dataset.k === af));
+};
+$('afilter').innerHTML = Object.entries(A).map(([k, [l, it]]) => `<button data-k="${k}" aria-pressed="false">${l} (${it.length})</button>`).join('');
+$('afilter').onclick = e => { const b = e.target.closest('button'); if (b) { af = b.dataset.k; drawA(); } };
+drawA();
+const md = D.models;
+if (md && md.maker) $('built').textContent += ` Workers now run on ${md.maker.model}; checkers on ${md.verifier ? md.verifier.model : 'none (no quota)'}.`;
+
+// audit
+const SEVC = {Critical: 'var(--red)', High: '#c25e00', Medium: 'light-dark(#9a6b00,#ffb400)', Low: 'var(--mute)'};
+$('audit-h').textContent = F.length ? `Data audit: ${F.length} findings, ${sev('Critical')} critical` : 'Data audit';
+$('units').innerHTML = F.map(f => `<span class="unit" title="${esc(f.id + ' ' + f.category)}" style="background:${SEVC[f.severity] || 'var(--mute)'}">${esc(f.id.replace('F', ''))}</span>`).join('');
+const rank = {Critical: 0, High: 1, Medium: 2, Low: 3};
+$('frows').innerHTML = [...F].sort((a, b) => (rank[a.severity] ?? 9) - (rank[b.severity] ?? 9)).map(f => `<tr><td data-l="Id" class="id">${esc(f.id)}</td><td data-l="Severity" style="color:${SEVC[f.severity]};font-weight:600">${esc(f.severity)}</td><td data-l="Store" class="small">${esc(f.store)}</td><td data-l="What is wrong" class="small">${esc(String(f.what_wrong).slice(0, 220))}${String(f.what_wrong).length > 220 ? '…' : ''}</td><td data-l="Fix" class="small">${esc(f.fix_one_line)}</td></tr>`).join('');
+
+// stores
+const inv = D.inventory, per = {};
+inv.tables.forEach(r => per[r.db] = (per[r.db] || 0) + r.rows);
+const dbs = Object.entries(per).sort((a, b) => b[1] - a[1]).slice(0, 12), max = dbs.length ? dbs[0][1] : 1;
+const human = n => n >= 1e6 ? (n / 1e6).toFixed(1) + ' M' : n >= 1e3 ? Math.round(n / 1e3) + ' k' : String(n);
+$('inv-gen').textContent = inv.generated ? `From tasks/DATA_INVENTORY.md, generated ${inv.generated}. Largest 12 databases, all tables summed.` : 'No inventory found.';
+$('bars').innerHTML = dbs.map(([db, n]) => `<div class="row"><span class="small" style="overflow-wrap:anywhere">${esc(db)}</span><span><span class="bar" style="display:block;width:${Math.max(1, n / max * 100)}%"></span></span><span class="n small" style="text-align:right">${human(n)}</span></div>`).join('');
+$('invrows').innerHTML = inv.tables.map(r => `<tr><td data-l="Database">${esc(r.db)}</td><td data-l="Table">${esc(r.table)}</td><td data-l="Rows" class="n">${fmt(r.rows)}</td></tr>`).join('');
+}
+</script>

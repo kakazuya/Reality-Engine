@@ -1,0 +1,44 @@
+{
+  "_about": "Hand-kept stage map for the control room page (reality_engine/scripts/control_room.py). Claude updates a station when its status changes, in the same commit as the work. status: done | doing | testing | waiting | blocked | todo. checked=false means the status was read from docs, not re-measured.",
+  "updated": "2026-12-09",
+  "lines": [
+    {
+      "id": "data",
+      "name": "Data build (golden order)",
+      "color": "#0a5cff",
+      "stations": [
+        {"id": "raw", "name": "Raw data", "status": "done", "note": "Mostly gathered; fetches of originals continue (Telegram on PC, BSE announcements stop 16 Nov).", "checked": false},
+        {"id": "banks", "name": "Question banks", "status": "done", "note": "Frozen measuring sets used for re-ask rounds (T-170/T-172).", "checked": false},
+        {"id": "schema", "name": "Schema", "status": "done", "note": "Pilot3 schema: docs/PILOT3_BLUEPRINT.md, v2 contract docs/V2_SCHEMA_CONTRACT.md.", "checked": false},
+        {"id": "pilot", "name": "Pilot stores", "status": "done", "note": "pilot3 stores per test company; u8 stores still need _before_ copies + load.", "checked": false},
+        {"id": "gate95", "name": "Re-run to 95%", "status": "testing", "note": "Per doc type, see the reading gates table: results, deck, fund_raise pass; AR checkpoint 6 failed; transcripts blocked.", "checked": false},
+        {"id": "full", "name": "Full run", "status": "doing", "note": "Only for doc types that passed: T-242 reload 636/636 symbols on 6 Dec.", "checked": true}
+      ]
+    },
+    {
+      "id": "research",
+      "name": "Strategy research (FRAMEWORK 4-5)",
+      "color": "#e6261f",
+      "stations": [
+        {"id": "truth", "name": "Truth snapshot", "status": "done", "note": "truth_2026-12-08 + t260_v5 merged 8 Dec, pushed 9 Dec (ISIN fix).", "checked": true},
+        {"id": "audit", "name": "Data audit", "status": "done", "note": "40 findings: 6 critical, 15 high, 13 medium, 6 low (D:/RealityEngine/t3_wf08/db_audit/).", "checked": true},
+        {"id": "rebuild", "name": "One rebuild", "status": "waiting", "note": "Fixes the audit findings in one rebuild. Waits for Shivam's OK.", "checked": true},
+        {"id": "factors", "name": "Factor studies", "status": "doing", "note": "t260_v3 / v4 stores; value_mom_rank IC +0.106 in-sample; monthly reward re-runs.", "checked": false},
+        {"id": "books", "name": "Strategy books", "status": "testing", "note": "T-262: 4 books pass Prove, not promotable (2026 Live trails B5 by 19-23%). 426 trials, 0 survivors after deflation.", "checked": true},
+        {"id": "spec", "name": "Promotable spec", "status": "todo", "note": "Map ticket 10: lock the final strategy specification.", "checked": true}
+      ]
+    }
+  ],
+  "gates": [
+    {"doc": "Results", "status": "done", "note": "Grade PASS 5 Dec; laptop r3h governs."},
+    {"doc": "Decks", "status": "done", "note": "read_gate pass."},
+    {"doc": "Fund raise", "status": "done", "note": "Grade PASS 5 Dec."},
+    {"doc": "Annual reports", "status": "blocked", "note": "Checkpoint 6 FAIL 5 Dec; r7 merged, r8 swapped into obs_ar_fy27.db 6 Dec."},
+    {"doc": "Call transcripts", "status": "blocked", "note": "read_gate BLOCKED."}
+  ],
+  "decisions": [
+    {"what": "Approve the one rebuild that fixes the 40 audit findings", "where": "D:/RealityEngine/t3_wf08/db_audit/DB_AUDIT_REPORT.md", "since": "2026-12-09"},
+    {"what": "Should the nightly backtest ledger move from truth_2026-12-05 to the new 12-08 data?", "where": "scheduled task continuous-backtest-t258", "since": "2026-12-08"},
+    {"what": "Install and enable Muse Code CLI in T3 (Settings > Providers)", "where": "T3 Code", "since": "2026-12-09"}
+  ]
+}
