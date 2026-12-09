@@ -1,9 +1,9 @@
 """T-282: leave-one-source-out (LOO) attribution for the W2 growth forecaster.
 
 Runs the strict PIT expanding-window ensemble from ``growth_forecaster`` for
-``FULL`` (all 9 sources) and ``NO_<source>`` for each source, but refits only
-every ``refit_step`` month-ends (default quarterly) so all 10 arms finish in
-minutes. Every fit uses only rows with ``known_date <= fit_t`` and
+``FULL`` (every source in ``ALL_SOURCES``) and ``NO_<source>`` for each source,
+but refits only every ``refit_step`` month-ends (default quarterly) so all arms
+finish in minutes. Every fit uses only rows with ``known_date <= fit_t`` and
 ``known_date < FIT_CUTOFF`` (2026-01-01); 2026 predictions reuse the last
 pre-cutoff scheduled fit. Marginal lift per source is
 ``FULL metric - NO_<source> metric`` (positive means the source helps).
@@ -206,7 +206,7 @@ def compute_loo_attribution(
     df: pd.DataFrame, refit_step: int = 3, workers: int = 4,
     targets: tuple[str, ...] = TARGET_NAMES, min_train: int = 200,
 ) -> tuple[pd.DataFrame, dict[str, pd.DataFrame]]:
-    """Run FULL + 9 NO_<source> arms; return (attribution, arm_preds).
+    """Run FULL + NO_<source> arms for every source in ``ALL_SOURCES``; return (attribution, arm_preds).
 
     Attribution has one row per (source, period, target) for periods
     2021-2023 / 2024-2025 / 2021-2025 with ``delta_* = FULL - NO_<source>``.
@@ -216,13 +216,14 @@ def compute_loo_attribution(
     excl: dict[str, set[str] | None] = {"FULL": None}
     for src in _SOURCES:
         excl[f"NO_{src}"] = {src}
-    for arm, exclude in excl.items():
+    for i, (arm, exclude) in enumerate(excl.items(), start=1):
         preds, _log = fit_predict_schedule(
             df, exclude_sources=exclude, refit_step=refit_step,
             workers=workers, targets=targets, min_train=min_train)
         arm_preds[arm] = preds
         sc = score_predictions(preds, targets=targets)
         arm_scores[arm] = sc[sc["period"].isin(_PERIODS)].copy() if len(sc) else sc
+        print(f"[loo] arm {arm} done ({i}/{len(excl)})", flush=True)
     full = arm_scores["FULL"].set_index(["period", "target"]) if len(arm_scores["FULL"]) \
         else pd.DataFrame()
     rows = []
@@ -262,6 +263,98 @@ def compute_loo_attribution(
                 })
     attribution = pd.DataFrame(rows)
     return attribution, arm_preds
+
+
+def compute_covered_subset_loo(
+    panel_df: pd.DataFrame,
+    arm_preds: dict[str, pd.DataFrame],
+    col: str = "ins_buy_val_mcap_3m",
+    targets: tuple[str, ...] = TARGET_NAMES,
+    source: str | None = None,
+    period: tuple[str, str] = ("2021-01-01", "2026-01-01"),
+) -> pd.DataFrame:
+    """FULL vs ``NO_<source>`` Rank IC on ALL / covered / uncovered slices.
+
+    ``source`` defaults to the ``ALL_SOURCES`` group owning ``col`` (for the
+    default ``ins_buy_val_mcap_3m`` that is ``insider_buying``). Slices are
+    taken on the panel feature at the prediction date itself: ``COV`` rows
+    have ``col > 0``, ``UNCOV`` rows have ``col == 0`` (NaN feature values
+    count only in ``ALL``), ``ALL`` is every row in ``period``. This helper
+    fits nothing and reads no target or future information: it only scores
+    already-produced ``FULL`` / ``NO_<source>`` predictions against their
+    targets, so it cannot leak. Returns one row per (slice, target) with
+    ``delta_ic = full_rank_ic - loo_rank_ic`` (positive means the source
+    helps on that slice), ``n_rows`` and the slice ``coverage_rate``.
+    """
+    if source is None:
+        owners = [s for s, cols in ALL_SOURCES.items() if col in cols]
+        if len(owners) != 1:
+            raise ValueError(
+                f"col {col!r} must belong to exactly one source (found {owners}); "
+                "pass source= explicitly")
+        source = owners[0]
+    if col not in panel_df.columns:
+        raise ValueError(f"panel_df is missing coverage column {col!r}")
+    lo, hi = pd.Timestamp(period[0]), pd.Timestamp(period[1])
+
+    def _prepare(arm_name: str) -> pd.DataFrame:
+        frame = _resolve_arm(arm_preds, arm_name).copy()
+        frame["date"] = pd.to_datetime(frame["date"]).dt.normalize()
+        frame["entity_id"] = frame["entity_id"].astype(str)
+        keys = panel_df[["date", "entity_id", col]].copy()
+        keys["date"] = pd.to_datetime(keys["date"]).dt.normalize()
+        keys["entity_id"] = keys["entity_id"].astype(str)
+        frame = frame.merge(keys, on=["date", "entity_id"], how="left")
+        frame = frame[(frame["date"] >= lo) & (frame["date"] < hi)].copy()
+        return frame
+
+    full = _prepare("FULL")
+    loo = _prepare(f"NO_{source}")
+    vals = pd.to_numeric(full[col], errors="coerce").replace([np.inf, -np.inf], np.nan)
+    finite = vals.notna()
+    coverage = {
+        "ALL": 1.0,
+        "COV": float((vals[finite] > 0).mean()) if finite.any() else np.nan,
+        "UNCOV": float((vals[finite] == 0).mean()) if finite.any() else np.nan,
+    }
+    masks = {
+        "ALL": pd.Series(True, index=full.index),
+        "COV": (vals > 0).fillna(False),
+        "UNCOV": (vals == 0).fillna(False),
+    }
+    rows = []
+    for slice_name in ("ALL", "COV", "UNCOV"):
+        fsub = full.loc[masks[slice_name]]
+        lsub = loo.copy()
+        lvals = pd.to_numeric(loo[col], errors="coerce").replace([np.inf, -np.inf], np.nan)
+        if slice_name == "COV":
+            lsub = loo.loc[(lvals > 0).fillna(False)]
+        elif slice_name == "UNCOV":
+            lsub = loo.loc[(lvals == 0).fillna(False)]
+        for tgt in targets:
+            tcol, scol = f"target_{tgt}", f"score_{tgt}"
+            if scol not in fsub.columns or scol not in lsub.columns or tcol not in fsub.columns:
+                continue
+
+            def _ic(frame: pd.DataFrame) -> float:
+                s = pd.to_numeric(frame[scol], errors="coerce").replace(
+                    [np.inf, -np.inf], np.nan)
+                y = pd.to_numeric(frame[tcol], errors="coerce").replace(
+                    [np.inf, -np.inf], np.nan)
+                return _cell_ic(frame.loc[s.notna() & y.notna(),
+                                          ["date", scol, tcol]], scol, tcol)
+
+            ic_full, ic_loo = _ic(fsub), _ic(lsub)
+            rows.append({
+                "slice": slice_name, "source": source, "col": col, "target": tgt,
+                "horizon": _horizon(tgt),
+                "full_rank_ic": ic_full, "loo_rank_ic": ic_loo,
+                "delta_ic": ic_full - ic_loo
+                if np.isfinite(ic_full) and np.isfinite(ic_loo) else np.nan,
+                "n_rows": int(len(fsub)), "n_months": int(fsub["date"].nunique()) if len(fsub) else 0,
+                "coverage_rate": coverage[slice_name],
+            })
+    return pd.DataFrame(rows)
 
 
 # --------------------------------------------------------------------------- #
@@ -440,8 +533,8 @@ def compute_sector_size_weights(
     per (cell, source) with per-target lifts, ``lift_ic_rev_4q`` /
     ``lift_ic_pat_4q`` / ``lift_ic_mean6`` (mean over all 6 targets) and
     positive-clipped weights summing to 1.0 per cell (``weight`` from
-    ``lift_ic_mean6``; equal 1/9 when all lifts <= 0). Sector and
-    sector×size cells require >= ``min_cell_rows`` rows in ``period``.
+    ``lift_ic_mean6``; equal ``1 / len(ALL_SOURCES)`` when all lifts <= 0).
+    Sector and sector×size cells require >= ``min_cell_rows`` rows in ``period``.
     """
     merged = _merged_arm_frame(arm_preds, targets)
     lo, hi = pd.Timestamp(period[0]), pd.Timestamp(period[1])
@@ -496,7 +589,7 @@ def render_attribution_markdown(attribution, by_size, by_sector, by_sector_size,
     """Markdown section (without markers) with the 4 attribution tables."""
     lines = ["## LOO Source Attribution & Sector × Size Weights (`T-282`)",
              "",
-             "Leave-one-source-out over all 9 sources (quarterly refit, "
+             f"Leave-one-source-out over all {len(_SOURCES)} sources (quarterly refit, "
              "`known_date < 2026-01-01`). Positive Δ means removing the source hurt "
              "the forecast, i.e. the source helps. Weights are positive-clipped "
              "normalized marginal Rank-IC lifts (mean over the 6 targets), summing to 100% per cell.",
