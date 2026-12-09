@@ -163,10 +163,21 @@ def is_order_outlier(value_cr) -> bool:
     return value_cr is not None and np.isfinite(float(value_cr)) and abs(float(value_cr)) > OUTLIER_CR
 
 
+_NON_WIN_ORDER_RE = re.compile(
+    r"\b(?:income[- ]tax\s+refund|tax\s+demand|tax\s+officer|commercial\s+tax|sales\s+tax|state\s+tax|"
+    r"gst\s+authority|commissioner\s+(?:of\s+)?(?:cgst|sgst|igst|gst|customs|excise|income\s+tax|sales\s+tax)|"
+    r"(?:joint|assistant|deputy|additional|principal)\s+commissioner|adjudicating\s+authority|appellate\s+authority|"
+    r"order\s+(?:from|by|of)\s+(?:the\s+)?(?:sebi|rbi|reserve\s+bank\s+of\s+india)\b|"
+    r"(?:impos\w+|demand\w+)\s+(?:a\s+)?penalt\w+|dropping\s+(?:the\s+)?demand|"
+    r"cancelling\s+(?:the\s+)?demand|reduction\s+in\s+demand|adverse\s+order|show\s+cause)\b",
+    re.I,
+)
+
+
 def is_court_tax_order(text: str) -> bool:
     """True when ``text`` reads as a court/tax/regulator order, not a customer win."""
     t = str(text or "")
-    return bool(order_wins.NOT_A_WIN.search(t)) and not bool(order_wins.WIN.search(t))
+    return bool(order_wins.NOT_A_WIN.search(t) or _NON_WIN_ORDER_RE.search(t))
 
 
 def clean_unit(unit) -> str:
@@ -295,6 +306,13 @@ def _load_results(con) -> pd.DataFrame:
     return df.sort_values(["entity_id", "known_at", "period_end"]).reset_index(drop=True)
 
 
+_AR_TRADE_EXCLUDE_RE = re.compile(
+    r"\b(?:projection|forecast|crisil|industry|market\s+size|previous\s+year|prior\s+year|"
+    r"unrealis\w*|unrealiz\w*|cagr|trend)\b",
+    re.I,
+)
+
+
 def _load_ar_trade(con, ent: pd.DataFrame) -> pd.DataFrame:
     """Annual-report FX/exports/customer rows as INR-crore amounts per (isin, fiscal_year)."""
     df = con.execute(
@@ -307,7 +325,12 @@ def _load_ar_trade(con, ent: pd.DataFrame) -> pd.DataFrame:
     df["known_at"] = pd.to_datetime(df["known_at_utc"], errors="coerce", utc=True).dt.tz_localize(None)
     df["fiscal_year"] = pd.to_datetime(df["fiscal_year"], errors="coerce").dt.normalize()
     df = df.dropna(subset=["isin", "fiscal_year", "known_at"])
-    vals = [money_to_cr(v, u) for v, u in zip(df["value"], df["unit"])]
+    item_raw = df["item"].astype("string").fillna("")
+    df = df[~item_raw.str.contains(_AR_TRADE_EXCLUDE_RE, na=False)].copy()
+    if df.empty:
+        return df
+    vals = [None if (v is not None and abs(v) > OUTLIER_CR) else v
+            for v in (money_to_cr(v, u) for v, u in zip(df["value"], df["unit"]))]
     df["value_cr"] = vals
     df["share"] = [pct_to_share(v, u) for v, u in zip(df["value"], df["unit"])]
     item = df["item"].astype("string").str.lower().fillna("")
@@ -359,6 +382,10 @@ def build_cost_trade(results: pd.DataFrame, ar_trade: pd.DataFrame, run_id: str)
                                                 wide.get("export", pd.Series([np.nan] * len(wide))))}
         imp_map = {(e, f): v for e, f, v in zip(wide["entity_id"], wide["fiscal_year"],
                                                 wide.get("import", pd.Series([np.nan] * len(wide))))}
+        exp_share_map = {(e, f): v for e, f, v in zip(share_wide["entity_id"], share_wide["fiscal_year"],
+                                                      share_wide.get("export", pd.Series([np.nan] * len(share_wide))))}
+        imp_share_map = {(e, f): v for e, f, v in zip(share_wide["entity_id"], share_wide["fiscal_year"],
+                                                      share_wide.get("import", pd.Series([np.nan] * len(share_wide))))}
         cust_map = {(e, f): v for e, f, v in zip(share_wide["entity_id"], share_wide["fiscal_year"],
                                                  share_wide.get("customer", pd.Series([np.nan] * len(share_wide))))}
         cust_cr = {(e, f): v for e, f, v in zip(wide["entity_id"], wide["fiscal_year"],
@@ -372,7 +399,7 @@ def build_cost_trade(results: pd.DataFrame, ar_trade: pd.DataFrame, run_id: str)
         ytd = pd.to_numeric(r.get("ytd_RevenueFromOperations"), errors="coerce")
         denom_cr = (ytd.fillna(rev) / 1e7).to_numpy()
         for i, k in enumerate(key):
-            if k not in exp_map and k not in imp_map and k not in cust_map:
+            if k not in exp_map and k not in imp_map and k not in cust_map and k not in exp_share_map:
                 continue
             d = denom_cr[i]
             ok = np.isfinite(d) and abs(d * 1e7) >= MIN_REV_INR
@@ -381,10 +408,16 @@ def build_cost_trade(results: pd.DataFrame, ar_trade: pd.DataFrame, run_id: str)
             r.loc[r.index[i], "import_outgo_cr"] = iv
             if ok:
                 es = ev / d if ev is not None and np.isfinite(ev) else np.nan
+                if not (es is not None and np.isfinite(es) and 0.0 <= es <= 1.0):
+                    es_pct = exp_share_map.get(k, np.nan)
+                    es = es_pct if (es_pct is not None and np.isfinite(es_pct) and 0.0 <= es_pct <= 1.0) else np.nan
                 is_ = iv / d if iv is not None and np.isfinite(iv) else np.nan
+                if not (is_ is not None and np.isfinite(is_) and 0.0 <= is_ <= 1.5):
+                    is_pct = imp_share_map.get(k, np.nan)
+                    is_ = is_pct if (is_pct is not None and np.isfinite(is_pct) and 0.0 <= is_pct <= 1.0) else np.nan
                 r.loc[r.index[i], "export_share"] = es
                 r.loc[r.index[i], "import_share"] = is_
-                if np.isfinite(es) and np.isfinite(is_):
+                if es is not None and is_ is not None and np.isfinite(es) and np.isfinite(is_):
                     r.loc[r.index[i], "net_fx_share"] = es - is_
                 cs = cust_map.get(k, np.nan)
                 if cs is None or not np.isfinite(cs):
@@ -880,6 +913,9 @@ def build_monthly_panel(cost: pd.DataFrame, cap: pd.DataFrame, orders: pd.DataFr
                     prev_v = u_vals[p_pos]
                     if np.isfinite(prev_v) and prev_v > 0:
                         arrs[col_name][t_i] = float(cur_v / prev_v - 1.0)
+                        ck_val = k_rec["known"][pos]
+                        if np.isnat(known_max[t_i]) or ck_val > known_max[t_i]:
+                            known_max[t_i] = ck_val
 
         # 3) Order book backlog and 6m/12m inflows over TTM revenue
         valid_ttm = np.isfinite(ttm_cr) & (ttm_cr > 0)
@@ -908,6 +944,8 @@ def build_monthly_panel(cost: pd.DataFrame, cap: pd.DataFrame, orders: pd.DataFr
                     lo6_s = np.where(lo6_idx >= 0, i_csum[np.maximum(lo6_idx, 0)], 0.0)
                     arrs["order_inflow_12m_to_rev"] = np.where(has_12, (hi_s - lo12_s) / np.where(valid_ttm, ttm_cr, 1.0), np.nan)
                     arrs["order_inflow_6m_to_rev"] = np.where(has_12, (hi_s - lo6_s) / np.where(valid_ttm, ttm_cr, 1.0), np.nan)
+                    ik = i_k[np.maximum(hi_idx, 0)]
+                    known_max = np.where(has_12 & (np.isnat(known_max) | (ik > known_max)), ik, known_max)
 
         data = {"date": dates_idx, "entity_id": ent, "isin": isin_arr}
         data.update(arrs)

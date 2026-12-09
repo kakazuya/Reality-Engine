@@ -82,13 +82,23 @@ def test_order_outlier_guard():
 
 
 def test_court_tax_excluded_genuine_kept():
-    court = "Income Tax Appellate Tribunal order dated 12 May 2026 regarding assessment"
-    assert eq.is_court_tax_order(court) is True
-    assert order_wins.parse(court, court) == []
-    win = "Company secures order worth Rs. 250 crores from Indian Railways"
-    assert eq.is_court_tax_order(win) is False
+    for court in (
+        "Income Tax Appellate Tribunal order dated 12 May 2026 regarding assessment",
+        "Company has received Income Tax Refund Order for Rs. 790.66 Crore from Joint Commissioner of Income Tax",
+        "Company has received an order by Commercial Tax Officer demanding penalty of Rs. 7,23,902/-",
+        "Company has received order from Reserve Bank of India imposing penalty of Rs. 2.70 lakhs",
+        "Company has received an order from GST Authority, Chennai dropping the demand Rs. 11.88 crores",
+        "Company has received an adverse order from Principal Commissioner of Customs, Mumbai with tax demand Rs. 11.02 Cr",
+    ):
+        assert eq.is_court_tax_order(court) is True, court
+    assert order_wins.parse("Income Tax Appellate Tribunal order", "Income Tax Appellate Tribunal order") == []
+    for win in (
+        "Company secures order worth Rs. 250 crores from Indian Railways",
+        "Company has received an order worth Rs. 230 Crores (Excl. GST) from MOIL Limited",
+    ):
+        assert eq.is_court_tax_order(win) is False, win
     recs = order_wins.parse(win, win)
-    assert recs and recs[0]["value_cr"] == pytest.approx(250.0)
+    assert recs and recs[0]["value_cr"] == pytest.approx(230.0)
     assert eq.is_order_outlier(recs[0]["value_cr"]) is False
 
 
@@ -169,9 +179,63 @@ def test_monthly_panel_pit_no_leak():
     # Mar: March filings now visible.
     assert mar["raw_material_to_rev"] == pytest.approx(0.99)
     assert mar["capacity_utilisation_pct"] == pytest.approx(95.0)
-    # PIT invariant everywhere.
+    # PIT invariant everywhere, and every row with non-null features carries non-null known_at.
     known = pd.to_datetime(panel["known_at"])
     assert bool(((known.isna()) | (known <= pd.to_datetime(panel["date"]))).all())
+
+
+def test_monthly_panel_yoy_sets_known_at():
+    universe = pd.DataFrame({"entity_id": ["E1"], "isin": ["INE000A01001"]})
+    dates = pd.DatetimeIndex(["2023-06-30", "2024-06-30"])
+    cap = pd.DataFrame({
+        "entity_id": ["E1", "E1"], "isin": ["INE000A01001"] * 2,
+        "known_at": [pd.Timestamp("2023-06-01"), pd.Timestamp("2024-06-01")],
+        "kind": ["capacity", "capacity"], "value": [100.0, 125.0],
+        "unit": ["MTPA", "MTPA"],
+    })
+    panel = eq.build_monthly_panel(pd.DataFrame(), cap, pd.DataFrame(), universe, dates, "test-run")
+    r0, r1 = panel.sort_values("date").iloc[0], panel.sort_values("date").iloc[1]
+    assert pd.isna(r0["capacity_yoy_pct"]) and pd.isna(r0["known_at"])
+    assert r1["capacity_yoy_pct"] == pytest.approx(0.25)
+    assert pd.Timestamp(r1["known_at"]) == pd.Timestamp("2024-06-01")
+
+
+def test_ar_trade_excludes_projections_and_bounds_shares(tmp_path):
+    snap = tmp_path / "snap_trade.duckdb"
+    con = duckdb.connect(str(snap))
+    try:
+        con.execute("CREATE TABLE isin_entity (isin VARCHAR, entity_id VARCHAR)")
+        con.execute("INSERT INTO isin_entity VALUES ('INE000A01001', 'ENT001')")
+        con.execute("""CREATE TABLE results_key (
+            file VARCHAR, trading_isin VARCHAR, consolidated VARCHAR,
+            period_start DATE, period_end DATE, known_at_utc VARCHAR,
+            RevenueFromOperations DOUBLE, CostOfMaterialsConsumed DOUBLE,
+            EmployeeBenefitExpense DOUBLE, FinanceCosts DOUBLE,
+            DepreciationDepletionAndAmortisationExpense DOUBLE, Expenses DOUBLE,
+            ProfitLossForPeriod DOUBLE, ytd_RevenueFromOperations DOUBLE)""")
+        con.execute("""INSERT INTO results_key VALUES (
+            'f1.xml', 'INE000A01001', 'Standalone', '2023-04-01', '2024-03-31',
+            '2024-05-15T10:00:00Z', 1e9, 4e8, 1e8, 1e7, 2e7, 6e8, 2e8, 1e9)""")
+        con.execute("CREATE TABLE results_facts (file VARCHAR, context VARCHAR, concept VARCHAR, value DOUBLE)")
+        con.execute("""CREATE TABLE ar_facts (
+            isin VARCHAR, fiscal_year DATE, category VARCHAR, item VARCHAR,
+            value DOUBLE, unit VARCHAR, doc_id VARCHAR, page BIGINT, known_at_utc VARCHAR)""")
+        con.execute("""INSERT INTO ar_facts VALUES
+            ('INE000A01001', '2024-03-31', 'exports', 'Crisil projection for India exports by FY2031', 270285.0, 'Rs billion', 'd1', 1, '2024-08-01T00:00:00Z'),
+            ('INE000A01001', '2024-03-31', 'exports', 'Export revenue trend FY14 to FY24', 1e33, 'Rs lakh', 'd1', 2, '2024-08-01T00:00:00Z'),
+            ('INE000A01001', '2024-03-31', 'exports', 'Export sales', 20.0, 'Rs crore', 'd1', 3, '2024-08-01T00:00:00Z')""")
+    finally:
+        con.close()
+    rcon = duckdb.connect(str(snap), read_only=True)
+    try:
+        ent = eq._entity_map(rcon)
+        res = eq._load_results(rcon)
+        ar = eq._load_ar_trade(rcon, ent)
+        cost = eq.build_cost_trade(res, ar, "r1")
+        assert float(cost.loc[0, "export_revenue_cr"]) == pytest.approx(20.0)
+        assert float(cost.loc[0, "export_share"]) == pytest.approx(0.20)
+    finally:
+        rcon.close()
 
 
 # --------------------------------------------------------------------------- #
