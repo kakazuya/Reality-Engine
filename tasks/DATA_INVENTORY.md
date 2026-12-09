@@ -1,14 +1,14 @@
 # Data inventory: generated, do not edit
 
-Generated 2026-11-27 11:38 IST by `reality_engine/scripts/data_inventory.py`. Check here before saying data is not held. 'Undocumented' means no main doc names it.
-Undocumented: 0 tables and 7 of 83 raw folders.
+Generated 2026-12-09 19:47 IST by `reality_engine/scripts/data_inventory.py`. Check here before saying data is not held. 'Undocumented' means no main doc names it.
+Undocumented: 0 tables and 2 of 33 raw folders.
 
 ## Report tables held cell by cell (`equity_intelligence.mkt_report_cells`)
 
 - `nsdl_fpi_fortnight`: 346 files, for example `FIIInestSector_April152014.html`, `FIIInvestSector_September302019.html`
 - `nsdl_limits`: 4 files, for example `breach_list_2026-10-06.html`, `red_flag_list_2026-11-22.html`
 - `nsdl_reports`: 14 files, for example `auc_category_2026-10-06.html`, `odi_pnotes_2026-11-22.html`
-- `nse_fii_stats`: 2933 files, for example `fii_stats_01-Apr-2015.xls`, `fii_stats_31-Oct-2025.xls`
+- `nse_fii_stats`: 2950 files, for example `fii_stats_01-Apr-2015.xls`, `fii_stats_31-Oct-2025.xls`
 
 ## Databases
 
@@ -62,7 +62,7 @@ Undocumented: 0 tables and 7 of 83 raw folders.
 | equity_intelligence.db | `company_peer_features` | 4,996 | yes |
 | equity_intelligence.db | `company_peer_graph` | 51,540 | yes |
 | equity_intelligence.db | `company_peer_runs` | 10 | yes |
-| equity_intelligence.db | `corporate_actions` | 45,007 | yes |
+| equity_intelligence.db | `corporate_actions` | 45,141 | yes |
 | equity_intelligence.db | `corporate_documents` | 140,775 | yes |
 | equity_intelligence.db | `corporate_status_flags` | 0 | yes |
 | equity_intelligence.db | `countries` | 4 | yes |
@@ -86,7 +86,7 @@ Undocumented: 0 tables and 7 of 83 raw folders.
 | equity_intelligence.db | `graph_nodes` | 19 | yes |
 | equity_intelligence.db | `inbox_ingestion_manifest` | 343 | yes |
 | equity_intelligence.db | `index_membership` | 300 | yes |
-| equity_intelligence.db | `index_tri` | 19,330 | yes |
+| equity_intelligence.db | `index_tri` | 30,013 | yes |
 | equity_intelligence.db | `industries` | 12 | yes |
 | equity_intelligence.db | `insider_trades` | 0 | yes |
 | equity_intelligence.db | `insider_trades_v2` | 333,712 | yes |
@@ -95,28 +95,28 @@ Undocumented: 0 tables and 7 of 83 raw folders.
 | equity_intelligence.db | `macro_event_sources` | 59 | yes |
 | equity_intelligence.db | `macro_events` | 30 | yes |
 | equity_intelligence.db | `master_companies` | 6,940 | yes |
-| equity_intelligence.db | `mkt_bse_deals` | 419,635 | yes |
-| equity_intelligence.db | `mkt_bse_delivery_daily` | 14,262,211 | yes |
-| equity_intelligence.db | `mkt_bse_eq_daily` | 14,269,446 | yes |
-| equity_intelligence.db | `mkt_bse_index_daily` | 244,731 | yes |
+| equity_intelligence.db | `mkt_bse_deals` | 420,990 | yes |
+| equity_intelligence.db | `mkt_bse_delivery_daily` | 14,344,654 | yes |
+| equity_intelligence.db | `mkt_bse_eq_daily` | 14,357,124 | yes |
+| equity_intelligence.db | `mkt_bse_index_daily` | 247,285 | yes |
 | equity_intelligence.db | `mkt_bse_insider` | 179,679 | yes |
 | equity_intelligence.db | `mkt_commodity_daily` | 77,265 | yes |
 | equity_intelligence.db | `mkt_commodity_monthly` | 18,416 | yes |
-| equity_intelligence.db | `mkt_fii_dii_cash` | 4,130 | yes |
-| equity_intelligence.db | `mkt_load_log` | 45,283 | yes |
-| equity_intelligence.db | `mkt_nsdl_fpi_daily` | 51,176 | yes |
-| equity_intelligence.db | `mkt_nse_deals` | 350,947 | yes |
+| equity_intelligence.db | `mkt_fii_dii_cash` | 4,147 | yes |
+| equity_intelligence.db | `mkt_load_log` | 46,305 | yes |
+| equity_intelligence.db | `mkt_nsdl_fpi_daily` | 51,853 | yes |
+| equity_intelligence.db | `mkt_nse_deals` | 353,517 | yes |
 | equity_intelligence.db | `mkt_nse_eq_daily` | 4,947,209 | yes |
-| equity_intelligence.db | `mkt_nse_full_daily` | 4,564,083 | yes |
-| equity_intelligence.db | `mkt_nse_index_daily` | 298,478 | yes |
+| equity_intelligence.db | `mkt_nse_full_daily` | 4,631,970 | yes |
+| equity_intelligence.db | `mkt_nse_index_daily` | 301,345 | yes |
 | equity_intelligence.db | `mkt_nse_insider` | 341,586 | yes |
-| equity_intelligence.db | `mkt_nse_participant` | 36,499 | yes |
-| equity_intelligence.db | `mkt_nse_pit_filings` | 4,032 | yes |
-| equity_intelligence.db | `mkt_nse_pit_xbrl_facts` | 160,145 | yes |
-| equity_intelligence.db | `mkt_nse_sast` | 52,252 | yes |
-| equity_intelligence.db | `mkt_nse_short` | 63,682 | yes |
+| equity_intelligence.db | `mkt_nse_participant` | 36,669 | yes |
+| equity_intelligence.db | `mkt_nse_pit_filings` | 4,750 | yes |
+| equity_intelligence.db | `mkt_nse_pit_xbrl_facts` | 188,221 | yes |
+| equity_intelligence.db | `mkt_nse_sast` | 52,564 | yes |
+| equity_intelligence.db | `mkt_nse_short` | 65,410 | yes |
 | equity_intelligence.db | `mkt_nse_sme_daily` | 288,149 | yes |
-| equity_intelligence.db | `mkt_report_cells` | 1,185,508 | yes |
+| equity_intelligence.db | `mkt_report_cells` | 1,187,735 | yes |
 | equity_intelligence.db | `moat_evaluations` | 6,397 | yes |
 | equity_intelligence.db | `moat_history` | 71,632 | yes |
 | equity_intelligence.db | `model_explainer_rankings` | 94,968 | yes |
@@ -147,14 +147,14 @@ Undocumented: 0 tables and 7 of 83 raw folders.
 | equity_intelligence.db | `ripple_effects` | 379 | yes |
 | equity_intelligence.db | `ripple_history` | 76 | yes |
 | equity_intelligence.db | `schema_meta` | 15 | yes |
-| equity_intelligence.db | `security_master` | 8,434 | yes |
+| equity_intelligence.db | `security_master` | 8,746 | yes |
 | equity_intelligence.db | `seed_countries_demo` | 3 | yes |
 | equity_intelligence.db | `seed_industries_demo` | 12 | yes |
 | equity_intelligence.db | `shp_facts` | 30,509 | yes |
 | equity_intelligence.db | `shp_index` | 160,111 | yes |
 | equity_intelligence.db | `shp_parsed` | 40 | yes |
 | equity_intelligence.db | `substrate_quarantine` | 11,048 | yes |
-| equity_intelligence.db | `symbol_isin_history` | 9,360 | yes |
+| equity_intelligence.db | `symbol_isin_history` | 10,141 | yes |
 | equity_intelligence.db | `tax_rules` | 20 | yes |
 | equity_intelligence.db | `telegram_post_tags` | 1,490 | yes |
 | equity_intelligence.db | `telegram_posts` | 5,022 | yes |
@@ -187,6 +187,8 @@ Undocumented: 0 tables and 7 of 83 raw folders.
 | extract_proto3.db | `supply_link` | 0 | yes |
 | extract_proto3.db | `tax_reconciliation` | 200 | yes |
 | extract_proto3.db | `unit_volume` | 19 | yes |
+| master_companies_pre_bse_union.db | `master_companies` | 3,726 | yes |
+| master_companies_pre_provenance.db | `master_companies` | 3,726 | yes |
 | pilot/macro_all.db | `macro_claim` | 21,793 | yes |
 | pilot/macro_all.db | `macro_claim_target` | 44,742 | yes |
 | pilot/macro_all.db | `macro_doc` | 456 | yes |
@@ -197,94 +199,56 @@ Undocumented: 0 tables and 7 of 83 raw folders.
 | results_notes.db | `notes` | 306,389 | yes |
 | results_xbrl.db | `facts` | 15,027,309 | yes |
 | results_xbrl.db | `filings` | 151,678 | yes |
-| results_xbrl.db | `filings_isin` | 183,029 | yes |
+| results_xbrl.db | `filings_isin` | 406,483 | yes |
 | pilot3/pages.db | `doc` | 15,348 | yes |
 | pilot3/pages.db | `doc_page` | 23,259 | yes |
+| w4_sources/news_dated.db | `dated_items` | 665,655 | yes |
+| w4_sources/news_dated.db | `w4_build_meta` | 1 | yes |
+| w4_sources/pib_nsdl_dated.db | `dated_items` | 3,684 | yes |
+| w4_sources/pib_nsdl_dated.db | `nsdl_fpi_daily_flows` | 25,205 | yes |
+| w4_sources/pib_nsdl_dated.db | `nsdl_fpi_fortnight_flows` | 4,052 | yes |
+| w4_sources/pib_nsdl_dated.db | `w4_build_meta` | 1 | yes |
+| w4_sources/policy_dated.db | `dated_items` | 26,432 | yes |
+| w4_sources/policy_dated.db | `w4_build_meta` | 1 | yes |
+| w4_sources/rbi_dated.db | `dated_items` | 14,371 | yes |
+| w4_sources/rbi_dated.db | `w4_build_meta` | 9 | yes |
+| w4_sources/sebi_dated.db | `dated_items` | 11,115 | yes |
+| w4_sources/sebi_dated.db | `w4_build_meta` | 1 | yes |
 
 ## Raw folders on D
 
 | Folder | Files | GB | Newest file | Named in docs |
 |---|---:|---:|---|---|
 | _dedupe | 1 | 0.00 | 2026-10-28 `sha_index.db` | yes |
-| _migration | 0 | 0.00 | - | yes |
-| annual_report | 0 | 0.00 | - | yes |
 | ar_queue | 0 | 0.00 | - | yes |
-| bhavcopy | 0 | 0.00 | - | yes |
-| bse_scrip_master | 0 | 0.00 | - | yes |
-| commodity_series | 0 | 0.00 | - | yes |
-| concall_pdfs | 0 | 0.00 | - | yes |
-| concall_pdfs_probe | 0 | 0.00 | - | yes |
-| concall_refetch | 0 | 0.00 | - | yes |
-| deck | 0 | 0.00 | - | yes |
-| deck_page_text | 0 | 0.00 | - | yes |
-| deck_real_pilot | 0 | 0.00 | - | yes |
-| deck_real_test300 | 0 | 0.00 | - | yes |
-| decks | 0 | 0.00 | - | yes |
-| decks_full | 0 | 0.00 | - | yes |
-| ETERNAL_site_documents | 0 | 0.00 | - | yes |
-| fo_bhavcopy | 0 | 0.00 | - | yes |
-| HDFCBANK_site_documents | 0 | 0.00 | - | yes |
-| index_constituents | 0 | 0.00 | - | yes |
-| index_history | 0 | 0.00 | - | yes |
-| INFY_site_documents | 0 | 0.00 | - | yes |
-| input_cost_series | 0 | 0.00 | - | yes |
-| kec_transcripts | 0 | 0.00 | - | yes |
+| bhavcopy | 30 | 0.01 | 2026-12-05 `ind_close_all_04122026.csv` | yes |
 | linked_docs | 1 | 0.00 | 2026-11-18 `sha_index.db` | **undocumented** |
-| macro_pdfs | 0 | 0.00 | - | yes |
-| maruti_transcripts | 0 | 0.00 | - | yes |
-| material_announcement | 0 | 0.00 | - | yes |
-| nse_announcements | 0 | 0.00 | - | yes |
-| nse_shp_xbrl_pilot | 0 | 0.00 | - | yes |
-| nse_shp_xbrl_universe | 0 | 0.00 | - | **undocumented** |
-| originals_lists | 0 | 0.00 | - | yes |
 | pilot60_history | 0 | 0.00 | - | yes |
-| price_bands | 0 | 0.00 | - | yes |
-| raw_market/amfi_nav | 0 | 0.00 | - | yes |
-| raw_market/bse_bhav | 0 | 0.00 | - | yes |
-| raw_market/bse_block | 0 | 0.00 | - | yes |
-| raw_market/bse_bulk | 0 | 0.00 | - | yes |
-| raw_market/bse_corpact | 0 | 0.00 | - | yes |
-| raw_market/bse_deliv | 0 | 0.00 | - | yes |
-| raw_market/bse_index | 0 | 0.00 | - | yes |
-| raw_market/bse_insider | 0 | 0.00 | - | yes |
-| raw_market/commod | 0 | 0.00 | - | yes |
-| raw_market/masters | 0 | 0.00 | - | yes |
-| raw_market/mc_fiidii | 0 | 0.00 | - | yes |
-| raw_market/nsdl_fpi_daily | 0 | 0.00 | - | yes |
-| raw_market/nsdl_fpi_fortnight | 0 | 0.00 | - | yes |
-| raw_market/nsdl_limits | 0 | 0.00 | - | **undocumented** |
-| raw_market/nsdl_reports | 0 | 0.00 | - | **undocumented** |
-| raw_market/nse_block | 0 | 0.00 | - | yes |
-| raw_market/nse_bulk | 0 | 0.00 | - | yes |
-| raw_market/nse_cm | 0 | 0.00 | - | yes |
-| raw_market/nse_cm_isin | 0 | 0.00 | - | yes |
-| raw_market/nse_corpact | 0 | 0.00 | - | yes |
-| raw_market/nse_corpact_sme | 0 | 0.00 | - | yes |
-| raw_market/nse_fii_stats | 0 | 0.00 | - | yes |
-| raw_market/nse_full | 0 | 0.00 | - | yes |
-| raw_market/nse_index | 0 | 0.00 | - | yes |
-| raw_market/nse_integrated_equities | 0 | 0.00 | - | yes |
-| raw_market/nse_integrated_sme | 0 | 0.00 | - | yes |
-| raw_market/nse_mto | 0 | 0.00 | - | **undocumented** |
-| raw_market/nse_part_oi | 0 | 0.00 | - | yes |
-| raw_market/nse_part_vol | 0 | 0.00 | - | yes |
-| raw_market/nse_pit | 0 | 0.00 | - | yes |
-| raw_market/nse_pit_gg | 0 | 0.00 | - | yes |
-| raw_market/nse_pit_gg_sme | 0 | 0.00 | - | yes |
-| raw_market/nse_pit_gg_xml | 0 | 0.00 | - | yes |
-| raw_market/nse_results_equities | 0 | 0.00 | - | **undocumented** |
-| raw_market/nse_results_sme | 0 | 0.00 | - | **undocumented** |
-| raw_market/nse_results_xbrl | 0 | 0.00 | - | yes |
-| raw_market/nse_sast | 0 | 0.00 | - | yes |
-| raw_market/nse_short | 0 | 0.00 | - | yes |
-| raw_market/nse_shp_index | 0 | 0.00 | - | yes |
-| raw_market/nse_sme | 0 | 0.00 | - | yes |
-| rbi | 0 | 0.00 | - | yes |
-| reddit | 0 | 0.00 | - | yes |
-| results_notes_refetch | 0 | 0.00 | - | yes |
-| results_pdfs | 0 | 0.00 | - | yes |
-| runners | 0 | 0.00 | - | yes |
-| tax_sources | 0 | 0.00 | - | yes |
+| raw_market/bse_bhav | 18 | 0.01 | 2026-12-05 `BhavCopy_BSE_CM_0_0_0_20261204_F_0000.CSV` | yes |
+| raw_market/bse_block | 3 | 0.00 | 2026-12-05 `2026-12-01_2026-12-04.json` | yes |
+| raw_market/bse_bulk | 3 | 0.00 | 2026-12-05 `2026-12-01_2026-12-04.json` | yes |
+| raw_market/bse_corpact | 211 | 0.01 | 2026-12-05 `2026-12-01_2026-12-04.json` | yes |
+| raw_market/bse_deliv | 17 | 0.00 | 2026-12-05 `SCBSEALL_20261204.zip` | yes |
+| raw_market/bse_index | 153 | 0.00 | 2026-12-05 `TE1000_2026.json` | yes |
+| raw_market/bse_insider | 3 | 0.00 | 2026-12-05 `2026-12-01_2026-12-04.csv` | yes |
+| raw_market/masters | 11 | 0.06 | 2026-10-08 `nse_EQUITY_L.csv` | yes |
+| raw_market/mc_fiidii | 2 | 0.00 | 2026-12-05 `2026.csv` | yes |
+| raw_market/nsdl_fpi_daily | 3 | 0.00 | 2026-12-05 `fpi_daily_2026-12.html` | yes |
+| raw_market/nse_block | 16 | 0.00 | 2026-12-05 `2026-12-04_2026-12-04.csv` | yes |
+| raw_market/nse_bulk | 18 | 0.00 | 2026-12-05 `2026-12-04_2026-12-04.csv` | yes |
+| raw_market/nse_cm_isin | 34 | 0.01 | 2026-12-08 `BhavCopy_NSE_CM_0_0_0_20261108_F_0000.csv.zip` | yes |
+| raw_market/nse_corpact | 210 | 0.01 | 2026-12-05 `_manifest.csv` | yes |
+| raw_market/nse_corpact_sme | 128 | 0.00 | 2026-12-05 `_manifest.csv` | yes |
+| raw_market/nse_fii_stats | 18 | 0.00 | 2026-12-05 `fii_stats_04-Dec-2026.xls` | yes |
+| raw_market/nse_full | 20 | 0.01 | 2026-12-05 `sec_bhavdata_full_04122026.csv` | yes |
+| raw_market/nse_index | 18 | 0.00 | 2026-12-05 `ind_close_all_04122026.csv` | yes |
+| raw_market/nse_industry | 0 | 0.00 | - | **undocumented** |
+| raw_market/nse_part_oi | 18 | 0.00 | 2026-12-05 `fao_participant_oi_04122026.csv` | yes |
+| raw_market/nse_part_vol | 18 | 0.00 | 2026-12-05 `fao_participant_vol_04122026.csv` | yes |
+| raw_market/nse_pit_gg | 3 | 0.00 | 2026-12-05 `2026-12-01_2026-12-04.json` | yes |
+| raw_market/nse_pit_gg_sme | 3 | 0.00 | 2026-12-05 `2026-12-01_2026-12-04.json` | yes |
+| raw_market/nse_pit_gg_xml | 684 | 0.01 | 2026-12-05 `IT_23934_WebXMLFile_20261201_105759555.xml` | yes |
+| raw_market/nse_sast | 3 | 0.00 | 2026-12-05 `2026-12-01_2026-12-04.json` | yes |
+| raw_market/nse_short | 17 | 0.00 | 2026-12-05 `_manifest.csv` | yes |
 | transcripts_raw | 1 | 0.00 | 2026-11-09 `sha_index.db` | yes |
 | user_research_drive | 12 | 0.04 | 2026-10-21 `Saregama India Ltd — Research Report.docx` | yes |
-| vahan | 0 | 0.00 | - | yes |

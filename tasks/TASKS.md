@@ -105,6 +105,7 @@ One row per line, kept in its section.
 - T-277 | OPEN W3W5 orchestrator | P1 | W3-events: order-win, fund-raise, capex and results-date event features from bse_ann (rule-based, point in time) | accept: python -c "import pathlib,sys;sys.exit(0 if pathlib.Path('reality_engine/research/announcement_features.py').exists() and pathlib.Path('reality_engine/tests/test_announcement_features.py').exists() else 1)" | from: OBJECTIVE W3 | opened 2026-12-09
 - T-278 | OPEN W3W5 orchestrator | P1 | W5-check: independent recomputation of a locked strategy's numbers (different code path from factor_loop) | accept: python -c "import pathlib,sys;sys.exit(0 if pathlib.Path('reality_engine/research/strategy_check.py').exists() and pathlib.Path('reality_engine/tests/test_strategy_check.py').exists() else 1)" | from: OBJECTIVE W5 | opened 2026-12-09
 - T-282 | OPEN W2 orchestrator | P1 | W2-attribution: leave-one-source-out ablation, sector x size source weights, and docs/research/GROWTH_FORECASTER.md | accept: python -m pytest -q -k test_forecaster_attribution | from: OBJECTIVE W2, Shivam 9 Dec | opened 2026-12-09
+- T-291 | OPEN W3W5 orchestrator | P1 | W3-engine-v3: staged execution at 2% of daily traded value, 2019-2020 stress phase with index warm-up, rolling start-date windows | accept: python -c "import pathlib,sys;t=pathlib.Path('docs/research/FACTOR_LOOP.md').read_text(encoding='utf-8');sys.exit(0 if 'engine v3' in t.lower() else 1)" | from: batch H, W3-0077 | opened 2026-12-09
 
 ## Machines
 
