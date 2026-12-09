@@ -42,6 +42,8 @@ def test_F15_no_dummy_or_non_equity_rows_in_px_daily(snap):
         f"(audit 423 rows / 1 issuer HDFC; bounds {TYPE13_MAX_ROWS}/{TYPE13_MAX_ISSUERS})"
     )
 
+MIN_EQUITY_ISINS = 5000
+
 
 def test_F15_isin_entity_is_equity_only(snap):
     have = snap.execute(
@@ -54,6 +56,11 @@ def test_F15_isin_entity_is_equity_only(snap):
         SELECT count(*) FROM isin_entity
         WHERE isin = 'INE111111111' OR substr(isin, 8, 2) IN ({types})
     """).fetchone()[0]
+    good = snap.execute("SELECT count(*) FROM isin_entity WHERE substr(isin, 8, 2) = '01'").fetchone()[0]
+    assert good >= MIN_EQUITY_ISINS, (
+        f"F15: isin_entity holds only {good} equity (type 01) ISINs, minimum {MIN_EQUITY_ISINS} "
+        "(old data: 7,940); an emptied or blanked table must not pass"
+    )
     assert bad == 0, (
         f"F15: isin_entity still maps {bad} non-equity ISINs (types "
         f"{'/'.join(NON_EQUITY_TYPES)}; audit: 2108 type07 + 532 type20 + 334 type08 + 63 type09 "
