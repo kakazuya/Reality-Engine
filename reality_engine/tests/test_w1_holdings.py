@@ -473,3 +473,231 @@ def test_R5_F30_all_policy_reject_fails():
     with pytest.raises(AssertionError, match="policy dates parsed"):
         mod.test_F30_ei_remaining_tables(con, lambda name: None)
     con.close()
+
+
+# --------------------------------------------------------------------------- #
+# R6 (T-271 round 3): fetched master default+mapping, NSE reg30 feed, corp-action known_at
+# --------------------------------------------------------------------------- #
+def test_R6_master_mapping_variants_and_unmapped_printed(tmp_path, capsys):
+    assert silo.canonical_sector("IT") == "Information Technology"
+    assert silo.canonical_sector("METALS") == "Metals & Mining"
+    assert silo.canonical_sector("INDUSTRIAL MANUFACTURING") == "Capital Goods"
+    assert silo.canonical_sector("Media, Entertainment & Publication") == "Media Entertainment & Publication"
+    assert silo.canonical_sector("Oil, Gas & Consumable Fuels") == "Oil Gas & Consumable Fuels"
+    assert silo.canonical_sector("Diversified") is None  # generic by decision 8: stays unmapped
+    master = tmp_path / "master.csv"
+    master.write_text(
+        "ISIN,scrip_code,name,industry,sector,group,status,as_of_date,source\n"
+        "INE001A01010,500001,Co One,Computers - Software,IT,A,Active,2026-12-09,BSE\n"
+        "INE002B01011,500002,Co Two,Iron & Steel Products,METALS,A,Active,2026-12-09,BSE\n"
+        "INE003C01012,500003,Co Three,Diversified,Diversified,B,Delisted,2026-12-09,BSE\n"
+        "INE004D01013,500004,Co Four,Heavy Electrical Equipment,INDUSTRIAL MANUFACTURING,A,Active,2026-12-09,NSE\n",
+        encoding="utf-8")
+    frame, unmapped = silo.parse_bse_industry_master(master, {})
+    assert frame.set_index("isin")["sector_bse_master"].to_dict() == {
+        "INE001A01010": "Information Technology", "INE002B01011": "Metals & Mining",
+        "INE004D01013": "Capital Goods"}
+    assert unmapped == ["Diversified"]  # generic sector+industry printed, never mapped
+    silo.load_bse_industry_master(master, {})
+    assert "unmapped strings: ['Diversified']" in capsys.readouterr().out
+
+
+def test_R6_default_master_explicit_wins(tmp_path, monkeypatch):
+    fetched = tmp_path / "fetched.csv"
+    fetched.write_text("ISIN,industry,sector\nINE001A01010,X,Power\n", encoding="utf-8")
+    monkeypatch.setattr(silo, "DEFAULT_BSE_INDUSTRY_MASTER_CSV", fetched)
+    assert silo.default_bse_industry_master(None) == fetched
+    explicit = tmp_path / "explicit.csv"
+    assert silo.default_bse_industry_master(explicit) == explicit
+    monkeypatch.setattr(silo, "DEFAULT_BSE_INDUSTRY_MASTER_CSV", tmp_path / "missing.csv")
+    assert silo.default_bse_industry_master(None) is None
+
+
+def test_R6_nse_time_parse_ist_to_utc_and_fallbacks():
+    ist = {"exchdisstime": "04-Nov-2026 15:23:36", "sort_date": "2026-11-04 15:23:34"}
+    assert str(silo.parse_nse_announcement_time(ist)) == "2026-11-04 09:53:36"  # IST -> UTC
+    no_exch = {"exchdisstime": "", "sort_date": "2026-11-04 15:23:34"}
+    assert str(silo.parse_nse_announcement_time(no_exch)) == "2026-11-04 09:53:34"
+    compact = {"dt": "04112026152334"}
+    assert str(silo.parse_nse_announcement_time(compact)) == "2026-11-04 09:53:34"
+    assert pd.isna(silo.parse_nse_announcement_time({"exchdisstime": "not a date"}))
+    assert pd.isna(silo.parse_nse_announcement_time({}))
+    assert pd.isna(silo.parse_nse_announcement_time({"exchdisstime": None}))
+    assert pd.isna(silo.parse_nse_announcement_time("not a dict"))
+    assert pd.isna(silo.parse_nse_announcement_time(None))
+
+
+def test_R6_nse_classify_reuses_reg30_rules_and_noise_stays_empty():
+    df = pd.DataFrame([
+        {"symbol": "AAA", "desc": "Taxation",
+         "attchmntText": "GST department issued demand order imposing penalty of Rs. 5 crore under section 73",
+         "known_at_utc": pd.Timestamp("2024-01-05 10:00")},
+        {"symbol": "AAA", "desc": "Closure of Trading Window",
+         "attchmntText": "Trading window shall remain closed for insiders",
+         "known_at_utc": pd.Timestamp("2024-01-06 10:00")},
+    ])
+    cls = silo.classify_nse_announcements(df)
+    assert cls["regulatory_tax_tag"].iloc[0] == "gst_order"
+    assert cls["regulatory_tax_sev"].iloc[0] > 0
+    assert cls["regulatory_tax_tag"].iloc[1] in ("", None)  # routine noise never fires
+    assert int(cls["default_distress_sev"].iloc[1]) == 0
+    empty = silo.classify_nse_announcements(df.iloc[0:0])
+    assert len(empty) == 0 and "regulatory_tax_tag" in empty.columns
+
+
+def test_R6_nse_entity_resolution_order_and_degenerate():
+    df = pd.DataFrame([
+        {"symbol": "COV", "sm_isin": None, "known_at_utc": pd.Timestamp("2024-01-05", tz="UTC")},
+        {"symbol": "SMI", "sm_isin": "INE002B01011", "known_at_utc": pd.Timestamp("2024-01-05", tz="UTC")},
+        {"symbol": "WIN", "sm_isin": None, "known_at_utc": pd.Timestamp("2024-01-05", tz="UTC")},
+        {"symbol": "NOPE", "sm_isin": None, "known_at_utc": pd.Timestamp("2024-01-05", tz="UTC")},
+    ])
+    windows = pd.DataFrame({"symbol": ["WIN"], "isin": ["INE003C01012"],
+                            "first_date": ["2020-01-01"], "last_date": ["2026-12-31"]})
+    got = silo.resolve_nse_announcement_entities(df, windows, {"COV": "INE001A01010"})
+    assert got["entity_id"].tolist()[:3] == ["INE001A", "INE002B", "INE003C"]
+    assert got["resolve_rule"].tolist()[:2] == ["coverage_isin", "file_sm_isin"]
+    assert pd.isna(got["entity_id"].iloc[3]) and got["resolve_rule"].iloc[3] == "unresolved"
+    empty = silo.resolve_nse_announcement_entities(df.iloc[0:0], windows, {})
+    assert len(empty) == 0 and {"entity_id", "isin_resolved"} <= set(empty.columns)
+    reg = silo.build_reg30_announcements(got.assign(
+        desc=["Taxation"] * 4, attchmntText=["x"] * 4, seq_id=["1"] * 4, src_row=["f#0"] * 4), "run-x")
+    assert reg["entity_id"].tolist() == ["INE001A", "INE002B", "INE003C"]  # unresolved dropped
+    assert reg["run_id"].tolist() == ["run-x"] * 3 and reg["source_feed"].iloc[0] == "nse_announcements"
+
+
+def _corp_ann(ent, known_utc, text, feed="bse_announcement", ann_id="a1", src="bse_ann:a1"):
+    return {"entity_id": ent, "known_at_utc": pd.Timestamp(known_utc, tz="UTC") if known_utc else pd.NaT,
+            "text": text, "source_feed": feed, "ann_id": ann_id, "src_row": src}
+
+
+def test_R6_corp_matching_kmew_record_date_wins_over_earlier_outcome():
+    # KMEW shape (hand-checked 2026-12-09): Aug intimation/outcome mention the split, the
+    # 2026-10-12 announcement fixes 2026-11-06 as record date. Tier-1 (record date) wins.
+    acts = pd.DataFrame([{"id": 999, "isin": "INE0CJD01037", "entity_id": "INE0CJD", "symbol": "KMEW",
+                          "subject": "Face Value Split (Sub-Division) - From Rs 5/- To Rs 1/-",
+                          "action_type": "SPLIT", "ex_date": "2026-11-06"}])
+    anns = pd.DataFrame([
+        _corp_ann("INE0CJD", "2026-08-04 14:07:40",
+                  "Board Meeting Intimation for sub-division of shares scheduled on 14/08/2026 to consider", ann_id="intim"),
+        _corp_ann("INE0CJD", "2026-08-14 11:53:06",
+                  "Corporate Action-Outcome of Sub division / Stock Split | disclosure relating to sub-division from Rs 5 to Rs 1", ann_id="outcome"),
+        _corp_ann("INE0CJD", "2026-10-12 12:06:51",
+                  "Corporate Action-Outcome of Sub division / Stock Split | has fixed Friday, November 06, 2026 as the Record Date for sub-division/ split", ann_id="recdate"),
+        _corp_ann("INE0CJD", "2026-10-01 05:00:00",
+                  "Closure of Trading Window pursuant to sub-division of equity shares", ann_id="window"),
+        _corp_ann("INE0CJD", "2026-11-07 05:00:00",
+                  "Record Date for sub-division fixing a later date", ann_id="after-ex"),
+    ])
+    got = silo.match_corporate_actions(acts, anns, "run-k")
+    assert len(got) == 1 and got["known_at_source"].iloc[0] == "bse_announcement"
+    assert got["matched_announcement_id"].iloc[0] == "recdate"
+    known_ist = pd.Timestamp(got["known_at_utc"].iloc[0], tz="UTC").tz_convert("Asia/Kolkata")
+    assert str(known_ist)[:19] == "2026-10-12 17:36:51"
+    assert got["known_at_parse"].iloc[0] == "bse_announcement" and got["src_row"].iloc[0] == "corporate_actions:999"
+
+
+def test_R6_corp_matching_tier2_dividend_fallback_and_window_edges():
+    acts = pd.DataFrame([
+        {"id": 1, "isin": "INE001A01010", "entity_id": "INE001A", "symbol": "AAA", "subject": "Dividend - Rs 5 Per Share",
+         "action_type": "DIVIDEND", "ex_date": "2026-06-01"},
+        {"id": 2, "isin": "INE002B01011", "entity_id": "INE002B", "symbol": "BBB", "subject": "Bonus 1:1",
+         "action_type": "BONUS", "ex_date": "2026-11-06"},
+        {"id": 3, "isin": "INE003C01012", "entity_id": "INE003C", "symbol": "CCC", "subject": "Annual General Meeting",
+         "action_type": "AGM", "ex_date": "2026-06-01"},
+    ])
+    anns = pd.DataFrame([
+        _corp_ann("INE001A", "2026-05-22 11:18:57",
+                  "Board Meeting Outcome | Interim Dividend of Rs 5 per share recommended", ann_id="div1"),
+        # >120 days before BBB ex (2026-06-01 is 158 days before 2026-11-06): must not match.
+        _corp_ann("INE002B", "2026-06-01 05:00:00", "Record Date for bonus issue", ann_id="too-old"),
+    ])
+    got = silo.match_corporate_actions(acts, anns, "run-d").set_index("action_id")
+    assert got.loc[1, "known_at_source"] == "bse_announcement" and got.loc[1, "matched_announcement_id"] == "div1"
+    assert got.loc[2, "known_at_source"] == "ex_date_fallback" and pd.isna(got.loc[2, "matched_announcement_id"])
+    assert str(got.loc[2, "known_at_utc"]) == "2026-11-05 18:30:00"  # ex 00:00 IST as UTC
+    assert 3 not in got.index  # AGM out of scope: no row
+    # degenerate: no announcements at all -> every in-scope row falls back, none after ex
+    fb = silo.match_corporate_actions(acts, anns.iloc[0:0], "run-d")
+    assert len(fb) == 2 and (fb["known_at_source"] == "ex_date_fallback").all()
+    empty = silo.match_corporate_actions(acts.iloc[0:0], anns, "run-d")
+    assert len(empty) == 0 and list(empty.columns) == silo.CORP_ACTION_KNOWN_AT_COLS
+
+
+def test_R6_veto_path_nse_first_class(tmp_path):
+    from reality_engine.research import bse_reg30_vetoes as veto
+    con = duckdb.connect(":memory:")
+    con.execute("""CREATE TABLE bse_ann (SCRIP_CD VARCHAR, symbol VARCHAR, CATEGORYNAME VARCHAR,
+        SUBCATNAME VARCHAR, NEWSSUB VARCHAR, HEADLINE VARCHAR, known_at_utc TIMESTAMP)""")
+    con.execute("""CREATE TABLE security_master (isin VARCHAR, nse_symbol VARCHAR, bse_code VARCHAR, bse_symbol VARCHAR)""")
+    con.execute("INSERT INTO security_master VALUES ('INE001A01010','AAA',NULL,'AAA'),('INE002B01011','BBB',NULL,'BBB')")
+    con.execute("CREATE TABLE bse_code_isin (sc_code VARCHAR, isin VARCHAR)")
+    import json as _json
+    (tmp_path / "AAA.json").write_text(_json.dumps([{
+        "symbol": "AAA", "sm_isin": "INE001A01010", "desc": "Taxation",
+        "attchmntText": "GST department issued demand order imposing penalty of Rs. 5 crore",
+        "exchdisstime": "05-Jan-2024 15:30:00", "seq_id": "42"}]), encoding="utf-8")
+    events = veto.classified_events(con, tmp_path)
+    assert len(events) == 1 and events["regulatory_tax_tag"].iloc[0] == "gst_order"
+    assert str(pd.Timestamp(events["known_at_utc"].iloc[0]))[:16] == "2024-01-05 10:00"  # 15:30 IST -> UTC
+    exploded = veto.explode_events_to_entities(events, {})
+    assert exploded["entity_id"].tolist() == ["INE001A"]
+    mp = veto.build_entity_announcement_map(con, {"INE001A", "INE002B"}, tmp_path).set_index("entity_id")
+    assert mp.loc["INE001A", "announcement_source"] == "nse_announcements"
+    assert mp.loc["INE002B", "announcement_source"] == "nse_missing"
+    con.close()
+
+
+def test_R6_F04_no_bse_master_rows_fails():
+    mod = _load_data_test("test_F04_sector_labels.py")
+    con = duckdb.connect(":memory:")
+    con.execute("CREATE TABLE company_industry (isin VARCHAR, entity_id VARCHAR, sector VARCHAR, label_pit INTEGER, known_at TIMESTAMP, effective_from DATE, label_source VARCHAR, sector_static VARCHAR)")
+    con.execute("CREATE TABLE unlabelled_entities (entity_id VARCHAR, reason VARCHAR)")
+    con.execute("CREATE TABLE isin_entity (isin VARCHAR, entity_id VARCHAR)")
+    con.execute("CREATE TABLE panel (entity_id VARCHAR)")
+    con.execute("INSERT INTO panel SELECT 'INE' || printf('%03d', i) || 'A' FROM range(900) AS t(i)")
+    con.execute("""INSERT INTO company_industry SELECT 'INE' || printf('%03d', i % 900) || 'A01' || printf('%03d', i % 1000),
+        'INE' || printf('%03d', i % 900) || 'A', 'Power', CASE WHEN i < 600 THEN 1 ELSE 0 END,
+        CASE WHEN i < 600 THEN TIMESTAMP '2024-01-01' ELSE NULL END,
+        CASE WHEN i < 600 THEN DATE '2024-01-01' ELSE DATE '2020-01-01' END, 'nse_label', 'Power' FROM range(2000) AS t(i)""")
+    with pytest.raises(AssertionError, match="bse_master-labelled"):
+        mod.test_F04_canonical_sector_labels(con, con)
+    con.close()
+
+
+def test_R6_F16_blanked_reg30_announcements_fails():
+    mod = _load_data_test("test_F16_reg30_mapping.py")
+    con = duckdb.connect(":memory:")
+    con.execute("CREATE TABLE reg30_entity_map (entity_id VARCHAR, bse_scrip_cd VARCHAR, nse_symbol VARCHAR, announcement_source VARCHAR)")
+    con.execute("CREATE TABLE bse_code_isin (sc_code VARCHAR, isin VARCHAR)")
+    con.execute("INSERT INTO bse_code_isin VALUES ('533022','INE001A01010')")
+    con.execute("CREATE TABLE security_master (isin VARCHAR, bse_code VARCHAR)")
+    con.execute("INSERT INTO security_master VALUES ('INE001A01010','533022')")
+    con.execute("CREATE TABLE symbol_isin_history (symbol VARCHAR, exchange VARCHAR)")
+    con.execute("""CREATE TABLE reg30_announcements (entity_id VARCHAR, known_at_utc TIMESTAMP,
+        source_feed VARCHAR, src_row VARCHAR, run_id VARCHAR)""")
+    con.execute("CREATE TABLE panel (entity_id VARCHAR)")
+    con.execute("INSERT INTO panel SELECT 'ENT' || CAST(i AS VARCHAR) FROM range(1, 1201) AS t(i)")
+    con.execute("""INSERT INTO reg30_entity_map SELECT 'ENT' || CAST(i AS VARCHAR),
+        CASE WHEN i <= 150 THEN NULL ELSE '533022' END, 'AAA',
+        CASE WHEN i <= 150 THEN 'nse_announcements' ELSE 'bse_ann' END FROM range(1, 1201) AS t(i)""")
+    with pytest.raises(AssertionError, match="reg30_announcements has only 0 rows"):
+        mod.test_F16_reg30_entity_coverage(con, con)
+    con.close()
+
+
+def test_R6_F21_blanked_known_at_source_fails():
+    mod = _load_data_test("test_F21_pit_timestamps.py")
+    con = duckdb.connect(":memory:")
+    con.execute("CREATE TABLE corporate_actions (known_at_utc TIMESTAMP, broadcast_date DATE)")
+    con.execute("CREATE TABLE bse_insider (known_at_utc TIMESTAMP)")
+    con.execute("CREATE TABLE symbol_isin_history (exchange VARCHAR, first_date VARCHAR)")
+    con.execute("CREATE TABLE insider_trades_v2 (x INTEGER)")
+    con.execute("""CREATE TABLE corporate_action_known_at (id BIGINT, known_at_utc TIMESTAMP,
+        known_at_source VARCHAR, known_at_parse VARCHAR, matched_announcement_id VARCHAR, ex_date DATE)""")
+    con.execute("""INSERT INTO corporate_action_known_at SELECT i, TIMESTAMP '2024-05-01', NULL, NULL, NULL,
+        DATE '2024-06-01' FROM range(25000) AS t(i)""")
+    con.execute("CREATE TABLE bse_insider_known_at (known_at_utc TIMESTAMP)")
+    with pytest.raises(AssertionError, match="known_at_source"):
+        mod.test_F21_known_at_and_bse_history(con)
+    con.close()
