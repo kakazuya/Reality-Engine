@@ -1,7 +1,7 @@
 # SSD write protocol: building and rebuilding the stores without burning the drive (T-248, Shivam 3 Dec 2026)
 
 Reads cost no wear; every byte written does. The main PC's Crucial P3 (QLC) is rated for 220 TB of writes,
-about **120 GB/day over 5 years** (`docs/DISK_HEALTH.md`). The stores will grow large and be rebuilt many times,
+about **120 GB/day over 5 years** (`docs/DISK_HEALTH.md`). The PC's daily limit for 5 *more* years from its last reading (9 Dec 2026) is **84 GB/day** (`docs/DISK_HEALTH.md`, section "PC daily write limit"). The stores will grow large and be rebuilt many times,
 so every builder, loader, recheck and computation follows this protocol.
 
 ## What the measurements show (3 Dec 2026, 600k-row SQLite table with one index; bytes the process wrote to disk ÷ final DB size)

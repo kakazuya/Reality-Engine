@@ -15,6 +15,17 @@ until a maker figure is found. Every write on that laptop (Windows included) lan
 smartctl is not installed there yet, so `disk_health.py` has no reading for it.
 The PC averaged ~8 GB per powered hour so far, which is inside budget. `disk_health.py` flags any day above budget.
 
+## PC daily write limit for 5 more years (T-273, 9 Dec 2026)
+Last readable SMART is the 3 Dec row above (wear 9%, 27.5 TB written, rated 220 TBW). On 9 Dec a non-elevated shell
+could not read SMART (CIM PermissionDenied; `smartctl` access denied), and `RE-DiskHealth` failed at 09:00 (result
+2147942402, file not found), so no newer reading exists. Arithmetic (5 years = 1,826 days):
+- by wear: 220 x (1 - 0.09) = 200.2 TB left -> 200,200 GB / 1,826 = **109.6 GB/day** (80% of it: 87.7)
+- by host writes: 220 - 27.5 = 192.5 TB left -> **105.4 GB/day** (80% of it: **84.3**)
+**Daily write limit adopted for the PC: 84 GB/day** (80% of the more cautious figure). That is above the 20 GB/day line in
+`tasks/OBJECTIVE.md` W6, so the PC may write results; large database builds still run on the laptop (objective section 6).
+Open: the objective text says "91% worn", the 3 Dec reading says 9% used (27.5/220 TB = 12.5%); an elevated read is needed
+to settle it (re-register `RE-DiskHealth`, see above). If the true wear is 91%, the limit falls to about 10 GB/day.
+
 ## Daily log, monthly review
 - `reality_engine/scripts/disk_health.py` reads each drive's own health log with smartmontools (`smartctl`,
   installed by `winget install smartmontools.smartmontools`; reading needs an elevated process). It appends
