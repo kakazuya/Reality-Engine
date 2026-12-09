@@ -186,6 +186,9 @@ _FORBIDDEN = [
     "realised_rev_growth_1y", "realised_pat_growth_1y", "realised_ocf_growth_1y",
     "realised_ocf_pat_1y",
     "excess_126", "excess_252",
+    # Engine v4 (T-292): W2 forecaster realised-future target columns.
+    "target_rev_2q", "target_rev_4q", "target_rev_8q",
+    "target_pat_2q", "target_pat_4q", "target_pat_8q", "target_rev_anything",
 ]
 _LEGITIMATE_ESTIMATES = [
     "fwd_ey_1y", "fwd_ey_1y_secz", "fwd_pe_1y", "fwd_ocf_yield_1y",
@@ -193,6 +196,13 @@ _LEGITIMATE_ESTIMATES = [
     "fwd_value_rank", "fwd_vs_ttm_ey_spread", "fwd_valuation_guard",
     "est_rev_1y", "est_pat_1y", "est_ocf_1y", "est_ebitda_1y",
     "earnings_yield_recurring",
+    # Engine v4 (T-292): point-in-time forecaster outputs stay allowed.
+    "score_rev_2q", "score_rev_4q", "score_rev_8q",
+    "score_pat_2q", "score_pat_4q", "score_pat_8q",
+    "pred_rev_2q", "pred_rev_4q", "pred_rev_8q",
+    "pred_pat_2q", "pred_pat_4q", "pred_pat_8q",
+    "naive_rev_2q", "naive_rev_4q", "naive_rev_8q",
+    "naive_pat_2q", "naive_pat_4q", "naive_pat_8q",
 ]
 
 
@@ -939,3 +949,197 @@ def test_lock_strategy_adds_engine_signature(tmp_path, monkeypatch):
     assert "hypothesis" in rec["engine_signature_fields_excluded"]
     live = _spec(phase="live", lock_id="vtest")
     fl.check_live_guard(live, locks, tmp_path / "none.jsonl")  # same economics: allowed once
+
+
+# --------------------------------------------------------------------------- #
+# Engine v4 (T-292): sleeves + wider W2 target-column blocklist
+# --------------------------------------------------------------------------- #
+def _sleeve_spec(sleeves, **kw) -> fl.TrialSpec:
+    base: Dict[str, Any] = dict(
+        hypothesis="two sleeves", expected="known merged targets",
+        score=(), n_stocks=None, weighting="equal", phase="prove", sleeves=sleeves,
+    )
+    base.update(kw)
+    return fl.TrialSpec(**base)
+
+
+def _ranked(ents):
+    return [(e, float(len(ents) - i)) for i, e in enumerate(ents)]
+
+
+def test_sleeve_validation_and_hash_roundtrip():
+    sleeves = [
+        {"score": (("sig", 1, 1.0),), "n_stocks": 10, "weight": 0.6},
+        {"score": (("sig2", 1, 1.0),), "n_stocks": 10, "weight": 0.4,
+         "filters": ({"column": "sig", "op": ">=", "value": 0.0},)},
+    ]
+    s = _sleeve_spec(sleeves)
+    rt = fl.TrialSpec.from_dict(json.loads(json.dumps(s.to_dict())))
+    assert rt.spec_hash() == s.spec_hash()
+    assert rt.to_dict() == s.to_dict()
+    assert rt.sleeves[1]["filters"][0]["column"] == "sig"
+    with pytest.raises(ValueError, match="top-level score must be empty"):
+        _sleeve_spec(sleeves, score=(("sig", 1, 1.0),))
+    with pytest.raises(ValueError, match="top-level n_stocks must be empty"):
+        _sleeve_spec(sleeves, n_stocks=20)
+    with pytest.raises(ValueError, match="top-level filters must be empty"):
+        _sleeve_spec(sleeves, filters=({"column": "sig", "op": ">=", "value": 0.0},))
+    with pytest.raises(ValueError, match="weights must sum to 1"):
+        _sleeve_spec([{"score": (("sig", 1, 1.0),), "n_stocks": 10, "weight": 0.5}])
+    with pytest.raises(ValueError, match="needs weight"):
+        _sleeve_spec([{"score": (("sig", 1, 1.0),), "n_stocks": 10}])
+    with pytest.raises(ValueError, match="future-outcome"):
+        _sleeve_spec([
+            {"score": (("target_rev_4q", 1, 1.0),), "n_stocks": 10, "weight": 0.5},
+            {"score": (("sig", 1, 1.0),), "n_stocks": 10, "weight": 0.5},
+        ])
+    with pytest.raises(ValueError, match="future-outcome"):
+        _sleeve_spec([
+            {"score": (("sig", 1, 1.0),), "n_stocks": 10, "weight": 0.5,
+             "vetoes": ({"column": "target_pat_2q", "op": ">=", "value": 0.0},)},
+            {"score": (("sig2", 1, 1.0),), "n_stocks": 10, "weight": 0.5},
+        ])
+    # Default-off identity: a plain spec's hash is unchanged by the v4 field.
+    assert _spec().spec_hash() == _spec(sleeves=None).spec_hash()
+    assert _spec().to_dict().get("sleeves") is None
+
+
+def test_w2_predictions_column_blocklist_real_list():
+    # Real column list of D:/RealityEngine/forecaster/predictions.parquet
+    # (checked when the file is present; the hardcoded list is the same).
+    real_cols = [
+        "date", "entity_id", "isin", "sector", "size_bucket",
+        "target_rev_2q", "naive_rev_2q", "target_rev_4q", "naive_rev_4q",
+        "target_rev_8q", "naive_rev_8q", "target_pat_2q", "naive_pat_2q",
+        "target_pat_4q", "naive_pat_4q", "target_pat_8q", "naive_pat_8q",
+        "score_rev_2q", "pred_rev_2q", "score_rev_4q", "pred_rev_4q",
+        "score_rev_8q", "pred_rev_8q", "score_pat_2q", "pred_pat_2q",
+        "score_pat_4q", "pred_pat_4q", "score_pat_8q", "pred_pat_8q",
+    ]
+    path = Path("D:/RealityEngine/forecaster/predictions.parquet")
+    if path.exists():
+        import pyarrow.parquet as pq
+        assert pq.ParquetFile(path).schema_arrow.names == real_cols
+    for col in real_cols:
+        if col.startswith(("target_rev_", "target_pat_")):
+            assert fl.is_future_outcome_column(col), col
+            with pytest.raises(ValueError, match="future-outcome"):
+                _spec(score=((col, 1, 1.0),))
+            with pytest.raises(ValueError, match="future-outcome"):
+                _spec(filters=({"column": col, "op": ">=", "value": 0.0},))
+            with pytest.raises(ValueError, match="future-outcome"):
+                _spec(vetoes=({"column": col, "op": ">=", "value": 0.0},))
+        elif col.startswith(("score_", "pred_", "naive_")):
+            assert not fl.is_future_outcome_column(col), col
+            _spec(score=((col, 1, 1.0),))
+    # Extra-feature joins refuse the target columns too, accept predictions.
+    panel = pd.DataFrame([{"date": "2021-01-29", "entity_id": "E00", "isin": "ISINE00"}])
+    bad = pd.DataFrame([{"entity_id": "E00", "date": "2021-01-15", "known_at": "2021-01-15",
+                         "target_rev_4q": 1.0}])
+    with pytest.raises(ValueError, match="future-outcome"):
+        fl.pit_join_features(panel, bad)
+    good = pd.DataFrame([{"entity_id": "E00", "date": "2021-01-15", "known_at": "2021-01-15",
+                          "score_rev_4q": 1.0, "pred_rev_4q": 2.0, "naive_rev_4q": 3.0}])
+    joined = fl.pit_join_features(panel, good)
+    assert float(joined.iloc[0]["score_rev_4q"]) == 1.0
+
+
+def test_two_sleeve_overlap_handcomputed_targets(synth_data):
+    # A (60%, top10 E00..E09) + B (40%, top10 E05..E14): overlap E05..E09.
+    # Equal within-sleeve: A-only 0.06, overlap 0.06+0.04=0.10, B-only 0.04.
+    spec = _sleeve_spec([
+        {"score": (("sig", 1, 1.0),), "n_stocks": 10, "weight": 0.6},
+        {"score": (("sig", 1, 1.0),), "n_stocks": 10, "weight": 0.4},
+    ])
+    ranked_a = _ranked(ENTS)
+    ranked_b = _ranked([f"E{i:02d}" for i in range(5, 20)])
+    desired, diag, info = fl._select_sleeves(
+        spec, synth_data, "2020-12-31", [ranked_a, ranked_b],
+        [frozenset(), frozenset()], frozenset(), 10_000_000.0, 1.0)
+    assert info["unique_count"] == 15
+    assert info["overlap_names"] == [f"E{i:02d}" for i in range(5, 10)]
+    assert info["fill_names"] == [] and info["trimmed_names"] == []
+    for i in range(0, 5):
+        assert desired[f"E{i:02d}"] == pytest.approx(600_000.0)
+    for i in range(5, 10):
+        assert desired[f"E{i:02d}"] == pytest.approx(1_000_000.0)
+    for i in range(10, 15):
+        assert desired[f"E{i:02d}"] == pytest.approx(400_000.0)
+    assert info["per_sleeve"][0]["names"] == [f"E{i:02d}" for i in range(0, 10)]
+    assert info["per_sleeve"][1]["names"] == [f"E{i:02d}" for i in range(5, 15)]
+    assert info["combined_weights"]["E00"] == pytest.approx(0.06)
+    assert info["combined_weights"]["E07"] == pytest.approx(0.10)
+
+
+def test_two_sleeve_under15_fill_from_larger_sleeve(synth_data):
+    # A (60%, top10 E00..E09) + B (40%, top10 E02..E11): unique 12 < 15.
+    # Fill from A (larger weight): next A candidates not already held are
+    # E10, E11 (held via B, skipped), then E12, E13, E14 -> 15 unique.
+    # A's membership grows to 13, so A within-weight = 1/13 per name
+    # (contrib 0.6/13); B stays 0.4/10 = 0.04. Overlap E02..E09 = sum.
+    spec = _sleeve_spec([
+        {"score": (("sig", 1, 1.0),), "n_stocks": 10, "weight": 0.6},
+        {"score": (("sig", 1, 1.0),), "n_stocks": 10, "weight": 0.4},
+    ])
+    ranked_a = _ranked(ENTS)
+    ranked_b = _ranked([f"E{i:02d}" for i in range(2, 20)])
+    desired, diag, info = fl._select_sleeves(
+        spec, synth_data, "2020-12-31", [ranked_a, ranked_b],
+        [frozenset(), frozenset()], frozenset(), 10_000_000.0, 1.0)
+    assert info["fill_applied"] is True
+    assert info["filler_sleeve"] == 0
+    assert info["fill_names"] == ["E12", "E13", "E14"]
+    assert info["unique_count"] == 15
+    a_w = 0.6 / 13.0
+    for e in ["E00", "E01", "E12", "E13", "E14"]:
+        assert desired[e] == pytest.approx(10_000_000.0 * a_w)
+    for i in range(2, 10):
+        assert desired[f"E{i:02d}"] == pytest.approx(10_000_000.0 * (a_w + 0.04))
+    for e in ["E10", "E11"]:
+        assert desired[e] == pytest.approx(400_000.0)
+    assert len(desired) == 15
+
+
+def test_one_sleeve_equals_plain_spec_numerically(synth_data):
+    plain = _spec()  # top-15 by sig, equal
+    one = _sleeve_spec([{"score": (("sig", 1, 1.0),), "n_stocks": 15, "weight": 1.0}])
+    out_p = fl.run_trial(plain, synth_data, write_ledger=False, write_postmortem=False,
+                         placebo_draws=0)
+    out_1 = fl.run_trial(one, synth_data, write_ledger=False, write_postmortem=False,
+                         placebo_draws=0)
+    assert out_p["status"] == "ok" and out_1["status"] == "ok", (out_p["error"], out_1["error"])
+    assert out_1["result"]["nav_after_tax"] == out_p["result"]["nav_after_tax"]
+    assert out_1["result"]["nav_pre_tax"] == out_p["result"]["nav_pre_tax"]
+    assert out_1["result"]["costs_inr"] == pytest.approx(out_p["result"]["costs_inr"])
+    assert out_1["result"]["taxes_inr"] == pytest.approx(out_p["result"]["taxes_inr"])
+    assert out_1["result"]["trades"] == out_p["result"]["trades"]
+    assert out_1["result"]["v4"]["enabled"] is True
+    assert out_p["result"]["v4"]["enabled"] is False
+
+
+def test_two_sleeve_book_attribution_handcomputed(synth_data):
+    # Disjoint sleeves: A sig top10 (E00 winner), B sig2 top10 (E19..E10 flat).
+    # Per name principal p = 1e7*0.05/1.0015 (buy scale 1/(1+half)).
+    p = 1e7 * 0.05 / 1.0015
+    spec = _sleeve_spec([
+        {"score": (("sig", 1, 1.0),), "n_stocks": 10, "weight": 0.5},
+        {"score": (("sig2", 1, 1.0),), "n_stocks": 10, "weight": 0.5},
+    ])
+    out = fl.run_trial(spec, synth_data, write_ledger=False, write_postmortem=False,
+                       placebo_draws=0)
+    assert out["status"] == "ok", out["error"]
+    v4 = out["result"]["v4"]
+    assert v4["avg_overlap_names"] == 0.0
+    assert v4["rebalances"][0]["unique_count"] == 20
+    # B: 10 flat names. Engine entity P&L is sale-side: proceeds net of the
+    # 0.15% sell cost minus buy principal = -0.0015p per flat name (the buy
+    # cost stays in cash, unallocated, exactly as in post-mortem sector P&L).
+    assert v4["per_sleeve"][1]["pnl_inr"] == pytest.approx(-0.0015 * p * 10, rel=1e-6)
+    # A: 9 flat names as above + E00 doubles, STCG 15% on its gain p.
+    assert v4["per_sleeve"][0]["pnl_inr"] == pytest.approx(
+        -0.0015 * p * 9 + (2 * p * 0.9985 - 0.15 * p - p), rel=1e-6)
+    assert v4["per_sleeve"][0]["names_ever"] == [f"E{i:02d}" for i in range(10)]
+    assert v4["per_sleeve"][1]["n_names_ever"] == 10
+    assert v4["unattributed_pnl_inr"] == pytest.approx(0.0, abs=1e-6)
+    assert len(v4["daily_attributed_value_inr"]) == 2
+    assert len(v4["daily_attributed_value_inr"][0]) == len(out["result"]["dates"])

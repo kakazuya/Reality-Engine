@@ -38,7 +38,12 @@ extra-feature joins all raise `ValueError`): `ret_ex_6m/12m/24m`,
 `known_6m/12m/24m`, `fwd_1y_rev/pat/ocf`, `fwd_1y_known_date`, the
 derived `realised_*_1y` family and `excess_126`/`excess_252`, matched by
 the patterns `ret_ex_*`, `known_*`, `fwd_1y_*`, `realised_*`, `excess_*`,
-`surprise_*` and any other `fwd_*` name. They may be used only as the
+`surprise_*` and any other `fwd_*` name. Engine v4 (T-292) widens this
+with the W2 forecaster prediction file's realised-future columns
+`target_rev_2q/4q/8q` and `target_pat_2q/4q/8q` (patterns `target_rev_*`,
+`target_pat_*`, refused in scores, per-sleeve scores, filters, vetoes and
+extra-feature joins); the point-in-time prediction columns `score_*`,
+`pred_*` and `naive_*` stay allowed. They may be used only as the
 evaluation target. Point-in-time estimate columns stay usable:
 `fwd_ey_1y*`, `fwd_pe_1y`, `fwd_ocf_yield_1y`, `fwd_p_sales_1y`,
 `fwd_ev_ebitda_1y`, `fwd_ebitda_ev_1y`, `fwd_value_rank`,
@@ -65,6 +70,7 @@ chosen by the caller, and is excluded from the hash.
 | `stop_rule` | Optional `{"pct": ...}` and/or `{"atr_mult": ...}` trailing stop (reuses `_compute_trailing_stop_dist`) |
 | `phase` | `learn`, `check`, or `prove` (one 2021-2025 path, sliced for the verdict); `live` needs `lock_id` |
 | `index_gate`, `breadth_gate`, `dd_brake_daily`, `vol_target`, `sector_cap`, `tax_aware_hold` | Engine v2 daily risk rules, all default off; see "Engine v2" below |
+| `sleeves` | Engine v4 (T-292), default off (`None`): tuple of `{score, filters, vetoes, n_stocks, weight[, weighting, rank_buffer]}` dicts, weights summing to 1; when set, top-level `score` must be `()` and `n_stocks` must be `None` (top-level filters/vetoes must also be empty); see "Engine v4" below |
 
 ## Money, universe and sizing
 
@@ -448,11 +454,100 @@ Rolling 36-month windows (same spec and conventions): every quarterly
 start 2021-01..2023-01 beats 5/5, with CAGR +28.3%..+39.5%, Sharpe
 1.64..2.11 and maxDD −12.4%..−15.4% (full rows in the CSV above).
 
+## Engine v4: sleeves and a wider future-column blocklist (T-292)
+
+`sleeves` is **default off** (`None`, dropped from `spec_hash()`), so stored
+specs keep their hashes. When set, each sleeve is
+`{score, filters, vetoes, n_stocks, weight}` (optional `weighting`,
+`rank_buffer`; a sleeve without `weighting` uses the top-level weighting;
+a top-level `rank_buffer` is the per-sleeve default). Sleeve weights must
+sum to 1, each sleeve `n_stocks` is 1..30, and top-level `score`/`n_stocks`
+must be empty (`()` / `None`) — set them per sleeve. At each monthly
+rebalance every sleeve selects its own top-`n_stocks` names with its own
+filters/vetoes (the usual ADV ≥ Rs 50 lakh / 15 sessions and price ≥ Rs 10
+tests apply inside each sleeve). A name picked by two sleeves gets the sum
+of its sleeve contributions `sleeve_weight × within_weight` (equal:
+`1/n_stocks` per name; inv-vol: the capped helper at the sleeve's
+`n_stocks`, so rejected slots stay in cash exactly as in a plain book).
+The merged unique count is kept within 15–30: below 15, fill in ranked
+order from the largest-weight sleeve's remaining eligible candidates
+until 15 (that sleeve's within-weights rescale over its enlarged
+membership, so its capital share is unchanged); above 30, keep the 30
+largest combined raw weights (tie-break entity asc), drop the rest from
+every membership and rescale the kept raw weights proportionally to the
+pre-trim total. The combined target is then ADV-capped once per name
+(10% of ADV20) and passes through the index gate, daily brake, stops,
+staged execution and every other v2/v3 rule exactly as a single-score
+book; a top-level `sector_cap` caps each sleeve and the merged book
+(largest sleeve first, excess memberships removed). A one-sleeve spec
+(weight 1.0) reproduces the equivalent plain spec's NAV, costs, tax and
+trade count exactly (its placebo seed differs, because the spec hash
+differs). The fast placebo shuffles each sleeve's scores independently.
+
+Attribution (`result["v4"]` and the post-mortem `## Engine v4 sleeves`
+section; no new ledger columns): per sleeve, realised P&L, names ever held
+and average membership size; average overlap between sleeves (mean over
+rebalances of names in ≥2 sleeves / unique names, plus the mean count);
+and drawdown contribution. Method, stated plainly: sleeve P&L splits the
+engine's realised entity P&L (sale proceeds net of sell cost and tax,
+minus buy principal — the same convention as the sector/size tables;
+buy-side cost stays in cash unallocated) pro-rata to each sleeve's raw
+target-weight contribution for the name at its most recent selection.
+Daily sleeve mark-to-market splits each holding's close value by the
+current selection's contributions (overlap split pro-rata). A sleeve's
+drawdown contribution is its attributed holdings value lost between the
+peak day of the book's worst drawdown episode and that episode's trough
+day, as a share of the book NAV on that peak day (the sleeve values sum to
+the book's worst drawdown, less the unattributed residual of cash, costs,
+tax and unattributed holdings). A first version divided by the all-time
+peak NAV and understated the contributions about threefold; the second
+check found it (T-292).
+
+Demo evidence (9 Dec 2026, **temp ledger only** — real
+`D:/RealityEngine/backtest_ledger/` untouched; `placebo_draws=0`;
+snapshot truth_2026-12-08, panel t260_v5 plus insider, forecaster-score
+and announcement extras). Every demo row's non-default parameters versus
+`TrialSpec` defaults are listed; all other fields are defaults
+(`weighting="equal"`, `cash_rule="none"`, `phase="prove"`, no stop,
+`rank_buffer=0`, `regime_bear_scale=0.50`, `regime_sma_window=200`):
+
+Reproduction checks first (no ledger write; hypothesis text reconstructed
+for this check, so hashes differ from stored rows, but prove numbers and
+Rs costs/tax reproduce to the displayed rounding / rupee):
+
+| Check | Non-default parameters | Prove CAGR | Sharpe | MaxDD | Costs (Rs) | Tax (Rs) |
+|---|---|---|---|---|---|---|
+| W3-0013 | `score=ttm_pat_yoy`, `n_stocks=20` | +33.0% | 1.40 | −28.4% | 15,47,191 | 63,55,783 |
+| W3-0077 | `score=buy_to_prior_holding_3m`, `n_stocks=20`, `index_gate` NIFTY 500/200 `all_cash` confirm 1 | +30.3% | 1.70 | −14.4% | 20,11,042 | 57,87,181 |
+| W3-0101 | `score=score_rev_4q`, `n_stocks=20`, same `index_gate` | +39.9% | 1.84 | −18.1% | 26,71,970 | 95,06,559 |
+
+| Demo (temp trial) | Non-default parameters | Learn CAGR / Sharpe / MaxDD (beaten) | Check CAGR / Sharpe / MaxDD (beaten) | Prove CAGR / Sharpe / MaxDD (beaten) |
+|---|---|---|---|---|
+| D1 `W3-0001` | `sleeves`: insider `buy_to_prior_holding_3m` 10 names weight 0.5 + `score_rev_4q` 10 names weight 0.5; `index_gate` NIFTY 500/200 `all_cash` confirm 1 | +44.6% / 2.12 / −16.5% (4/5) | +21.8% / 1.21 / −12.6% (5/5) | +34.8% / 1.75 / −16.5% (4/5) |
+| D2 `W3-0002` | `sleeves`: insider 20 names weight 0.5 + `score_rev_4q` 20 names weight 0.5; same `index_gate` | +46.5% / 2.30 / −15.6% (5/5) | +22.6% / 1.23 / −16.2% (4/5) | +36.5% / 1.86 / −16.2% (5/5) |
+| D3 `W3-0003` | `sleeves`: insider 10 names weight 0.6 + `score_rev_4q` 10 names weight 0.4; same `index_gate` | +44.9% / 2.16 / −16.0% (5/5) | +21.9% / 1.24 / −11.5% (5/5) | +35.0% / 1.79 / −16.0% (5/5) |
+| D4 `W3-0004` (**provisional** — announcement classifier not certified) | `sleeves`: insider 10 names weight 1/3 + `score_rev_4q` 10 names weight 1/3 + `order_win_n_6m` 10 names weight 1/3; same `index_gate` | +45.4% / 2.21 / −17.8% (4/5) | +20.9% / 1.13 / −13.6% (5/5) | +35.0% / 1.77 / −17.8% (4/5) |
+
+Beaten counts apply the verdict criterion (CAGR and Sharpe higher,
+drawdown no deeper) against all five indices in that window; the
+strongest prove index in every row is NIFTY MIDCAP 150. Sleeve detail:
+D1/D3 held 15–20 unique names (1 of 60 rebalances needed the under-15
+fill), average overlap share 0.004; D2 merged counts hit the 30 cap in 59
+of 60 rebalances (trim path exercised), overlap share 0.020; D4 held
+20–30 unique names, overlap share 0.010. Sleeve realised P&L splits
+(D1: insider Rs 1,64,25,604, forecaster Rs 1,91,99,725; D4 adds order
+wins Rs 1,15,51,598 provisional) are in the temp post-mortems. Against
+the blended-score book W3-0104 (+31.8% CAGR, −21.4% DD prove), D1–D4 all
+improve both CAGR and drawdown; against the single sleeves, prove CAGR
+sits between insider-only (+30.3%) and forecaster-only (+39.9%) and
+drawdown between theirs (−14.4% / −18.1%) — diversification is partial,
+not a free lunch.
+
 ## Verification
 
 `python -m pytest -q reality_engine/tests/test_factor_loop.py
 reality_engine/tests/test_strategy_runner.py
-reality_engine/tests/test_forward_backtest.py` (78 tests, empty
+reality_engine/tests/test_forward_backtest.py` (84 tests, empty
 `REALITY_DATA_ROOT`): brief index numbers reproduce on `index_tri`;
 engine v3 hand checks — a Rs 5 lakh order at Rs 1 lakh/session fills in
 exactly 5 sessions with hand-computed NAV/cost/tax, unfilled buys drop
@@ -467,7 +562,13 @@ hand-computed NAV, cost and tax to the rupee; FY tax netting, the
 2024-07-23 rate-change hand checks (ST and LT, cess row ignored) and
 cross-bucket set-off check by hand; every future-outcome column is
 refused as score/filter/veto and in extra-feature joins while every
-legitimate estimate column is accepted; the engine ADV test needs
+legitimate estimate column is accepted; engine v4 hand checks — a
+two-sleeve overlap case and an under-15 fill case with hand-computed
+target weights, a one-sleeve spec equal to the plain spec numerically,
+hand-computed sleeve P&L attribution on the synthetic winner, and the
+`target_rev_*`/`target_pat_*` blocklist against the real
+`predictions.parquet` column list (`score_*`/`pred_*`/`naive_*` allowed);
+the engine ADV test needs
 15 sessions while the shared helper stays at 5; the 2026 guard refuses
 without a lock record; ledger appends allocate W3 ids atomically,
 record `placebo_basis=pre_tax_cost_only` and `recompute_global_stats`
@@ -476,6 +577,7 @@ trials still get a row. Live stores under `reality_engine/data/*.db`
 are not touched; the snapshot is read-only.
 
 ## Fix log
+- 9 Dec 2026 (T-292, engine v4): sleeves (per-sleeve score/filters/vetoes/names, capital split, overlap summed, under-15 fill from the largest sleeve, over-30 trim, combined ADV cap, per-sleeve P&L/overlap/drawdown attribution in result and post-mortem; default off, stored hashes unchanged) and the `target_rev_*`/`target_pat_*` future-column blocklist (`score_*`/`pred_*`/`naive_*` allowed). See "Engine v4" above.
 - 9 Dec 2026 (T-291, engine v3): staged execution at 2% of previous-session traded value with `max_sessions` drop/force-sell, stress phase 2019-07-31..2020-12-31 with opt-in extended warm-up (legacy default reproduces stored trials), `run_rolling` descriptive windows and `expand_variants`/`run_grid_expanded` grid helper. See "Engine v3" above.
 - 9 Dec 2026 (T-275): extra-feature joins sort both sides on the time key only (`merge_asof` rejected the earlier entity-then-date order with many entities) and now normalise `known_at` and the signal date to `datetime64[ns]` before `merge_asof` (a parquet written at microsecond precision raised a merge-key dtype error on the first batch run); test `test_extra_feature_join_accepts_mixed_datetime_precision`. Also: the future-outcome blocklist is case-insensitive, and an engine built without the ADV sessions matrix fails closed (no name tradable).
 

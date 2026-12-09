@@ -22,12 +22,14 @@ causal regime/drawdown helpers, placebo shuffling and tax primitives are
 reused from ``forward_backtest`` / ``trading_limits`` unchanged.
 
 Future-outcome panel columns (realised/future returns and their
-``known_*`` dates) are refused as score, filter, veto or extra-feature
-columns: they may be used only as the evaluation target. Legitimate
-point-in-time estimate columns (``fwd_ey_1y*``, ``fwd_pe_1y``,
-``fwd_ocf_yield_1y``, ``fwd_p_sales_1y``, ``fwd_ev_ebitda_1y``,
-``fwd_ebitda_ev_1y``, ``fwd_value_rank``, ``fwd_vs_ttm_ey_spread``,
-``fwd_valuation_guard``, ``est_*``) are not blocked.
+``known_*`` dates, plus the W2 forecaster's realised ``target_rev_*`` /
+``target_pat_*`` columns, engine v4 T-292) are refused as score (plain or
+per-sleeve), filter, veto or extra-feature columns: they may be used only
+as the evaluation target. Legitimate point-in-time estimate and forecast
+columns (``fwd_ey_1y*``, ``fwd_pe_1y``, ``fwd_ocf_yield_1y``,
+``fwd_p_sales_1y``, ``fwd_ev_ebitda_1y``, ``fwd_ebitda_ev_1y``,
+``fwd_value_rank``, ``fwd_vs_ttm_ey_spread``, ``fwd_valuation_guard``,
+``est_*``, ``score_*``, ``pred_*``, ``naive_*``) are not blocked.
 
 Usage::
 
@@ -145,10 +147,17 @@ FORBIDDEN_OUTCOME_COLUMNS = frozenset({
     "excess_126", "excess_252",
     "surprise_rev", "surprise_pat", "surprise_ocf",
     "surprise_rev_growth", "surprise_pat_growth", "surprise_ocf_growth",
+    # Engine v4 (T-292): W2 forecaster prediction-file columns holding
+    # realised future revenue/profit (target_rev_2q/4q/8q, target_pat_*).
+    "target_rev_2q", "target_rev_4q", "target_rev_8q",
+    "target_pat_2q", "target_pat_4q", "target_pat_8q",
 })
 FORBIDDEN_SCORE_COLUMNS = FORBIDDEN_OUTCOME_COLUMNS
 FORBIDDEN_OUTCOME_PREFIXES: Tuple[str, ...] = (
     "ret_ex_", "known_", "fwd_1y_", "realised_", "excess_", "surprise_",
+    # Engine v4 (T-292): realised-future forecaster targets. The PIT
+    # prediction columns `score_*` / `pred_*` / `naive_*` stay allowed.
+    "target_rev_", "target_pat_",
 )
 # Point-in-time estimate columns that must stay usable. Checked against
 # `STAGE2_V2_OPTIONAL_FACTORS` (`earnings_yield_recurring`, not a `fwd_*`
@@ -388,6 +397,110 @@ def _norm_v3_fields(spec: Any) -> None:
     object.__setattr__(spec, "extended_warmup", ew)
 
 
+# --------------------------------------------------------------------------- #
+# Engine v4 spec normaliser (T-292): sleeves (default off)
+# --------------------------------------------------------------------------- #
+V4_SPEC_FIELDS: Tuple[str, ...] = ("sleeves",)
+_SLEEVE_KEYS = {"score", "filters", "vetoes", "n_stocks", "weight", "weighting", "rank_buffer"}
+
+
+def _norm_rule_tuple(rules: Any, where: str) -> Tuple[Dict[str, Any], ...]:
+    if rules is None:
+        return ()
+    out: List[Dict[str, Any]] = []
+    for r in rules:
+        if not isinstance(r, Mapping) or not {"column", "op", "value"} <= set(r):
+            raise ValueError(f"{where} entry needs column/op/value: {r!r}")
+        reject_future_outcome_column(r["column"], where[:-1] if where.endswith("s") else where)
+        if r["op"] not in _FILTER_OPS and r["op"] != "in":
+            raise ValueError(f"{where} op must be one of {_FILTER_OPS} or 'in', got {r['op']!r}")
+        out.append(dict(r))
+    return tuple(out)
+
+
+def _norm_score_tuple(score: Any, where: str) -> Tuple[Tuple[str, int, float], ...]:
+    out: List[Tuple[str, int, float]] = []
+    for item in score or ():
+        try:
+            col, sign, wt = item
+        except Exception as exc:
+            raise ValueError(f"{where} entries must be (column, sign, weight), got {item!r}") from exc
+        reject_future_outcome_column(col, where)
+        if int(sign) not in (1, -1):
+            raise ValueError(f"{where} sign for {col!r} must be +1 or -1, got {sign}")
+        if not (math.isfinite(float(wt)) and float(wt) > 0.0):
+            raise ValueError(f"{where} weight for {col!r} must be positive, got {wt}")
+        out.append((str(col), int(sign), float(wt)))
+    return tuple(out)
+
+
+def _norm_sleeves(v: Any) -> Optional[Tuple[Dict[str, Any], ...]]:
+    """Canonicalise ``sleeves``: tuple of dicts with fixed keys, weights summing to 1."""
+    if v is None:
+        return None
+    if isinstance(v, (str, bytes)) or not isinstance(v, Sequence):
+        raise ValueError(f"sleeves must be a list of dicts or None, got {v!r}")
+    if len(v) == 0:
+        raise ValueError("sleeves must name at least one sleeve (or None for a plain spec)")
+    out: List[Dict[str, Any]] = []
+    total = 0.0
+    for i, s in enumerate(v):
+        if not isinstance(s, Mapping):
+            raise ValueError(f"sleeves[{i}] must be a dict, got {s!r}")
+        bad = set(s) - _SLEEVE_KEYS
+        if bad:
+            raise ValueError(f"sleeves[{i}] keys must be {sorted(_SLEEVE_KEYS)}, got {sorted(bad)}")
+        if "score" not in s:
+            raise ValueError(f"sleeves[{i}] needs score")
+        if "n_stocks" not in s:
+            raise ValueError(f"sleeves[{i}] needs n_stocks")
+        if "weight" not in s:
+            raise ValueError(f"sleeves[{i}] needs weight (sleeve capital weight)")
+        score = _norm_score_tuple(s["score"], f"sleeves[{i}] score")
+        if not score:
+            raise ValueError(f"sleeves[{i}] score must name at least one (column, sign, weight)")
+        n = s["n_stocks"]
+        if isinstance(n, bool) or int(n) != n or not (1 <= int(n) <= 30):
+            raise ValueError(f"sleeves[{i}] n_stocks must be 1..30, got {n!r}")
+        n = int(n)
+        wt_raw = s["weight"]
+        if isinstance(wt_raw, bool) or not math.isfinite(float(wt_raw)) or float(wt_raw) <= 0.0:
+            raise ValueError(f"sleeves[{i}] weight must be positive, got {wt_raw!r}")
+        wt = float(wt_raw)
+        total += wt
+        weighting = s.get("weighting", None)
+        if weighting is not None and weighting not in ("equal", "inv_vol"):
+            raise ValueError(f"sleeves[{i}] weighting must be equal/inv_vol or omitted, got {weighting!r}")
+        rb = int(s.get("rank_buffer", 0))
+        if rb != 0 and rb < n:
+            raise ValueError(f"sleeves[{i}] rank_buffer must be 0 (off) or >= its n_stocks ({n}), got {rb}")
+        out.append({
+            "score": score,
+            "filters": _norm_rule_tuple(s.get("filters", ()), f"sleeves[{i}] filters"),
+            "vetoes": _norm_rule_tuple(s.get("vetoes", ()), f"sleeves[{i}] vetoes"),
+            "n_stocks": n,
+            "weight": wt,
+            "weighting": weighting,
+            "rank_buffer": rb,
+        })
+    if abs(total - 1.0) > 1e-6:
+        raise ValueError(f"sleeve weights must sum to 1, got {total!r}")
+    return tuple(out)
+
+
+def _norm_v4_fields(spec: Any) -> None:
+    object.__setattr__(spec, "sleeves", _norm_sleeves(getattr(spec, "sleeves", None)))
+    sleeves = getattr(spec, "sleeves", None)
+    if sleeves is not None:
+        top_rb = int(getattr(spec, "rank_buffer", 0) or 0)
+        for i, s in enumerate(sleeves):
+            eff = int(s.get("rank_buffer", 0)) or top_rb
+            if eff != 0 and eff < int(s["n_stocks"]):
+                raise ValueError(
+                    f"sleeves[{i}] effective rank_buffer must be 0 or >= its n_stocks "
+                    f"({s['n_stocks']}), got {eff}")
+
+
 def _index_gate_states(vals: Sequence[float], sma_days: int, confirm_days: int) -> List[bool]:
     """Daily on/off state from closes only (causal): off after ``confirm_days``
     consecutive closes below the trailing ``sma_days`` mean (full window
@@ -569,10 +682,32 @@ class TrialSpec:
     # Engine v3 (T-291), all default off; see docs "Engine v3".
     execution: Optional[Dict[str, Any]] = None  # {participation, max_sessions}: staged fills
     extended_warmup: bool = False  # SMA windows count from the (early) cache start
+    # Engine v4 (T-292), default off (None): tuple of sleeve dicts
+    # {score, filters, vetoes, n_stocks, weight[, weighting, rank_buffer]}.
+    # When set, top-level score must be () and n_stocks must be None.
+    sleeves: Optional[Tuple[Dict[str, Any], ...]] = None
     trial_id: Optional[str] = None
 
     def __post_init__(self) -> None:
-        if not (15 <= int(self.n_stocks) <= 30):
+        _norm_v4_fields(self)  # validate + canonicalise sleeves first (may set score/n_stocks checks below)
+        if self.sleeves is not None:
+            if self.score:
+                raise ValueError(
+                    "when sleeves is set, top-level score must be empty (); "
+                    "put each sleeve's score inside its sleeve dict")
+            if self.n_stocks is not None:
+                raise ValueError(
+                    "when sleeves is set, top-level n_stocks must be empty (None); "
+                    "set n_stocks inside each sleeve dict")
+            if self.filters:
+                raise ValueError(
+                    "when sleeves is set, top-level filters must be empty; "
+                    "set filters inside each sleeve dict")
+            if self.vetoes:
+                raise ValueError(
+                    "when sleeves is set, top-level vetoes must be empty; "
+                    "set vetoes inside each sleeve dict")
+        elif self.n_stocks is None or not (15 <= int(self.n_stocks) <= 30):
             raise ValueError(f"n_stocks must be 15..30, got {self.n_stocks}")
         if self.weighting not in ("equal", "inv_vol"):
             raise ValueError(f"weighting must be 'equal' or 'inv_vol', got {self.weighting!r}")
@@ -582,7 +717,7 @@ class TrialSpec:
             raise ValueError(f"phase must be one of {sorted(WINDOWS)}, got {self.phase!r}")
         if self.phase == "live" and not (self.lock_id and str(self.lock_id).strip()):
             raise ValueError("phase='live' requires lock_id")
-        if not self.score:
+        if not self.score and self.sleeves is None:
             raise ValueError("score must name at least one (column, sign, weight)")
         for col, sign, wt in self.score:
             reject_future_outcome_column(col, "score")
@@ -590,7 +725,7 @@ class TrialSpec:
                 raise ValueError(f"score sign for {col!r} must be +1 or -1, got {sign}")
             if not (math.isfinite(float(wt)) and float(wt) > 0.0):
                 raise ValueError(f"score weight for {col!r} must be positive, got {wt}")
-        if int(self.rank_buffer) != 0 and int(self.rank_buffer) < int(self.n_stocks):
+        if self.sleeves is None and int(self.rank_buffer) != 0 and int(self.rank_buffer) < int(self.n_stocks):
             raise ValueError("rank_buffer must be 0 (off) or >= n_stocks")
         if self.stop_rule is not None:
             bad = set(self.stop_rule) - {"pct", "atr_mult"}
@@ -620,7 +755,7 @@ class TrialSpec:
     def spec_hash(self) -> str:
         """Stable 12-hex hash over every economic field (trial_id excluded).
 
-        Unset engine-v2/v3 fields are dropped so pre-v2/v3 specs keep their
+        Unset engine-v2/v3/v4 fields are dropped so pre-v2/v3 specs keep their
         stored hashes (regression anchor for W3-0013/W3-0040).
         """
         payload = self.to_dict()
@@ -630,6 +765,8 @@ class TrialSpec:
                 payload.pop(k, None)
         if payload.get("execution") is None:
             payload.pop("execution", None)
+        if payload.get("sleeves") is None:
+            payload.pop("sleeves", None)
         if not payload.get("extended_warmup"):
             payload.pop("extended_warmup", None)
         blob = json.dumps(payload, sort_keys=True, default=str)
@@ -638,16 +775,43 @@ class TrialSpec:
     def to_dict(self) -> Dict[str, Any]:
         d = dataclasses.asdict(self)
         d["score"] = [list(s) for s in self.score]
+        if self.sleeves is not None:
+            ser: List[Dict[str, Any]] = []
+            for s in self.sleeves:
+                sd = dict(s)
+                sd["score"] = [list(t) for t in s["score"]]
+                sd["filters"] = [dict(r) for r in s["filters"]]
+                sd["vetoes"] = [dict(r) for r in s["vetoes"]]
+                ser.append(sd)
+            d["sleeves"] = ser
         return d
+
+    @property
+    def sleeve_score_cols(self) -> Tuple[Tuple[str, ...], ...]:
+        """Per-sleeve score columns (empty tuple when sleeves are off)."""
+        if not self.sleeves:
+            return ()
+        return tuple(tuple(col for col, _, _ in s["score"]) for s in self.sleeves)
 
     @classmethod
     def from_dict(cls, d: Mapping[str, Any]) -> "TrialSpec":
         kw = dict(d)
-        if "score" in kw:
+        if "score" in kw and kw["score"] is not None:
             kw["score"] = tuple((str(c), int(s), float(w)) for c, s, w in kw["score"])
         for k in ("filters", "vetoes"):
             if k in kw and kw[k] is not None:
                 kw[k] = tuple(dict(r) for r in kw[k])
+        if kw.get("sleeves") is not None:
+            conv: List[Dict[str, Any]] = []
+            for s in kw["sleeves"]:
+                sd = dict(s)
+                if "score" in sd and sd["score"] is not None:
+                    sd["score"] = tuple((str(c), int(sg), float(w)) for c, sg, w in sd["score"])
+                for k in ("filters", "vetoes"):
+                    if k in sd and sd[k] is not None:
+                        sd[k] = tuple(dict(r) for r in sd[k])
+                conv.append(sd)
+            kw["sleeves"] = tuple(conv)
         known = {f.name for f in dataclasses.fields(cls)}
         return cls(**{k: v for k, v in kw.items() if k in known})
 
@@ -1450,23 +1614,277 @@ def _select(
     return desired, diag
 
 
-def _prepare_signals(
-    spec: TrialSpec, data: EngineData
+def _sector_key(data: EngineData, s_date: str, ent: str) -> str:
+    meta = data.panel_meta.get((str(s_date)[:10], ent)) or {}
+    return str(meta.get("sector")) if meta.get("sector") else f"__ent__:{ent}"
+
+
+def _sleeve_eligible_stream(
+    spec: TrialSpec, data: EngineData, s_date: str, sleeve: Mapping[str, Any],
+    ranked: Sequence[Tuple[str, float]], vetoed: frozenset, held: frozenset,
+    excluded: frozenset, diag: Dict[str, Any],
+) -> List[Tuple[str, float, float]]:
+    """Ordered (ent, adv, vol20) candidates passing veto/ADV/price/sector(*per sleeve*).
+
+    Mirrors ``_select``'s tests and rank-buffer stream order, but scans the
+    whole ranked stream (diag counts therefore cover the full scan) so the
+    under-15 fill can draw later candidates from the same sleeve.
+    """
+    weighting = sleeve.get("weighting") or spec.weighting
+    rank_buffer = int(sleeve.get("rank_buffer", 0)) or int(spec.rank_buffer or 0)
+    if rank_buffer:
+        rank_of = {ent: i + 1 for i, (ent, _) in enumerate(ranked)}
+        stream = ([e for e, _ in ranked if e in held and rank_of[e] <= rank_buffer]
+                  + [e for e, _ in ranked if e not in held])
+    else:
+        stream = [e for e, _ in ranked]
+    sector_cap_n = int(spec.sector_cap["max_per_sector"]) if getattr(spec, "sector_cap", None) else None
+    sector_counts: Dict[str, int] = {}
+    out: List[Tuple[str, float, float]] = []
+    for ent in stream:
+        if ent in excluded:
+            continue
+        if ent in vetoed:
+            diag["vetoed"] += 1
+            continue
+        adv = _adv_at(data, ent, s_date)
+        if adv is None or adv < ADV_MIN_INR:
+            diag["adv_reject"] += 1
+            continue
+        raw = _raw_at_signal(data, ent, s_date)
+        if raw is None or raw < PENNY_PRICE_INR:
+            diag["penny_reject"] += 1
+            continue
+        if sector_cap_n is not None:
+            sec_key = _sector_key(data, s_date, ent)
+            if sector_counts.get(sec_key, 0) >= sector_cap_n:
+                diag["sector_capped"] += 1
+                continue
+            sector_counts[sec_key] = sector_counts.get(sec_key, 0) + 1
+        vol = 1.0
+        if weighting == "inv_vol":
+            vol = fb._causal_entity_vol_20d(ent, s_date, data.ctx.all_days, data.ctx)
+        out.append((ent, float(adv), float(vol)))
+    return out
+
+
+def _sleeve_within_weights(
+    spec: TrialSpec, sleeve: Mapping[str, Any], membership: Sequence[Tuple[str, float, float]]
+) -> Dict[str, float]:
+    """Within-sleeve weights for one membership (slots beyond n_stocks stay cash).
+
+    Equal: ``1/n_stocks`` per name. Inv-vol: the capped helper at
+    ``top_n=n_stocks`` (sum ``len/n_stocks``). When a membership is expanded
+    past n_stocks by the under-15 fill, weights are rescaled so the sleeve
+    still sums to 1 (its capital spreads over the enlarged membership).
+    """
+    n = len(membership)
+    top = int(sleeve["n_stocks"])
+    if n == 0:
+        return {}
+    weighting = sleeve.get("weighting") or spec.weighting
+    if weighting == "inv_vol":
+        ws = fb._compute_inv_vol_weights([c[2] for c in membership], 1.0, top)
+        if n > top:
+            ws = [float(w) * float(top) / float(n) for w in ws]
+    else:
+        w = (1.0 / float(top)) if n <= top else (1.0 / float(n))
+        ws = [w] * n
+    return {ent: float(w) for (ent, _, _), w in zip(membership, ws)}
+
+
+def _select_sleeves(
+    spec: TrialSpec, data: EngineData, s_date: str,
+    ranked_per_sleeve: Sequence[Sequence[Tuple[str, float]]],
+    veto_per_sleeve: Sequence[frozenset],
+    held: frozenset, open_nav: float, gross_scale: float,
+    excluded: frozenset = frozenset(),
+) -> Tuple[Dict[str, float], Dict[str, Any], Dict[str, Any]]:
+    """Engine v4 merged selection: each sleeve picks its own names, capital split.
+
+    Method (deterministic): per sleeve take its first ``n_stocks`` eligible
+    candidates (own filters/vetoes already applied in the ranking; ADV
+    >= Rs 50 lakh with 15 sessions, price >= Rs 10 here). A name in two
+    sleeves gets the sum of the sleeve contributions
+    ``sleeve_weight * within_weight``. If the merged book has <15 unique
+    names, fill in order from the largest-weight sleeve's remaining eligible
+    candidates (combined sector cap respected) until 15 or candidates run
+    out; that sleeve's within-weights rescale over its enlarged membership
+    so its capital share is unchanged. If merged >30 names, keep the 30
+    largest combined raw weights (tie entity asc), drop the rest from every
+    membership, and rescale kept raw weights proportionally to the pre-trim
+    total. The combined target is then ADV-capped once (10% of ADV20) per
+    name. A top-level ``sector_cap`` also caps the merged book: sleeves are
+    processed largest-weight first and excess memberships are removed.
+    """
+    sleeves = list(spec.sleeves or [])
+    diag: Dict[str, Any] = {"vetoed": 0, "adv_reject": 0, "penny_reject": 0, "adv_capped": 0,
+                            "sector_capped": 0, "sessions_needed": [], "selected": []}
+    eligible_lists: List[List[Tuple[str, float, float]]] = []
+    memberships: List[List[Tuple[str, float, float]]] = []
+    adv_by_ent: Dict[str, float] = {}
+    for i, sleeve in enumerate(sleeves):
+        ranked_i = list(ranked_per_sleeve[i]) if i < len(ranked_per_sleeve) else []
+        veto_i = frozenset(veto_per_sleeve[i]) if i < len(veto_per_sleeve) else frozenset()
+        elig = _sleeve_eligible_stream(spec, data, s_date, sleeve, ranked_i, veto_i,
+                                       held, excluded, diag)
+        eligible_lists.append(elig)
+        memberships.append(list(elig[:int(sleeve["n_stocks"])]))
+        for ent, adv, _vol in elig:
+            adv_by_ent.setdefault(ent, float(adv))
+
+    def _unique(mem: Sequence[Sequence[Tuple[str, float, float]]]) -> set:
+        return {ent for m in mem for ent, _, _ in m}
+
+    # Combined sector cap (merged book), largest sleeve first.
+    if getattr(spec, "sector_cap", None):
+        cap_n = int(spec.sector_cap["max_per_sector"])
+        order = sorted(range(len(sleeves)), key=lambda i: (-float(sleeves[i]["weight"]), i))
+        kept_unique: set = set()
+        sec_counts: Dict[str, int] = {}
+        removed = 0
+        for i in order:
+            new_mem: List[Tuple[str, float, float]] = []
+            for cand in memberships[i]:
+                ent = cand[0]
+                if ent in kept_unique:
+                    new_mem.append(cand)
+                    continue
+                key = _sector_key(data, s_date, ent)
+                if sec_counts.get(key, 0) >= cap_n:
+                    removed += 1
+                    continue
+                sec_counts[key] = sec_counts.get(key, 0) + 1
+                kept_unique.add(ent)
+                new_mem.append(cand)
+            memberships[i] = new_mem
+        diag["sector_capped"] += int(removed)
+
+    unique = _unique(memberships)
+    fill_names: List[str] = []
+    filler_idx: Optional[int] = None
+    if sleeves and len(unique) < 15:
+        filler_idx = 0
+        for i in range(1, len(sleeves)):
+            if float(sleeves[i]["weight"]) > float(sleeves[filler_idx]["weight"]):
+                filler_idx = i
+        cap_n2 = int(spec.sector_cap["max_per_sector"]) if getattr(spec, "sector_cap", None) else None
+        sec_counts2: Dict[str, int] = {}
+        if cap_n2 is not None:
+            for ent in unique:
+                k = _sector_key(data, s_date, ent)
+                sec_counts2[k] = sec_counts2.get(k, 0) + 1
+        member_set = {c[0] for c in memberships[filler_idx]} if filler_idx is not None else set()
+        for cand in eligible_lists[filler_idx] if filler_idx is not None else []:
+            if len(unique) >= 15:
+                break
+            ent = cand[0]
+            if ent in unique or ent in member_set:
+                continue
+            if cap_n2 is not None:
+                k = _sector_key(data, s_date, ent)
+                if sec_counts2.get(k, 0) >= cap_n2:
+                    diag["sector_capped"] += 1
+                    continue
+                sec_counts2[k] = sec_counts2.get(k, 0) + 1
+            memberships[filler_idx].append(cand)
+            member_set.add(ent)
+            unique.add(ent)
+            fill_names.append(ent)
+
+    def _raw_weights(mem: List[List[Tuple[str, float, float]]]):
+        contribs: List[Dict[str, float]] = []
+        combined: Dict[str, float] = {}
+        for i, sleeve in enumerate(sleeves):
+            within = _sleeve_within_weights(spec, sleeve, mem[i])
+            contrib = {ent: float(sleeve["weight"]) * float(w) for ent, w in within.items()}
+            contribs.append(contrib)
+            for ent, v in contrib.items():
+                combined[ent] = combined.get(ent, 0.0) + float(v)
+        return contribs, combined
+
+    contribs, combined_raw = _raw_weights(memberships)
+    trimmed_names: List[str] = []
+    trim_rescale = 1.0
+    if len(unique) > 30:
+        pre_total = float(sum(combined_raw.values()))
+        keep = sorted(unique, key=lambda e: (-float(combined_raw.get(e, 0.0)), e))[:30]
+        keep_set = set(keep)
+        trimmed_names = sorted(unique - keep_set)
+        memberships = [[c for c in m if c[0] in keep_set] for m in memberships]
+        contribs, combined_raw = _raw_weights(memberships)
+        kept_total = float(sum(combined_raw.values()))
+        if kept_total > 0.0 and pre_total > 0.0:
+            trim_rescale = pre_total / kept_total
+            combined_raw = {e: float(v) * trim_rescale for e, v in combined_raw.items()}
+            contribs = [{e: float(v) * trim_rescale for e, v in c.items()} for c in contribs]
+        unique = keep_set
+
+    desired: Dict[str, float] = {}
+    if combined_raw and open_nav > 0.0:
+        for ent in sorted(combined_raw, key=lambda e: (-float(combined_raw[e]), e)):
+            adv = adv_by_ent.get(ent)
+            if adv is None:
+                continue
+            tgt = open_nav * float(combined_raw[ent]) * float(gross_scale)
+            cap = ADV_CAP_FRACTION * float(adv)
+            if tgt > cap:
+                diag["adv_capped"] += 1
+                tgt = cap
+            if tgt > 0.0:
+                desired[ent] = float(tgt)
+                per_day = DAILY_BUILD_FRACTION * float(adv)
+                diag["sessions_needed"].append(
+                    int(math.ceil(tgt / per_day)) if per_day > 0 else BUILD_SESSIONS_MAX)
+    diag["selected"] = list(desired.keys())
+    member_counts: Dict[str, int] = {}
+    for m in memberships:
+        for ent, _, _ in m:
+            member_counts[ent] = member_counts.get(ent, 0) + 1
+    info: Dict[str, Any] = {
+        "per_sleeve": [
+            {
+                "index": i, "weight": float(sleeves[i]["weight"]),
+                "n_stocks": int(sleeves[i]["n_stocks"]),
+                "names": [c[0] for c in memberships[i]],
+                "raw_contrib": dict(contribs[i]),
+                "target_contrib_inr": {e: open_nav * float(v) * float(gross_scale)
+                                       for e, v in contribs[i].items()},
+            }
+            for i in range(len(sleeves))
+        ],
+        "combined_weights": dict(combined_raw),
+        "unique_count": int(len(unique)),
+        "overlap_names": sorted(e for e, c in member_counts.items() if c >= 2),
+        "fill_applied": bool(fill_names),
+        "filler_sleeve": filler_idx if fill_names else None,
+        "fill_names": list(fill_names),
+        "trimmed_names": list(trimmed_names),
+        "trim_rescale": float(trim_rescale),
+    }
+    return desired, diag, info
+
+
+def _ranked_for_signal(
+    panel: pd.DataFrame,
+    score: Sequence[Tuple[str, int, float]],
+    filters: Sequence[Mapping[str, Any]],
+    vetoes: Sequence[Mapping[str, Any]],
+    spec: TrialSpec,
 ) -> Tuple[Dict[str, List[Tuple[str, float]]], Dict[str, frozenset], pd.Series]:
-    """Per-signal-date ranked eligible names (score desc, entity asc on ties)."""
-    # Refuse future-outcome columns again here (defence in depth: TrialSpec
-    # already rejects them at construction).
-    for c in spec.score_cols:
+    """Ranked/vetoed names per date for one score+filter+veto set."""
+    cols = tuple(col for col, _, _ in score)
+    weights = tuple(float(sign) * float(wt) for _, sign, wt in score)
+    for c in cols:
         reject_future_outcome_column(c, "score")
-    for rules, where in ((spec.filters, "filter"), (spec.vetoes, "veto")):
+    for rules, where in ((filters, "filter"), (vetoes, "veto")):
         for r in rules or []:
             reject_future_outcome_column(r["column"], where)
-    panel = data.panel
-    missing = [c for c in spec.score_cols if c not in panel.columns]
+    missing = [c for c in cols if c not in panel.columns]
     if missing:
         raise KeyError(f"panel lacks score column(s) {missing}; spec={spec.spec_hash()}")
-    scores = fb.compute_composite_score(panel, spec.score_cols, spec.book_weights)
-    filt = eval_rule_mask(panel, spec.filters)
+    scores = fb.compute_composite_score(panel, cols, weights)
+    filt = eval_rule_mask(panel, filters)
     work = panel.assign(_score=scores, _filt=filt)
     ranked_by_date: Dict[str, List[Tuple[str, float]]] = {}
     veto_by_date: Dict[str, frozenset] = {}
@@ -1476,11 +1894,41 @@ def _prepare_signals(
             ranked_by_date[str(s_date)] = []
             veto_by_date[str(s_date)] = frozenset()
             continue
-        veto_mask = eval_rule_mask(g, spec.vetoes) if spec.vetoes else pd.Series(True, index=g.index)
+        veto_mask = eval_rule_mask(g, vetoes) if vetoes else pd.Series(True, index=g.index)
         veto_by_date[str(s_date)] = frozenset(g.loc[~veto_mask, "entity_id"].astype(str))
         gg = g.sort_values(["_score", "entity_id"], ascending=[False, True], kind="mergesort")
         ranked_by_date[str(s_date)] = [(str(e), float(s)) for e, s in zip(gg["entity_id"], gg["_score"])]
     return ranked_by_date, veto_by_date, scores
+
+
+def _prepare_signals(
+    spec: TrialSpec, data: EngineData
+) -> Tuple[Any, Any, Any]:
+    """Per-signal-date ranked eligible names (score desc, entity asc on ties).
+
+    Plain specs return ``(ranked_by_date, veto_by_date, scores)`` dicts/Series
+    as before. Sleeve specs (engine v4) return lists with one ranked/veto
+    dict per sleeve (and one score Series per sleeve); ``_run_book``,
+    ``_fast_placebo_nav`` and ``compute_placebos`` accept both shapes.
+    """
+    # Refuse future-outcome columns again here (defence in depth: TrialSpec
+    # already rejects them at construction).
+    if spec.sleeves is not None:
+        ranked_list: List[Dict[str, List[Tuple[str, float]]]] = []
+        veto_list: List[Dict[str, frozenset]] = []
+        scores_list: List[pd.Series] = []
+        for s in spec.sleeves:
+            r, v, sc = _ranked_for_signal(data.panel, s["score"], s["filters"], s["vetoes"], spec)
+            ranked_list.append(r)
+            veto_list.append(v)
+            scores_list.append(sc)
+        return ranked_list, veto_list, scores_list
+    for c in spec.score_cols:
+        reject_future_outcome_column(c, "score")
+    for rules, where in ((spec.filters, "filter"), (spec.vetoes, "veto")):
+        for r in rules or []:
+            reject_future_outcome_column(r["column"], where)
+    return _ranked_for_signal(data.panel, spec.score, spec.filters, spec.vetoes, spec)
 
 
 def _index_series_for(data: EngineData, canon_name: str) -> List[Tuple[str, float]]:
@@ -1497,8 +1945,8 @@ def _index_series_for(data: EngineData, canon_name: str) -> List[Tuple[str, floa
 def _run_book(
     spec: TrialSpec,
     data: EngineData,
-    ranked_by_date: Mapping[str, List[Tuple[str, float]]],
-    veto_by_date: Mapping[str, frozenset],
+    ranked_by_date: Any,
+    veto_by_date: Any,
     *,
     window_override: Optional[Tuple[str, str]] = None,
 ) -> Dict[str, Any]:
@@ -1527,8 +1975,13 @@ def _run_book(
         "trailing_stop_pct": (spec.stop_rule or {}).get("pct"),
         "trailing_stop_atr_mult": (spec.stop_rule or {}).get("atr_mult"),
     })()
+    sleeve_mode = bool(getattr(spec, "sleeves", None))
     exec_by_day: Dict[str, str] = {}
-    for s_date in sorted(ranked_by_date):
+    _all_signal_dates = (
+        sorted({d for rd in ranked_by_date for d in rd}) if sleeve_mode
+        else sorted(ranked_by_date)
+    )
+    for s_date in _all_signal_dates:
         pos = bisect.bisect_right(days, s_date)
         if pos < len(days):
             exec_by_day[days[pos]] = s_date
@@ -1613,12 +2066,28 @@ def _run_book(
         bench_dates_local = [bench_dates_local[i] for i in _keep_b]
         bench_vals_local = [bench_vals_local[i] for i in _keep_b]
 
+    # --- Engine v4 sleeves (T-292) attribution state (inactive when off).
+    # Method: a holding's value/P&L splits across sleeves pro-rata to each
+    # sleeve's raw target-weight contribution for that name at the most
+    # recent selection containing it (current shares for daily MTM, last
+    # known shares for realised P&L at sale). Names held outside any current
+    # membership (tax-deferred, staged remainders) feed "unattributed".
+    _n_sleeves = len(spec.sleeves) if sleeve_mode else 0
+    sleeve_pnl_inr: List[float] = [0.0] * _n_sleeves
+    sleeve_unattributed_pnl_inr = 0.0
+    sleeve_current_shares: Dict[str, Dict[int, float]] = {}
+    sleeve_last_shares: Dict[str, Dict[int, float]] = {}
+    sleeve_daily_values: List[List[float]] = [[] for _ in range(_n_sleeves)]
+    sleeve_rebalances: List[Dict[str, Any]] = []
+    sleeve_names_ever: List[set] = [set() for _ in range(_n_sleeves)]
+
     def _exec_px(ent: str, day: str) -> Optional[float]:
         _, op, cl = _ctx_quote(data, ent, day)
         return op or cl
 
     def _sell_fifo(ent: str, qty: float, price: float, day: str) -> None:
         nonlocal cash_at, cash_pt, total_costs, total_taxes, trades, traded_value
+        nonlocal sleeve_unattributed_pnl_inr
         tranches = lots.get(ent, [])
         if not tranches or qty <= 0.0 or price <= 0.0:
             return
@@ -1650,6 +2119,14 @@ def _run_book(
         cash_at += proceeds - fee - tax_incr
         cash_pt += proceeds - fee
         entity_pnl[ent] = entity_pnl.get(ent, 0.0) + (proceeds - fee - tax_incr - principal)
+        if sleeve_mode:
+            _pnl_incr = proceeds - fee - tax_incr - principal
+            _shares = sleeve_last_shares.get(ent) or {}
+            if _shares:
+                for _si, _sh in _shares.items():
+                    sleeve_pnl_inr[_si] += float(_pnl_incr) * float(_sh)
+            else:
+                sleeve_unattributed_pnl_inr += float(_pnl_incr)
         trades += 1
         if sum(t["qty"] for t in kept) > 1e-9:
             lots[ent] = kept
@@ -1987,11 +2464,21 @@ def _run_book(
             exec_scales[day] = float(scale) * (float(folded_scale) if folded_scale is not None else 1.0)
             gross_log.append(float(exec_scales[day]))
             held_now = frozenset(e for e, trs in lots.items() if sum(t["qty"] for t in trs) > 1e-9)
-            desired, diag = _select(
-                spec, data, s_date, ranked_by_date.get(s_date, []),
-                veto_by_date.get(s_date, frozenset()), held_now, open_nav, float(scale),
-                excluded=frozenset(stopped_today),
-            )
+            sleeve_info: Optional[Dict[str, Any]] = None
+            if sleeve_mode:
+                desired, diag, sleeve_info = _select_sleeves(
+                    spec, data, s_date,
+                    [rd.get(s_date, []) for rd in ranked_by_date],
+                    [vd.get(s_date, frozenset()) for vd in veto_by_date],
+                    held_now, open_nav, float(scale),
+                    excluded=frozenset(stopped_today),
+                )
+            else:
+                desired, diag = _select(
+                    spec, data, s_date, ranked_by_date.get(s_date, []),
+                    veto_by_date.get(s_date, frozenset()), held_now, open_nav, float(scale),
+                    excluded=frozenset(stopped_today),
+                )
             for k in counts:
                 counts[k] += int(diag.get(k, 0))
             sessions_needed.extend(diag.get("sessions_needed", []))
@@ -2019,7 +2506,11 @@ def _run_book(
                 wavg = sum(t["qty"] * t["buy_price"] for t in trs) / tot_qty
                 if px <= wavg:  # gain must be positive
                     return False
-                if ent not in {e for e, _ in ranked_by_date.get(_s_date, [])}:
+                _pool = (
+                    {e for rd in ranked_by_date for e, _ in rd.get(_s_date, [])}
+                    if sleeve_mode else {e for e, _ in ranked_by_date.get(_s_date, [])}
+                )
+                if ent not in _pool:
                     return False  # left the eligible universe: sell proceeds
                 adv = _adv_at(data, ent, _s_date)
                 if adv is None or adv < ADV_MIN_INR:
@@ -2033,6 +2524,34 @@ def _run_book(
             _ops = _trade_to(desired, day,
                              tax_defer=(_tax_defer if spec.tax_aware_hold else None),
                              meta_date=s_date)
+            if sleeve_mode and sleeve_info is not None:
+                _combined = sleeve_info.get("combined_weights") or {}
+                _new_shares: Dict[str, Dict[int, float]] = {}
+                for _ent, _cum in _combined.items():
+                    if float(_cum) <= 0.0:
+                        continue
+                    _sh: Dict[int, float] = {}
+                    for _ps in sleeve_info.get("per_sleeve") or []:
+                        _cv = float((_ps.get("raw_contrib") or {}).get(_ent, 0.0))
+                        if _cv > 0.0:
+                            _sh[int(_ps["index"])] = _cv / float(_cum)
+                    if _sh:
+                        _new_shares[_ent] = _sh
+                sleeve_current_shares.clear()
+                sleeve_current_shares.update(_new_shares)
+                sleeve_last_shares.update(_new_shares)
+                for _ps in sleeve_info.get("per_sleeve") or []:
+                    sleeve_names_ever[int(_ps["index"])].update(_ps.get("names") or [])
+                sleeve_rebalances.append({
+                    "signal_date": s_date, "exec_day": day,
+                    "unique_count": int(sleeve_info.get("unique_count", 0)),
+                    "overlap_names": list(sleeve_info.get("overlap_names") or []),
+                    "fill_names": list(sleeve_info.get("fill_names") or []),
+                    "trimmed_names": list(sleeve_info.get("trimmed_names") or []),
+                    "per_sleeve_names": [list(_ps.get("names") or [])
+                                         for _ps in (sleeve_info.get("per_sleeve") or [])],
+                    "combined_weights": dict(_combined),
+                })
             if folded_changed and _ops:
                 for _r in folded_changed:
                     if _r in v2_rule_stats:
@@ -2054,6 +2573,17 @@ def _run_book(
         nav_at_list.append(nav_at)
         nav_pt_list.append(cash_pt + holdings_val)
         cash_share_list.append(cash_at / nav_at if nav_at > 0 else 1.0)
+        if sleeve_mode:
+            _vals = [0.0] * _n_sleeves
+            for _ent, _trs in lots.items():
+                _qty = sum(t["qty"] for t in _trs)
+                if _qty <= 0.0:
+                    continue
+                _px = stale.get(_ent, _trs[0]["buy_price"])
+                for _si, _sh in (sleeve_current_shares.get(_ent) or {}).items():
+                    _vals[_si] += _qty * float(_px) * float(_sh)
+            for _si in range(_n_sleeves):
+                sleeve_daily_values[_si].append(float(_vals[_si]))
         peak_nav = max(peak_nav, nav_at)
         dd_now = (peak_nav - nav_at) / peak_nav if peak_nav > 0 else 0.0
         dd_by_day[day] = dd_now
@@ -2150,6 +2680,74 @@ def _run_book(
         "cash_drag_inr": float(sum(float(r["dropped_value_inr"]) for r in _dropped_buys)),
         "records": order_records,
     }
+    # Engine v4 sleeve attribution summary. Drawdown contribution of a sleeve
+    # = attributed holdings value lost between the book's running-peak day
+    # and its worst drawdown trough day, as a share of that peak NAV
+    # (cash, costs, tax and unattributed holdings are the residual).
+    _v4_dd_contrib: List[float] = [0.0] * _n_sleeves
+    _v4_peak_day: Optional[int] = None
+    _v4_trough_day: Optional[int] = None
+    if sleeve_mode and nav_at_list:
+        _peak = -1.0
+        _peak_i = 0
+        _best_ratio = 1.0
+        for _i, _nv in enumerate(nav_at_list):
+            if float(_nv) > _peak:
+                _peak = float(_nv)
+                _peak_i = _i
+            _ratio = float(_nv) / _peak if _peak > 0.0 else 1.0
+            if _ratio < _best_ratio:
+                _best_ratio = _ratio
+                _v4_trough_day = _i
+                _v4_peak_day = _peak_i
+        if _v4_peak_day is not None and _v4_trough_day is not None and float(nav_at_list[_v4_peak_day]) > 0.0:
+            for _si in range(_n_sleeves):
+                _series = sleeve_daily_values[_si]
+                if len(_series) == len(nav_at_list):
+                    _v4_dd_contrib[_si] = float(
+                        (_series[_v4_peak_day] - _series[_v4_trough_day])
+                        / float(nav_at_list[_v4_peak_day]))
+    _v4_overlap_shares = [
+        (len(r["overlap_names"]) / float(r["unique_count"])) if r["unique_count"] else 0.0
+        for r in sleeve_rebalances
+    ]
+    v4_stats: Dict[str, Any] = {
+        "enabled": bool(sleeve_mode),
+        "method": (
+            "Sleeve P&L: the engine's realised entity P&L (sale proceeds net of "
+            "sell cost and tax, minus buy principal; buy-side cost stays in cash "
+            "unallocated, as in the sector/size P&L tables) split pro-rata to each "
+            "sleeve's raw target-weight contribution for the name at its most recent "
+            "selection. Daily MTM: holding close value split by the current "
+            "selection's contributions. Drawdown contribution: attributed value "
+            "lost from the peak day of the worst drawdown episode to its trough day, as a share of the NAV on that peak day (the contributions sum to the book's worst drawdown less the unattributed residual)."),
+        "per_sleeve": [
+            {
+                "index": _si,
+                "weight": float(spec.sleeves[_si]["weight"]) if sleeve_mode else 0.0,
+                "n_stocks": int(spec.sleeves[_si]["n_stocks"]) if sleeve_mode else 0,
+                "score": [list(t) for t in spec.sleeves[_si]["score"]] if sleeve_mode else [],
+                "names_ever": sorted(sleeve_names_ever[_si]),
+                "n_names_ever": int(len(sleeve_names_ever[_si])),
+                "avg_membership_size": (
+                    float(np.mean([len(r["per_sleeve_names"][_si])
+                                   for r in sleeve_rebalances
+                                   if _si < len(r["per_sleeve_names"])]))
+                    if sleeve_rebalances else 0.0),
+                "pnl_inr": float(sleeve_pnl_inr[_si]),
+                "dd_contribution": float(_v4_dd_contrib[_si]),
+            }
+            for _si in range(_n_sleeves)
+        ],
+        "unattributed_pnl_inr": float(sleeve_unattributed_pnl_inr),
+        "avg_overlap_names": float(np.mean([len(r["overlap_names"]) for r in sleeve_rebalances]))
+        if sleeve_rebalances else 0.0,
+        "avg_overlap_share": float(np.mean(_v4_overlap_shares)) if _v4_overlap_shares else 0.0,
+        "rebalances": sleeve_rebalances,
+        "daily_attributed_value_inr": sleeve_daily_values,
+        "dd_peak_day": days[_v4_peak_day] if _v4_peak_day is not None else None,
+        "dd_trough_day": days[_v4_trough_day] if _v4_trough_day is not None else None,
+    }
     return {
         "dates": days, "nav_after_tax": nav_at_list, "nav_pre_tax": nav_pt_list,
         "cash_share": cash_share_list, "exec_scales": exec_scales,
@@ -2178,6 +2776,7 @@ def _run_book(
             "daily_scale": daily_scale_by_day,
         },
         "v3": v3_stats,
+        "v4": v4_stats,
     }
 
 
@@ -2189,15 +2788,17 @@ def _run_book(
 def _fast_placebo_nav(
     spec: TrialSpec,
     data: EngineData,
-    ranked_by_date: Mapping[str, List[Tuple[str, float]]],
-    veto_by_date: Mapping[str, frozenset],
+    ranked_by_date: Any,
+    veto_by_date: Any,
     exec_scales: Mapping[str, float],
 ) -> List[float]:
+    _sleeve_mode = bool(getattr(spec, "sleeves", None))
     lo, hi = run_window(spec)
     ctx = data.ctx
     days = [d for d in ctx.all_days if lo <= d <= hi]
     exec_by_day: Dict[str, str] = {}
-    for s_date in sorted(ranked_by_date):
+    _dates = sorted({d for rd in ranked_by_date for d in rd}) if _sleeve_mode else sorted(ranked_by_date)
+    for s_date in _dates:
         pos = bisect.bisect_right(days, s_date)
         if pos < len(days):
             exec_by_day[days[pos]] = s_date
@@ -2214,11 +2815,19 @@ def _fast_placebo_nav(
         if day in exec_by_day:
             s_date = exec_by_day[day]
             open_nav = cash + sum(q * (_px(e, day, True) or stale.get(e, 0.0)) for e, q in qty.items())
-            desired, _ = _select(
-                spec, data, s_date, ranked_by_date.get(s_date, []),
-                veto_by_date.get(s_date, frozenset()), frozenset(qty),
-                open_nav, float(exec_scales.get(day, 1.0)),
-            )
+            if _sleeve_mode:
+                desired, _, _info = _select_sleeves(
+                    spec, data, s_date,
+                    [rd.get(s_date, []) for rd in ranked_by_date],
+                    [vd.get(s_date, frozenset()) for vd in veto_by_date],
+                    frozenset(qty), open_nav, float(exec_scales.get(day, 1.0)),
+                )
+            else:
+                desired, _ = _select(
+                    spec, data, s_date, ranked_by_date.get(s_date, []),
+                    veto_by_date.get(s_date, frozenset()), frozenset(qty),
+                    open_nav, float(exec_scales.get(day, 1.0)),
+                )
             for ent in list(qty.keys()):
                 px = _px(ent, day, True)
                 if px is None or px <= 0.0:
@@ -2270,8 +2879,8 @@ def compute_placebos(
     spec: TrialSpec,
     data: EngineData,
     result: Mapping[str, Any],
-    ranked_by_date: Mapping[str, List[Tuple[str, float]]],
-    veto_by_date: Mapping[str, frozenset],
+    ranked_by_date: Any,
+    veto_by_date: Any,
     strongest_prove_cagr: float,
     *,
     draws: int = PLACEBO_DRAWS,
@@ -2289,18 +2898,26 @@ def compute_placebos(
     obs_stats = _slice_stats(dates, nav_pt)
     obs_excess = float(obs_stats["cagr"] - strongest_prove_cagr) if math.isfinite(obs_stats["cagr"]) else float("nan")
     null_excess: List[float] = []
-    for _ in range(int(draws)):
-        shuffled: Dict[str, List[Tuple[str, float]]] = {}
-        for s_date, rows in ranked_by_date.items():
+    def _shuffle_ranked(ranked_map: Mapping[str, List[Tuple[str, float]]]) -> Dict[str, List[Tuple[str, float]]]:
+        out_sh: Dict[str, List[Tuple[str, float]]] = {}
+        for s_date, rows in ranked_map.items():
             if len(rows) < 2:
-                shuffled[s_date] = list(rows)
+                out_sh[s_date] = list(rows)
                 continue
             ents = [e for e, _ in rows]
             scs = np.asarray([s for _, s in rows], dtype=np.float64)
             rng.shuffle(scs)
             pairs = sorted(zip(ents, scs), key=lambda t: (-t[1], t[0]))
-            shuffled[s_date] = [(e, float(s)) for e, s in pairs]
-        navs = _fast_placebo_nav(spec, data, shuffled, veto_by_date, result.get("exec_scales", {}))
+            out_sh[s_date] = [(e, float(s)) for e, s in pairs]
+        return out_sh
+
+    for _ in range(int(draws)):
+        if getattr(spec, "sleeves", None):
+            # Shuffle each sleeve's scores independently (same-date null per sleeve).
+            shuffled_any: Any = [_shuffle_ranked(rd) for rd in ranked_by_date]
+        else:
+            shuffled_any = _shuffle_ranked(ranked_by_date)
+        navs = _fast_placebo_nav(spec, data, shuffled_any, veto_by_date, result.get("exec_scales", {}))
         st = _slice_stats(dates, navs)
         if math.isfinite(st["cagr"]):
             null_excess.append(float(st["cagr"] - strongest_prove_cagr))
@@ -2698,7 +3315,7 @@ def _write_postmortem_file(
         f"# {trial_id} post-mortem (T-275 factor loop)",
         "",
         f"- Snapshot: `{data.snapshot_name}`; spec hash `{spec.spec_hash()}`; phase `{spec.phase}`",
-        f"- Score: {list(spec.score)}; n_stocks {spec.n_stocks}; weighting `{spec.weighting}`; "
+        f"- Score: {list(spec.score)}; n_stocks {spec.n_stocks}; sleeves {spec.sleeves}; weighting `{spec.weighting}`; "
         f"rank_buffer {spec.rank_buffer}; cash `{spec.cash_rule}`; stop {spec.stop_rule}",
         f"- Filters: {list(spec.filters) or 'none'}; vetoes: {list(spec.vetoes) or 'none'}",
         f"- Compute seconds (warm cache): {_num(seconds, 2)}",
@@ -2851,6 +3468,29 @@ def _write_postmortem_file(
         f"(Rs {_num(_v3.get('forced_sell_value_inr'), 0)}).",
         "",
     ]
+    _v4 = result.get("v4") or {}
+    lines += [
+        "",
+        "## Engine v4 sleeves",
+        "",
+        f"Sleeves enabled: {_v4.get('enabled', False)}; spec sleeves: {spec.sleeves}.",
+        f"Method: {_v4.get('method', 'n/a')}",
+        f"Average overlap between sleeves: {_num(_v4.get('avg_overlap_share'), 3)} share of unique names "
+        f"({_num(_v4.get('avg_overlap_names'), 1)} names per rebalance).",
+        "",
+        "| Sleeve | Weight | n_stocks | Names ever | Avg membership | P&L (Rs) | Drawdown contribution |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for _ps in _v4.get("per_sleeve") or []:
+        lines.append(
+            f"| {_ps.get('index')} | {_num(_ps.get('weight'), 2)} | {_ps.get('n_stocks')} | "
+            f"{_ps.get('n_names_ever')} | {_num(_ps.get('avg_membership_size'), 1)} | "
+            f"{float(_ps.get('pnl_inr', 0.0)):,.0f} | {_pct(_ps.get('dd_contribution'))} |"
+        )
+    lines.append(f"Unattributed P&L (Rs): {float(_v4.get('unattributed_pnl_inr', 0.0)):,.0f}.")
+    lines.append(
+        f"Drawdown window: peak {_v4.get('dd_peak_day')}, trough {_v4.get('dd_trough_day')} "
+        "(contributions are attributed holdings value lost from the worst-drawdown episode peak day to its trough day, as a share of the NAV on that peak day).")
     lines += [
         "",
         "## Why it worked or failed",
