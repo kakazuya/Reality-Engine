@@ -13,11 +13,21 @@ it, and writes a post-mortem skeleton to ``tasks/backtests/postmortems/``.
 Deliberate differences from ``forward_backtest.run_portfolio_book`` (the
 10%-allocation FRAMEWORK book): this engine runs the full Rs 1 crore capital
 (Shivam's week universe, OBJECTIVE section 2), caps each position at
-``0.10 * ADV20`` and records how many sessions a 2%-per-day build would need,
+``0.10 * ADV20``, requires at least 15 valid ADV sessions for its universe
+test (the shared ``trading_limits.ADV_MIN_SESSIONS`` stays 5 for other
+callers), and records how many sessions a 2%-per-day build would need,
 applies vetoes with backfill, and nets realised gains/losses per financial
-year for same-year set-off. Scoring convention, ADV, penny gate, causal
-regime/drawdown helpers, placebo shuffling and tax primitives are reused
-from ``forward_backtest`` / ``trading_limits`` unchanged.
+year for same-year set-off. Scoring convention, ADV matrix, penny gate,
+causal regime/drawdown helpers, placebo shuffling and tax primitives are
+reused from ``forward_backtest`` / ``trading_limits`` unchanged.
+
+Future-outcome panel columns (realised/future returns and their
+``known_*`` dates) are refused as score, filter, veto or extra-feature
+columns: they may be used only as the evaluation target. Legitimate
+point-in-time estimate columns (``fwd_ey_1y*``, ``fwd_pe_1y``,
+``fwd_ocf_yield_1y``, ``fwd_p_sales_1y``, ``fwd_ev_ebitda_1y``,
+``fwd_ebitda_ev_1y``, ``fwd_value_rank``, ``fwd_vs_ttm_ey_spread``,
+``fwd_valuation_guard``, ``est_*``) are not blocked.
 
 Usage::
 
@@ -74,7 +84,13 @@ WINDOWS: Dict[str, Tuple[str, str]] = {
 }
 PLACEBO_DRAWS = 20
 MONTH_SHUFFLE_DRAWS = 20
+PLACEBO_BASIS = "pre_tax_cost_only"
 NW_LAGS = 10
+# This engine's universe test needs >=15 valid ADV sessions. The shared
+# ``trading_limits.ADV_MIN_SESSIONS`` (5) is unchanged for other callers;
+# only the ADV matrix values it produces are reused here.
+ENGINE_ADV_MIN_SESSIONS = 15
+ADV_MIN_SESSIONS_ENGINE = ENGINE_ADV_MIN_SESSIONS
 DEFAULT_LEDGER_DIR = Path("D:/RealityEngine/backtest_ledger")
 DEFAULT_CACHE_DIR = Path("D:/RealityEngine/w3/cache")
 DEFAULT_LOCK_DIR = Path("D:/RealityEngine/w3/locks")
@@ -101,6 +117,71 @@ def _finite(x: Any) -> Optional[float]:
     except (TypeError, ValueError):
         return None
     return v if math.isfinite(v) else None
+
+
+# --------------------------------------------------------------------------- #
+# Future-outcome columns: refused as signal inputs (T-275 fix round 1)
+# --------------------------------------------------------------------------- #
+# Exact future values in the forward panel (`forward_fundamentals_store.COLUMNS`)
+# and the columns `prepare_forward_panel` derives from them
+# (`realised_*_1y` from `fwd_1y_*`, `excess_126/252` from `ret_ex_*`).
+FORBIDDEN_OUTCOME_COLUMNS = frozenset({
+    "ret_ex_6m", "ret_ex_12m", "ret_ex_24m",
+    "known_6m", "known_12m", "known_24m",
+    "fwd_1y_rev", "fwd_1y_pat", "fwd_1y_ocf", "fwd_1y_known_date",
+    "realised_rev_1y", "realised_pat_1y", "realised_ocf_1y",
+    "realised_rev_growth_1y", "realised_pat_growth_1y", "realised_ocf_growth_1y",
+    "realised_ocf_pat_1y",
+    "excess_126", "excess_252",
+    "surprise_rev", "surprise_pat", "surprise_ocf",
+    "surprise_rev_growth", "surprise_pat_growth", "surprise_ocf_growth",
+})
+FORBIDDEN_SCORE_COLUMNS = FORBIDDEN_OUTCOME_COLUMNS
+FORBIDDEN_OUTCOME_PREFIXES: Tuple[str, ...] = (
+    "ret_ex_", "known_", "fwd_1y_", "realised_", "excess_", "surprise_",
+)
+# Point-in-time estimate columns that must stay usable. Checked against
+# `STAGE2_V2_OPTIONAL_FACTORS` (`earnings_yield_recurring`, not a `fwd_*`
+# name) and the panel schema: every legitimate `fwd_*` column in
+# `COLUMNS` / `FWD_VALUATION_COLS` is listed here, and every other
+# `fwd_*` name is a future outcome.
+ALLOWED_ESTIMATE_COLUMNS = frozenset({
+    "fwd_pe_1y", "fwd_ocf_yield_1y", "fwd_p_sales_1y", "fwd_ev_ebitda_1y",
+    "fwd_ebitda_ev_1y", "fwd_value_rank", "fwd_vs_ttm_ey_spread",
+    "fwd_valuation_guard",
+})
+ALLOWED_ESTIMATE_PREFIXES: Tuple[str, ...] = ("fwd_ey_1y", "est_")
+
+
+def is_future_outcome_column(col: Any) -> bool:
+    """True if ``col`` is a future/realised outcome, never a PIT signal."""
+    c = str(col)
+    if c in ALLOWED_ESTIMATE_COLUMNS or c.startswith(ALLOWED_ESTIMATE_PREFIXES):
+        return False
+    if c in FORBIDDEN_OUTCOME_COLUMNS or c.startswith(FORBIDDEN_OUTCOME_PREFIXES):
+        return True
+    # Any other `fwd_*` column is a future outcome (`fwd_1y_*`,
+    # `fwd_ret_*`, ...); the legitimate estimates are allowlisted above.
+    return c.startswith("fwd_")
+
+
+is_forbidden_outcome_column = is_future_outcome_column
+is_forbidden_score_column = is_future_outcome_column
+
+
+def reject_future_outcome_column(col: Any, where: str = "score") -> str:
+    """Return ``col`` or raise ValueError if it is a future outcome."""
+    c = str(col)
+    if is_future_outcome_column(c):
+        raise ValueError(
+            f"future-outcome column {c!r} refused as {where}: it is a realised/future "
+            "value that may be used only as the evaluation target, not as a "
+            "score, filter, veto or extra feature"
+        )
+    return c
+
+
+check_no_future_outcome_column = reject_future_outcome_column
 
 
 # --------------------------------------------------------------------------- #
@@ -144,6 +225,7 @@ class TrialSpec:
         if not self.score:
             raise ValueError("score must name at least one (column, sign, weight)")
         for col, sign, wt in self.score:
+            reject_future_outcome_column(col, "score")
             if int(sign) not in (1, -1):
                 raise ValueError(f"score sign for {col!r} must be +1 or -1, got {sign}")
             if not (math.isfinite(float(wt)) and float(wt) > 0.0):
@@ -161,6 +243,7 @@ class TrialSpec:
             for r in rules:
                 if not {"column", "op", "value"} <= set(r):
                     raise ValueError(f"{name} entry needs column/op/value: {r!r}")
+                reject_future_outcome_column(r["column"], name[:-1] if name.endswith("s") else name)
                 if r["op"] not in _FILTER_OPS and r["op"] != "in":
                     raise ValueError(f"{name} op must be one of {_FILTER_OPS} or 'in', got {r['op']!r}")
 
@@ -208,11 +291,25 @@ def run_window(spec: TrialSpec) -> Tuple[str, str]:
 
 # --------------------------------------------------------------------------- #
 # Tax: snapshot tax_rules when present, else the sip_backtest schedule.
-# Lots are FIFO; ST and LT gains/losses net within each financial year
-# (same-year set-off). Tax is charged incrementally on each sale as
-# tax(running FY net) minus tax already charged this FY, so a later loss in
-# the same FY refunds tax already taken. Cross-bucket set-off (ST loss
-# against LT gain) is not modelled, matching forward_backtest.
+# Lots are FIFO. Each realised gain is taxed at the rate in force on its
+# own sale date (snapshot `tax_rules` rows: `stcg_rate` 0.15 to 2024-07-22
+# then 0.20, `ltcg_rate` 0.10 then 0.125, `ltcg_exemption_inr` Rs 1,25,000
+# from 2024-04-01; the fallback `sip_backtest.TAX_SCHEDULE` splits at
+# 2024-07-23 with exemption Rs 1,00,000 then Rs 1,25,000). Gains/losses are
+# pooled per FY by bucket and sell-date rate regime and re-totalled on
+# every sale, so a mid-FY rate change never re-taxes earlier gains at the
+# new rate. Losses net within the same bucket first (ST vs ST, LT vs LT;
+# a loss pool offsets the latest other-regime gain pools first, leaving
+# the earliest gains taxed at their own rates); an excess short-term loss
+# then offsets long-term gains in the same FY (latest pools first, before
+# the LT exemption), while a long-term loss never offsets short-term
+# gains. The LT exemption is applied chronologically to the remaining LT
+# gains, up to the largest exemption cap in force for pools seen so far
+# in the FY. Tax is charged incrementally as tax(running FY total) minus
+# tax already charged this FY, so a later loss refunds tax already taken.
+# The `cess_rate` (and `surcharge_cap_cg`) rows in `tax_rules` are ignored,
+# by this engine and by the repo `sip_backtest` schedule alike: no cess or
+# surcharge is charged anywhere in these books.
 # --------------------------------------------------------------------------- #
 def load_tax_rules(con: Any) -> Optional[List[Dict[str, Any]]]:
     """Read ``tax_rules`` (rule/value/effective window) or None when absent."""
@@ -234,7 +331,12 @@ def load_tax_rules(con: Any) -> Optional[List[Dict[str, Any]]]:
 
 
 def tax_rates_for(sell_date: str, rules: Optional[Sequence[Dict[str, Any]]]) -> Tuple[float, float, float]:
-    """(stcg_rate, ltcg_rate, ltcg_exemption) for a sell date."""
+    """(stcg_rate, ltcg_rate, ltcg_exemption) for a sell date.
+
+    Only the ``stcg_rate``, ``ltcg_rate`` and ``ltcg_exemption_inr`` rows
+    of ``tax_rules`` are read; ``cess_rate``/``surcharge_cap_cg`` rows are
+    deliberately ignored (see the tax section note above).
+    """
     day = str(sell_date)[:10]
     if rules:
         vals: Dict[str, float] = {}
@@ -248,26 +350,108 @@ def tax_rates_for(sell_date: str, rules: Optional[Sequence[Dict[str, Any]]]) -> 
 
 
 class FiscalYearTax:
-    """Incremental FY-netted capital-gains tax over FIFO sale fragments."""
+    """Incremental FY-netted capital-gains tax over FIFO sale fragments.
+
+    Fragments are pooled per FY by bucket and the rate regime in force on
+    their own sale date, and the FY total is recomputed from those pools
+    on every charge (see the tax section note for the netting order).
+    Each gain therefore keeps its own sale-date rate across a mid-FY rate
+    change such as 2024-07-23. ``charge`` returns the change in the FY
+    total since the previous charge (negative = refund).
+    """
 
     def __init__(self, rules: Optional[Sequence[Dict[str, Any]]] = None) -> None:
         self.rules = list(rules) if rules else None
         self._net_st: Dict[str, float] = {}
         self._net_lt: Dict[str, float] = {}
         self._paid: Dict[str, float] = {}
+        # fy -> {rate_key: {"net": signed amount, "first": earliest date, ...}}
+        self._st_pools: Dict[str, Dict[float, Dict[str, Any]]] = {}
+        self._lt_pools: Dict[str, Dict[Tuple[float, float], Dict[str, Any]]] = {}
 
-    def _tax_on_net(self, fy: str, sell_date: str) -> float:
-        stcg, ltcg, exempt = tax_rates_for(sell_date, self.rules)
-        tax = max(0.0, self._net_st.get(fy, 0.0)) * stcg
-        tax += max(0.0, self._net_lt.get(fy, 0.0) - exempt) * ltcg
-        return tax
+    @staticmethod
+    def _offset_pools(pools: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], float]:
+        """Net loss pools against gain pools (latest gains first).
+
+        ``pools`` are chronological dicts with a signed ``net``. Returns
+        the remaining positive pools (copies with ``amount`` set) and the
+        excess loss that no gain in this bucket could absorb.
+        """
+        gains = [dict(p, amount=float(p["net"])) for p in pools if float(p["net"]) > 0.0]
+        excess = 0.0
+        for p in pools:
+            net = float(p["net"])
+            if net >= 0.0:
+                continue
+            rem = -net
+            for g in reversed(gains):  # latest gain pools first
+                if rem <= 0.0:
+                    break
+                take = min(rem, float(g["amount"]))
+                g["amount"] = float(g["amount"]) - take
+                rem -= take
+            excess += rem
+        gains = [g for g in gains if float(g["amount"]) > 1e-9]
+        return gains, excess
+
+    def _fy_tax(self, fy: str) -> float:
+        """Total tax for one FY from its rate-regime pools."""
+        st_pools = sorted(
+            self._st_pools.get(fy, {}).values(),
+            key=lambda p: (str(p["first"]), float(p["rate"])),
+        )
+        lt_pools = sorted(
+            self._lt_pools.get(fy, {}).values(),
+            key=lambda p: (str(p["first"]), float(p["rate"])),
+        )
+        st_gains, excess_st_loss = self._offset_pools(st_pools)
+        tax = sum(float(g["amount"]) * float(g["rate"]) for g in st_gains)
+        lt_gains, _excess_lt_loss = self._offset_pools(lt_pools)
+        # An excess ST loss offsets LT gains (latest pools first) before
+        # the LT exemption; an excess LT loss never offsets ST gains.
+        if excess_st_loss > 0.0 and lt_gains:
+            rem = float(excess_st_loss)
+            for g in reversed(lt_gains):
+                if rem <= 0.0:
+                    break
+                take = min(rem, float(g["amount"]))
+                g["amount"] = float(g["amount"]) - take
+                rem -= take
+            lt_gains = [g for g in lt_gains if float(g["amount"]) > 1e-9]
+        exempt_used = 0.0
+        cap_seen = 0.0
+        for g in lt_gains:  # chronological exemption consumption
+            cap_seen = max(cap_seen, float(g["exempt"]))
+            exempt_take = min(float(g["amount"]), max(0.0, cap_seen - exempt_used))
+            exempt_used += exempt_take
+            tax += (float(g["amount"]) - exempt_take) * float(g["rate"])
+        return float(tax)
+
+    def _tax_on_net(self, fy: str, sell_date: str = "") -> float:
+        """FY total tax from the pools (kept for callers of the old API).
+
+        ``sell_date`` no longer selects a single rate for the whole FY:
+        every pool keeps the rate in force on its own sale dates.
+        """
+        return self._fy_tax(fy)
 
     def charge(self, sell_date: str, st_gain: float, lt_gain: float) -> float:
         """Record one sale fragment; return the incremental tax due now."""
-        fy = tl.sb.fy_of(str(sell_date)[:10])
+        day = str(sell_date)[:10]
+        fy = tl.sb.fy_of(day)
+        stcg, ltcg, exempt = tax_rates_for(day, self.rules)
         self._net_st[fy] = self._net_st.get(fy, 0.0) + float(st_gain)
         self._net_lt[fy] = self._net_lt.get(fy, 0.0) + float(lt_gain)
-        due_total = self._tax_on_net(fy, str(sell_date)[:10])
+        st_pool = self._st_pools.setdefault(fy, {}).setdefault(
+            float(stcg), {"net": 0.0, "first": day, "rate": float(stcg)})
+        st_pool["net"] = float(st_pool["net"]) + float(st_gain)
+        st_pool["first"] = min(str(st_pool["first"]), day)
+        lt_key = (float(ltcg), float(exempt))
+        lt_pool = self._lt_pools.setdefault(fy, {}).setdefault(
+            lt_key, {"net": 0.0, "first": day, "rate": float(ltcg), "exempt": float(exempt)})
+        lt_pool["net"] = float(lt_pool["net"]) + float(lt_gain)
+        lt_pool["first"] = min(str(lt_pool["first"]), day)
+        due_total = self._fy_tax(fy)
         incr = due_total - self._paid.get(fy, 0.0)
         self._paid[fy] = due_total
         return incr
@@ -384,6 +568,7 @@ def eval_rule_mask(df: pd.DataFrame, rules: Sequence[Mapping[str, Any]]) -> pd.S
     """Boolean mask of rows passing every {column, op, value} rule."""
     mask = pd.Series(True, index=df.index)
     for r in rules or []:
+        reject_future_outcome_column(r["column"], "filter/veto")
         col = str(r["column"])
         if col not in df.columns:
             raise KeyError(f"panel lacks column {col!r} needed by filter/veto {dict(r)!r}")
@@ -443,6 +628,9 @@ def pit_join_features(
         raise ValueError("extra features must carry known_at or date")
     ex["_known"] = pd.to_datetime(ex[known_col])
     drop = {"entity_id", "isin", "date", "known_at", "_known"}
+    for c in ex.columns:
+        if c not in drop:
+            reject_future_outcome_column(c, "extra feature")
     value_cols = [c for c in ex.columns if c not in drop]
     value_cols = [c for c in value_cols if pd.api.types.is_numeric_dtype(ex[c])]
     if not value_cols:
@@ -475,6 +663,9 @@ class EngineData:
     fingerprint_parts: Dict[str, Any]
     isin_to_entity: Dict[str, str]
     panel_meta: Dict[str, Any]  # (date, entity) -> sector/size lookups
+    # Valid-session count (capped at ADV_WINDOW) behind each ADV value;
+    # the engine universe test requires >= ENGINE_ADV_MIN_SESSIONS (15).
+    adv_sessions_mat: Optional[np.ndarray] = None
 
     @property
     def all_days(self) -> List[str]:
@@ -521,6 +712,40 @@ def _normalize_panel(panel: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
+def _adv_sessions_matrix(daily_market: pd.DataFrame, ctx: Any) -> Optional[np.ndarray]:
+    """Valid traded-value sessions behind each ADV cell, capped at 20.
+
+    Mirrors ``forward_backtest._compute_adv_array``: the count is the
+    number of valid ``value_inr`` sessions up to and including that row
+    for the entity, capped at ``ADV_WINDOW`` (the deque length). The
+    shared helper itself is unchanged (minimum 5); this engine then
+    requires at least ``ENGINE_ADV_MIN_SESSIONS`` (15) of them.
+    """
+    if daily_market is None or len(daily_market) == 0 or "value_inr" not in daily_market.columns:
+        return None
+    if not getattr(ctx, "ent_to_idx", None) or not getattr(ctx, "all_days", None):
+        return None
+    frame = daily_market.copy()
+    frame["entity_id"] = frame["entity_id"].astype(str)
+    frame["date"] = pd.to_datetime(frame["date"]).dt.strftime("%Y-%m-%d")
+    frame["_valid"] = np.isfinite(fb._clean_pos_np(frame["value_inr"]))
+    frame = frame.sort_values(["entity_id", "date"], kind="mergesort")
+    frame = frame.drop_duplicates(["entity_id", "date"], keep="last")
+    frame["_count"] = (
+        frame.groupby("entity_id")["_valid"].cumsum().clip(upper=float(ADV_WINDOW))
+    )
+    ent_inv = frame["entity_id"].map(ctx.ent_to_idx)
+    day_inv = frame["date"].map(ctx.all_idx)
+    keep = ent_inv.notna() & day_inv.notna()
+    if not bool(keep.any()):
+        return None
+    mat = np.full((len(ctx.ent_to_idx), len(ctx.all_days)), np.nan, dtype=np.float64)
+    mat[ent_inv[keep].astype(int).to_numpy(), day_inv[keep].astype(int).to_numpy()] = (
+        frame.loc[keep, "_count"].to_numpy(dtype=np.float64)
+    )
+    return mat
+
+
 def build_engine_data_from_frames(
     panel: pd.DataFrame,
     daily_market: pd.DataFrame,
@@ -547,6 +772,7 @@ def build_engine_data_from_frames(
         fingerprint_parts={"snapshot_name": snapshot_name, "source": "frames"},
         isin_to_entity=_isin_entity_map(prep),
         panel_meta=_panel_meta(prep),
+        adv_sessions_mat=_adv_sessions_matrix(daily_market, ctx),
     )
 
 
@@ -639,6 +865,7 @@ def build_engine_data(
         panel=prep, ctx=ctx, index_closes=index_closes, tax_rules=tax_rules,
         snapshot_name=snapshot.name, fingerprint_parts=parts,
         isin_to_entity=isin_map, panel_meta=_panel_meta(prep),
+        adv_sessions_mat=_adv_sessions_matrix(daily, ctx),
     )
 
 
@@ -679,9 +906,44 @@ def _ctx_at(data: EngineData, ent: str, day: str, which: str) -> Optional[float]
     return v if v == v else None
 
 
+def _adv_sessions_at(data: EngineData, ent: str, s_date: str) -> Optional[float]:
+    """Valid ADV sessions behind the ADV cell at ``s_date`` (capped at 20)."""
+    mat = getattr(data, "adv_sessions_mat", None)
+    if mat is not None:
+        ctx = data.ctx
+        ei = ctx.ent_to_idx.get(ent)
+        di = ctx.all_idx.get(str(s_date)[:10])
+        if ei is None or di is None or mat.shape != (len(ctx.ent_to_idx), len(ctx.all_days)):
+            return None
+        v = float(mat[ei, di])
+        return v if v == v else None
+    # Legacy EngineData built without the sessions matrix: count valid
+    # raw sessions up to the signal (the ADV deque holds the last 20
+    # valid sessions whenever they occurred), capped at ADV_WINDOW.
+    ctx = data.ctx
+    ei = ctx.ent_to_idx.get(ent)
+    di = ctx.all_idx.get(str(s_date)[:10])
+    if ei is None or di is None:
+        return None
+    upto = np.asarray(ctx.raw_mat[ei, :di + 1], dtype=np.float64)
+    total = int(np.sum(np.isfinite(upto) & (upto > 0.0)))
+    return float(min(total, ADV_WINDOW))
+
+
 def _adv_at(data: EngineData, ent: str, s_date: str) -> Optional[float]:
-    """20-session ADV through the signal close (causal), via the cached matrix."""
-    return _ctx_at(data, ent, s_date, "adv_mat")
+    """20-session ADV through the signal close (causal), via the cached matrix.
+
+    Returns None unless at least ``ENGINE_ADV_MIN_SESSIONS`` (15) valid
+    sessions back the ADV value. The shared ADV helper still uses its
+    minimum of 5 (``trading_limits.ADV_MIN_SESSIONS``) for other callers.
+    """
+    adv = _ctx_at(data, ent, s_date, "adv_mat")
+    if adv is None:
+        return None
+    sess = _adv_sessions_at(data, ent, s_date)
+    if sess is None or sess < float(ENGINE_ADV_MIN_SESSIONS):
+        return None
+    return adv
 
 
 def _raw_at_signal(data: EngineData, ent: str, s_date: str) -> Optional[float]:
@@ -763,6 +1025,13 @@ def _prepare_signals(
     spec: TrialSpec, data: EngineData
 ) -> Tuple[Dict[str, List[Tuple[str, float]]], Dict[str, frozenset], pd.Series]:
     """Per-signal-date ranked eligible names (score desc, entity asc on ties)."""
+    # Refuse future-outcome columns again here (defence in depth: TrialSpec
+    # already rejects them at construction).
+    for c in spec.score_cols:
+        reject_future_outcome_column(c, "score")
+    for rules, where in ((spec.filters, "filter"), (spec.vetoes, "veto")):
+        for r in rules or []:
+            reject_future_outcome_column(r["column"], where)
     panel = data.panel
     missing = [c for c in spec.score_cols if c not in panel.columns]
     if missing:
@@ -1104,7 +1373,12 @@ def compute_placebos(
     draws: int = PLACEBO_DRAWS,
     seed: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """Same-date shuffle p (cost-only excess CAGR) + shuffled-month DD p."""
+    """Same-date shuffle p (cost-only excess CAGR) + shuffled-month DD p.
+
+    The shuffle p is pre-tax and cost-only (``placebo_basis``): observed
+    and null NAVs both exclude tax, so the placebo p-value is
+    anti-conservative when after-tax excess is small.
+    """
     rng = np.random.default_rng(int(spec.spec_hash()[:8], 16) if seed is None else int(seed))
     dates = list(result["dates"])
     nav_pt = np.asarray(result["nav_pre_tax"], dtype=np.float64)
@@ -1153,6 +1427,7 @@ def compute_placebos(
         if null_dd and math.isfinite(obs_dd) else 1.0
     )
     return {
+        "placebo_basis": PLACEBO_BASIS,
         "observed_excess_cagr_pretax": obs_excess,
         "placebo_excess_cagrs": null_excess,
         "placebo_p": float(p_placebo),
@@ -1335,6 +1610,7 @@ def _ledger_row(
         "run_deflated_sharpe": float("nan"), "dd_brake_trims": 0,
         "trial_id": spec.trial_id, "spec_phase": spec.phase,
         "n_beaten": float("nan"), "passes_all_five": None,
+        "placebo_basis": PLACEBO_BASIS,
         "placebo_p": float("nan"), "shuffled_month_p": float("nan"),
         "compute_seconds": round(float(seconds), 3), "pretax_cagr": float("nan"),
         "brake_scaled_rebalances": 0, "name_capped": float("nan"),
@@ -1377,6 +1653,7 @@ def _ledger_row(
         "dd_brake_trims": int(result.get("brake_scaled_rebalances", 0)),
         "brake_scaled_rebalances": int(result.get("brake_scaled_rebalances", 0)),
         "n_beaten": int(verdict["n_beaten"]), "passes_all_five": bool(verdict["passes_all_five"]),
+        "placebo_basis": str((placebos or {}).get("placebo_basis") or PLACEBO_BASIS),
         "placebo_p": float((placebos or {}).get("placebo_p", float("nan"))),
         "shuffled_month_p": float((placebos or {}).get("shuffled_month_p", float("nan"))),
         "pretax_cagr": float(pret["cagr"]),
@@ -1599,6 +1876,13 @@ def _write_postmortem_file(
         f"Same-date shuffle p (cost-only excess CAGR vs strongest): {_num((placebos or {}).get('placebo_p'), 3)} "
         f"(observed {_pct((placebos or {}).get('observed_excess_cagr_pretax'))}, null mean {_pct((placebos or {}).get('placebo_mean'))}). "
         f"Shuffled-month-order p (max DD): {_num((placebos or {}).get('shuffled_month_p'), 3)}.",
+        "",
+        f"- Placebo basis: `{(placebos or {}).get('placebo_basis') or PLACEBO_BASIS}` "
+        "(`placebo_basis=pre_tax_cost_only`): cost-only and pre-tax; the shuffles reuse "
+        "the observed cash scales and run without tax or trailing stops.",
+        "- The placebo p-value is anti-conservative when after-tax excess is small: "
+        "tax drag is absent from both the observed and null placebo paths, so a "
+        "pre-tax edge can look significant while the after-tax edge is not.",
         "",
         "## Why it worked or failed",
         "",

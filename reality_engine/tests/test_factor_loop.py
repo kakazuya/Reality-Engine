@@ -83,6 +83,20 @@ def test_synthetic_best_stock_known_nav(synth_data):
     assert out["verdict"]["n_beaten"] == 0  # flat synthetic indices: Sharpe ties lose
 
 
+def test_engine_adv_requires_15_sessions_shared_helper_stays_5():
+    assert tl.ADV_MIN_SESSIONS == 5  # shared helper unchanged for other callers
+    assert fl.ENGINE_ADV_MIN_SESSIONS == 15
+    panel, mkt, idx = _synthetic_frames()
+    # E00: only the sessions up to 2020-12-10 plus the signal date itself,
+    # so its ADV (mean of >=5 values) exists but backs <15 sessions.
+    keep = ~((mkt["entity_id"] == "E00") & (mkt["date"] > "2020-12-10") & (mkt["date"] != "2020-12-31"))
+    data = fl.build_engine_data_from_frames(panel, mkt[keep].reset_index(drop=True), idx)
+    assert fl._adv_sessions_at(data, "E00", "2020-12-31") < 15
+    assert fl._adv_at(data, "E00", "2020-12-31") is None  # refused by the engine universe test
+    assert fl._adv_sessions_at(data, "E01", "2020-12-31") >= 15
+    assert fl._adv_at(data, "E01", "2020-12-31") is not None
+
+
 def test_cost_tax_fy_netting_handcomputed():
     tax = fl.FiscalYearTax(None)
     # ST gain Rs 2,00,000 in FY21 at 15% = Rs 30,000.
@@ -94,6 +108,54 @@ def test_cost_tax_fy_netting_handcomputed():
     # Post-2024-07-23 STCG is 20%.
     assert fl.tax_rates_for("2024-08-01", None) == (0.20, 0.125, 125_000.0)
     assert fl.tax_rates_for("2021-03-31", None) == (0.15, 0.10, 100_000.0)
+
+
+def test_tax_rate_change_is_not_retroactive():
+    # Hand-computed across 2024-07-23 (FY25): each gain keeps its own
+    # sale-date rate. The pre-change Rs 2,00,000 ST gain is taxed at 15%
+    # (Rs 30,000) and must NOT be re-taxed at 20% when the later gain
+    # arrives; the post-change Rs 2,00,000 is taxed at 20% (Rs 40,000).
+    tax = fl.FiscalYearTax(None)
+    assert tax.charge("2024-06-10", 200_000.0, 0.0) == pytest.approx(30_000.0)
+    assert tax.charge("2024-08-10", 200_000.0, 0.0) == pytest.approx(40_000.0)
+    # A later FY25 ST loss of Rs 3,00,000 offsets the latest (post-change)
+    # gain first: refund 2,00,000*20% + 1,00,000*15% = Rs 55,000, leaving
+    # the first Rs 1,00,000 taxed at 15%.
+    assert tax.charge("2024-09-10", -300_000.0, 0.0) == pytest.approx(-55_000.0)
+
+
+def test_tax_lt_spanning_rate_change_with_tax_rules():
+    # Snapshot-shaped tax_rules rows: STCG 15%->20% and LTCG 10%->12.5% on
+    # 2024-07-23, LT exemption Rs 1,25,000 from 2024-04-01. The cess row
+    # is present and must be ignored (no 4% uplift anywhere below).
+    rules = [
+        {"rule": "stcg_rate", "value": 0.15, "from": "1900-01-01", "to": "2024-07-22"},
+        {"rule": "stcg_rate", "value": 0.20, "from": "2024-07-23", "to": "9999-12-31"},
+        {"rule": "ltcg_rate", "value": 0.10, "from": "1900-01-01", "to": "2024-07-22"},
+        {"rule": "ltcg_rate", "value": 0.125, "from": "2024-07-23", "to": "9999-12-31"},
+        {"rule": "ltcg_exemption_inr", "value": 125_000.0, "from": "2024-04-01", "to": "9999-12-31"},
+        {"rule": "cess_rate", "value": 0.04, "from": "2024-04-01", "to": "9999-12-31"},
+    ]
+    assert fl.tax_rates_for("2024-06-10", rules) == (0.15, 0.10, 125_000.0)
+    tax = fl.FiscalYearTax(rules)
+    # LT Rs 2,25,000 before the change: exempt 1,25,000, tax 10% of 1,00,000.
+    assert tax.charge("2024-06-10", 0.0, 225_000.0) == pytest.approx(10_000.0)
+    # LT Rs 2,00,000 after the change: exemption exhausted, tax 12.5%.
+    assert tax.charge("2024-08-10", 0.0, 200_000.0) == pytest.approx(25_000.0)
+
+
+def test_tax_cross_bucket_setoff():
+    # ST loss offsets LT gain in the same FY (Indian law): LT Rs 3,00,000
+    # in FY22 (exempt 1,00,000, tax 20,000), then an ST loss of Rs 1,00,000
+    # leaves LT net Rs 2,00,000, tax Rs 10,000 (increment -10,000).
+    tax = fl.FiscalYearTax(None)
+    assert tax.charge("2021-06-01", 0.0, 300_000.0) == pytest.approx(20_000.0)
+    assert tax.charge("2021-07-01", -100_000.0, 0.0) == pytest.approx(-10_000.0)
+    # LT loss never offsets ST gain: fresh FY, ST Rs 2,00,000 taxed 30,000,
+    # an LT loss of Rs 1,00,000 then changes nothing.
+    tax2 = fl.FiscalYearTax(None)
+    assert tax2.charge("2021-06-01", 200_000.0, 0.0) == pytest.approx(30_000.0)
+    assert tax2.charge("2021-07-01", 0.0, -100_000.0) == pytest.approx(0.0)
 
 
 def test_spec_roundtrip_hash_and_validation():
@@ -110,6 +172,69 @@ def test_spec_roundtrip_hash_and_validation():
         _spec(score=(("sig", 0, 1.0),))
     with pytest.raises(ValueError):
         _spec(phase="live")  # needs lock_id at construction
+
+
+# --------------------------------------------------------------------------- #
+# Future-outcome columns are refused as scores/filters/vetoes/extra features
+# --------------------------------------------------------------------------- #
+_FORBIDDEN = [
+    "ret_ex_6m", "ret_ex_12m", "ret_ex_24m", "ret_ex_anything",
+    "known_6m", "known_12m", "known_24m", "known_anything",
+    "fwd_1y_rev", "fwd_1y_pat", "fwd_1y_ocf", "fwd_1y_known_date", "fwd_1y_anything",
+    "fwd_ret_1y",
+    "realised_rev_1y", "realised_pat_1y", "realised_ocf_1y",
+    "realised_rev_growth_1y", "realised_pat_growth_1y", "realised_ocf_growth_1y",
+    "realised_ocf_pat_1y",
+    "excess_126", "excess_252",
+]
+_LEGITIMATE_ESTIMATES = [
+    "fwd_ey_1y", "fwd_ey_1y_secz", "fwd_pe_1y", "fwd_ocf_yield_1y",
+    "fwd_p_sales_1y", "fwd_ev_ebitda_1y", "fwd_ebitda_ev_1y",
+    "fwd_value_rank", "fwd_vs_ttm_ey_spread", "fwd_valuation_guard",
+    "est_rev_1y", "est_pat_1y", "est_ocf_1y", "est_ebitda_1y",
+    "earnings_yield_recurring",
+]
+
+
+def test_future_outcome_columns_refused_as_score_filter_veto():
+    for col in _FORBIDDEN:
+        assert fl.is_future_outcome_column(col), col
+        with pytest.raises(ValueError, match="future-outcome"):
+            _spec(score=((col, 1, 1.0),))
+        with pytest.raises(ValueError, match="future-outcome"):
+            _spec(filters=({"column": col, "op": ">=", "value": 0.0},))
+        with pytest.raises(ValueError, match="future-outcome"):
+            _spec(vetoes=({"column": col, "op": ">=", "value": 0.0},))
+    for col in _LEGITIMATE_ESTIMATES:
+        assert not fl.is_future_outcome_column(col), col
+        _spec(score=((col, 1, 1.0),))
+        _spec(filters=({"column": col, "op": ">=", "value": 0.0},))
+        _spec(vetoes=({"column": col, "op": ">=", "value": 0.0},))
+
+
+def test_future_outcome_refused_in_prepare_signals_and_extra_join(synth_data):
+    spec = _spec()
+    object.__setattr__(spec, "score", (("ret_ex_12m", 1, 1.0),))  # bypass __post_init__
+    with pytest.raises(ValueError, match="future-outcome"):
+        fl._prepare_signals(spec, synth_data)
+    panel = pd.DataFrame([
+        {"date": "2021-01-29", "entity_id": "E00", "isin": "ISINE00"},
+    ])
+    bad_extra = pd.DataFrame([
+        {"entity_id": "E00", "date": "2021-01-15", "known_at": "2021-01-15", "ret_ex_12m": 1.0},
+    ])
+    with pytest.raises(ValueError, match="future-outcome"):
+        fl.pit_join_features(panel, bad_extra)
+    bad_extra2 = pd.DataFrame([
+        {"entity_id": "E00", "date": "2021-01-15", "known_at": "2021-01-15", "realised_pat_1y": 1.0},
+    ])
+    with pytest.raises(ValueError, match="future-outcome"):
+        fl.pit_join_features(panel, bad_extra2)
+    good_extra = pd.DataFrame([
+        {"entity_id": "E00", "date": "2021-01-15", "known_at": "2021-01-15", "fwd_ey_1y": 0.1},
+    ])
+    joined = fl.pit_join_features(panel, good_extra)
+    assert float(joined.iloc[0]["fwd_ey_1y"]) == pytest.approx(0.1)
 
 
 # --------------------------------------------------------------------------- #
@@ -168,6 +293,10 @@ def test_ledger_append_atomic_and_counted(synth_data, tmp_path):
     trials = sr.read_trials(led)
     assert len(trials) == 2
     assert set(trials["book"]) == {"W3-0001", "W3-0002"}
+    assert set(trials["placebo_basis"].astype(str)) == {"pre_tax_cost_only"}
+    pm_text = (pm / "W3-0001.md").read_text(encoding="utf-8")
+    assert "placebo_basis=pre_tax_cost_only" in pm_text
+    assert "anti-conservative when after-tax excess is small" in pm_text
     recomp = sr.recompute_global_stats(trials.copy())
     assert int(recomp["m_total_cumulative"].iloc[0]) == 2
     assert recomp["book_key"].nunique() == 2

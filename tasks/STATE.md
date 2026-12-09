@@ -8,7 +8,7 @@ History `docs/state_history/` (previous: `STATE_2026-12-06_1554.md`); method `do
 - T-260 v3 store `D:/RealityEngine/t260_v3/`. T-261 v4 store `D:/RealityEngine/t260_v4/`: `value_mom_rank` IC `+0.106`, in-sample (features picked on Prove). Runner still reads v3. Detail `docs/research/T-260_forward_store.md`.
 - Results gates: laptop r3h governs; fix loop `docs/FIX_LOOP.md`. 5 Dec grades: results, fund_raise PASS; AR r7 merged.
 - Readers (T-234 r3): Kilo revoked (401); OpenRouter `:free` 50/day (`OPS_PAUSED.txt`); OpenCode Go one key works (8 Dec). read_gate: transcript BLOCKED; deck/AR/results pass.
-- T-275 fast trial engine `research/factor_loop.py` (`docs/research/FACTOR_LOOP.md`): W3 trials vs all 5 indices, locked ledger appends, post-mortems; demos W3-0001/2 beat 0/5.
+- T-275 trial engine (`docs/research/FACTOR_LOOP.md`); demos beat 0/5. Fix round 1 (9 Dec): future columns refused as signals, sale-date tax, ADV 15 sessions, placebo basis set; re-runs temp ledger only.
 
 ## Next action
 1. T-242 swapped 6 Dec 00:02: `obs_results_fy27.db` <- r4 (ATALREAL p13 126/43), `obs_ar_fy27.db` <- r8 (105 right, 0 broken); backups `*_before_r4/r8_2026-12-06.db`. Reload 636/636 ok (`C:/RealityEngine/t242/load_2026-12-06/load.log`). Pilot stores (u8) still need `_before_` copies + load.
