@@ -13,7 +13,7 @@ History `docs/state_history/` (previous: `STATE_2026-12-06_1554.md`); method `do
 1. T-242 swapped 6 Dec 00:02: `obs_results_fy27.db` <- r4 (ATALREAL p13 126/43), `obs_ar_fy27.db` <- r8 (105 right, 0 broken); backups `*_before_r4/r8_2026-12-06.db`. Reload 636/636 ok (`C:/RealityEngine/t242/load_2026-12-06/load.log`). Pilot stores (u8) still need `_before_` copies + load.
 2. Factor studies first (5 Dec): map `.scratch/promotable-trading-strategy/`; later T-239, T-229. **Ticket 01 merged 8 Dec (check 4 PASS), pushed 9 Dec: new data `truth_2026-12-08` + `D:/RealityEngine/t260_v5/`; 12-05 frozen. WF-08 `mcp:3a43092e` told to run (Prove only). 9 Dec: data audit done (40 findings, `D:/RealityEngine/t3_wf08/db_audit/`); rebuild approved (W1). Task `5741ec2b` moves to 12-08. Open: BSE dividend amounts unparsed (T-264), 2 wrong `INE477B` dividends (`docs/research/T-260_v2_upstream_fixes.md`).**
 3. T-255: `conftest.py` blocks SQLite writes to live stores; full-suite "no file changed" check not run, stays open. T-248 SSD: 67 legacy findings.
-4. 9 Dec: Muse Ember free until 15 Dec; Claude merges+pushes. Objective (`tasks/OBJECTIVE.md`): W1 silos, W2 forecaster, W3 loop, W4 `w4_store.py` (`D:/RealityEngine/w4_sources/`, T-283), W5 books.
+4. 9 Dec: Muse Ember free until 15 Dec; Claude merges+pushes. Objective (`tasks/OBJECTIVE.md`): W1 silos, W2 forecaster, W3 loop, W4 `w4_store.py` + `rbi_archive_fetcher.py` (T-283/284), W5 books.
 5. Heartbeat (8 Dec) assigns, verifies, merges+pushes first-pass PASS; Claude first until 11 Dec 23:30 IST: `docs/HEARTBEAT_MANAGER.md`. WF-02, 04, 05 merged (05: 4th check PASS). WF-08 books: `t3/wf-08-candidate-books`.
 
 ## Standing pointers
