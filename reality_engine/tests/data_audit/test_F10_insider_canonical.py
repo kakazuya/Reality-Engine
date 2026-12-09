@@ -12,15 +12,22 @@ def test_F10_canonical_insider_dedup(snap):
             "SELECT column_name FROM information_schema.columns WHERE table_name='insider_trades_v2'").fetchall()}
         need = {"person_norm", "transaction_type", "known_at_utc", "is_superseded", "app_id", "prev_app_id"}
         assert need <= cols, f"F10: canonical insider lacks {sorted(need - cols)}"
-        live, dups, blank_person = snap.execute("""
+        live, dups, blank_person, null_clean_live, n_sup = snap.execute("""
             SELECT (SELECT count(*) FROM insider_trades_v2 WHERE NOT is_superseded),
                    (SELECT count(*) FROM (SELECT isin, person_norm, transaction_type,
                             CAST(trade_from AS DATE) d, securities_value_clean v
                           FROM insider_trades_v2 WHERE NOT is_superseded AND securities_value_clean > 0
                           GROUP BY 1,2,3,4,5 HAVING count(*) > 1)),
                    (SELECT count(*) FROM insider_trades_v2 WHERE NOT is_superseded
-                     AND (person_norm IS NULL OR trim(person_norm)=''))""").fetchone()
+                     AND (person_norm IS NULL OR trim(person_norm)='')),
+                   (SELECT count(*) FROM insider_trades_v2 WHERE NOT is_superseded
+                     AND securities_value > 0 AND securities_value_clean IS NULL),
+                   (SELECT count(*) FROM insider_trades_v2 WHERE is_superseded)""").fetchone()
         assert live >= 200000, f"F10: only {live} live canonical rows (blanked output must fail)"
+        # R5: blanked clean values must fail (dup query alone is vacuous on NULL cleans);
+        # a build with no supersession at all (dedup/revision path dead) must also fail.
+        assert null_clean_live == 0, f"F10/R5: {null_clean_live} live rows with raw value > 0 have NULL clean value (blanked output must fail)"
+        assert n_sup >= 100, f"F10/R5: only {n_sup} superseded rows (dedup/revision path appears dead; slice alone had 465)"
         assert dups == 0, f"F10: {dups} live person+side+date+value dup groups remain"
         assert blank_person == 0, f"F10: {blank_person} live rows lack normalized person"
         return

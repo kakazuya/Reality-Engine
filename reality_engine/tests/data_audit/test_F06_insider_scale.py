@@ -16,16 +16,24 @@ def test_F06_insider_value_scale(snap):
             "SELECT column_name FROM information_schema.columns WHERE table_name='insider_trades_v2'").fetchall()}
         assert {"securities_value_clean", "value_quarantined", "securities_qty", "close_used"} <= cols, \
             f"F06: canonical insider lacks value columns: {sorted(cols)}"
-        nq, mismatch, outside = snap.execute("""
+        nq, mismatch, null_clean_q, null_clean_live, outside = snap.execute("""
             SELECT (SELECT count(*) FROM insider_trades_v2 WHERE value_quarantined),
                    (SELECT count(*) FROM insider_trades_v2 WHERE value_quarantined AND close_used > 0
-                     AND securities_qty > 0 AND abs(securities_value_clean - securities_qty*close_used) > 1),
+                     AND securities_qty > 0 AND (securities_value_clean IS NULL
+                       OR abs(securities_value_clean - securities_qty*close_used) > 1)),
+                   (SELECT count(*) FROM insider_trades_v2 WHERE value_quarantined AND close_used > 0
+                     AND securities_qty > 0 AND securities_value_clean IS NULL),
+                   (SELECT count(*) FROM insider_trades_v2 WHERE NOT is_superseded
+                     AND securities_value > 0 AND securities_value_clean IS NULL),
                    (SELECT count(*) FROM insider_trades_v2 WHERE NOT is_superseded AND NOT value_quarantined
                      AND close_used > 0 AND securities_qty > 0 AND securities_value_clean > 0
                      AND upper(coalesce(acquisition_mode,'')) IN ('MARKET PURCHASE','MARKET SALE')
                      AND ((securities_value_clean/securities_qty)/close_used > 5
                        OR (securities_value_clean/securities_qty)/close_used < 0.2))""").fetchone()
         assert nq >= 100, f"F06: only {nq} quarantined rows (expected ~1.5k open-market outside 0.2x..5x; blanked output must fail)"
+        # R5: blanked clean values must fail (previously mismatch/outside were vacuous on NULL).
+        assert null_clean_q == 0, f"F06/R5: {null_clean_q} quarantined rows have NULL clean value (blanked output must fail)"
+        assert null_clean_live == 0, f"F06/R5: {null_clean_live} live rows with raw value > 0 have NULL clean value"
         assert mismatch == 0, f"F06: {mismatch} quarantined rows whose clean value != qty x close"
         assert outside == 0, f"F06: {outside} live open-market rows still outside 0.2x..5x on clean value"
         return

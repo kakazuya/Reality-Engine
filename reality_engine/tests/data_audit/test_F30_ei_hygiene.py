@@ -28,6 +28,11 @@ def test_F30_ei_remaining_tables(snap, sqlite_ro):
                    (SELECT count(*) FROM policy_events_reject)""").fetchone()
         assert npol >= 20000, f"F30: policy clean has only {npol} rows"
         assert pol_iso + nrej >= 8000, f"F30: policy dates parsed={pol_iso} + rejected={nrej} too low (non-blank raw ~8.5k)"
+        # R5: an all-reject policy table must fail — parsed floor and reject-share cap
+        # (checker slice: 8,235 parsed + 281 rejected of 8,516 non-blank raw = 3.3% reject).
+        assert pol_iso >= 8000, f"F30/R5: only {pol_iso} policy dates parsed (all-reject output must fail; held formats parse to 8,235)"
+        assert nrej <= 0.05 * max(1, pol_iso + nrej), \
+            f"F30/R5: policy reject share {nrej}/{pol_iso + nrej} exceeds 5% (reject-everything output must fail)"
         ntg = snap.execute("SELECT count(*) FROM tg_order_schedule_clean WHERE isin IS NOT NULL").fetchone()[0]
         assert ntg >= 800, f"F30: tg clean has only {ntg} rows with ISIN"
         nim = snap.execute("""

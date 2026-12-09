@@ -22,6 +22,29 @@ def test_F16_reg30_entity_coverage(snap, panel_con):
             WHERE (bse_scrip_cd IS NULL OR trim(bse_scrip_cd)='') AND (nse_symbol IS NULL OR trim(nse_symbol)='')
             """).fetchone()[0]
         assert junk == 0, f"F16: {junk} map rows have neither scrip nor symbol (junk rows must fail)"
+        # R5: a blanked scrip alone must fail unless the row is flagged NSE-only, and a
+        # scrip that exists in no held master (fake scrip) must fail.
+        blank_not_flagged = snap.execute("""
+            SELECT count(*) FROM reg30_entity_map
+            WHERE (bse_scrip_cd IS NULL OR trim(CAST(bse_scrip_cd AS VARCHAR))='')
+              AND coalesce(announcement_source,'') <> 'nse_missing'""").fetchone()[0]
+        assert blank_not_flagged == 0, \
+            f"F16/R5: {blank_not_flagged} rows have blank scrip but are not flagged nse_missing (blanked scrip must fail)"
+        valid_scrips: set[str] = set()
+        for q in ("SELECT CAST(sc_code AS VARCHAR) FROM bse_code_isin WHERE sc_code IS NOT NULL",
+                  "SELECT CAST(bse_code AS VARCHAR) FROM security_master WHERE bse_code IS NOT NULL",
+                  "SELECT CAST(symbol AS VARCHAR) FROM symbol_isin_history WHERE exchange='BSE'"):
+            try:
+                valid_scrips |= {str(r[0]).strip().lstrip("0") for r in snap.execute(q).fetchall() if r[0] is not None}
+            except Exception:
+                pass
+        if valid_scrips:
+            fake = 0
+            for (sc,) in snap.execute(
+                    "SELECT DISTINCT CAST(bse_scrip_cd AS VARCHAR) FROM reg30_entity_map WHERE bse_scrip_cd IS NOT NULL").fetchall():
+                if sc is not None and str(sc).strip() != "" and str(sc).strip().lstrip("0") not in valid_scrips:
+                    fake += 1
+            assert fake == 0, f"F16/R5: {fake} distinct scrip codes in reg30_entity_map exist in no held master (fake scrip must fail)"
         nse_only = snap.execute("SELECT count(*) FROM reg30_entity_map WHERE announcement_source='nse_missing'").fetchone()[0]
         assert nse_only >= 100, f"F16: only {nse_only} NSE-only rows flagged (audit: 155 panel entities)"
         return

@@ -16,3 +16,11 @@ def test_F25_panel_sector_complete(panel_con):
                        f"Backfill delisted entities.")
     assert r[2] <= tol_rows, (f"F25: {r[2]} rows sector='unknown' exceeds 1% tolerance ({tol_rows}); "
                               f"{r[3]} entities unlabelled. Blanket 'unknown' must fail.")
+    # R5: a single-sector-for-everyone panel must fail (distribution checks).
+    n_sectors, max_ent, n_ents = panel_con.execute("""
+        SELECT (SELECT count(DISTINCT sector) FROM panel),
+               (SELECT max(cnt) FROM (SELECT count(DISTINCT entity_id) cnt FROM panel GROUP BY sector)),
+               (SELECT count(DISTINCT entity_id) FROM panel)""").fetchone()
+    assert n_sectors >= 20, f"F25/R5: panel has only {n_sectors} distinct sectors (degenerate single-sector output must fail; canonical taxonomy has 21)"
+    assert max_ent <= 0.40 * n_ents, \
+        f"F25/R5: largest sector holds {max_ent}/{n_ents} entities ({max_ent / max(1, n_ents):.0%} > 40% cap; degenerate output must fail)"

@@ -365,3 +365,111 @@ def test_F10_hook_none_then_table():
     assert len(got) == 1  # D5: superseded excluded by default
     assert len(ispd.canonical_insider_events(con, include_superseded=True)) == 2
     con.close()
+
+
+def _load_data_test(filename):
+    """Load a data_audit test module by path (R5 degenerate proofs call the real asserts)."""
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).parent / "data_audit" / filename
+    spec = importlib.util.spec_from_file_location(filename[:-3], path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_R5_F06_blanked_clean_value_fails():
+    mod = _load_data_test("test_F06_insider_scale.py")
+    con = duckdb.connect(":memory:")
+    con.execute("""CREATE TABLE insider_trades_v2 (value_quarantined BOOLEAN, close_used DOUBLE,
+        securities_qty DOUBLE, securities_value_clean DOUBLE, securities_value DOUBLE,
+        is_superseded BOOLEAN, acquisition_mode VARCHAR)""")
+    con.execute("INSERT INTO insider_trades_v2 SELECT true, 10.0, 100.0, NULL, 1000000.0, false, 'Market Purchase' FROM range(150)")
+    with pytest.raises(AssertionError, match="NULL clean"):
+        mod.test_F06_insider_value_scale(con)
+    con.close()
+
+
+def test_R5_F10_blanked_clean_value_fails():
+    mod = _load_data_test("test_F10_insider_canonical.py")
+    con = duckdb.connect(":memory:")
+    con.execute("""CREATE TABLE insider_trades_v2 (isin VARCHAR, person_norm VARCHAR, transaction_type VARCHAR,
+        trade_from DATE, securities_value_clean DOUBLE, is_superseded BOOLEAN, securities_value DOUBLE,
+        app_id VARCHAR, prev_app_id VARCHAR, known_at_utc TIMESTAMP)""")
+    con.execute("""INSERT INTO insider_trades_v2 SELECT 'INE001A01010', 'PERSON ' || CAST(i AS VARCHAR), 'Buy',
+        DATE '2024-01-05', NULL, false, 1000.0, CAST(i AS VARCHAR), NULL,
+        TIMESTAMP '2024-01-06 10:00:00' FROM range(200000) AS t(i)""")
+    with pytest.raises(AssertionError, match="NULL clean"):
+        mod.test_F10_canonical_insider_dedup(con)
+    con.close()
+
+
+def test_R5_F13_blanked_pct_and_quarter_fail():
+    mod = _load_data_test("test_F13_shp_quarterly.py")
+    con = duckdb.connect(":memory:")
+    con.execute("CREATE TABLE shp_index_clean (isin VARCHAR, quarter_end DATE, promoter_pct DOUBLE)")
+    con.execute("INSERT INTO shp_index_clean SELECT 'INE001A01010', DATE '2024-03-31', NULL FROM range(30000)")
+    with pytest.raises(AssertionError, match="NULL promoter_pct"):
+        mod.test_F13_shp_clean_quarterly(con)
+    con.execute("UPDATE shp_index_clean SET promoter_pct = 50.0, quarter_end = NULL")
+    with pytest.raises(AssertionError, match="NULL quarter_end"):
+        mod.test_F13_shp_clean_quarterly(con)
+    con.close()
+
+
+def test_R5_F16_fake_scrip_and_blank_scrip_fail():
+    mod = _load_data_test("test_F16_reg30_mapping.py")
+
+    def build(scrip_expr):
+        con = duckdb.connect(":memory:")
+        con.execute("""CREATE TABLE reg30_entity_map (entity_id VARCHAR, bse_scrip_cd VARCHAR,
+            nse_symbol VARCHAR, announcement_source VARCHAR)""")
+        con.execute("""CREATE TABLE bse_code_isin (sc_code VARCHAR, isin VARCHAR)""")
+        con.execute("INSERT INTO bse_code_isin VALUES ('533022','INE001A01010')")
+        con.execute("""CREATE TABLE security_master (isin VARCHAR, bse_code VARCHAR)""")
+        con.execute("""CREATE TABLE symbol_isin_history (symbol VARCHAR, exchange VARCHAR)""")
+        con.execute("""CREATE VIEW panel AS SELECT 'ENT' || CAST(i AS VARCHAR) AS entity_id FROM range(1, 1201) AS t(i)""")
+        con.execute(f"""INSERT INTO reg30_entity_map SELECT 'ENT' || CAST(i AS VARCHAR),
+            {scrip_expr}, 'AAA', 'bse_ann' FROM range(1, 1201) AS t(i)""")
+        return con
+
+    con = build("'999999'")  # fake scrip: in no held master
+    with pytest.raises(AssertionError, match="fake scrip"):
+        mod.test_F16_reg30_entity_coverage(con, con)
+    con.close()
+    con = build("NULL")  # blanked scrip, not flagged nse_missing
+    with pytest.raises(AssertionError, match="blank scrip"):
+        mod.test_F16_reg30_entity_coverage(con, con)
+    con.close()
+
+
+def test_R5_F25_single_sector_for_everyone_fails():
+    mod = _load_data_test("test_F25_panel_sector_v7.py")
+    con = duckdb.connect(":memory:")
+    con.execute("CREATE TABLE panel (entity_id VARCHAR, sector VARCHAR)")
+    con.execute("""INSERT INTO panel SELECT 'ENT' || CAST(i % 1500 AS VARCHAR), 'Power'
+                   FROM range(60000) AS t(i)""")
+    with pytest.raises(AssertionError, match="distinct sectors"):
+        mod.test_F25_panel_sector_complete(con)
+    con.close()
+
+
+def test_R5_F30_all_policy_reject_fails():
+    mod = _load_data_test("test_F30_ei_hygiene.py")
+    con = duckdb.connect(":memory:")
+    con.execute("CREATE TABLE bulk_block_deals_clean (isin VARCHAR)")
+    con.execute("INSERT INTO bulk_block_deals_clean SELECT 'INE001A01010' FROM range(200000)")
+    con.execute("CREATE TABLE security_master_clean (nse_listing_date_raw VARCHAR, nse_listing_date_iso DATE)")
+    con.execute("INSERT INTO security_master_clean SELECT NULL, NULL FROM range(8000)")
+    con.execute("CREATE TABLE policy_events_clean (effective_date_iso DATE)")
+    con.execute("INSERT INTO policy_events_clean SELECT NULL FROM range(25000)")
+    con.execute("CREATE TABLE policy_events_reject (id VARCHAR)")
+    con.execute("INSERT INTO policy_events_reject SELECT CAST(i AS VARCHAR) FROM range(8516) AS t(i)")
+    con.execute("CREATE TABLE tg_order_schedule_clean (isin VARCHAR)")
+    con.execute("INSERT INTO tg_order_schedule_clean SELECT 'INE001A01010' FROM range(800)")
+    con.execute("CREATE TABLE index_membership_pit (pit_guard VARCHAR)")
+    con.execute("INSERT INTO index_membership_pit SELECT 'current_only_not_historical' FROM range(300)")
+    with pytest.raises(AssertionError, match="policy dates parsed"):
+        mod.test_F30_ei_remaining_tables(con, lambda name: None)
+    con.close()
