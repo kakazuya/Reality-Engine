@@ -391,3 +391,16 @@ def test_future_outcome_blocklist_is_case_insensitive():
     assert is_future_outcome_column("RET_EX_12M")
     assert is_future_outcome_column(" Fwd_1y_pat ")
     assert not is_future_outcome_column("FWD_EY_1Y")
+
+
+def test_extra_feature_join_accepts_mixed_datetime_precision():
+    import pandas as pd
+    from reality_engine.research import factor_loop as fl
+    panel = pd.DataFrame({"entity_id": ["A", "A"], "date": ["2021-01-29", "2021-02-26"],
+                          "isin": ["I1", "I1"]})
+    ex = pd.DataFrame({"entity_id": ["A"], "known_at": pd.to_datetime(["2021-02-01"]).astype("datetime64[us]"),
+                       "feat": [2.0]})
+    fn = getattr(fl, "pit_join_features")
+    out = fn(panel, ex)
+    out = out.sort_values("date")
+    assert out["feat"].isna().iloc[0] and out["feat"].iloc[1] == 2.0

@@ -626,7 +626,7 @@ def pit_join_features(
     known_col = "known_at" if "known_at" in ex.columns else "date"
     if known_col not in ex.columns:
         raise ValueError("extra features must carry known_at or date")
-    ex["_known"] = pd.to_datetime(ex[known_col])
+    ex["_known"] = pd.to_datetime(ex[known_col]).astype("datetime64[ns]")
     drop = {"entity_id", "isin", "date", "known_at", "_known"}
     for c in ex.columns:
         if c not in drop:
@@ -639,7 +639,7 @@ def pit_join_features(
     # Last row wins when an entity has two values at the same known_at.
     ex = ex.drop_duplicates(["entity_id", "_known"], keep="last")
     left = panel.copy()
-    left["_signal"] = pd.to_datetime(left["date"])
+    left["_signal"] = pd.to_datetime(left["date"]).astype("datetime64[ns]")
     left = left.sort_values(["entity_id", "_signal"], kind="mergesort")
     merged = pd.merge_asof(
         left, ex[["entity_id", "_known", *value_cols]],

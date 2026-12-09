@@ -218,3 +218,6 @@ record `placebo_basis=pre_tax_cost_only` and `recompute_global_stats`
 counts them; `known_at` after the signal date is never used; errored
 trials still get a row. Live stores under `reality_engine/data/*.db`
 are not touched; the snapshot is read-only.
+
+## Fix log
+- 9 Dec 2026 (T-275): extra-feature joins now normalise `known_at` and the signal date to `datetime64[ns]` before `merge_asof` (a parquet written at microsecond precision raised a merge-key dtype error on the first batch run); test `test_extra_feature_join_accepts_mixed_datetime_precision`. Also: the future-outcome blocklist is case-insensitive, and an engine built without the ADV sessions matrix fails closed (no name tradable).
