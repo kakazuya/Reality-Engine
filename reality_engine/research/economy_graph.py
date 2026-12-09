@@ -464,6 +464,11 @@ class GraphBuilder:
                  effective_to=None):
         if src == dst or src not in self.nodes or dst not in self.nodes:
             return None
+        if edge_type in ("supplier_customer", "competitor_peer"):
+            se = self.nodes[src].get("entity_id")
+            de = self.nodes[dst].get("entity_id")
+            if se and de and se == de:
+                return None
         known = _ts(known_at) if known_at is not None else pd.NaT
         src_row_s = str(src_row) if src_row not in (None, "") else None
         src_doc_s = str(src_doc) if src_doc not in (None, "") else None
@@ -841,13 +846,20 @@ def _add_customer_edges(gb: GraphBuilder, src, resolver: SymbolResolver, stats: 
                 isin = scrip_isin.get(str(r.SCRIP_CD).strip().lstrip("0"))
                 if not isin or isin not in gb.node_isins:
                     continue
-                recs = parse_order_win(str(r.HEADLINE or ""), str(r.HEADLINE or ""))
                 text = str(r.HEADLINE or "")
+                if re.search(r"\bin\s+order\s+to\b", text, re.I):
+                    continue
+                recs = parse_order_win(text, text)
                 awarded = ""
                 for rec in recs:
                     if rec.get("awarder"):
                         awarded = str(rec["awarder"])
                         break
+                if not recs and not re.search(
+                    r"\b(?:receipt|award(?:ed)?|bagged|secured|received|won|win)\b.{0,40}\b(?:order|contract|loa)\b",
+                    text, re.I,
+                ):
+                    continue
                 dst = resolve_customer(awarded or text)
                 if dst and gb.add_edge(gb.company_node(isin), dst, "supplier_customer",
                                        direction=1, weight=1.0, confidence=0.6,
@@ -1190,18 +1202,26 @@ def _add_policy_edges(gb: GraphBuilder, src, equity_db, w4_dir, resolver: Symbol
                 pnode = gb.ensure_policy(pname, known_at=known_v, src_table=dbname,
                                          src_row=f"{dbname}:{r.item_id}")
                 direction = _direction_from_text(pname)
+                row_syms = [str(s).strip().upper() for s in _json_list(r.symbols_json) if str(s).strip()]
+                blocked_syms = {s for s in row_syms if acronym_blocked(s, pname)}
+                blocked_isins: set[str] = set()
+                for s in blocked_syms:
+                    blocked_isins.update(resolver.symbol_to_isins.get(s, set()))
                 for s in _json_list(r.sectors_json):
                     snode = sector_node_for(str(s))
                     link_policy_sector(snode, pnode, direction, known_v,
                                        "w4_dated_sector", dbname, f"{dbname}:{r.item_id}")
                 for isin_raw in _json_list(r.isins_json):
                     isin = str(isin_raw).upper()
-                    if isin in gb.node_isins:
-                        link_policy_company(isin, pnode, direction, known_v,
-                                            "w4_dated_isin", dbname, f"{dbname}:{r.item_id}", pname[:300])
-                for sym in _json_list(r.symbols_json):
-                    sym_s = str(sym).strip().upper()
-                    if not sym_s or acronym_blocked(sym_s, pname):
+                    if isin not in gb.node_isins or isin in blocked_isins:
+                        continue
+                    node_sym = str((gb.nodes.get(gb.company_node(isin)) or {}).get("symbol") or "").upper()
+                    if node_sym and acronym_blocked(node_sym, pname):
+                        continue
+                    link_policy_company(isin, pnode, direction, known_v,
+                                        "w4_dated_isin", dbname, f"{dbname}:{r.item_id}", pname[:300])
+                for sym_s in row_syms:
+                    if sym_s in blocked_syms or acronym_blocked(sym_s, pname):
                         continue
                     isin = resolver.resolve_symbol(sym_s, known_v)
                     link_policy_company(isin, pnode, direction, known_v,
