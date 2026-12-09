@@ -75,12 +75,22 @@ ROUND_TRIP_COST = float(tl.ROUND_TRIP_COST)  # 0.30%
 HALF_COST = ROUND_TRIP_COST / 2.0
 MARKET_START = "2020-09-01"  # ADV warm-up before the first prove signal
 INDEX_START = "2019-01-01"  # SMA-200 regime warm-up
+# Engine v3 (T-291): legacy warm-up counted sessions only from MARKET_START /
+# INDEX_START above, so a 200-session SMA gate is inactive until ~June 2021.
+# Extended warm-up builds market/index data from these earlier starts.
+LEGACY_MARKET_START = MARKET_START
+LEGACY_INDEX_START = INDEX_START
+EARLY_MARKET_START = "2018-01-01"  # >200 sessions before 2019-07-01 for ADV/breadth
+EARLY_INDEX_START = "2017-12-01"  # earliest of the five indices in index_tri
 DATA_END = "2026-12-31"
 WINDOWS: Dict[str, Tuple[str, str]] = {
     "learn": ("2021-01-01", "2023-12-31"),
     "check": ("2024-01-01", "2025-12-31"),
     "prove": ("2021-01-01", "2025-12-31"),
     "live": ("2026-01-01", "2026-12-31"),
+    # Engine v3 stress phase: signals 2019-07-31..2020-12-31 trade from the
+    # next session inside this window (see run_window / _run_book mapping).
+    "stress": ("2019-07-31", "2020-12-31"),
 }
 PLACEBO_DRAWS = 20
 MONTH_SHUFFLE_DRAWS = 20
@@ -346,6 +356,38 @@ def _norm_v2_fields(spec: Any) -> None:
         object.__setattr__(spec, fname, fn(getattr(spec, fname, None)))
 
 
+# --------------------------------------------------------------------------- #
+# Engine v3 spec normalisers (T-291): staged execution, extended warm-up
+# --------------------------------------------------------------------------- #
+V3_SPEC_FIELDS: Tuple[str, ...] = ("execution", "extended_warmup")
+
+
+def _norm_execution(v: Any) -> Optional[Dict[str, Any]]:
+    """``{"participation": 0.02, "max_sessions": 10}`` or None (off)."""
+    if v is None or v is False:
+        return None
+    if not isinstance(v, Mapping):
+        raise ValueError(f"execution must be a dict or None, got {v!r}")
+    bad = set(v) - {"participation", "max_sessions"}
+    if bad:
+        raise ValueError(f"execution keys must be participation/max_sessions, got {sorted(bad)}")
+    part = float(v.get("participation", 0.02))
+    max_sessions = int(v.get("max_sessions", 10))
+    if not (math.isfinite(part) and 0.0 < part <= 1.0):
+        raise ValueError(f"execution participation must be in (0, 1], got {part!r}")
+    if max_sessions < 1:
+        raise ValueError(f"execution max_sessions must be >= 1, got {max_sessions}")
+    return {"participation": part, "max_sessions": max_sessions}
+
+
+def _norm_v3_fields(spec: Any) -> None:
+    object.__setattr__(spec, "execution", _norm_execution(getattr(spec, "execution", None)))
+    ew = getattr(spec, "extended_warmup", False)
+    if not isinstance(ew, bool):
+        raise ValueError(f"extended_warmup must be a bool, got {ew!r}")
+    object.__setattr__(spec, "extended_warmup", ew)
+
+
 def _index_gate_states(vals: Sequence[float], sma_days: int, confirm_days: int) -> List[bool]:
     """Daily on/off state from closes only (causal): off after ``confirm_days``
     consecutive closes below the trailing ``sma_days`` mean (full window
@@ -442,7 +484,8 @@ class _DailyBrake:
 
 
 def _daily_breadth_share_by_day(
-    data: "EngineData", sma_days: int, days: Sequence[str]
+    data: "EngineData", sma_days: int, days: Sequence[str],
+    start_day: Optional[str] = None,
 ) -> Dict[str, float]:
     """Per-day share of names closing above their trailing ``sma_days`` mean.
 
@@ -459,6 +502,10 @@ def _daily_breadth_share_by_day(
     # Columns from (first wanted day - w + 1) to last wanted day, clamped.
     first_pos = ctx.all_idx[days[0]] if days[0] in ctx.all_idx else 0
     lo = max(0, first_pos - w + 1)
+    if start_day is not None and str(start_day)[:10] in ctx.all_idx:
+        # Legacy warm-up (T-291): SMA windows count only sessions on/after
+        # start_day, exactly as when the market cache began at MARKET_START.
+        lo = max(lo, int(ctx.all_idx[str(start_day)[:10]]))
     close = np.asarray(ctx.close_mat[:, lo:end_pos + 1], dtype=np.float64)
     n_cols = close.shape[1]
     valid = np.isfinite(close) & (close > 0.0)
@@ -519,6 +566,9 @@ class TrialSpec:
     vol_target: Optional[Any] = None  # annual vol float or {target_vol, lookback}
     sector_cap: Optional[Any] = None  # int or {max_per_sector}
     tax_aware_hold: Optional[Any] = None  # bool/int/{days}: defer sells near long-term
+    # Engine v3 (T-291), all default off; see docs "Engine v3".
+    execution: Optional[Dict[str, Any]] = None  # {participation, max_sessions}: staged fills
+    extended_warmup: bool = False  # SMA windows count from the (early) cache start
     trial_id: Optional[str] = None
 
     def __post_init__(self) -> None:
@@ -557,6 +607,7 @@ class TrialSpec:
                 if r["op"] not in _FILTER_OPS and r["op"] != "in":
                     raise ValueError(f"{name} op must be one of {_FILTER_OPS} or 'in', got {r['op']!r}")
         _norm_v2_fields(self)  # validate + canonicalise; raises on bad v2 specs
+        _norm_v3_fields(self)  # validate + canonicalise; raises on bad v3 specs
 
     @property
     def book_weights(self) -> Tuple[float, ...]:
@@ -569,7 +620,7 @@ class TrialSpec:
     def spec_hash(self) -> str:
         """Stable 12-hex hash over every economic field (trial_id excluded).
 
-        Unset engine-v2 fields are dropped so pre-v2 specs keep their
+        Unset engine-v2/v3 fields are dropped so pre-v2/v3 specs keep their
         stored hashes (regression anchor for W3-0013/W3-0040).
         """
         payload = self.to_dict()
@@ -577,6 +628,10 @@ class TrialSpec:
         for k in V2_SPEC_FIELDS:
             if payload.get(k) is None:
                 payload.pop(k, None)
+        if payload.get("execution") is None:
+            payload.pop("execution", None)
+        if not payload.get("extended_warmup"):
+            payload.pop("extended_warmup", None)
         blob = json.dumps(payload, sort_keys=True, default=str)
         return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:12]
 
@@ -602,9 +657,14 @@ class TrialSpec:
 
 def run_window(spec: TrialSpec) -> Tuple[str, str]:
     """Single-path backtest window for a spec (slices give learn/check/prove)."""
-    if spec.phase == "live":
-        return WINDOWS["live"]
+    if spec.phase in ("live", "stress"):
+        return WINDOWS[spec.phase]
     return WINDOWS["prove"]
+
+
+def spec_needs_extended_warmup(spec: TrialSpec) -> bool:
+    """True when the spec needs market/index data built from the early starts."""
+    return bool(getattr(spec, "extended_warmup", False) or spec.phase == "stress")
 
 
 # --------------------------------------------------------------------------- #
@@ -985,6 +1045,10 @@ class EngineData:
     # Valid-session count (capped at ADV_WINDOW) behind each ADV value;
     # the engine universe test requires >= ENGINE_ADV_MIN_SESSIONS (15).
     adv_sessions_mat: Optional[np.ndarray] = None
+    # Session traded value (Rs, daily_market value_inr = close x volume as
+    # held in the snapshot), aligned to ctx rows/days. Engine v3 staged
+    # execution caps a session's slice by the PREVIOUS session's value.
+    value_mat: Optional[np.ndarray] = None
 
     @property
     def all_days(self) -> List[str]:
@@ -1065,6 +1129,29 @@ def _adv_sessions_matrix(daily_market: pd.DataFrame, ctx: Any) -> Optional[np.nd
     return mat
 
 
+def _value_matrix(daily_market: pd.DataFrame, ctx: Any) -> Optional[np.ndarray]:
+    """Session traded value (Rs) per entity/day from ``value_inr``, or None."""
+    if daily_market is None or len(daily_market) == 0 or "value_inr" not in daily_market.columns:
+        return None
+    if not getattr(ctx, "ent_to_idx", None) or not getattr(ctx, "all_days", None):
+        return None
+    frame = daily_market.copy()
+    frame["entity_id"] = frame["entity_id"].astype(str)
+    frame["date"] = pd.to_datetime(frame["date"]).dt.strftime("%Y-%m-%d")
+    frame = frame.sort_values(["entity_id", "date"], kind="mergesort")
+    frame = frame.drop_duplicates(["entity_id", "date"], keep="last")
+    ent_inv = frame["entity_id"].map(ctx.ent_to_idx)
+    day_inv = frame["date"].map(ctx.all_idx)
+    keep = ent_inv.notna() & day_inv.notna()
+    if not bool(keep.any()):
+        return None
+    mat = np.full((len(ctx.ent_to_idx), len(ctx.all_days)), np.nan, dtype=np.float64)
+    mat[ent_inv[keep].astype(int).to_numpy(), day_inv[keep].astype(int).to_numpy()] = (
+        fb._clean_pos_np(frame.loc[keep, "value_inr"])
+    )
+    return mat
+
+
 def build_engine_data_from_frames(
     panel: pd.DataFrame,
     daily_market: pd.DataFrame,
@@ -1092,20 +1179,26 @@ def build_engine_data_from_frames(
         isin_to_entity=_isin_entity_map(prep),
         panel_meta=_panel_meta(prep),
         adv_sessions_mat=_adv_sessions_matrix(daily_market, ctx),
+        value_mat=_value_matrix(daily_market, ctx),
     )
 
 
-def _cache_path(cache_dir: Path, snapshot: Path) -> Path:
-    return Path(cache_dir) / f"px_{snapshot.stem}.parquet"
+def _cache_path(cache_dir: Path, snapshot: Path, market_start: str = MARKET_START) -> Path:
+    # Legacy builds keep the original cache filename (2020-09-01 onward);
+    # extended-warmup builds get their own file so stale rows are never reused.
+    if str(market_start)[:10] == MARKET_START:
+        return Path(cache_dir) / f"px_{snapshot.stem}.parquet"
+    return Path(cache_dir) / f"px_{snapshot.stem}_{str(market_start)[:10]}.parquet"
 
 
 def _load_daily_market_cached(
-    snapshot: Path, entities: Sequence[str], cache_dir: Path
+    snapshot: Path, entities: Sequence[str], cache_dir: Path,
+    market_start: str = MARKET_START,
 ) -> pd.DataFrame:
     """Daily market for panel entities; one parquet cache file per snapshot."""
     cache_dir = Path(cache_dir)
     cache_dir.mkdir(parents=True, exist_ok=True)
-    path = _cache_path(cache_dir, snapshot)
+    path = _cache_path(cache_dir, snapshot, market_start)
     want = sorted(set(str(e) for e in entities))
     cached: Optional[pd.DataFrame] = None
     if path.exists() and path.stat().st_size > 0:
@@ -1115,12 +1208,18 @@ def _load_daily_market_cached(
             cached = None
     have = set(cached["entity_id"].astype(str)) if cached is not None and not cached.empty else set()
     missing = [e for e in want if e not in have]
+    if cached is not None and not cached.empty and not missing:
+        # A cache built from a later start must never serve an earlier build.
+        cached_min = str(pd.to_datetime(cached["date"]).min())[:10]
+        if cached_min > str(market_start)[:10]:
+            missing = list(want)
+            cached = None
     fresh: Optional[pd.DataFrame] = None
     if missing or cached is None:
         con = fb.connect_duckdb_ro(Path(snapshot))
         try:
             fresh = fb.load_daily_market_from_duckdb(
-                con, missing or want, start=MARKET_START, end=DATA_END
+                con, missing or want, start=str(market_start)[:10], end=DATA_END
             )
         finally:
             con.close()
@@ -1145,8 +1244,16 @@ def build_engine_data(
     extra_feature_paths: Sequence[Path] = (),
     cache_dir: Path = DEFAULT_CACHE_DIR,
     need_atr: bool = False,
+    market_start: str = MARKET_START,
+    index_start: str = INDEX_START,
 ) -> EngineData:
-    """Load snapshot + panel read-only, join extras PIT, build cached matrices."""
+    """Load snapshot + panel read-only, join extras PIT, build cached matrices.
+
+    Defaults keep the legacy warm-up (market from 2020-09-01, indices from
+    2019-01-01). Pass ``EARLY_MARKET_START`` / ``EARLY_INDEX_START`` for
+    extended warm-up (stress phase): ADV20 and close-based SMAs are then
+    valid well before 2019-07-01, subject to each index's own history.
+    """
     snapshot = Path(snapshot)
     panel_path = Path(panel_path)
     if not snapshot.exists():
@@ -1159,7 +1266,7 @@ def build_engine_data(
     entities = sorted(prep["entity_id"].dropna().unique().tolist())
     con = fb.connect_duckdb_ro(snapshot)
     try:
-        index_closes = fb.load_index_closes_from_duckdb(con, start=INDEX_START, end=DATA_END)
+        index_closes = fb.load_index_closes_from_duckdb(con, start=str(index_start)[:10], end=DATA_END)
         tax_rules = load_tax_rules(con)
     finally:
         con.close()
@@ -1168,7 +1275,7 @@ def build_engine_data(
         extra = pd.read_parquet(Path(xp))
         prep = pit_join_features(prep, extra, isin_to_entity=isin_map)
         prep = _normalize_panel(prep)
-    daily = _load_daily_market_cached(snapshot, entities, Path(cache_dir))
+    daily = _load_daily_market_cached(snapshot, entities, Path(cache_dir), str(market_start)[:10])
     ctx = fb._build_stage3_market_context(
         daily, index_closes, signals_df=None, need_atr=need_atr,
         need_regime_bench=True, phases=("prove",),
@@ -1178,13 +1285,15 @@ def build_engine_data(
         "snapshot_mtime": _mtime(snapshot),
         "panel": str(panel_path), "panel_mtime": _mtime(panel_path),
         "extras": [str(p) for p in (extra_feature_paths or ())],
-        "cache": str(_cache_path(Path(cache_dir), snapshot)),
+        "cache": str(_cache_path(Path(cache_dir), snapshot, str(market_start)[:10])),
+        "market_start": str(market_start)[:10], "index_start": str(index_start)[:10],
     }
     return EngineData(
         panel=prep, ctx=ctx, index_closes=index_closes, tax_rules=tax_rules,
         snapshot_name=snapshot.name, fingerprint_parts=parts,
         isin_to_entity=isin_map, panel_meta=_panel_meta(prep),
         adv_sessions_mat=_adv_sessions_matrix(daily, ctx),
+        value_mat=_value_matrix(daily, ctx),
     )
 
 
@@ -1390,9 +1499,23 @@ def _run_book(
     data: EngineData,
     ranked_by_date: Mapping[str, List[Tuple[str, float]]],
     veto_by_date: Mapping[str, frozenset],
+    *,
+    window_override: Optional[Tuple[str, str]] = None,
 ) -> Dict[str, Any]:
     """Daily FIFO executor: after-tax and pre-tax NAVs on one trade path."""
-    lo, hi = run_window(spec)
+    lo, hi = tuple(window_override) if window_override is not None else run_window(spec)
+    lo, hi = str(lo)[:10], str(hi)[:10]
+    extended_warmup = spec_needs_extended_warmup(spec)
+    if spec.phase == "stress" and (not data.ctx.all_days or data.ctx.all_days[0] > lo):
+        raise ValueError(
+            "phase='stress' needs engine data built from the early market start "
+            f"(ctx starts {data.ctx.all_days[0] if data.ctx.all_days else None!r}, "
+            f"stress window starts {lo}); build with market_start=EARLY_MARKET_START "
+            "and index_start=EARLY_INDEX_START"
+        )
+    staged = bool(getattr(spec, "execution", None))
+    exec_participation = float(spec.execution["participation"]) if staged else 0.0
+    exec_max_sessions = int(spec.execution["max_sessions"]) if staged else 0
     ctx = data.ctx
     days = [d for d in ctx.all_days if lo <= d <= hi]
     if len(days) < 2:
@@ -1440,12 +1563,24 @@ def _run_book(
     if spec.index_gate:
         _vals = align_index_to_days(
             _index_series_for(data, str(spec.index_gate["index"])), ctx.all_days)
-        index_on_by_day = dict(zip(ctx.all_days, _index_gate_states(
-            _vals, int(spec.index_gate["sma_days"]), int(spec.index_gate["confirm_days"]))))
+        if extended_warmup:
+            _states = _index_gate_states(
+                _vals, int(spec.index_gate["sma_days"]), int(spec.index_gate["confirm_days"]))
+        else:
+            # Legacy warm-up: the SMA window counts only sessions from
+            # LEGACY_MARKET_START, as with the original 2020-09-01 cache, even
+            # when EngineData was built from the early start. Stored trials
+            # (e.g. W3-0077) therefore reproduce unchanged by default.
+            _pos0 = bisect.bisect_left(ctx.all_days, LEGACY_MARKET_START)
+            _states = [True] * _pos0 + _index_gate_states(
+                _vals[_pos0:], int(spec.index_gate["sma_days"]),
+                int(spec.index_gate["confirm_days"]))
+        index_on_by_day = dict(zip(ctx.all_days, _states))
     breadth_share_by_day: Dict[str, float] = {}
     if spec.breadth_gate:
         breadth_share_by_day = _daily_breadth_share_by_day(
-            data, int(spec.breadth_gate["sma_days"]), days)
+            data, int(spec.breadth_gate["sma_days"]), days,
+            start_day=None if extended_warmup else LEGACY_MARKET_START)
     brake_daily = _DailyBrake(spec.dd_brake_daily) if spec.dd_brake_daily else None
     pending_scale: Optional[float] = None
     pending_changed: List[str] = []
@@ -1462,6 +1597,21 @@ def _run_book(
     deferred_sells = 0
     traded_value = 0.0
     no_holdings_days = 0
+
+    # --- Engine v3 staged execution (T-291) state.
+    # Cap choice (documented): a slice traded at day t's open is capped by
+    # participation x the PREVIOUS session's traded value (`value_inr`),
+    # because day t's traded value does not exist yet at the open. Falls
+    # back to the previous session's ADV20 when no value matrix is present.
+    pending_orders: Dict[str, Dict[str, Any]] = {}
+    order_records: List[Dict[str, Any]] = []
+    cancelled_orders = 0
+    bench_dates_local: List[str] = list(getattr(ctx, "bench_dates", []) or [])
+    bench_vals_local: List[float] = list(getattr(ctx, "bench_vals", []) or [])
+    if not extended_warmup and bench_dates_local:
+        _keep_b = [i for i, d in enumerate(bench_dates_local) if str(d)[:10] >= LEGACY_INDEX_START]
+        bench_dates_local = [bench_dates_local[i] for i in _keep_b]
+        bench_vals_local = [bench_vals_local[i] for i in _keep_b]
 
     def _exec_px(ent: str, day: str) -> Optional[float]:
         _, op, cl = _ctx_quote(data, ent, day)
@@ -1507,9 +1657,189 @@ def _run_book(
             lots.pop(ent, None)
             pos_peak.pop(ent, None)
 
+    def _cap_value(ent: str, day: str) -> Optional[float]:
+        """Rs cap for one session's slice: participation x prev-session value."""
+        ei = ctx.ent_to_idx.get(ent)
+        di = ctx.all_idx.get(day)
+        if ei is None or di is None or di <= 0:
+            return None
+        prev = di - 1
+        vmat = getattr(data, "value_mat", None)
+        val: Optional[float] = None
+        if vmat is not None and getattr(vmat, "shape", None) == (len(ctx.ent_to_idx), len(ctx.all_days)):
+            raw = float(vmat[ei, prev])
+            val = raw if math.isfinite(raw) and raw > 0.0 else None
+        if val is None:
+            val = _ctx_at(data, ent, ctx.all_days[prev], "adv_mat")
+        if val is None or not math.isfinite(float(val)) or float(val) <= 0.0:
+            return None
+        return exec_participation * float(val)
+
+    def _record_order(o: Mapping[str, Any], status: str, dropped_value: float = 0.0) -> None:
+        order_records.append({
+            "entity_id": o["ent"], "side": o["side"], "origin": o.get("origin", ""),
+            "sessions": int(o.get("sessions", 0)), "status": status,
+            "filled_value_inr": float(o.get("filled_value", 0.0)),
+            "dropped_value_inr": float(dropped_value),
+            "created_day": o.get("created_day"), "finished_day": o.get("_today"),
+        })
+
+    def _register_orders(desired: Mapping[str, float], day: str, *, tax_defer=None,
+                         meta_date: Optional[str] = None, origin: str = "monthly") -> int:
+        """Turn a desired-value map into pending staged orders (no fills yet)."""
+        nonlocal cancelled_orders
+        ops = 0
+        buys_raw: Dict[str, Tuple[float, float]] = {}
+        sell_proceeds = 0.0
+        for ent in sorted(set(lots.keys()) | set(desired.keys())):
+            px = _exec_px(ent, day)
+            if px is None or px <= 0.0:
+                continue
+            cur_qty = sum(t["qty"] for t in lots.get(ent, []))
+            tgt_qty = float(desired.get(ent, 0.0)) / px
+            delta_qty = tgt_qty - cur_qty
+            old = pending_orders.get(ent)
+            if abs(delta_qty * px) <= 1.0:
+                if old is not None:
+                    cancelled_orders += 1
+                    pending_orders.pop(ent, None)
+                continue
+            if delta_qty < 0.0:
+                if tax_defer is not None and tax_defer(ent, px, day):
+                    if old is not None:
+                        cancelled_orders += 1
+                        pending_orders.pop(ent, None)
+                    continue
+                qty = min(cur_qty, -delta_qty)
+                if qty <= 1e-12:
+                    pending_orders.pop(ent, None)
+                    continue
+                keep_sessions = int(old.get("sessions", 0)) if old and old.get("side") == "sell" else 0
+                keep_filled = float(old.get("filled_value", 0.0)) if old and old.get("side") == "sell" else 0.0
+                if old is not None and old.get("side") != "sell":
+                    cancelled_orders += 1
+                pending_orders[ent] = {
+                    "ent": ent, "side": "sell", "qty_rem": float(qty),
+                    "sessions": keep_sessions, "filled_value": keep_filled,
+                    "origin": origin, "created_day": day, "meta_date": meta_date,
+                }
+                sell_proceeds += qty * px * (1.0 - HALF_COST)
+                ops += 1
+            else:
+                buys_raw[ent] = (float(delta_qty), float(px))
+        total_need = sum(q * p for q, p in buys_raw.values()) * (1.0 + HALF_COST)
+        cash_pool = cash_at + sell_proceeds
+        buy_scale = min(1.0, cash_pool / total_need) if total_need > 0.0 else 0.0
+        for ent, (qty_raw, px) in buys_raw.items():
+            qty = qty_raw * buy_scale
+            if qty * px <= 1.0:
+                pending_orders.pop(ent, None)
+                continue
+            old = pending_orders.get(ent)
+            keep_sessions = int(old.get("sessions", 0)) if old and old.get("side") == "buy" else 0
+            keep_filled = float(old.get("filled_value", 0.0)) if old and old.get("side") == "buy" else 0.0
+            if old is not None and old.get("side") != "buy":
+                cancelled_orders += 1
+            pending_orders[ent] = {
+                "ent": ent, "side": "buy", "qty_rem": float(qty),
+                "sessions": keep_sessions, "filled_value": keep_filled,
+                "origin": origin, "created_day": day, "meta_date": meta_date,
+            }
+            ops += 1
+        return ops
+
+    def _execute_pending(day: str) -> int:
+        """Execute today's capped slices of pending orders at the open."""
+        nonlocal cash_at, cash_pt, total_costs, trades, traded_value
+        if not staged or not pending_orders:
+            return 0
+        executed = 0
+        for ent in sorted(list(pending_orders.keys())):
+            o = pending_orders.get(ent)
+            if o is None or o.get("side") != "sell":
+                continue
+            o["_today"] = day
+            px = _exec_px(ent, day)
+            if px is None or px <= 0.0:
+                continue
+            o["sessions"] = int(o.get("sessions", 0)) + 1
+            cap = _cap_value(ent, day)
+            rem = float(o["qty_rem"])
+            slice_qty = rem if cap is None else min(rem, cap / px)
+            if slice_qty > 1e-12:
+                _sell_fifo(ent, slice_qty, px, day)
+                executed += 1
+                o["filled_value"] = float(o.get("filled_value", 0.0)) + slice_qty * px
+                rem -= slice_qty
+            if rem <= 1e-9:
+                _record_order(o, "completed")
+                pending_orders.pop(ent, None)
+            elif int(o["sessions"]) >= exec_max_sessions:
+                _sell_fifo(ent, rem, px, day)
+                executed += 1
+                o["filled_value"] = float(o.get("filled_value", 0.0)) + rem * px
+                _record_order(o, "forced_sell", dropped_value=rem * px)
+                pending_orders.pop(ent, None)
+            else:
+                o["qty_rem"] = rem
+        buy_slices: List[Tuple[str, Dict[str, Any], float, float]] = []
+        for ent in sorted(list(pending_orders.keys())):
+            o = pending_orders.get(ent)
+            if o is None or o.get("side") != "buy":
+                continue
+            o["_today"] = day
+            px = _exec_px(ent, day)
+            if px is None or px <= 0.0:
+                continue
+            cap = _cap_value(ent, day)
+            rem = float(o["qty_rem"])
+            slice_qty = rem if cap is None else min(rem, cap / px)
+            buy_slices.append((ent, o, float(px), float(slice_qty)))
+        if buy_slices:
+            total_slice = sum(q * p for _, _, p, q in buy_slices) * (1.0 + HALF_COST)
+            scale = min(1.0, cash_at / total_slice) if total_slice > 0.0 else 0.0
+            for ent, o, px, slice_qty in buy_slices:
+                o["sessions"] = int(o.get("sessions", 0)) + 1
+                exec_qty = slice_qty * scale
+                principal = exec_qty * px
+                fee = principal * HALF_COST
+                if principal > 1.0 and cash_at >= principal + fee - 1e-6:
+                    was_held = ent in lots
+                    cash_at -= principal + fee
+                    cash_pt -= principal + fee
+                    total_costs += fee
+                    traded_value += principal
+                    lots.setdefault(ent, []).append(
+                        {"buy_date": day, "qty": exec_qty, "buy_price": px})
+                    if not was_held:
+                        pos_peak[ent] = px
+                    md = o.get("meta_date")
+                    if md:
+                        meta = data.panel_meta.get((str(md)[:10], ent))
+                        if meta:
+                            entity_meta[ent] = meta
+                    o["filled_value"] = float(o.get("filled_value", 0.0)) + principal
+                    trades += 1
+                    executed += 1
+                else:
+                    exec_qty = 0.0
+                rem = float(o["qty_rem"]) - exec_qty
+                if rem <= 1e-9:
+                    _record_order(o, "completed")
+                    pending_orders.pop(ent, None)
+                elif int(o["sessions"]) >= exec_max_sessions:
+                    _record_order(o, "dropped_buy", dropped_value=rem * px)
+                    pending_orders.pop(ent, None)
+                else:
+                    o["qty_rem"] = rem
+        return executed
+
     def _trade_to(desired: Mapping[str, float], day: str, *, tax_defer=None,
-                  meta_date: Optional[str] = None) -> int:
+                  meta_date: Optional[str] = None, origin: str = "monthly") -> int:
         """Sell/buy at ``day`` open to Rs ``desired`` targets (monthly logic)."""
+        if staged:
+            return _register_orders(desired, day, tax_defer=tax_defer,
+                                    meta_date=meta_date, origin=origin)
         nonlocal cash_at, cash_pt, total_costs, trades, traded_value
         ops = 0
         for ent in list(lots.keys()):
@@ -1588,7 +1918,7 @@ def _run_book(
             tgt = min(open_nav * float(w) * scale, ADV_CAP_FRACTION * float(adv))
             if tgt > 0.0:
                 desired[ent] = tgt
-        ops = _trade_to(desired, day, tax_defer=None, meta_date=last_signal_date)
+        ops = _trade_to(desired, day, tax_defer=None, meta_date=last_signal_date, origin="daily")
         if ops:
             for r in changed:
                 if r in v2_rule_stats:
@@ -1604,11 +1934,27 @@ def _run_book(
                 if ent not in lots:
                     pending_stops.discard(ent)
                     continue
-                px = _exec_px(ent, day)
-                if px is not None and px > 0.0:
-                    _sell_fifo(ent, sum(t["qty"] for t in lots[ent]), px, day)
+                if staged:
+                    # Staged stop: register a sell for the whole holding; the
+                    # capped slices (and any force-sell) run in _execute_pending.
+                    _old = pending_orders.get(ent)
+                    if _old is not None and _old.get("side") != "sell":
+                        cancelled_orders += 1
+                    pending_orders[ent] = {
+                        "ent": ent, "side": "sell",
+                        "qty_rem": float(sum(t["qty"] for t in lots[ent])),
+                        "sessions": int(_old.get("sessions", 0)) if _old and _old.get("side") == "sell" else 0,
+                        "filled_value": float(_old.get("filled_value", 0.0)) if _old and _old.get("side") == "sell" else 0.0,
+                        "origin": "stop", "created_day": day, "meta_date": None,
+                    }
                     stopped_out += 1
                     stopped_today.add(ent)
+                else:
+                    px = _exec_px(ent, day)
+                    if px is not None and px > 0.0:
+                        _sell_fifo(ent, sum(t["qty"] for t in lots[ent]), px, day)
+                        stopped_out += 1
+                        stopped_today.add(ent)
                 pending_stops.discard(ent)
         if pending_scale is not None and day not in exec_by_day:
             _run_daily_open(day)
@@ -1620,7 +1966,7 @@ def _run_book(
                 open_nav += sum(t["qty"] for t in trs) * px
             if spec.cash_rule == "regime":
                 scale = fb._causal_regime_scale_weight(
-                    ctx.bench_dates, ctx.bench_vals, s_date,
+                    bench_dates_local, bench_vals_local, s_date,
                     bear_scale=float(spec.regime_bear_scale), sma_window=int(spec.regime_sma_window),
                 )
                 if scale < 1.0:
@@ -1694,6 +2040,8 @@ def _run_book(
                         v2_rule_stats[_r]["events"] += 1
                 daily_log.append({"date": day, "scale": float(folded_scale),
                                   "changed": folded_changed, "ops": int(_ops), "via": "monthly_fold"})
+        if staged:
+            _execute_pending(day)
         holdings_val = 0.0
         for ent, trs in lots.items():
             _, _, cl = _ctx_quote(data, ent, day)
@@ -1755,6 +2103,20 @@ def _run_book(
             daily_scale_by_day[day] = float(combined)
             pending_scale = float(combined)
             pending_changed = changed
+    if staged and pending_orders:
+        # Book closure: unfilled buys are dropped (counted as cash drag);
+        # holdings are liquidated below in full at the last close.
+        _last_c = days[-1]
+        for _ent in sorted(list(pending_orders.keys())):
+            _o = pending_orders[_ent]
+            _o["_today"] = _last_c
+            if _o.get("side") == "buy":
+                _, _, _cl = _ctx_quote(data, _ent, _last_c)
+                _px = _cl or stale.get(_ent) or 0.0
+                _record_order(_o, "dropped_buy", dropped_value=float(_o["qty_rem"]) * float(_px or 0.0))
+            else:
+                _record_order(_o, "completed")
+        pending_orders.clear()
     if lots:
         last = days[-1]
         for ent in list(lots.keys()):
@@ -1765,6 +2127,29 @@ def _run_book(
         nav_at_list[-1] = cash_at
         nav_pt_list[-1] = cash_pt
         cash_share_list[-1] = 1.0
+    _sess = [int(r["sessions"]) for r in order_records]
+    _dropped_buys = [r for r in order_records if r["status"] == "dropped_buy"]
+    _forced_sells = [r for r in order_records if r["status"] == "forced_sell"]
+    v3_stats: Dict[str, Any] = {
+        "participation": exec_participation if staged else None,
+        "max_sessions_limit": exec_max_sessions if staged else None,
+        "avg_sessions": float(np.mean(_sess)) if _sess else 0.0,
+        "max_sessions_observed": int(max(_sess)) if _sess else 0,
+        "multi_session_share": float(sum(1 for s in _sess if s > 1) / len(_sess)) if _sess else 0.0,
+        "orders": int(len(order_records)),
+        "buy_orders": int(sum(1 for r in order_records if r["side"] == "buy")),
+        "sell_orders": int(sum(1 for r in order_records if r["side"] == "sell")),
+        "dropped_buy_orders": int(len(_dropped_buys)),
+        "dropped_buy_value_inr": float(sum(float(r["dropped_value_inr"]) for r in _dropped_buys)),
+        "forced_sell_orders": int(len(_forced_sells)),
+        "forced_sell_value_inr": float(sum(float(r["dropped_value_inr"]) for r in _forced_sells)),
+        "cancelled_orders": int(cancelled_orders),
+        # Cash drag from unfilled buys: value (at the drop-day open) of buy
+        # quantity never invested because max_sessions ran out (or the book
+        # ended). It stayed in cash, earning 0% in this engine.
+        "cash_drag_inr": float(sum(float(r["dropped_value_inr"]) for r in _dropped_buys)),
+        "records": order_records,
+    }
     return {
         "dates": days, "nav_after_tax": nav_at_list, "nav_pre_tax": nav_pt_list,
         "cash_share": cash_share_list, "exec_scales": exec_scales,
@@ -1792,6 +2177,7 @@ def _run_book(
             "trade_log": daily_log,
             "daily_scale": daily_scale_by_day,
         },
+        "v3": v3_stats,
     }
 
 
@@ -1963,6 +2349,12 @@ def _index_window_stats(
     data: EngineData, name: str, window: str
 ) -> Dict[str, Any]:
     lo, hi = WINDOWS[window]
+    return _index_stats_between(data, name, lo, hi)
+
+
+def _index_stats_between(
+    data: EngineData, name: str, lo: str, hi: str
+) -> Dict[str, Any]:
     pairs = [(str(d)[:10], float(v)) for d, v in data.index_closes.get(name, []) if lo <= str(d)[:10] <= hi]
     if len(pairs) < 3:
         return {"cagr": float("nan"), "sharpe_ann": float("nan"), "max_dd": float("nan"),
@@ -1977,7 +2369,12 @@ def _index_window_stats(
 
 def compute_verdict(spec: TrialSpec, data: EngineData, result: Mapping[str, Any]) -> Dict[str, Any]:
     """BEATEN only if CAGR >, Sharpe > and DD no deeper in every window."""
-    windows = ("live",) if spec.phase == "live" else ("learn", "check", "prove")
+    if spec.phase == "live":
+        windows = ("live",)
+    elif spec.phase == "stress":
+        windows = ("stress",)
+    else:
+        windows = ("learn", "check", "prove")
     dates = list(result["dates"])
     nav_at = np.asarray(result["nav_after_tax"], dtype=np.float64)
     strat_by_window: Dict[str, Dict[str, Any]] = {}
@@ -2007,8 +2404,8 @@ def compute_verdict(spec: TrialSpec, data: EngineData, result: Mapping[str, Any]
         indices[name] = per
         if beaten_all:
             n_beaten += 1
-    # Strongest index by CAGR in the ledger window (prove, or live slice).
-    ledger_window = "live" if spec.phase == "live" else "prove"
+    # Strongest index by CAGR in the ledger window (prove, live or stress).
+    ledger_window = spec.phase if spec.phase in ("live", "stress") else "prove"
     cagrs = {n: float(indices[n][ledger_window]["index"]["cagr"]) for n in INDEX_NAMES}
     finite = {n: c for n, c in cagrs.items() if math.isfinite(c)}
     strongest = max(finite, key=finite.get) if finite else None
@@ -2135,12 +2532,15 @@ def _ledger_row(
         "avg_cash_share": float("nan"), "days_cash_over_half": float("nan"),
         "v2_days_in_cash": 0, "v2_gate_trades": 0, "v2_brake_trades": 0,
         "v2_vol_trades": 0, "v2_turnover": float("nan"), "v2_deferred_tax_sells": 0,
+        "v3_avg_sessions": float("nan"), "v3_max_sessions": float("nan"),
+        "v3_multi_session_share": float("nan"), "v3_dropped_buy_value_inr": float("nan"),
+        "v3_dropped_buy_orders": 0, "v3_forced_sell_orders": 0,
     }
     if error or result is None or verdict is None:
         return row
     dates = list(result["dates"])
     nav_at = np.asarray(result["nav_after_tax"], dtype=np.float64)
-    ledger_window = "live" if spec.phase == "live" else "prove"
+    ledger_window = spec.phase if spec.phase in ("live", "stress") else "prove"
     strat = verdict["strategy"][ledger_window]
     excess = (verdict.get("excess") or {}).get(ledger_window, {})
     depth = abs(float(strat["max_dd"])) if math.isfinite(float(strat.get("max_dd", float("nan")))) else float("nan")
@@ -2186,6 +2586,12 @@ def _ledger_row(
         "v2_vol_trades": int(((result.get("v2") or {}).get("vol_target") or {}).get("trades", 0)),
         "v2_turnover": float((result.get("v2") or {}).get("turnover", float("nan"))),
         "v2_deferred_tax_sells": int((result.get("v2") or {}).get("tax_aware_deferred_sells", 0)),
+        "v3_avg_sessions": float((result.get("v3") or {}).get("avg_sessions", float("nan"))),
+        "v3_max_sessions": float((result.get("v3") or {}).get("max_sessions_observed", float("nan"))),
+        "v3_multi_session_share": float((result.get("v3") or {}).get("multi_session_share", float("nan"))),
+        "v3_dropped_buy_value_inr": float((result.get("v3") or {}).get("dropped_buy_value_inr", float("nan"))),
+        "v3_dropped_buy_orders": int((result.get("v3") or {}).get("dropped_buy_orders", 0)),
+        "v3_forced_sell_orders": int((result.get("v3") or {}).get("forced_sell_orders", 0)),
     })
     return row
 
@@ -2430,6 +2836,21 @@ def _write_postmortem_file(
         f"dd_brake_daily {spec.dd_brake_daily}; vol_target {spec.vol_target}; "
         f"sector_cap {spec.sector_cap}; tax_aware_hold {spec.tax_aware_hold}."
     )
+    _v3 = result.get("v3") or {}
+    lines += [
+        "",
+        "## Engine v3 staged execution and warm-up",
+        "",
+        f"Spec: execution {spec.execution}; extended_warmup {spec.extended_warmup}; phase `{spec.phase}`.",
+        f"Orders: {_v3.get('orders', 0)} (buys {_v3.get('buy_orders', 0)}, sells {_v3.get('sell_orders', 0)}, "
+        f"cancelled {_v3.get('cancelled_orders', 0)}); average sessions {_num(_v3.get('avg_sessions'), 2)}, "
+        f"maximum sessions observed {_v3.get('max_sessions_observed', 0)}, "
+        f"share needing more than one session {_num(_v3.get('multi_session_share'), 3)}.",
+        f"Dropped buys: {_v3.get('dropped_buy_orders', 0)} holding Rs {_num(_v3.get('dropped_buy_value_inr'), 0)} "
+        f"never invested (cash drag); forced sells after max_sessions: {_v3.get('forced_sell_orders', 0)} "
+        f"(Rs {_num(_v3.get('forced_sell_value_inr'), 0)}).",
+        "",
+    ]
     lines += [
         "",
         "## Why it worked or failed",
@@ -2518,6 +2939,8 @@ def run_trial(
     placebo_draws: int = PLACEBO_DRAWS,
     write_ledger: bool = True,
     write_postmortem: bool = True,
+    market_start: Optional[str] = None,
+    index_start: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Run one trial end to end; errors still get a ledger row and post-mortem."""
     check_live_guard(spec, Path(locks_dir))
@@ -2526,9 +2949,12 @@ def run_trial(
         if snapshot is None or panel_path is None:
             raise ValueError("run_trial needs data or both snapshot and panel_path")
         need_atr = bool(spec.stop_rule and "atr_mult" in spec.stop_rule)
+        need_early = spec_needs_extended_warmup(spec)
         data = build_engine_data(
             Path(snapshot), Path(panel_path),
             extra_feature_paths=extra_feature_paths, cache_dir=Path(cache_dir), need_atr=need_atr,
+            market_start=market_start or (EARLY_MARKET_START if need_early else MARKET_START),
+            index_start=index_start or (EARLY_INDEX_START if need_early else INDEX_START),
         )
     if spec.phase == "live":
         log_live_look(spec, Path(live_looks))
@@ -2591,6 +3017,8 @@ def run_trials(
     placebo_draws: int = PLACEBO_DRAWS,
     write_ledger: bool = True,
     write_postmortem: bool = True,
+    market_start: Optional[str] = None,
+    index_start: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """Batch API: build data once, run every spec (threads when workers > 1)."""
     specs = list(specs)
@@ -2598,9 +3026,12 @@ def run_trials(
         if snapshot is None or panel_path is None:
             raise ValueError("run_trials needs data or both snapshot and panel_path")
         need_atr = any(s.stop_rule and "atr_mult" in s.stop_rule for s in specs)
+        need_early = any(spec_needs_extended_warmup(s) for s in specs)
         data = build_engine_data(
             Path(snapshot), Path(panel_path),
             extra_feature_paths=extra_feature_paths, cache_dir=Path(cache_dir), need_atr=need_atr,
+            market_start=market_start or (EARLY_MARKET_START if need_early else MARKET_START),
+            index_start=index_start or (EARLY_INDEX_START if need_early else INDEX_START),
         )
     kw = dict(data=data, cache_dir=Path(cache_dir), ledger_dir=Path(ledger_dir),
               postmortem_dir=Path(postmortem_dir), locks_dir=Path(locks_dir),
@@ -2645,6 +3076,227 @@ def run_grid(
         else:
             raise TypeError(f"run_grid variant must be TrialSpec or dict, got {type(v).__name__}")
     return run_trials(specs, data=data, snapshot=snapshot, panel_path=panel_path, **kw)
+
+
+def _month_window(start: Any, length_months: int) -> Tuple[str, str]:
+    """(first-of-month, last-of-month) for a rolling window; 2021-2024 starts."""
+    s = str(start)[:10]
+    try:
+        y, m = int(s[:4]), int(s[5:7])
+    except Exception as exc:
+        raise ValueError(f"rolling start must be YYYY-MM or YYYY-MM-DD, got {start!r}") from exc
+    if not (1 <= m <= 12):
+        raise ValueError(f"rolling start month must be 1..12, got {start!r}")
+    n = int(length_months)
+    if n < 1:
+        raise ValueError(f"length_months must be >= 1, got {length_months}")
+    lo = datetime.date(y, m, 1)
+    if lo < datetime.date(2021, 1, 1) or lo > datetime.date(2024, 12, 1):
+        raise ValueError(f"rolling starts must be within 2021-01..2024-12, got {start!r}")
+    end_total = (y * 12 + (m - 1)) + (n - 1)
+    ey, em0 = divmod(end_total, 12)
+    em = em0 + 1
+    nxt = datetime.date(ey + 1, 1, 1) if em == 12 else datetime.date(ey, em + 1, 1)
+    hi = nxt - datetime.timedelta(days=1)
+    if hi > datetime.date(2025, 12, 31):
+        raise ValueError(
+            f"rolling window {lo}..{hi} touches 2026; starts/length must end by 2025-12-31")
+    return lo.isoformat(), hi.isoformat()
+
+
+def run_rolling(
+    base_spec: TrialSpec,
+    starts: Sequence[Any],
+    length_months: int = 24,
+    data: Optional[EngineData] = None,
+    *,
+    snapshot: Optional[Path] = None,
+    panel_path: Optional[Path] = None,
+    extra_feature_paths: Sequence[Path] = (),
+    cache_dir: Path = DEFAULT_CACHE_DIR,
+    market_start: Optional[str] = None,
+    index_start: Optional[str] = None,
+    out_csv: Optional[Path] = None,
+) -> List[Dict[str, Any]]:
+    """Rolling-start robustness for one fixed spec (descriptive, NOT ledger trials).
+
+    For each start month (2021-01..2024-12) the same spec runs over a
+    ``length_months`` window starting that month (first signal trades at the
+    next session in the window, as in prove). No ledger row is written and
+    no placebo is computed: rows are analysis of a fixed spec. Each row
+    reports after-cost-and-tax CAGR, Sharpe and max drawdown plus how many
+    of the five indices it beats in that single window (same beaten logic:
+    CAGR and Sharpe higher, drawdown no deeper). Windows touching 2026 are
+    refused. Writes the table to ``out_csv`` when given.
+    """
+    if data is None:
+        if snapshot is None or panel_path is None:
+            raise ValueError("run_rolling needs data or both snapshot and panel_path")
+        need_early = spec_needs_extended_warmup(base_spec)
+        data = build_engine_data(
+            Path(snapshot), Path(panel_path), extra_feature_paths=extra_feature_paths,
+            cache_dir=Path(cache_dir),
+            need_atr=bool(base_spec.stop_rule and "atr_mult" in base_spec.stop_rule),
+            market_start=market_start or (EARLY_MARKET_START if need_early else MARKET_START),
+            index_start=index_start or (EARLY_INDEX_START if need_early else INDEX_START),
+        )
+    ranked_by_date, veto_by_date, _ = _prepare_signals(base_spec, data)
+    rows: List[Dict[str, Any]] = []
+    for start in starts:
+        lo, hi = _month_window(start, int(length_months))
+        result = _run_book(base_spec, data, ranked_by_date, veto_by_date,
+                           window_override=(lo, hi))
+        strat = _slice_stats(result["dates"], result["nav_after_tax"])
+        beaten: List[str] = []
+        for name in INDEX_NAMES:
+            ist = _index_stats_between(data, name, lo, hi)
+            def _depth2(x: Any) -> float:
+                v = _finite(x)
+                return abs(v) if v is not None else float("nan")
+            if (math.isfinite(float(strat["cagr"])) and math.isfinite(float(ist["cagr"]))
+                    and float(strat["cagr"]) > float(ist["cagr"])
+                    and math.isfinite(float(strat["sharpe_ann"]))
+                    and math.isfinite(float(ist["sharpe_ann"]))
+                    and float(strat["sharpe_ann"]) > float(ist["sharpe_ann"])
+                    and _depth2(strat["max_dd"]) <= _depth2(ist["max_dd"])):
+                beaten.append(name)
+        rows.append({
+            "start": lo[:7], "window_start": lo, "window_end": hi,
+            "length_months": int(length_months),
+            "spec_hash": base_spec.spec_hash(),
+            "cagr": float(strat["cagr"]), "sharpe_ann": float(strat["sharpe_ann"]),
+            "max_dd": float(strat["max_dd"]), "n_beaten": int(len(beaten)),
+            "beaten_indices": ";".join(beaten),
+            "costs_inr": float(result["costs_inr"]), "taxes_inr": float(result["taxes_inr"]),
+        })
+    if out_csv is not None:
+        out_csv = Path(out_csv)
+        out_csv.parent.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame(rows).to_csv(out_csv, index=False)
+    return rows
+
+
+def _apply_field_override(spec: TrialSpec, field: str, value: Any) -> TrialSpec:
+    if field == "sma_days":
+        ig = dict(spec.index_gate) if spec.index_gate else {
+            "index": "NIFTY 500", "sma_days": 200, "mode": "all_cash", "confirm_days": 1}
+        ig["sma_days"] = int(value)
+        return dataclasses.replace(spec, index_gate=ig)
+    if field == "signal_window":
+        if isinstance(value, str):
+            score = ((str(value), 1, 1.0),)
+        else:
+            score = tuple((str(c), int(s), float(w)) for c, s, w in value)
+        return dataclasses.replace(spec, score=score)
+    if "." in field:
+        head, tail = field.split(".", 1)
+        cur = getattr(spec, head, None)
+        if not isinstance(cur, Mapping):
+            raise ValueError(f"cannot set {field!r}: {head!r} is not a dict on the base spec")
+        d = dict(cur)
+        d[tail] = value
+        return dataclasses.replace(spec, **{head: d})
+    if field == "score" and value is not None:
+        value = tuple((str(c), int(s), float(w)) for c, s, w in value)
+    if field in ("filters", "vetoes") and value is not None:
+        value = tuple(dict(r) for r in value)
+    return dataclasses.replace(spec, **{field: value})
+
+
+def expand_variants(
+    base_spec: TrialSpec, field_values: Mapping[str, Sequence[Any]]
+) -> List[TrialSpec]:
+    """Cartesian-expand lists of values for named spec fields into variants.
+
+    Plain fields (``n_stocks``, ``phase``, ``execution`` ...) set the spec
+    field directly. Two conveniences: ``sma_days`` sets ``index_gate``
+    ``sma_days`` (creating a default NIFTY 500 all-cash gate when the base
+    has none), and ``signal_window`` sets ``score`` to a single column name
+    (or a full ``(column, sign, weight)`` spec). Dotted names such as
+    ``index_gate.sma_days`` update one key of a dict field.
+    """
+    import itertools
+    items = [(str(k), list(v)) for k, v in (field_values or {}).items()]
+    if not items:
+        return [base_spec]
+    out: List[TrialSpec] = []
+    for combo in itertools.product(*[v for _, v in items]):
+        spec = base_spec
+        for (fname, _), val in zip(items, combo):
+            spec = _apply_field_override(spec, fname, val)
+        out.append(spec)
+    return out
+
+
+def write_grid_csv(
+    results: Sequence[Mapping[str, Any]], path: Path,
+    variants: Optional[Sequence[TrialSpec]] = None,
+) -> Path:
+    """Compact CSV of grid results (one row per run_trial result)."""
+    diff_fields: List[str] = []
+    if variants:
+        for f in dataclasses.fields(TrialSpec):
+            if f.name == "trial_id":
+                continue
+            try:
+                vals = {str(getattr(v, f.name, None)) for v in variants}
+            except Exception:
+                continue
+            if len(vals) > 1:
+                diff_fields.append(f.name)
+    rows: List[Dict[str, Any]] = []
+    for i, r in enumerate(results):
+        verdict = r.get("verdict") or {}
+        spec = (variants[i] if variants and i < len(variants) else None)
+        wkey = "prove"
+        if spec is not None and spec.phase in ("live", "stress"):
+            wkey = spec.phase
+        strat = ((verdict.get("strategy") or {}).get(wkey) or {})
+        res = r.get("result") or {}
+        row: Dict[str, Any] = {
+            "trial_id": r.get("trial_id"), "spec_hash": r.get("spec_hash"),
+            "status": r.get("status"), "error": r.get("error"),
+            "cagr": strat.get("cagr"), "sharpe_ann": strat.get("sharpe_ann"),
+            "max_dd": strat.get("max_dd"),
+            "n_beaten": verdict.get("n_beaten"),
+            "passes_all_five": verdict.get("passes_all_five"),
+            "costs_inr": res.get("costs_inr"), "taxes_inr": res.get("taxes_inr"),
+            "v3_avg_sessions": (res.get("v3") or {}).get("avg_sessions"),
+            "v3_max_sessions": (res.get("v3") or {}).get("max_sessions_observed"),
+            "v3_multi_session_share": (res.get("v3") or {}).get("multi_session_share"),
+        }
+        if spec is not None:
+            for fname in diff_fields:
+                row[fname] = str(getattr(spec, fname, None))
+        rows.append(row)
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(rows).to_csv(path, index=False)
+    return path
+
+
+def run_grid_expanded(
+    base_spec: TrialSpec,
+    field_values: Mapping[str, Sequence[Any]],
+    data: Optional[EngineData] = None,
+    *,
+    snapshot: Optional[Path] = None,
+    panel_path: Optional[Path] = None,
+    out_csv: Optional[Path] = None,
+    **kw: Any,
+) -> List[Dict[str, Any]]:
+    """Expand ``field_values`` into variants and run them via ``run_grid``.
+
+    Each variant is a counted ledger trial when the ledger is on (the
+    ``run_trials`` defaults). Writes a compact results CSV to ``out_csv``
+    when given. Extra kwargs forward to ``run_trials``.
+    """
+    variants = expand_variants(base_spec, field_values)
+    results = run_grid(base_spec, variants, data=data, snapshot=snapshot,
+                       panel_path=panel_path, **kw)
+    if out_csv is not None:
+        write_grid_csv(results, Path(out_csv), variants)
+    return results
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -2694,6 +3346,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "seconds": r["seconds"], "postmortem": r["postmortem"],
             "v2_days_in_cash": ((r.get("result") or {}).get("v2") or {}).get("days_in_cash"),
             "v2_daily_trades": ((r.get("result") or {}).get("v2") or {}).get("daily_trades"),
+            "v3_avg_sessions": ((r.get("result") or {}).get("v3") or {}).get("avg_sessions"),
+            "v3_max_sessions": ((r.get("result") or {}).get("v3") or {}).get("max_sessions_observed"),
+            "v3_dropped_buy_value_inr": ((r.get("result") or {}).get("v3") or {}).get("dropped_buy_value_inr"),
         }, default=str))
     return 1 if bad else 0
 
