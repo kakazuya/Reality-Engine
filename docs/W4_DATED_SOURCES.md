@@ -93,6 +93,18 @@ Rule of thumb: backtests query `timestamp_origin = 'source'` (plus any `fetch` r
 python -m reality_engine.ingestion.sebi_archive_fetcher --start 2021-01-01 --end 2026-12-09 --out D:/RealityEngine/w4_sources/sebi_dated.db
 ```
 
+## Policy family: `policy_archive_fetcher.py` -> `policy_dated.db`
+
+`reality_engine/ingestion/policy_archive_fetcher.py` (T-287) builds `policy_dated.db` (2021-2026 by default) through `write_dated_store` / `merge_into_store`, all rows `timestamp_origin="source"`:
+
+- **DGFT** (`source_name="dgft"`, kinds `notification` / `public_notice` / `trade_notice`): the `CP/?opt=...` HTML tables; `DD/MM/YYYY` dates, PDF attachment URL as `url`/`pdf_url`, `extra_json={"number", "fy"}`.
+- **CCI** (`source_name="cci"`, kind `antitrust_order`): CSRF token from the orders page, then the paginated `POST /antitrust/orders/list` JSON; `file_content` unescaped to the order PDF URL, `extra_json={"case_no", "order_type", "main_order_date"}`.
+- **CRISIL** (`source_name="crisil_ratings"`, kind `rating_action`): `rating_sme_listing_service.json?cmd=RR&start=<offset>&limit=<end_offset>` — `limit` is an end offset, not a page size (page 2 is `start=100&limit=200`); newest-first with `--max-crisil-items` (default 5000) and stop-before-start-date. `ratingDate` is `%b %d, %Y`, doc URL is the RatingDocs HTML page, `extra_json={"company_name", "company_code", "industry_name", "pr_id"}`.
+
+Every item is tagged with `CompanySectorTagger.from_db()` (graceful empty fallback) plus keyword sectors (`import_export_policy`, `anti_dumping_mip`, `antitrust_competition`, `credit_upgrade`, `credit_downgrade`, `credit_reaffirmed`). CLI: `python -m reality_engine.ingestion.policy_archive_fetcher --start 2021-01-01 --end 2026-12-09 --out D:/RealityEngine/w4_sources/policy_dated.db [--sources dgft,cci,crisil] [--max-crisil-items 5000] [--delay 0.3]`.
+
 ## Tests
 
-`reality_engine/tests/test_w4_store.py` (run with pytest, stores only under `tmp_path`): Protocol-A build shape (journal mode, indexes, meta row, dedupe, sort order), merge preserving old rows without duplicates, extra tables, tagger hits for tickers/names/ISINs/sectors and the 12-symbol cap, and an `ssd_write_lint` regression asserting 0 findings on `w4_store.py` and `data_inventory.py`. `reality_engine/tests/test_w4_sebi.py`: SEBI listing/detail/RSS parsing (all `href` quoting styles, `totalpage`), `s`->`n` pagination with injected HTTP, a `w4_store` write/merge round-trip under `tmp_path`, and an `ssd_write_lint` regression on `sebi_archive_fetcher.py`.
+- `reality_engine/tests/test_w4_store.py` (run with pytest, stores only under `tmp_path`): Protocol-A build shape (journal mode, indexes, meta row, dedupe, sort order), merge preserving old rows without duplicates, extra tables, tagger hits for tickers/names/ISINs/sectors and the 12-symbol cap, and an `ssd_write_lint` regression asserting 0 findings on `w4_store.py` and `data_inventory.py`.
+- `reality_engine/tests/test_w4_sebi.py`: SEBI listing/detail/RSS parsing (all `href` quoting styles, `totalpage`), `s`->`n` pagination with injected HTTP, a `w4_store` write/merge round-trip under `tmp_path`, and an `ssd_write_lint` regression on `sebi_archive_fetcher.py`.
+- `reality_engine/tests/test_w4_policy.py` (T-287, zero network): DGFT table parsing (all three kinds, `DD/MM/YYYY`, PDF URLs), CCI CSRF extraction + POST pagination + `file_content` URL resolution, and CRISIL end-offset pagination (`start`/`limit`) with stop-before-start and credit upgrade/downgrade tagging, plus a `write_dated_store` + `merge_into_store` round-trip and the 0-finding `ssd_write_lint` check on `policy_archive_fetcher.py`.
