@@ -7,9 +7,11 @@ import pandas as pd
 import pytest
 
 from reality_engine.research.forecaster_attribution import (
+    compute_covered_subset_loo,
     compute_loo_attribution,
     compute_sector_size_weights,
     fit_predict_schedule,
+    render_attribution_markdown,
     update_growth_forecaster_doc,
 )
 from reality_engine.research.growth_forecaster import ALL_SOURCES, fit_predict_expanding
@@ -190,3 +192,47 @@ def test_doc_update_preserves_earlier_sections_and_is_idempotent(tmp_path):
     assert "Source Weights by Sector × Size" in second
     assert "will be appended upon merge" not in second
     assert first == second
+
+
+def test_render_header_uses_dynamic_source_count():
+    md = render_attribution_markdown(
+        pd.DataFrame(), pd.DataFrame(), pd.DataFrame(), pd.DataFrame())
+    assert f"all {len(ALL_SOURCES)} sources" in md
+    assert "all 9 sources" not in md
+
+
+def test_covered_subset_loo_slices():
+    """FULL beats NO_insider_buying only where ins_buy_val_mcap_3m > 0."""
+    rng = np.random.default_rng(3)
+    dates = pd.period_range("2021-01-31", periods=12, freq="M") \
+        .to_timestamp(how="end").normalize()
+    rows_panel, rows_full, rows_loo = [], [], []
+    for t in dates:
+        for e in range(60):
+            q = float(e) - 29.5
+            covered = e < 15  # 25% coverage
+            target = q + rng.normal(0, 0.5)
+            full_score = q + rng.normal(0, 0.5)
+            loo_score = (-q + rng.normal(0, 0.5)) if covered \
+                else full_score + rng.normal(0, 0.3)
+            base = {"date": t, "entity_id": f"E{e:03d}", "target_rev_4q": target}
+            rows_panel.append({**base, "ins_buy_val_mcap_3m": 0.01 if covered else 0.0})
+            rows_full.append({**base, "score_rev_4q": full_score})
+            rows_loo.append({**base, "score_rev_4q": loo_score})
+    panel = pd.DataFrame(rows_panel)
+    arms = {"FULL": pd.DataFrame(rows_full), "NO_insider_buying": pd.DataFrame(rows_loo)}
+    out = compute_covered_subset_loo(panel, arms, targets=("rev_4q",))
+    assert set(out["slice"]) == {"ALL", "COV", "UNCOV"}
+    assert set(out["source"]) == {"insider_buying"}
+    by_slice = out.set_index("slice")
+    assert by_slice.loc["COV", "coverage_rate"] == pytest.approx(0.25)
+    assert by_slice.loc["UNCOV", "coverage_rate"] == pytest.approx(0.75)
+    assert by_slice.loc["ALL", "n_rows"] == 720
+    assert by_slice.loc["COV", "n_rows"] == 180
+    assert by_slice.loc["UNCOV", "n_rows"] == 540
+    assert float(by_slice.loc["COV", "delta_ic"]) > 0.5
+    assert abs(float(by_slice.loc["UNCOV", "delta_ic"])) < 0.15
+    assert float(by_slice.loc["COV", "delta_ic"]) > float(by_slice.loc["ALL", "delta_ic"]) > -0.2
+    with pytest.raises(ValueError):
+        compute_covered_subset_loo(panel, arms, col="does_not_exist",
+                                   targets=("rev_4q",))
