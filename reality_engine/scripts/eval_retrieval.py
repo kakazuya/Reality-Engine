@@ -86,7 +86,16 @@ def load_quality_set(path: Path) -> list[dict]:
     return rows
 
 
+ARCHIVED_STORE_MESSAGE = (
+    "chunk store not found: it may be the archived chunks_v2.db, deleted "
+    "2026-11-07 (F33) and not a live store. Pass --db <path> to an existing "
+    "pilot/live chunk database instead."
+)
+
+
 def open_db(path: Path) -> sqlite3.Connection:
+    if not Path(path).is_file():
+        raise SystemExit(f"{ARCHIVED_STORE_MESSAGE} (missing: {path})")
     conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     return conn

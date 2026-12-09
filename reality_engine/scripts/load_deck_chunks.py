@@ -44,6 +44,23 @@ DATA_ROOT = Path(os.environ.get("REALITY_DATA_ROOT")
                  or r"C:\Users\warri\Downloads\Info_Diffusion_Model\reality_engine\data")
 DECK_DB = DATA_ROOT / "deck_figures.db"
 OUT_DB = DATA_ROOT / "chunks_v2.db"
+
+# F33: chunks_v2.db was deleted/archived 2026-11-07; naming it as the default
+# output must fail clearly instead of silently recreating a dead store.
+ARCHIVED_STORE_MESSAGE = (
+    "chunks_v2.db is archived: it was deleted 2026-11-07 (F33) and is not a live "
+    "store. Pass --db <path> for a new chunk store, or set "
+    "REALITY_ALLOW_RECREATE_CHUNKS_V2=1 to deliberately recreate it."
+)
+
+
+def guard_archived_store(db: Path) -> Path:
+    """Fail clearly when the target is the archived chunks_v2.db and absent."""
+    db = Path(db)
+    if (db.name == "chunks_v2.db" and not db.exists()
+            and os.environ.get("REALITY_ALLOW_RECREATE_CHUNKS_V2") != "1"):
+        raise SystemExit(ARCHIVED_STORE_MESSAGE)
+    return db
 RAW_ROOT = Path(r"D:\RealityEngine\raw")
 DECKS_DIR = RAW_ROOT / "decks_full"
 STAGING = DECKS_DIR / "_staging"
@@ -560,6 +577,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS deck_chunks_fts USING fts5(
 def open_out(db: Path = OUT_DB):
     import sqlite3
 
+    guard_archived_store(db)
     db.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(db)
     con.execute("PRAGMA journal_mode=WAL")
@@ -760,6 +778,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--rounds", type=int, default=0)
     ap.add_argument("--no-bulk", action="store_true", help="per-file drive_fetch instead of folder copies")
     args = ap.parse_args(argv)
+    if args.phase not in ("fetch", "topup", "migrate"):
+        guard_archived_store(Path(args.db))
     decks = load_decks()
     if args.phase == "fetch":
         result = fetch_phase(decks, batch=args.batch, transfers=args.transfers,

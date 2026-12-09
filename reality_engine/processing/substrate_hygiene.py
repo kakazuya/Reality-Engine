@@ -114,6 +114,24 @@ QUARANTINE_RULES: Tuple[Dict[str, str], ...] = (
         "where": "verdict = 'wrong_company'",
         "reason": "annual-report PDF is another company's document (hand-checked)",
     },
+    {
+        # F28 (2026-12-09): test-fixture documents injected into the live
+        # document store (doc 53 PHASE5_DISTILL2, doc 56 PHASE5_DEMO_MILESTONE).
+        # Quarantined by key only; the 57 GB equity_intelligence.db is not
+        # rewritten in the scoped-hygiene silo (full F28 rebuild deferred).
+        "rule_id": "fixture_document_chunks",
+        "table_name": "document_chunks",
+        "key_expr": "CAST(chunk_id AS TEXT)",
+        "where": "doc_id IN (53, 56)",
+        "reason": "F28 test-fixture document (PHASE5_DISTILL2 / PHASE5_DEMO_MILESTONE), not production evidence",
+    },
+    {
+        "rule_id": "fixture_raw_documents",
+        "table_name": "raw_documents",
+        "key_expr": "CAST(doc_id AS TEXT)",
+        "where": "doc_id IN (53, 56)",
+        "reason": "F28 test-fixture document (PHASE5_DISTILL2 / PHASE5_DEMO_MILESTONE), not production evidence",
+    },
 )
 
 AR_DOC_IDENTITY_DDL = """

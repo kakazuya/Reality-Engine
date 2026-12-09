@@ -72,7 +72,8 @@ class ChunkDeckTest(unittest.TestCase):
 class StoreTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.db = Path(self.tmp.name) / "chunks_v2.db"
+        # F33: chunks_v2.db is archived (deleted 2026-11-07); tests use a temp store name.
+        self.db = Path(self.tmp.name) / "deck_chunks_test.db"
         self.con = loader.open_out(self.db)
         self.doc = {"sha256": "a" * 64, "symbol": "ACME", "isin": "INE000000001",
                     "known_at": "2026-07-30T18:00:00", "title": "Q1 FY27",
