@@ -8,7 +8,7 @@ History `docs/state_history/` (previous: `STATE_2026-12-06_1554.md`); method `do
 - T-260 v3 store `D:/RealityEngine/t260_v3/`. T-261 v4 store `D:/RealityEngine/t260_v4/`: `value_mom_rank` IC `+0.106`, in-sample (features picked on Prove). Runner still reads v3. Detail `docs/research/T-260_forward_store.md`.
 - Results gates: laptop r3h governs; fix loop `docs/FIX_LOOP.md`. 5 Dec grades: results, fund_raise PASS; AR r7 merged.
 - Readers (T-234 r3): Kilo revoked (401); OpenRouter `:free` 50/day (`OPS_PAUSED.txt`); OpenCode Go one key works (8 Dec). read_gate: transcript BLOCKED; deck/AR/results pass.
-- T-275 `factor_loop.py` (`docs/research/FACTOR_LOOP.md`): demos beat 0/5; future-col guard, sale-date tax, ADV>=15d, placebo fixed. T-291 engine v3 (staged 2%, stress, rolling/grid) on worktree branch, unmerged.
+- T-275 `factor_loop.py` (`docs/research/FACTOR_LOOP.md`): demos beat 0/5; future-col guard, sale-date tax, ADV>=15d, placebo fixed. T-291 engine v3 (staged 2%, stress, rolling/grid) on worktree branch, unmerged. T-292 engine v4 (sleeves + `target_rev/pat_*` blocklist) same status, unmerged.
 
 ## Next action
 1. T-242 swapped 6 Dec 00:02: `obs_results_fy27.db` <- r4 (ATALREAL p13 126/43), `obs_ar_fy27.db` <- r8 (105 right, 0 broken); backups `*_before_r4/r8_2026-12-06.db`. Reload 636/636 ok (`C:/RealityEngine/t242/load_2026-12-06/load.log`).
