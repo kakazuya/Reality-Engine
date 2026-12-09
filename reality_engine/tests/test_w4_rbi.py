@@ -14,6 +14,8 @@ from pathlib import Path
 
 import pytest
 
+from reality_engine.research.build_run import check_source_columns
+
 rbi = import_module("reality_engine.ingestion.rbi_archive_fetcher")
 
 NOTIF_LISTING = """
@@ -195,6 +197,45 @@ def test_protocol_a_write_and_incremental_merge(tmp_path):
     n3 = rbi.write_dated_db(extra, out, companies=companies,
                             fetched_at="2026-12-09T02:00:00+00:00")
     assert n3 == 5
+
+
+def test_build_run_audit_trail_and_merge_history(tmp_path):
+    out = tmp_path / "rbi_dated.db"
+    companies: list = []
+    rbi.write_dated_db(_sample_items(), out, companies=companies,
+                       fetched_at="2026-12-09T00:00:00+00:00", run_id="rbi-run-1")
+    con = sqlite3.connect(f"file:{out.as_posix()}?mode=ro", uri=True)
+    try:
+        cols = [r[1] for r in con.execute("PRAGMA table_info(dated_items)").fetchall()]
+        assert check_source_columns(cols) == []
+        runs = con.execute(
+            "SELECT run_id, method, finished_at FROM build_run").fetchall()
+        assert len(runs) == 1 and runs[0][0] == "rbi-run-1"
+        assert runs[0][1] == "rbi_archive_fetcher.write_dated_db" and runs[0][2]
+        rows = con.execute(
+            "SELECT run_id, src_doc, src_row FROM dated_items").fetchall()
+        assert len(rows) == 3
+        for run_id, src_doc, src_row in rows:
+            assert run_id == "rbi-run-1" and src_doc and src_row.startswith("rbi:")
+        # w4_build_meta (key/value) is kept intact alongside build_run.
+        meta = dict(con.execute("SELECT key, value FROM w4_build_meta").fetchall())
+        assert meta["builder"] == "rbi_archive_fetcher" and meta["row_count"] == "3"
+    finally:
+        con.close()
+
+    # Second write: prior build_run row survives, original row stamps kept.
+    listing_only = rbi.parse_notifications_listing(NOTIF_LISTING)
+    rbi.write_dated_db(listing_only, out, companies=companies,
+                       fetched_at="2026-12-09T01:00:00+00:00", run_id="rbi-run-2")
+    con = sqlite3.connect(f"file:{out.as_posix()}?mode=ro", uri=True)
+    try:
+        run_ids = {r[0] for r in con.execute("SELECT run_id FROM build_run")}
+        assert run_ids == {"rbi-run-1", "rbi-run-2"}
+        cols = [r[1] for r in con.execute("PRAGMA table_info(dated_items)").fetchall()]
+        assert check_source_columns(cols) == []
+        assert con.execute("SELECT COUNT(*) FROM dated_items").fetchone()[0] == 3
+    finally:
+        con.close()
 
 
 def test_fetch_month_injected_http_and_hidden_fields():

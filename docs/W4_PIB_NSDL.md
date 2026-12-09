@@ -11,7 +11,9 @@ store covers PIB **2026-10-25..present** by default (any
 All writes go through `reality_engine/ingestion/w4_store.py`
 (`write_dated_store`, SSD Protocol A: build `<db>.tmp` with
 journal/synchronous off, sorted rows, indexes after load, atomic
-rename) — see `docs/W4_DATED_SOURCES.md` and `docs/SSD_WRITE_PROTOCOL.md`.
+rename; W1 `build_run` plus `run_id`/`src_doc`/`src_row` provenance on
+`dated_items`, `nsdl_fpi_fortnight_flows`, and `nsdl_fpi_daily_flows`)
+— see `docs/W4_DATED_SOURCES.md` and `docs/SSD_WRITE_PROTOCOL.md`.
 
 ## Run
 

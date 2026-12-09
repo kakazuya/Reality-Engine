@@ -13,6 +13,7 @@ from pathlib import Path
 
 from reality_engine.db.readonly import connect_ro
 from reality_engine.ingestion.w4_store import CompanySectorTagger
+from reality_engine.research.build_run import check_source_columns
 
 fetcher = import_module("reality_engine.ingestion.pib_nsdl_fetcher")
 
@@ -314,10 +315,20 @@ def test_run_fetch_and_incremental_merge_preserves_everything(tmp_path):
     assert _read(out, "SELECT COUNT(*) FROM nsdl_fpi_daily_flows") == [(0,)]
     tables = {r[0] for r in _read(out, "SELECT name FROM sqlite_master WHERE type='table'")}
     assert {"dated_items", "nsdl_fpi_fortnight_flows", "nsdl_fpi_daily_flows",
-            "w4_build_meta"} <= tables
+            "w4_build_meta", "build_run"} <= tables
     fort_cols = [r[1] for r in _read(out, "PRAGMA table_info(nsdl_fpi_fortnight_flows)")]
     assert fort_cols == ["report_date", "sector_name", "auc_equity_cr", "auc_total_cr",
-                         "net_equity_cr", "net_total_cr", "url", "content_hash", "fetched_at"]
+                         "net_equity_cr", "net_total_cr", "url", "content_hash", "fetched_at",
+                         "run_id", "src_doc", "src_row"]
+    # W1 audit trail: every table passes check_source_columns, rows stamped.
+    for table in ("dated_items", "nsdl_fpi_fortnight_flows", "nsdl_fpi_daily_flows"):
+        cols = [r[1] for r in _read(out, f"PRAGMA table_info({table})")]
+        assert check_source_columns(cols) == [], table
+    assert _read(out, "SELECT COUNT(*) FROM build_run") >= [(1,)]
+    assert _read(out, "SELECT COUNT(*) FROM nsdl_fpi_fortnight_flows "
+                      "WHERE run_id = '' OR src_doc = '' OR src_row = ''") == [(0,)]
+    assert _read(out, "SELECT src_row FROM nsdl_fpi_fortnight_flows "
+                      "ORDER BY report_date, sector_name LIMIT 1") == [("2021-11-30|Banks",)]
 
     # Second run: daily only (PIB/fortnight skipped). Prior rows must survive,
     # and re-added daily rows must not duplicate on a repeat of the same run.
@@ -355,11 +366,20 @@ def test_write_store_merge_dedupes_side_rows_directly(tmp_path):
              "gross_purchase_cr": 1.0, "gross_sales_cr": 2.0, "net_cr": 3.0,
              "net_usd_mn": 4.0, "usdinr": 5.0, "url": fetcher.NSDL_DAILY_URL,
              "fetched_at": FETCHED}
-    fetcher.write_pib_nsdl_store(out, [], [flow, dict(flow)], [daily])
+    fetcher.write_pib_nsdl_store(out, [], [flow, dict(flow)], [daily], run_id="pib-test-1")
     # Merge with no new rows at all: everything already stored must survive.
-    fetcher.write_pib_nsdl_store(out, [], [], [])
+    fetcher.write_pib_nsdl_store(out, [], [], [], run_id="pib-test-2")
     assert _read(out, "SELECT COUNT(*) FROM nsdl_fpi_fortnight_flows") == [(1,)]
     assert _read(out, "SELECT COUNT(*) FROM nsdl_fpi_daily_flows") == [(1,)]
+    # Prior build_run history survives; side rows keep their original stamp.
+    assert {r[0] for r in _read(out, "SELECT run_id FROM build_run")} == {"pib-test-1", "pib-test-2"}
+    assert _read(out, "SELECT run_id, src_doc, src_row FROM nsdl_fpi_fortnight_flows") == [
+        ("pib-test-1", "https://x/r", "2026-11-30|Banks")]
+    assert _read(out, "SELECT run_id, src_doc, src_row FROM nsdl_fpi_daily_flows") == [
+        ("pib-test-1", fetcher.NSDL_DAILY_URL, "2021-01-02|Equity|FPI")]
+    for table in ("dated_items", "nsdl_fpi_fortnight_flows", "nsdl_fpi_daily_flows"):
+        cols = [r[1] for r in _read(out, f"PRAGMA table_info({table})")]
+        assert check_source_columns(cols) == [], table
 
 
 def test_ssd_write_lint_zero_findings():

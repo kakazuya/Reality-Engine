@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import Any
 
 from reality_engine.db.readonly import connect_ro
+from reality_engine.research.build_run import BuildRun
 
 logger = logging.getLogger("reality_engine.w4_store")
 
@@ -85,7 +86,10 @@ CREATE_DATED_ITEMS_SQL = """CREATE TABLE dated_items (
     symbols_json TEXT NOT NULL,
     isins_json TEXT NOT NULL,
     sectors_json TEXT NOT NULL,
-    extra_json TEXT
+    extra_json TEXT,
+    run_id TEXT NOT NULL,
+    src_doc TEXT NOT NULL,
+    src_row TEXT NOT NULL
 )"""
 
 CREATE_META_SQL = """CREATE TABLE w4_build_meta (
@@ -100,8 +104,8 @@ CREATE_META_SQL = """CREATE TABLE w4_build_meta (
 INSERT_DATED_SQL = (
     "INSERT INTO dated_items (source_name, doc_kind, published_at, published_date, "
     "timestamp_origin, fetched_at, url, pdf_url, title, body, content_hash, "
-    "symbols_json, isins_json, sectors_json, extra_json) "
-    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    "symbols_json, isins_json, sectors_json, extra_json, run_id, src_doc, src_row) "
+    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
 )
 
 INSERT_META_SQL = (
@@ -196,6 +200,9 @@ class DatedItem:
     isins_json: str = "[]"
     sectors_json: str = "[]"
     extra_json: str | None = None
+    run_id: str = ""
+    src_doc: str = ""
+    src_row: str = ""
     item_id: int | None = None
 
     def to_row(self) -> tuple:
@@ -204,11 +211,11 @@ class DatedItem:
             self.source_name, self.doc_kind, self.published_at, self.published_date,
             self.timestamp_origin, self.fetched_at, self.url, self.pdf_url, self.title,
             self.body, self.content_hash, self.symbols_json, self.isins_json,
-            self.sectors_json, self.extra_json,
+            self.sectors_json, self.extra_json, self.run_id, self.src_doc, self.src_row,
         )
 
 
-def _normalize_item(item: Any) -> DatedItem:
+def _normalize_item(item: Any, default_run_id: str = "") -> DatedItem:
     """Coerce a dict / ``DatedItem`` into a storable ``DatedItem``.
 
     Derives ``published_date`` from ``published_at`` when absent (and vice
@@ -255,6 +262,11 @@ def _normalize_item(item: Any) -> DatedItem:
     body_raw = pick("body")
     body = None if body_raw is None else str(body_raw)
     content_hash = str(pick("content_hash") or "").strip() or sha256_text(f"{title}\n{body or ''}")
+    # W1 audit trail: preserve an existing row's values on merge; new rows
+    # take the build's run_id and derive src_doc/src_row from the source.
+    run_id = str(pick("run_id") or default_run_id or "").strip()
+    src_doc = str(pick("src_doc") or url).strip()
+    src_row = str(pick("src_row") or f"{source_name}:{content_hash[:16]}").strip()
 
     return DatedItem(
         source_name=source_name,
@@ -272,10 +284,13 @@ def _normalize_item(item: Any) -> DatedItem:
         isins_json=_json_list_str(pick("isins_json", "isins")),
         sectors_json=_json_list_str(pick("sectors_json", "sectors")),
         extra_json=_json_extra_str(pick("extra_json", "extra")),
+        run_id=run_id,
+        src_doc=src_doc,
+        src_row=src_row,
     )
 
 
-def _prepare_rows(items: Iterable[Any]) -> list[tuple]:
+def _prepare_rows(items: Iterable[Any], default_run_id: str = "") -> list[tuple]:
     """Normalise, deduplicate on (source_name, url, content_hash), sort.
 
     Sort key is ``(published_date, source_name, content_hash)`` per Protocol
@@ -285,7 +300,7 @@ def _prepare_rows(items: Iterable[Any]) -> list[tuple]:
     seen: set[tuple[str, str, str]] = set()
     unique: list[DatedItem] = []
     for raw in items:
-        item = _normalize_item(raw)
+        item = _normalize_item(raw, default_run_id=default_run_id)
         key = (item.source_name, item.url, item.content_hash)
         if key in seen:
             continue
@@ -578,6 +593,20 @@ def _prepare_extra_tables(extra_tables: Mapping[str, Any] | None):
     return ddl_list, prepared
 
 
+def _prior_run_row(row: Mapping[str, Any]) -> tuple:
+    """One ``build_run`` row tuple (W1 column order) from a prior-run dict."""
+    input_files = row.get("input_files")
+    if not isinstance(input_files, str):
+        input_files = json.dumps(input_files or [])
+    return (
+        row.get("run_id"), row.get("method"), row.get("script_path"),
+        row.get("git_commit"), row.get("git_dirty"), row.get("model"),
+        row.get("gateway"), row.get("harness"), row.get("started_at"),
+        row.get("finished_at"), row.get("reason"), input_files,
+        row.get("bytes_written"), row.get("notes"),
+    )
+
+
 def write_dated_store(
     db_path: Path,
     items: Iterable[Any],
@@ -586,6 +615,7 @@ def write_dated_store(
     script_path: str,
     notes: str = "",
     extra_tables: dict | None = None,
+    _prior_build_runs: list[dict] | None = None,
 ) -> Path:
     """Build (or fully rebuild) a dated-source store by SSD Protocol A.
 
@@ -609,8 +639,12 @@ def write_dated_store(
     for stale in sidecars:
         stale.unlink(missing_ok=True)
 
-    rows = _prepare_rows(items)
+    rows = _prepare_rows(items, default_run_id=run_id)
     extra_ddl, extra_prepared = _prepare_extra_tables(extra_tables)
+    current_run = BuildRun.start(
+        method="w4_store.write_dated_store", script=script_path,
+        reason=notes or "W4 dated_store build", run_id=run_id,
+    )
 
     con = sqlite3.connect(str(tmp_path))
     try:
@@ -620,6 +654,16 @@ def write_dated_store(
         con.execute("PRAGMA cache_size=-500000")
         con.execute(CREATE_DATED_ITEMS_SQL)
         con.execute(CREATE_META_SQL)
+        current_run.write(con)  # creates W1's build_run table
+        prior_rows = [
+            _prior_run_row(r) for r in (_prior_build_runs or [])
+            if str(r.get("run_id") or "") != run_id
+        ]
+        for start in range(0, len(prior_rows), BATCH_SIZE):
+            con.executemany(
+                "INSERT OR REPLACE INTO build_run VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                prior_rows[start:start + BATCH_SIZE],
+            )
         for ddl in extra_ddl:
             con.execute(ddl)
         for start in range(0, len(rows), BATCH_SIZE):
@@ -629,7 +673,11 @@ def write_dated_store(
             if cols and tuples:
                 col_sql = ", ".join(cols)
                 marks = ", ".join("?" for _ in cols)
-                con.executemany(f"INSERT INTO {table} ({col_sql}) VALUES ({marks})", tuples)
+                for start in range(0, len(tuples), BATCH_SIZE):
+                    con.executemany(
+                        f"INSERT INTO {table} ({col_sql}) VALUES ({marks})",
+                        tuples[start:start + BATCH_SIZE],
+                    )
         con.commit()
         con.executemany(INSERT_META_SQL, [(run_id, script_path, utc_now_iso(), notes, len(rows))])
         con.commit()
@@ -646,6 +694,9 @@ def write_dated_store(
             "ON dated_items (timestamp_origin, published_at)"
         )
         con.execute("ANALYZE")
+        con.commit()
+        current_run.finish(
+            con, bytes_written=tmp_path.stat().st_size, notes=notes)
         con.commit()
         con.execute("PRAGMA journal_mode=DELETE")
     except Exception:
@@ -681,15 +732,20 @@ def merge_into_store(
                                  script_path=script_path, notes=notes)
     con = connect_ro(db_path)
     try:
-        has_items = con.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='dated_items'"
-        ).fetchone()
+        tables = {r[0] for r in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
         existing: list[dict[str, Any]] = []
-        if has_items:
+        if "dated_items" in tables:
             cols = [r[1] for r in con.execute("PRAGMA table_info(dated_items)").fetchall()]
             col_sql = ", ".join(f'"{c}"' for c in cols)
             existing = [dict(zip(cols, r))
                         for r in con.execute(f"SELECT {col_sql} FROM dated_items").fetchall()]
+        prior_runs: list[dict[str, Any]] = []
+        if "build_run" in tables:
+            run_cols = [r[1] for r in con.execute("PRAGMA table_info(build_run)").fetchall()]
+            run_sql = ", ".join(f'"{c}"' for c in run_cols)
+            prior_runs = [dict(zip(run_cols, r))
+                          for r in con.execute(f"SELECT {run_sql} FROM build_run").fetchall()]
     finally:
         con.close()
     combined = existing + list(new_items)
@@ -699,4 +755,5 @@ def merge_into_store(
         f"via protocol-A rebuild]".strip()
     )
     return write_dated_store(db_path, combined, run_id=run_id,
-                             script_path=script_path, notes=merged_notes)
+                             script_path=script_path, notes=merged_notes,
+                             _prior_build_runs=prior_runs)
