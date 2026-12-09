@@ -64,6 +64,7 @@ chosen by the caller, and is excluded from the hash.
 | `cash_rule` | `none`, `regime` (NIFTY 500 vs 200-day mean, reuses `_causal_regime_scale_weight`), or `drawdown` (reuses `_causal_dd_brake_scale` at rebalance) |
 | `stop_rule` | Optional `{"pct": ...}` and/or `{"atr_mult": ...}` trailing stop (reuses `_compute_trailing_stop_dist`) |
 | `phase` | `learn`, `check`, or `prove` (one 2021-2025 path, sliced for the verdict); `live` needs `lock_id` |
+| `index_gate`, `breadth_gate`, `dd_brake_daily`, `vol_target`, `sector_cap`, `tax_aware_hold` | Engine v2 daily risk rules, all default off; see "Engine v2" below |
 
 ## Money, universe and sizing
 
@@ -200,11 +201,75 @@ set-off (a short-term loss year against long-term gains). Re-run
 placebo p-values are unchanged in substance (0.667 and 0.048) and now
 recorded with `placebo_basis=pre_tax_cost_only`.
 
+## Engine v2: daily-evaluated risk rules (T-289)
+
+All v2 rules are new `TrialSpec` fields, **default off** (`None`): a spec
+that sets none of them hashes, selects, trades and scores exactly as
+before (unset v2 fields are dropped from `spec_hash()`, so stored trial
+hashes such as W3-0013's `e4e7ec0bd718` are unchanged). The daily rules
+are evaluated at every session close on closes up to that day only and
+trade at the **next session's open**, pro rata; a daily scale landing on
+a monthly rebalance day folds into that rebalance instead of trading
+twice. Combined daily exposure is the product of the active rule
+scales. Costs and tax apply to every v2 trade (same FIFO/FY tax path).
+Pending trailing stops still execute first at the open.
+
+| Field | Shape | Semantics |
+|---|---|---|
+| `index_gate` | `{index, sma_days, mode, confirm_days}` | Index is one of `NIFTY 500`, `NIFTY SMALLCAP 250`, `NIFTY MIDCAP 150`, `BSE Sensex`, `BSE 250 SmallCap`, `BSE IPO` (any case accepted in spec). Off after `confirm_days` consecutive closes below the trailing `sma_days` mean (full window required), on again after that many closes at/above it. Off scale: `mode="all_cash"` → 0, `"half"` → 0.5. On re-entry the book is re-bought at the next open into the most recent month-end target weights (stored pre-fold), re-checked at the prior close for ADV ≥ Rs 50 lakh with 15 sessions, price ≥ Rs 10, and no pending stop. |
+| `breadth_gate` | `{sma_days, off_below, on_above, mode}` | Daily share of names (full finite window in the close matrix) closing above their own trailing `sma_days` mean. Off when share `< off_below`, on when `> on_above`, holds state between (hysteresis); `mode` as above. |
+| `dd_brake_daily` | `{start, full, min_scale, power, recover_frac, cooldown_days}` | Daily scale from the existing convex `_causal_dd_brake_scale` on after-tax drawdown from the running peak. At `full` it latches at `min_scale` until drawdown recovers to `(1 - recover_frac)` of the worst latched drawdown or `cooldown_days` sessions pass (first wins), then returns to the convex scale. |
+| `vol_target` | annual vol float, or `{target_vol, lookback}` | Scale `min(1, target_vol / trailing realised vol)`, vol = std of the book's last `lookback` (default 20) daily after-tax NAV returns × √252. 1.0 until 5 returns exist. |
+| `sector_cap` | int or `{max_per_sector}` | At most that many selected names per panel `sector` at a rebalance; unknown sector counts as its own per-name group. Applied inside `_select`, so the fast placebo path sees it too. |
+| `tax_aware_hold` | bool / int days / `{days}` (default True = 30) | At a monthly rebalance, a sell/trim is deferred when the oldest lot is within `days` of the 365-day long-term line, the position gain at the exec price is positive, no stop is pending/triggered, and the name is still in the ranked eligible pool (ADV + price pass at the signal date). Counted in the result. Daily gate/brake sells override the hold. |
+
+Reporting: every result carries `result["v2"]` — days in cash (no
+holdings at close), days cash over half, turnover (traded value / mean
+NAV), total daily-rule trades and a per-rule breakdown (`trades`,
+`events`, `off_days`), sector-cap rejections, tax-aware deferred
+sells, the executed daily trade log and the daily scale by date. The
+post-mortem gains an `## Engine v2 daily risk rules` section with the
+same numbers; the ledger row gains `v2_days_in_cash`, `v2_gate_trades`
+(index + breadth), `v2_brake_trades`, `v2_vol_trades`, `v2_turnover`,
+`v2_deferred_tax_sells`. Trade attribution is shared: when several
+rules change scale the same night, that open's trade count is credited
+to each changed rule. The cost-only fast placebo path still reuses
+observed monthly scales only and does not re-simulate daily trades.
+
+Batch research: `fl.run_grid(base_spec, variants, data=...)` runs
+dict-overrides or `TrialSpec` variants in one process over one shared
+`EngineData` (price cache built once); extra kwargs forward to
+`run_trials`.
+
+Demo evidence (9 Dec 2026, temp ledger copy only — real
+`D:/RealityEngine/backtest_ledger/` untouched; `placebo_draws=0`, warm
+cache, ~1 s per trial). Base spec is W3-0013 (`ttm_pat_yoy` top-20
+equal-weight prove; its stored hash reproduces, and default-off prove
+numbers reproduce to the displayed rounding: CAGR +33.0%, Sharpe 1.40,
+maxDD −28.4%).
+
+| Variant (prove 2021-2025, after tax) | CAGR | Sharpe | maxDD | Costs (Rs) | Tax (Rs) | Daily trades | Days in cash |
+|---|---|---|---|---|---|---|---|
+| baseline (v2 off) | +33.0% | 1.40 | −28.4% | 15,47,191 | 63,55,783 | 0 | 0 |
+| (a) index_gate NIFTY 500 sma200 | +33.2% | 1.58 | −19.0% | 19,25,729 | 68,62,631 | 360 | 199 |
+| (b) index_gate NIFTY SMALLCAP 250 sma100 | +29.7% | 1.56 | −19.8% | 23,98,969 | 58,09,765 | 780 | 348 |
+| (c) breadth gate sma50 (off <35%, on >45%) | +24.9% | 1.40 | −20.9% | 17,47,376 | 43,91,387 | 620 | 374 |
+| (d) dd_brake_daily start 4% full 12%, `cooldown_days=20`, `recover_frac=0.5` (default), `min_scale=0.10`, `power=1.5` (defaults) | +14.4% | 1.14 | −14.3% | 9,77,429 | 19,65,514 | 9,932 | 0 |
+| (e) vol_target 15% | +23.4% | 1.26 | −22.0% | 19,44,922 | 39,26,572 | 17,794 | 0 |
+
+Caveats: demo (d) needs `cooldown_days=20`; with the default (`cooldown_days` unset) the same brake gives +12.2% / -13.4% (second check, own loop). Index and breadth SMA windows count market sessions from `MARKET_START` 2020-09-01, so a 200-day gate has no signal until about June 2021 and the first months of 2021 are ungated. The ledger placebo reuses the monthly scales and gives the null no daily protection, so `placebo_p` is biased toward passing for v2 trials; `passes_all_five` does not use it. `sector_cap` treats each unknown-sector name as its own group, so unknowns are effectively exempt. (d) and (e) change scale most days, so their trade counts are
+inflated by many tiny pro-rata trims (turnover stays 38x/61x — the
+trades are small); a minimum-trade band for those two rules is a
+follow-up if they are promoted. W3-0040's exact stored spec text was
+not recoverable from the ledger (hypothesis string truncated), so its
+reproduction is covered by the hash-preserving default-off tests and
+the W3-0013 real-data reproduction above, not a direct re-run.
+
 ## Verification
 
 `python -m pytest -q reality_engine/tests/test_factor_loop.py
 reality_engine/tests/test_strategy_runner.py
-reality_engine/tests/test_forward_backtest.py` (52 tests, empty
+reality_engine/tests/test_forward_backtest.py` (67 tests, empty
 `REALITY_DATA_ROOT`): brief index numbers reproduce on `index_tri`;
 a synthetic 20-stock panel with one doubling winner reproduces the
 hand-computed NAV, cost and tax to the rupee; FY tax netting, the
