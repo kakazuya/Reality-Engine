@@ -177,3 +177,6 @@ Silent-change counts measured by the A_check_2 checker (9 Dec): inferred-jump na
 
 - 10 Dec 03:45 IST: D_check_2 found `pilot3_clean.company` stored column names (`silo_hygiene.py:build_pilot3_clean` used `tuple(dict)`); fixed to read values by column, test asserts values, `pilot3_clean.db` rebuilt (company 7 rows with values, kpi 38,851 and transcript 23,594 backfilled, 0 NULL isin); Silo D audit 14/14 pass again.
 
+
+- 10 Dec 03:57 IST: A_check_1 fix: `assemble_snapshot.py:_stamp_events` gives the rebuilt `events` table `run_id` and `src_row` (7 tests pass).
+

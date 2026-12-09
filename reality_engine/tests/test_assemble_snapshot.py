@@ -245,6 +245,22 @@ def test_build_assembles_and_stamps_provenance(w, tmp_path):
     assert old_shapes["px_daily"]  # old snapshot untouched and still readable
 
 
+def test_rebuilt_events_carry_run_id_and_src_row(w, tmp_path, monkeypatch):
+    def fake_add_events(con, log=print):
+        con.execute("CREATE TABLE events (isin VARCHAR, known_at_utc TIMESTAMP, kind VARCHAR, "
+                    "source_ref VARCHAR, summary VARCHAR)")
+        con.execute("INSERT INTO events VALUES ('INE1', TIMESTAMP '2026-01-01', 'k', 'r', 's')")
+    monkeypatch.setattr(asm, "add_events", fake_add_events)
+    monkeypatch.setattr(asm, "EVENTS_SOURCES", ())
+    out = tmp_path / "truth_2026-12-10.duckdb"
+    assert _cli(w, out) == 0
+    con = duckdb.connect(str(out), read_only=True)
+    try:
+        assert con.execute("SELECT count(*) FROM events WHERE run_id IS NOT NULL AND src_row IS NOT NULL").fetchone()[0] == 1
+    finally:
+        con.close()
+
+
 def test_unlisted_silo_table_is_not_imported(tmp_path):
     w2 = world(tmp_path, unlisted=True)
     p = _plan(w2)

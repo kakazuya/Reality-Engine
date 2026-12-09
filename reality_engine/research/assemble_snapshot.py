@@ -530,6 +530,17 @@ def _copy_carry_table(con, table: str, old_cols: list[str], run_id: str) -> None
     con.execute(f'CREATE TABLE "{table}" AS SELECT {sel} FROM old_snap."{table}" ORDER BY {sort_key(old_cols)}')
 
 
+def _stamp_events(con, run_id: str) -> None:
+    """Rebuilt ``events`` rows carry the assembly run_id and a src_row (A_check_1 fix)."""
+    cols = {r[0] for r in con.execute('DESCRIBE "events"').fetchall()}
+    if "run_id" not in cols:
+        con.execute("ALTER TABLE events ADD COLUMN run_id VARCHAR")
+    if "src_row" not in cols:
+        con.execute("ALTER TABLE events ADD COLUMN src_row VARCHAR")
+    con.execute("UPDATE events SET run_id = COALESCE(run_id, ?), "
+                "src_row = COALESCE(src_row, 'events:' || CAST(rowid AS VARCHAR))", [run_id])
+
+
 def build(silo_paths: dict[str, Path], old_snapshot: Path, out: Path, plan: list[dict], *,
           skip_events_rebuild: bool = False, log=print) -> str:
     """Assemble the new snapshot into ``out`` (via out.building + rename). Returns the assembly run_id."""
@@ -603,6 +614,7 @@ def build(silo_paths: dict[str, Path], old_snapshot: Path, out: Path, plan: list
         if not skip_events_rebuild and set(EVENTS_SOURCES) <= have_tables:
             try:
                 add_events(con, log)
+                _stamp_events(con, run.run_id)
                 events_note = "rebuilt by add_events"
             except Exception as ex:  # noqa: BLE001 - assembly must still finish with the carried events table
                 log(f"  events rebuild FAILED ({str(ex)[:200]}); copying old events")
