@@ -12,7 +12,7 @@ History `docs/state_history/` (previous: `STATE_2026-12-06_1554.md`); method `do
 ## Next action
 1. T-242 swapped 6 Dec 00:02: `obs_results_fy27.db` <- r4 (ATALREAL p13 126/43), `obs_ar_fy27.db` <- r8 (105 right, 0 broken); backups `*_before_r4/r8_2026-12-06.db`. Reload 636/636 ok (`C:/RealityEngine/t242/load_2026-12-06/load.log`).
 2. Factor studies first (5 Dec): map `.scratch/promotable-trading-strategy/`; later T-239, T-229. Ticket 01 merged/pushed: `truth_2026-12-08` + `t260_v5/` (12-05 frozen); WF-08 `mcp:3a43092e` running Prove only; data audit (40 findings) -> W1 rebuild approved; `5741ec2b` -> 12-08. Open: T-264 BSE div, 2 `INE477B` (`T-260_v2_upstream_fixes.md`).
-3. T-255: `conftest.py` blocks SQLite writes to live stores; full-suite "no file changed" check not run, stays open. T-248 SSD: 67 legacy findings.
+3. T-255: `conftest.py` blocks SQLite writes to live stores; full-suite "no file changed" check not run, stays open. T-248/W6 SSD: 67 findings; PC 9%/83.1G.
 4. 9 Dec: Ember free to 15 Dec. Objective (`tasks/OBJECTIVE.md`): W1 silos A-D + assembly script merged; next real assembly (`objective/W1_log.md`), W2 (`T-279..282`, `T-305` W4, `T-306` 13-source retrain merged; `D:/RealityEngine/forecaster/`, re-run on W1 snapshot pending), W3 (`factor_loop.py`, `strategy_check.py`, `strategy_cleanroom.py`, `insider_features.py`; `TRIAL_SYNTHESIS.md`), W4 (T-283..288, T-299..303 done), W5, W7 (`T-296` graph + `T-297` merged; `T-298` next).
 5. Heartbeat restarts orchestrators on paid lanes by `harness_quota` budget, hand-over <15% 5h (10 Dec); `usage_report.py` for Shivam's 11 Dec Ember-orchestration review: `docs/HEARTBEAT_MANAGER.md`. W8 Colab `docs/COLAB.md`: AR notebooks merged (T-308); forecaster notebook building.
 
