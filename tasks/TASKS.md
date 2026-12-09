@@ -105,6 +105,7 @@ One row per line, kept in its section.
 - T-262 | OPEN Antigravity | P1 | Clear T-258 Prove <=8% DD and B5 hurdle using T-257 flow vetoes, T-259 PEAD, and Price momentum | accept: python -m pytest -q reality_engine/tests/test_forward_backtest.py reality_engine/tests/test_strategy_runner.py | from: Shivam 2026-12-06 alignment | opened 2026-12-07
 - T-277 | OPEN W3W5 orchestrator | P1 | W3-events: order-win, fund-raise, capex and results-date event features from bse_ann (rule-based, point in time) | accept: python -c "import pathlib,sys;sys.exit(0 if pathlib.Path('reality_engine/research/announcement_features.py').exists() and pathlib.Path('reality_engine/tests/test_announcement_features.py').exists() else 1)" | from: OBJECTIVE W3 | opened 2026-12-09
 - T-298 | OPEN W7 | P1 | W7-propagation: shock propagation engine and 2021-2025 trials (learn 2021-2023, check 2024-2025) predicting W2 forecaster errors and growth/price moves | accept: python -c "import pathlib,sys;sys.exit(0 if pathlib.Path('reality_engine/research/ontology_propagation.py').exists() and pathlib.Path('reality_engine/tests/test_ontology_propagation.py').exists() else 1)" | from: OBJECTIVE W7, Shivam 9 Dec | opened 2026-12-09
+- T-309 | OPEN | P2 | W8 Colab item 1 GPU forecaster xgb-gpu attribution placebo batch | accept: Shivam Run-all on A100 produces forecaster attribution placebo outputs on Drive | from: manual | opened 2026-12-10
 
 ## Machines
 

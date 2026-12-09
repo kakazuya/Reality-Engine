@@ -8,9 +8,19 @@ finish in minutes. Every fit uses only rows with ``known_date <= fit_t`` and
 pre-cutoff scheduled fit. Marginal lift per source is
 ``FULL metric - NO_<source> metric`` (positive means the source helps).
 
+``--engine xgb-gpu`` (T-307) runs every arm with the XGBoost tree learner
+(GPU when usable, else CPU; serial fits) over the same sources, targets and
+walk-forward. LOO iterates ``ALL_SOURCES`` dynamically, so every wired source
+is ablated, including the W4 groups and ``w7_quantities`` when its columns
+are present in the panel.
+
     python -m reality_engine.research.forecaster_attribution \
         --panel-features D:/RealityEngine/forecaster/panel_features.parquet \
         --out-dir D:/RealityEngine/forecaster --workers 4
+
+    python -m reality_engine.research.forecaster_attribution \
+        --panel-features inputs/panel_features_w7.parquet \
+        --out-dir outputs/attribution --engine xgb-gpu --workers 1
 """
 
 from __future__ import annotations
@@ -27,6 +37,7 @@ import pandas as pd
 from reality_engine.research.forecaster_targets import TARGET_NAMES
 from reality_engine.research.growth_forecaster import (
     ALL_SOURCES,
+    ENGINES,
     FIT_CUTOFF,
     _FALLBACK,
     _horizon,
@@ -91,6 +102,7 @@ def fit_predict_schedule(
     min_train: int = 200,
     workers: int = 4,
     targets: tuple[str, ...] = TARGET_NAMES,
+    engine: str = "default",
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Scheduled expanding-window predictions; same contract as
     ``fit_predict_expanding`` but refitting every ``refit_step`` month-ends.
@@ -98,6 +110,11 @@ def fit_predict_schedule(
     Returns ``(predictions, fit_log)``. Asserts every fit's
     ``max_known_date < fit_cutoff`` and ``<= fit_t``.
     """
+    if engine not in ENGINES:
+        raise ValueError(f"engine must be one of {ENGINES}, got {engine!r}")
+    if engine == "xgb-gpu" and int(workers) != 1:
+        print("[attribution] engine=xgb-gpu runs serial fits (workers=1)", flush=True)
+        workers = 1
     work = df.reset_index(drop=True).copy()
     work["date"] = pd.to_datetime(work["date"]).dt.normalize()
     work["entity_id"] = work["entity_id"].astype(str)
@@ -122,6 +139,7 @@ def fit_predict_schedule(
     ctx = {"X": X.astype(np.float32), "y": y_by_target, "known": known_by_target,
            "dates": dates, "date_codes": date_codes,
            "cutoff": np.datetime64(cutoff, "ns"),
+           "engine": str(engine),
            "min_train": int(min_train),
            "predict_map": {np.datetime64(k, "ns"): [np.datetime64(v, "ns") for v in vs]
                            for k, vs in predict_map.items()}}
@@ -205,6 +223,7 @@ def fit_predict_schedule(
 def compute_loo_attribution(
     df: pd.DataFrame, refit_step: int = 3, workers: int = 4,
     targets: tuple[str, ...] = TARGET_NAMES, min_train: int = 200,
+    engine: str = "default", start_date: str = "2021-01-01",
 ) -> tuple[pd.DataFrame, dict[str, pd.DataFrame]]:
     """Run FULL + NO_<source> arms for every source in ``ALL_SOURCES``; return (attribution, arm_preds).
 
@@ -219,7 +238,8 @@ def compute_loo_attribution(
     for i, (arm, exclude) in enumerate(excl.items(), start=1):
         preds, _log = fit_predict_schedule(
             df, exclude_sources=exclude, refit_step=refit_step,
-            workers=workers, targets=targets, min_train=min_train)
+            workers=workers, targets=targets, min_train=min_train,
+            engine=engine, start_date=start_date)
         arm_preds[arm] = preds
         sc = score_predictions(preds, targets=targets)
         arm_scores[arm] = sc[sc["period"].isin(_PERIODS)].copy() if len(sc) else sc
@@ -721,9 +741,16 @@ def main(argv=None) -> int:
     ap.add_argument("--doc", default="docs/research/GROWTH_FORECASTER.md")
     ap.add_argument("--refit-step", type=int, default=3)
     ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--engine", choices=ENGINES, default="default",
+                    help="default = HGB ensemble (unchanged); xgb-gpu = XGBoost "
+                         "CUDA when usable else CPU, serial fits")
+    ap.add_argument("--start", default="2021-01-01",
+                    help="first prediction date (panel must reach back to it)")
     args = ap.parse_args(argv)
     df = pd.read_parquet(args.panel_features)
-    attribution, arm_preds = compute_loo_attribution(df, refit_step=args.refit_step, workers=args.workers)
+    attribution, arm_preds = compute_loo_attribution(
+        df, refit_step=args.refit_step, workers=args.workers,
+        engine=args.engine, start_date=args.start)
     by_size, by_sector, by_sector_size = compute_sector_size_weights(arm_preds)
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -734,7 +761,9 @@ def main(argv=None) -> int:
     overall = attribution.groupby(["source", "period"], as_index=False)["delta_ic"].mean() \
         if not attribution.empty else pd.DataFrame()
     summary = {
-        "ticket": "T-282",
+        "ticket": "T-282/T-307",
+        "engine": args.engine,
+        "start": args.start,
         "fit_cutoff": FIT_CUTOFF,
         "refit_step": int(args.refit_step),
         "workers": int(args.workers),
