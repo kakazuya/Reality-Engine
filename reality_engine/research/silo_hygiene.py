@@ -29,6 +29,7 @@ default; cleanup actions execute only with ``--apply-cleanup``.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -556,6 +557,14 @@ def _first_existing(base, rels):
     return None
 
 
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def cleanup_inventory(data_dir, *, t238_dir=Path("D:/RealityEngine/t238"),
                       drive_index_dir=Path("D:/RealityEngine/drive_index"),
                       outside_doc_dir=Path("D:/RealityEngine/outside_doc")):
@@ -577,10 +586,11 @@ def cleanup_inventory(data_dir, *, t238_dir=Path("D:/RealityEngine/t238"),
                       "detail": "SSD protocol rule 13: latest two snapshots stay local"})
     deck_n, deck_n2 = Path(t238_dir) / "deck_n.db", Path(t238_dir) / "deck_n2.db"
     if deck_n2.is_file():
-        same = deck_n.is_file() and deck_n.stat().st_size == deck_n2.stat().st_size
+        same_size = deck_n.is_file() and deck_n.stat().st_size == deck_n2.stat().st_size
+        same = same_size and (_sha256_file(deck_n) == _sha256_file(deck_n2))
         items.append({"path": str(deck_n2), "action": "delete_duplicate" if same else "flag_duplicate_unconfirmed",
                       "bytes": deck_n2.stat().st_size,
-                      "detail": f"size-equal to deck_n.db: {same} (deck_n bytes="
+                      "detail": f"sha256-equal to deck_n.db: {same} (deck_n bytes="
                                 f"{deck_n.stat().st_size if deck_n.is_file() else None})"})
     parquet_dir = data_dir / "parquet"
     if parquet_dir.is_dir():
@@ -646,8 +656,9 @@ def apply_cleanup(inventory):
             performed.append({"path": str(path), "result": f"archived to {remote} then removed"})
         elif action == "delete_duplicate" and path.is_file():
             twin = path.with_name(path.name.replace("deck_n2", "deck_n"))
-            if not (twin.is_file() and twin.stat().st_size == path.stat().st_size):
-                raise RuntimeError(f"duplicate not confirmed for {path}; refusing delete")
+            if not (twin.is_file() and twin.stat().st_size == path.stat().st_size
+                    and _sha256_file(twin) == _sha256_file(path)):
+                raise RuntimeError(f"duplicate not confirmed by size+sha256 for {path}; refusing delete")
             path.unlink()
             performed.append({"path": str(path), "result": "duplicate deleted (twin deck_n.db kept)"})
         else:

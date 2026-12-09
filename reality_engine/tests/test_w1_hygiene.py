@@ -245,6 +245,21 @@ def test_apply_cleanup_refuses_protected_and_deletes_confirmed_duplicate(tmp_pat
     assert any(p["result"] == "refused_protected" for p in performed)
 
 
+def test_cleanup_rejects_same_size_different_hash(tmp_path):
+    data = tmp_path / "data"
+    (data / "snapshots").mkdir(parents=True)
+    t238 = tmp_path / "t238"; t238.mkdir()
+    (t238 / "deck_n.db").write_bytes(b"a" * 50)
+    (t238 / "deck_n2.db").write_bytes(b"b" * 50)
+    inv = sh.cleanup_inventory(data, t238_dir=t238,
+                               drive_index_dir=tmp_path / "di", outside_doc_dir=tmp_path / "od")
+    by_name = {Path(i["path"]).name: i["action"] for i in inv["items"]}
+    assert by_name["deck_n2.db"] == "flag_duplicate_unconfirmed"
+    with pytest.raises(RuntimeError, match="sha256"):
+        sh.apply_cleanup({"items": [{"path": str(t238 / "deck_n2.db"), "action": "delete_duplicate"}]})
+    assert (t238 / "deck_n2.db").is_file()
+
+
 # --- F28 fixture quarantine + F33 guards --------------------------------------
 
 def test_substrate_fixture_rules_quarantine_docs_53_56():
