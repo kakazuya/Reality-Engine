@@ -2,6 +2,7 @@
 
 import json
 
+import duckdb
 import numpy as np
 import pandas as pd
 import pytest
@@ -780,3 +781,59 @@ def test_accuracy_scores_prove_rows_only():
     hit.loc[live, "fwd_1y_pat"] = 1e15
     assert json.dumps(ffs.accuracy(hit), sort_keys=True) == json.dumps(base, sort_keys=True)  # NaN-safe
     assert "median_ape" in base["pat"]["model"] and "v3_full_model" in base["pat"]
+
+
+# (e) T-307: Silo C clean tables preferred over legacy shp_index / nse_insider -- #
+def test_load_promoter_prefers_shp_index_clean_over_poisoned_shp_index():
+    con = duckdb.connect(":memory:")
+    con.execute("CREATE TABLE isin_entity (isin VARCHAR, entity_id VARCHAR)")
+    con.execute("INSERT INTO isin_entity VALUES ('INE001A01001', 'E1'), ('INE002A01001', 'E2')")
+    # Poisoned legacy row: the 7405 outlier must never be served.
+    con.execute("CREATE TABLE shp_index (isin VARCHAR, quarter_end DATE, promoter_pct DOUBLE, known_at_utc TIMESTAMP)")
+    con.execute("INSERT INTO shp_index VALUES ('INE001A01001', DATE '2024-03-31', 7405.0, TIMESTAMP '2024-04-15 09:00:00')")
+    con.execute(
+        "CREATE TABLE shp_index_clean (isin VARCHAR, entity_id VARCHAR, quarter_end DATE, "
+        "promoter_pct DOUBLE, known_at_utc TIMESTAMP)"
+    )
+    con.execute(
+        "INSERT INTO shp_index_clean VALUES "
+        "('INE001A01001', 'E1', DATE '2024-03-31', 55.0, TIMESTAMP '2024-04-15 09:00:00'), "
+        "('INE002A01001', NULL, DATE '2024-03-31', 40.0, TIMESTAMP '2024-04-15 09:00:00')"
+    )
+    sessions = pd.DatetimeIndex(["2024-04-15", "2024-04-16"])
+    out = ffs.load_promoter(con, sessions)
+    assert sorted(out["promoter_pct"].tolist()) == [40.0, 55.0]  # 7405 ignored
+    assert sorted(out["entity_id"].tolist()) == ["E1", "E2"]  # NULL entity_id filled from ISIN map
+    assert not any(c.endswith(("_x", "_y")) for c in out.columns)
+
+
+def test_load_insider_prefers_insider_trades_v2_and_respects_superseded():
+    con = duckdb.connect(":memory:")
+    con.execute("CREATE TABLE t118_rebal (date DATE)")
+    con.execute("INSERT INTO t118_rebal VALUES (DATE '2024-04-30'), (DATE '2024-07-31')")
+    con.execute(
+        "CREATE TABLE insider_trades_v2 (entity_id VARCHAR, known_at_utc TIMESTAMP, "
+        "transaction_type VARCHAR, securities_value_clean DOUBLE, is_superseded BOOLEAN)"
+    )
+    con.execute(
+        "INSERT INTO insider_trades_v2 VALUES "
+        "('E1', TIMESTAMP '2024-04-10 09:00:00', 'Buy', 1000.0, false), "
+        "('E1', TIMESTAMP '2024-04-11 09:00:00', 'Buy', 999999.0, true), "
+        "('E1', TIMESTAMP '2024-04-12 09:00:00', 'Sell', 400.0, false), "
+        "('E1', TIMESTAMP '2024-04-12 09:00:00', 'Buy', 0.0, false), "
+        "('E2', TIMESTAMP '2024-04-10 09:00:00', 'Buy', 250.0, false)"
+    )
+    # Poisoned legacy table: must not be read while insider_trades_v2 exists.
+    con.execute(
+        "CREATE TABLE nse_insider (symbol VARCHAR, acquirer_name VARCHAR, securities_qty DOUBLE, "
+        "acquisition_mode VARCHAR, known_at_utc TIMESTAMP, transaction_type VARCHAR, "
+        "securities_value DOUBLE, intimation_date VARCHAR)"
+    )
+    con.execute(
+        "INSERT INTO nse_insider VALUES ('POISON', 'X', 1.0, 'Market Purchase', "
+        "TIMESTAMP '2024-04-10 09:00:00', 'Buy', 777777.0, '2024-04-10')"
+    )
+    sessions = pd.bdate_range("2024-01-01", "2024-08-31")
+    out = ffs.load_insider(con, sessions)
+    got = {(str(d.date()), e): v for d, e, v in zip(out["date"], out["entity_id"], out["insider_net_3m"])}
+    assert got == {("2024-04-30", "E1"): 600.0, ("2024-04-30", "E2"): 250.0}

@@ -1965,8 +1965,24 @@ def load_ar_equity(con, sessions: pd.DatetimeIndex, chosen: pd.DataFrame, xbrl_e
 
 
 def load_promoter(con, sessions: pd.DatetimeIndex) -> pd.DataFrame:
-    shp = con.execute("SELECT isin, quarter_end, promoter_pct, known_at_utc FROM shp_index").df()
-    shp = shp.merge(fw._isin_entity(con), on="isin", how="inner").dropna(subset=["quarter_end", "known_at_utc"])
+    tables = {r[0] for r in con.execute("SELECT table_name FROM information_schema.tables").fetchall()}
+    if "shp_index_clean" in tables:
+        shp = con.execute(
+            "SELECT isin, entity_id, quarter_end, promoter_pct, known_at_utc FROM shp_index_clean"
+        ).df()
+        # Prefer the Silo C entity_id; fill NULLs from the ISIN map (renamed so the
+        # merge cannot suffix entity_id into _x/_y).
+        mapped = fw._isin_entity(con).rename(columns={"entity_id": "mapped_entity_id"})
+        shp = shp.merge(mapped, on="isin", how="left")
+        if "entity_id" not in shp.columns:
+            shp["entity_id"] = shp["mapped_entity_id"]
+        else:
+            shp["entity_id"] = shp["entity_id"].fillna(shp["mapped_entity_id"])
+        shp = shp.drop(columns=["mapped_entity_id"], errors="ignore")
+        shp = shp.dropna(subset=["entity_id", "quarter_end", "known_at_utc"])
+    else:
+        shp = con.execute("SELECT isin, quarter_end, promoter_pct, known_at_utc FROM shp_index").df()
+        shp = shp.merge(fw._isin_entity(con), on="isin", how="inner").dropna(subset=["quarter_end", "known_at_utc"])
     shp = latest_filing(shp, ["entity_id", "quarter_end"])
     shp = shp.assign(known_at_utc=session_known(shp["known_at_utc"], sessions))
     return fw.promoter_history(shp)
@@ -1994,9 +2010,38 @@ def load_insider(con, sessions: pd.DatetimeIndex) -> pd.DataFrame:
     is NULL/'-' fall back to known_at_utc (cutoff on the coalesced date). Dedup includes
     person and side. Open-market values outside 0.2x..5x of qty x same-day close are
     replaced by qty x close (``silo_holdings.validate_insider_values``); the canonical
-    table keeps the quarantined raw rows flagged.
+    table keeps the quarantined raw rows flagged. When the Silo C canonical
+    ``insider_trades_v2`` table is present it is read directly instead
+    (``securities_value_clean``, superseded rows excluded); the legacy
+    ``nse_insider`` path below runs only on snapshots without it.
     """
     from reality_engine.research.silo_holdings import resolve_insider_entities, validate_insider_values
+
+    tables = {r[0] for r in con.execute("SELECT table_name FROM information_schema.tables").fetchall()}
+    if "insider_trades_v2" in tables:
+        cols = {r[0] for r in con.execute(
+            "SELECT column_name FROM information_schema.columns WHERE table_name = 'insider_trades_v2'").fetchall()}
+        sup = " AND NOT is_superseded" if "is_superseded" in cols else ""
+        ins = con.execute(f"""SELECT entity_id, known_at_utc, transaction_type,
+                                     securities_value_clean AS securities_value
+                               FROM insider_trades_v2
+                               WHERE known_at_utc IS NOT NULL AND securities_value_clean > 0
+                                 AND transaction_type IN ('Buy', 'Sell'){sup}""").df()
+        ins["avail_date"] = fw.pit_sessions(ins["known_at_utc"], sessions)
+        ins["net_value"] = np.where(ins["transaction_type"].eq("Buy"), ins["securities_value"], -ins["securities_value"])
+        events = ins.dropna(subset=["avail_date", "entity_id"])[["entity_id", "avail_date", "net_value"]]
+        con.register("_t260_insider", events)
+        try:
+            out = con.execute(
+                """SELECT r.date, e.entity_id, sum(e.net_value) AS insider_net_3m
+                   FROM _t260_insider e JOIN t118_rebal r
+                     ON e.avail_date <= r.date AND e.avail_date > r.date - INTERVAL 91 DAY
+                   GROUP BY 1, 2"""
+            ).df()
+        finally:
+            con.unregister("_t260_insider")
+        out["date"] = pd.to_datetime(out["date"])
+        return out
 
     ins = con.execute(
         """SELECT symbol, acquirer_name, securities_qty, acquisition_mode, known_at_utc,
