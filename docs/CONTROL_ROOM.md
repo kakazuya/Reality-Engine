@@ -6,9 +6,9 @@ One HTML page that shows where the whole project stands. Shivam reads it on the 
 |---|---|---|
 | Built file | `reports/control_room/control_room.html` (untracked) | laptop |
 | Drive | `gdrive:InfoDiffusion_archive/control_room/control_room.html` | PC (Drive for desktop), download |
-| Phone | claude.ai artifact https://claude.ai/artifact/6gxS7knhM81duqYQZ13zPs (private) | phone, any browser |
+| Phone | the same Drive file, opened in Chrome (Shivam 9 Dec: the Drive copy is the one he reads, so any model can update it) | phone |
 
-Drive's own viewer shows an HTML file as text, so the phone copy is the artifact. Both come from the same file.
+The old claude.ai artifact https://claude.ai/artifact/6gxS7knhM81duqYQZ13zPs is no longer refreshed. A daily summary is also posted at 21:00 IST in a new thread named "Summary for the project of <date>" (scheduled task `daily-summary-21h`).
 
 ## What it reads (it holds no data of its own)
 
@@ -29,5 +29,4 @@ Drive's own viewer shows an HTML file as text, so the phone copy is the artifact
 - Every store edit, swap, rebuild, load, backup, merge or push is logged in the same step:
   `python -m reality_engine.scripts.control_room log --kind <db_edit|swap|rebuild|merge|push|backup|load|run|decision> --what "<one line>" --store <file> --ticket T-NNN --by <model>`
 - After a stage changes, edit `tasks/control_room_stages.json`.
-- The heartbeat runs `python -m reality_engine.scripts.control_room build --sync` every run, then republishes the
-  artifact from `reports/control_room/control_room.html` to the URL above.
+- The heartbeat runs `python -m reality_engine.scripts.control_room build --sync` every run (about hourly).
