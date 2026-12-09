@@ -393,6 +393,246 @@ def test_future_outcome_blocklist_is_case_insensitive():
     assert not is_future_outcome_column("FWD_EY_1Y")
 
 
+# --------------------------------------------------------------------------- #
+# Engine v2 daily risk rules (T-289)
+# --------------------------------------------------------------------------- #
+def _v2_data(*, end="2021-03-31", price_fn=None, index_fn=None, sectors=None,
+             extra_signals=()):
+    days = [d.strftime("%Y-%m-%d") for d in pd.bdate_range("2020-12-01", end)]
+    mkt: List[Dict[str, Any]] = []
+    for i, d in enumerate(days):
+        for ent in ENTS:
+            if price_fn is not None:
+                px = float(price_fn(ent, d, i))
+            else:
+                px = 200.0 if (ent == "E00" and d >= "2021-01-15") else 100.0
+            mkt.append({
+                "entity_id": ent, "date": d, "raw_close": px, "tr_open": px,
+                "tr_close": px, "adj_high": px * 1.01, "adj_low": px * 0.99,
+                "adj_close": px, "value_inr": 100_000_000.0,
+            })
+
+    def _sec(ent):
+        return (sectors or {}).get(ent, "TestSec")
+
+    sig: List[Dict[str, Any]] = [
+        {"date": "2020-12-31", "entity_id": ent, "isin": f"ISIN{ent}",
+         "sig": 100.0 - k, "sig2": float(k), "sector": _sec(ent), "size": float(20 - k)}
+        for k, ent in enumerate(ENTS)
+    ]
+    for s_date, fn in extra_signals:
+        for k, ent in enumerate(ENTS):
+            sig.append({"date": s_date, "entity_id": ent, "isin": f"ISIN{ent}",
+                        "sig": float(fn(ent, k)), "sig2": float(k),
+                        "sector": _sec(ent), "size": float(20 - k)})
+    idx: Dict[str, List[Any]] = {
+        name: [(d, 100.0) for d in days] for name in tl.BENCHMARK_CANDIDATES
+    }
+    idx["NIFTY 500"] = [(d, float(index_fn(d, i)) if index_fn else 100.0)
+                        for i, d in enumerate(days)]
+    return fl.build_engine_data_from_frames(pd.DataFrame(sig), pd.DataFrame(mkt), idx)
+
+
+def _gate_spec(**kw):
+    return _spec(index_gate={"index": "NIFTY 500", "sma_days": 5,
+                             "mode": "all_cash", "confirm_days": 1}, **kw)
+
+
+def test_v2_spec_normalisation_and_validation():
+    s = _spec(index_gate={"index": "bse sensex", "sma_days": 100}, sector_cap=3,
+              vol_target=0.15, tax_aware_hold=True)
+    assert s.index_gate["index"] == "BSE Sensex" and s.index_gate["mode"] == "all_cash"
+    assert s.sector_cap == {"max_per_sector": 3}
+    assert s.vol_target == {"target_vol": 0.15, "lookback": 20}
+    assert s.tax_aware_hold == {"days": 30}
+    rt = fl.TrialSpec.from_dict(json.loads(json.dumps(s.to_dict())))
+    assert rt.spec_hash() == s.spec_hash() and rt.to_dict() == s.to_dict()
+    assert _spec().spec_hash() != s.spec_hash()  # unset v2 fields dropped from hash
+    with pytest.raises(ValueError):
+        _spec(index_gate={"index": "NOPE", "sma_days": 5})
+    with pytest.raises(ValueError):
+        _spec(breadth_gate={"sma_days": 50, "off_below": 0.5, "on_above": 0.4})
+    with pytest.raises(ValueError):
+        _spec(dd_brake_daily={"start": 0.12, "full": 0.04})
+    with pytest.raises(ValueError):
+        _spec(sector_cap=0)
+
+
+def test_index_gate_sells_next_open_hand_nav():
+    import datetime as _dt
+
+    def idx_fn(d, i):
+        dd = _dt.date.fromisoformat(d)
+        base = _dt.date(2021, 1, 8)
+        return 100.0 if dd < base else 90.0 - (dd - base).days  # keeps falling: stays below SMA
+    data = _v2_data(price_fn=lambda e, d, i: 100.0, index_fn=idx_fn)
+    out = fl.run_trial(_gate_spec(), data, write_ledger=False, write_postmortem=False)
+    assert out["status"] == "ok", out["error"]
+    res = out["result"]
+    p_total = 1e7 / 1.0015
+    # Book still invested at the Jan 8 close (gate acts at NEXT open).
+    nav_by_day = dict(zip(res["dates"], res["nav_after_tax"]))
+    assert nav_by_day["2021-01-08"] == pytest.approx(p_total, rel=1e-6)
+    # Sold Jan 11 open at 100: proceeds p*15, half cost again, no tax (no gain).
+    assert res["nav_after_tax"][-1] == pytest.approx(1e7 * 0.9985 / 1.0015, rel=1e-6)
+    log = {(e["date"], tuple(e["changed"])) for e in res["v2"]["trade_log"]}
+    assert ("2021-01-11", ("index_gate",)) in log
+    assert res["v2"]["index_gate"]["trades"] == 15
+    assert res["v2"]["days_in_cash"] > 40
+
+
+def test_index_gate_reentry_hand_nav():
+    import datetime as _dt
+
+    def idx_fn(d, i):
+        dd = _dt.date.fromisoformat(d)
+        base = _dt.date(2021, 1, 8)
+        if dd < base:
+            return 100.0
+        if dd >= _dt.date(2021, 2, 1):
+            return 100.0
+        return 90.0 - (dd - base).days  # declining: below its SMA until Feb 1 jump
+    data = _v2_data(index_fn=idx_fn)  # default prices: E00 doubles Jan 15
+    out = fl.run_trial(_gate_spec(), data, write_ledger=False, write_postmortem=False)
+    assert out["status"] == "ok", out["error"]
+    res = out["result"]
+    p = 1e7 / (15 * 1.0015)
+    # Jan 11 sale at 100, Feb 2 re-buy: E00 already at 200 then, so every
+    # name simply returns its re-buy principal (no gain anywhere).
+    p2 = p * 0.9985 / 1.0015
+    expected_after = 15 * p2 * 0.9985
+    assert res["nav_after_tax"][-1] == pytest.approx(expected_after, rel=1e-6)
+    dates = [e["date"] for e in res["v2"]["trade_log"]]
+    assert "2021-01-11" in dates and "2021-02-02" in dates
+
+
+def test_v2_no_lookahead_from_later_closes():
+    def idx_a(d, i):
+        return 90.0 if d >= "2021-01-08" else 100.0
+
+    def idx_b(d, i):
+        return 90.0 if d == "2021-01-08" else (10.0 if d > "2021-01-08" else 100.0)
+    data_a = _v2_data(price_fn=lambda e, d, i: 100.0, index_fn=idx_a)
+    data_b = _v2_data(price_fn=lambda e, d, i: 50.0 if d > "2021-01-08" else 100.0,
+                      index_fn=idx_b)
+    outs = []
+    for data in (data_a, data_b):
+        out = fl.run_trial(_gate_spec(), data, write_ledger=False, write_postmortem=False)
+        assert out["status"] == "ok", out["error"]
+        outs.append(out["result"])
+    pa = {d: v for d, v in zip(outs[0]["dates"], outs[0]["nav_after_tax"]) if d <= "2021-01-08"}
+    pb = {d: v for d, v in zip(outs[1]["dates"], outs[1]["nav_after_tax"]) if d <= "2021-01-08"}
+    assert pa.keys() == pb.keys()
+    for d in pa:
+        assert pa[d] == pytest.approx(pb[d], rel=1e-9), d
+    # The Jan 8 close decision (scale for Jan 11) is identical in both runs.
+    assert outs[0]["v2"]["daily_scale"]["2021-01-08"] == 0.0
+    assert outs[1]["v2"]["daily_scale"]["2021-01-08"] == 0.0
+
+
+def test_gate_hysteresis_and_confirm_units():
+    shares = [0.9, 0.3, 0.5, 0.7, 0.5, 0.2]
+    assert fl._breadth_gate_states(shares, 0.4, 0.6) == [True, False, False, True, True, False]
+    vals = [100.0] * 10 + [90.0] * 3 + [100.0] * 3
+    states = fl._index_gate_states(vals, 5, 2)
+    assert states[10] is True and states[11] is False   # 2nd close below SMA5 turns off
+    assert states[13] is False and states[14] is True  # 2nd close back above turns on
+
+
+def test_breadth_gate_turns_off_after_fall():
+    def px(ent, d, i):
+        if d < "2021-03-01":
+            return 100.0 + 0.05 * i
+        return 100.0 + 0.05 * 60 - 1.0 * (i - 60)
+    data = _v2_data(price_fn=px, end="2021-03-31")
+    spec = _spec(breadth_gate={"sma_days": 10, "off_below": 0.35, "on_above": 0.45})
+    out = fl.run_trial(spec, data, write_ledger=False, write_postmortem=False)
+    assert out["status"] == "ok", out["error"]
+    res = out["result"]
+    assert res["v2"]["breadth_gate"]["off_days"] > 0
+    assert any("breadth_gate" in e["changed"] for e in res["v2"]["trade_log"])
+
+
+def test_dd_brake_daily_sells_next_open_hand_nav():
+    data = _v2_data(price_fn=lambda e, d, i: 80.0 if d >= "2021-01-08" else 100.0)
+    spec = _spec(dd_brake_daily={"start": 0.04, "full": 0.12, "min_scale": 0.0,
+                                 "power": 1.5, "recover_frac": 0.5, "cooldown_days": 20})
+    out = fl.run_trial(spec, data, write_ledger=False, write_postmortem=False)
+    assert out["status"] == "ok", out["error"]
+    res = out["result"]
+    # Jan 8 close: NAV 0.8 * principal, DD ~20% > full 12% -> all sold Jan 11 at 80.
+    expected = (1e7 / 1.0015) * 0.8 * 0.9985
+    assert res["nav_after_tax"][-1] == pytest.approx(expected, rel=1e-6)
+    assert any(e["date"] == "2021-01-11" and "dd_brake_daily" in e["changed"]
+               for e in res["v2"]["trade_log"])
+
+
+def test_daily_brake_latch_recovery_and_cooldown():
+    cfg = {"start": 0.04, "full": 0.12, "min_scale": 0.0, "power": 1.5,
+           "recover_frac": 0.5, "cooldown_days": None}
+    brake = fl._DailyBrake(cfg)
+    out = [brake.update(dd, i) for i, dd in enumerate([0.0, 0.05, 0.13, 0.10, 0.05, 0.02])]
+    assert out[2] == 0.0 and out[3] == 0.0          # latched at full brake
+    assert out[4] == pytest.approx(1.0 - (0.125 ** 1.5))  # recovered: convex scale back
+    cfg2 = dict(cfg, cooldown_days=2)
+    brake2 = fl._DailyBrake(cfg2)
+    out2 = [brake2.update(dd, i) for i, dd in enumerate([0.13, 0.10, 0.10])]
+    assert out2[1] == 0.0                            # still latched next session
+    assert out2[2] == pytest.approx(1.0 - (0.75 ** 1.5))  # cooldown elapsed: convex scale
+
+
+def test_vol_target_trims_volatile_book():
+    def px(ent, d, i):
+        return 110.0 if i % 2 else 100.0
+    data = _v2_data(price_fn=px)
+    spec = _spec(vol_target=0.15)
+    out = fl.run_trial(spec, data, write_ledger=False, write_postmortem=False)
+    assert out["status"] == "ok", out["error"]
+    res = out["result"]
+    assert res["v2"]["vol_target"]["trades"] > 0
+    assert min(res["v2"]["daily_scale"].values()) < 0.5
+
+
+def test_sector_cap_limits_names_per_sector():
+    sectors = {e: ("A" if k < 10 else "B") for k, e in enumerate(ENTS)}
+    data = _v2_data(sectors=sectors)
+    out = fl.run_trial(_spec(sector_cap=3), data, write_ledger=False, write_postmortem=False)
+    assert out["status"] == "ok", out["error"]
+    res = out["result"]
+    held = set(res["entity_pnl"].keys())
+    assert sum(1 for e in held if sectors[e] == "A") <= 3
+    assert sum(1 for e in held if sectors[e] == "B") <= 3
+    assert res["v2"]["sector_cap_capped"] > 0
+
+
+def test_tax_aware_hold_defers_sale_near_long_term():
+    data = _v2_data(end="2022-03-31",
+                    extra_signals=[("2021-12-20", lambda e, k: float(k))])
+    aware = fl.run_trial(_spec(tax_aware_hold={"days": 30}), data,
+                         write_ledger=False, write_postmortem=False)
+    plain = fl.run_trial(_spec(), data, write_ledger=False, write_postmortem=False)
+    assert aware["status"] == "ok" and plain["status"] == "ok", (aware["error"], plain["error"])
+    assert aware["result"]["v2"]["tax_aware_deferred_sells"] == 1  # only E00 (gain > 0)
+    assert plain["result"]["v2"]["tax_aware_deferred_sells"] == 0
+    assert aware["result"]["nav_after_tax"][-1] > plain["result"]["nav_after_tax"][-1]
+    assert aware["result"]["taxes_inr"] < plain["result"]["taxes_inr"]
+
+
+def test_default_off_v2_reporting_and_run_grid():
+    data = _v2_data()
+    out = fl.run_trial(_spec(), data, write_ledger=False, write_postmortem=False)
+    assert out["status"] == "ok", out["error"]
+    assert out["result"]["v2"]["daily_trades"] == 0
+    assert out["result"]["v2"]["trade_log"] == []
+    outs = fl.run_grid(_spec(), [
+        {"index_gate": {"index": "NIFTY 500", "sma_days": 5}},
+        {"vol_target": 0.15},
+    ], data=data, write_ledger=False, write_postmortem=False, placebo_draws=0)
+    assert [o["status"] for o in outs] == ["ok", "ok"]
+    assert outs[0]["result"]["v2"]["index_gate"]["trades"] >= 0
+    assert outs[1]["result"]["v2"]["vol_target"]["trades"] >= 0
+
+
 def test_extra_feature_join_accepts_mixed_datetime_precision():
     import pandas as pd
     from reality_engine.research import factor_loop as fl

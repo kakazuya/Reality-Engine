@@ -185,6 +185,309 @@ check_no_future_outcome_column = reject_future_outcome_column
 
 
 # --------------------------------------------------------------------------- #
+# Engine v2 daily risk-rule spec normalisers (T-289)
+# --------------------------------------------------------------------------- #
+_INDEX_CANON: Dict[str, str] = {
+    "nifty 500": "NIFTY 500",
+    "nifty smallcap 250": "NIFTY SMALLCAP 250",
+    "nifty midcap 150": "NIFTY MIDCAP 150",
+    "bse sensex": "BSE Sensex",
+    "bse 250 smallcap": "BSE 250 SmallCap",
+    "bse ipo": "BSE IPO",
+}
+V2_SPEC_FIELDS: Tuple[str, ...] = (
+    "index_gate", "breadth_gate", "dd_brake_daily",
+    "vol_target", "sector_cap", "tax_aware_hold",
+)
+
+
+def _canon_index_name(name: Any) -> str:
+    key = str(name).strip().lower()
+    if key not in _INDEX_CANON:
+        raise ValueError(
+            f"unknown index {name!r}; index_gate index must be one of "
+            f"{sorted(set(_INDEX_CANON.values()))}"
+        )
+    return _INDEX_CANON[key]
+
+
+def _norm_index_gate(v: Any) -> Optional[Dict[str, Any]]:
+    if v is None:
+        return None
+    if not isinstance(v, Mapping):
+        raise ValueError(f"index_gate must be a dict or None, got {v!r}")
+    bad = set(v) - {"index", "sma_days", "mode", "confirm_days"}
+    if bad:
+        raise ValueError(f"index_gate keys must be index/sma_days/mode/confirm_days, got {sorted(bad)}")
+    if "index" not in v:
+        raise ValueError("index_gate needs index")
+    mode = str(v.get("mode", "all_cash")).strip().lower()
+    if mode not in ("all_cash", "half"):
+        raise ValueError(f"index_gate mode must be all_cash/half, got {mode!r}")
+    sma = int(v.get("sma_days", 200))
+    confirm = int(v.get("confirm_days", 1))
+    if sma < 1 or confirm < 1:
+        raise ValueError("index_gate sma_days and confirm_days must be >= 1")
+    return {"index": _canon_index_name(v["index"]), "sma_days": sma,
+            "mode": mode, "confirm_days": confirm}
+
+
+def _norm_breadth_gate(v: Any) -> Optional[Dict[str, Any]]:
+    if v is None:
+        return None
+    if not isinstance(v, Mapping):
+        raise ValueError(f"breadth_gate must be a dict or None, got {v!r}")
+    bad = set(v) - {"sma_days", "off_below", "on_above", "mode"}
+    if bad:
+        raise ValueError(f"breadth_gate keys must be sma_days/off_below/on_above/mode, got {sorted(bad)}")
+    mode = str(v.get("mode", "all_cash")).strip().lower()
+    if mode not in ("all_cash", "half"):
+        raise ValueError(f"breadth_gate mode must be all_cash/half, got {mode!r}")
+    sma = int(v.get("sma_days", 50))
+    off = float(v.get("off_below", 0.35))
+    on = float(v.get("on_above", 0.45))
+    if sma < 1 or not (0.0 <= off < on <= 1.0):
+        raise ValueError(f"breadth_gate needs sma_days>=1 and 0<=off_below<on_above<=1, got {dict(v)!r}")
+    return {"sma_days": sma, "off_below": off, "on_above": on, "mode": mode}
+
+
+def _norm_dd_brake_daily(v: Any) -> Optional[Dict[str, Any]]:
+    if v is None:
+        return None
+    if not isinstance(v, Mapping):
+        raise ValueError(f"dd_brake_daily must be a dict or None, got {v!r}")
+    bad = set(v) - {"start", "full", "min_scale", "power", "recover_frac", "cooldown_days"}
+    if bad:
+        raise ValueError(f"dd_brake_daily keys must be start/full/min_scale/power/recover_frac/cooldown_days, got {sorted(bad)}")
+    if "start" not in v or "full" not in v:
+        raise ValueError("dd_brake_daily needs start and full")
+    start, full = float(v["start"]), float(v["full"])
+    min_scale = float(v.get("min_scale", 0.10))
+    power = float(v.get("power", 1.5))
+    recover = float(v.get("recover_frac", 0.5))
+    cooldown = v.get("cooldown_days", None)
+    if cooldown is not None:
+        cooldown = int(cooldown)
+        if cooldown < 1:
+            raise ValueError("dd_brake_daily cooldown_days must be >= 1 or None")
+    if not (0.0 <= start < full <= 1.0) or not (0.0 <= min_scale <= 1.0) or power <= 0.0 \
+            or not (0.0 <= recover <= 1.0):
+        raise ValueError(f"dd_brake_daily bad values: {dict(v)!r}")
+    return {"start": start, "full": full, "min_scale": min_scale, "power": power,
+            "recover_frac": recover, "cooldown_days": cooldown}
+
+
+def _norm_vol_target(v: Any) -> Optional[Dict[str, Any]]:
+    if v is None:
+        return None
+    if isinstance(v, bool):
+        raise ValueError("vol_target must be a float, dict or None, got bool")
+    if isinstance(v, Mapping):
+        bad = set(v) - {"target_vol", "vol", "target", "lookback", "window"}
+        if bad:
+            raise ValueError(f"vol_target keys must be target_vol/lookback, got {sorted(bad)}")
+        tgt = v.get("target_vol", v.get("vol", v.get("target")))
+        if tgt is None:
+            raise ValueError("vol_target dict needs target_vol")
+        lookback = int(v.get("lookback", v.get("window", 20)))
+    else:
+        tgt, lookback = float(v), 20
+    tgt = float(tgt)
+    if not (math.isfinite(tgt) and 0.0 < tgt <= 2.0) or lookback < 5:
+        raise ValueError(f"vol_target needs 0<target_vol<=2 and lookback>=5, got {v!r}")
+    return {"target_vol": tgt, "lookback": int(lookback)}
+
+
+def _norm_sector_cap(v: Any) -> Optional[Dict[str, Any]]:
+    if v is None:
+        return None
+    if isinstance(v, bool):
+        raise ValueError("sector_cap must be an int, dict or None, got bool")
+    if isinstance(v, Mapping):
+        bad = set(v) - {"max_per_sector", "cap", "max"}
+        if bad:
+            raise ValueError(f"sector_cap keys must be max_per_sector, got {sorted(bad)}")
+        n = v.get("max_per_sector", v.get("cap", v.get("max")))
+        if n is None:
+            raise ValueError("sector_cap dict needs max_per_sector")
+    else:
+        n = v
+    n = int(n)
+    if n < 1:
+        raise ValueError(f"sector_cap must be >= 1, got {n}")
+    return {"max_per_sector": n}
+
+
+def _norm_tax_aware_hold(v: Any) -> Optional[Dict[str, Any]]:
+    if v is None or v is False:
+        return None
+    if v is True:
+        return {"days": 30}
+    if isinstance(v, Mapping):
+        bad = set(v) - {"days"}
+        if bad:
+            raise ValueError(f"tax_aware_hold keys must be days, got {sorted(bad)}")
+        days = int(v.get("days", 30))
+    elif isinstance(v, (int, float)) and not isinstance(v, bool):
+        days = int(v)
+    else:
+        raise ValueError(f"tax_aware_hold must be bool/int/dict/None, got {v!r}")
+    if days < 0:
+        raise ValueError(f"tax_aware_hold days must be >= 0, got {days}")
+    return {"days": days}
+
+
+def _norm_v2_fields(spec: Any) -> None:
+    for fname, fn in (
+        ("index_gate", _norm_index_gate), ("breadth_gate", _norm_breadth_gate),
+        ("dd_brake_daily", _norm_dd_brake_daily), ("vol_target", _norm_vol_target),
+        ("sector_cap", _norm_sector_cap), ("tax_aware_hold", _norm_tax_aware_hold),
+    ):
+        object.__setattr__(spec, fname, fn(getattr(spec, fname, None)))
+
+
+def _index_gate_states(vals: Sequence[float], sma_days: int, confirm_days: int) -> List[bool]:
+    """Daily on/off state from closes only (causal): off after ``confirm_days``
+    consecutive closes below the trailing ``sma_days`` mean (full window
+    required), on again after that many closes at/above it. Starts on."""
+    w, k = int(sma_days), int(confirm_days)
+    arr = np.asarray(vals, dtype=np.float64)
+    on = True
+    below = above = 0
+    out: List[bool] = []
+    for i in range(len(arr)):
+        v = float(arr[i])
+        if i + 1 >= w and math.isfinite(v):
+            win = arr[i - w + 1:i + 1]
+            if bool(np.all(np.isfinite(win))):
+                if v >= float(np.mean(win)):
+                    above += 1
+                    below = 0
+                    if above >= k:
+                        on = True
+                else:
+                    below += 1
+                    above = 0
+                    if below >= k:
+                        on = False
+        out.append(on)
+    return out
+
+
+def _breadth_gate_states(shares: Sequence[float], off_below: float, on_above: float) -> List[bool]:
+    """Hysteresis state: off below ``off_below``, on above ``on_above``, else hold."""
+    on = True
+    out: List[bool] = []
+    for s in shares:
+        v = _finite(s)
+        if v is not None:
+            if v < float(off_below):
+                on = False
+            elif v > float(on_above):
+                on = True
+        out.append(on)
+    return out
+
+
+def _vol_scale(returns_tail: Sequence[float], target_vol: float) -> float:
+    """``min(1, target / annualised trailing vol)``; 1.0 with <5 returns."""
+    r = np.asarray(list(returns_tail), dtype=np.float64)
+    r = r[np.isfinite(r)]
+    if len(r) < 5:
+        return 1.0
+    vol = float(np.std(r, ddof=1)) * math.sqrt(252.0)
+    if not (vol > 0.0):
+        return 1.0
+    return min(1.0, float(target_vol) / vol)
+
+
+class _DailyBrake:
+    """Daily drawdown brake with full-brake latch and re-entry.
+
+    Scale follows ``forward_backtest._causal_dd_brake_scale`` on the day's
+    drawdown, except once drawdown reaches ``full`` the scale latches at
+    ``min_scale`` until drawdown recovers to ``(1 - recover_frac)`` of the
+    worst latched drawdown or ``cooldown_days`` sessions pass (whichever
+    first); it then returns to the convex scale for the current drawdown.
+    """
+
+    def __init__(self, cfg: Mapping[str, Any]) -> None:
+        self.cfg = dict(cfg)
+        self.latched = False
+        self.latch_i = 0
+        self.latch_dd = 0.0
+
+    def update(self, dd: float, day_i: int) -> float:
+        cfg = self.cfg
+        convex = fb._causal_dd_brake_scale(
+            float(dd), start=cfg.get("start"), full=cfg.get("full"),
+            min_scale=float(cfg.get("min_scale", 0.10)), power=float(cfg.get("power", 1.5)),
+        )
+        full = float(cfg.get("full", 1.0))
+        if not self.latched and float(dd) >= full:
+            self.latched = True
+            self.latch_i = int(day_i)
+            self.latch_dd = float(dd)
+        if self.latched:
+            self.latch_dd = max(self.latch_dd, float(dd))
+            recover = float(cfg.get("recover_frac", 0.5))
+            recovered = float(dd) <= self.latch_dd * (1.0 - recover)
+            cooldown = cfg.get("cooldown_days")
+            cooled = cooldown is not None and (int(day_i) - self.latch_i) >= int(cooldown)
+            if recovered or cooled:
+                self.latched = False
+                return convex
+            return min(1.0, max(0.0, float(cfg.get("min_scale", 0.10))))
+        return convex
+
+
+def _daily_breadth_share_by_day(
+    data: "EngineData", sma_days: int, days: Sequence[str]
+) -> Dict[str, float]:
+    """Per-day share of names closing above their trailing ``sma_days`` mean.
+
+    Causal: day t uses closes up to t only, over names with a full finite
+    window in ``ctx.close_mat``. Days with no qualifying name map to NaN
+    (the gate then holds its previous state).
+    """
+    ctx = data.ctx
+    w = int(sma_days)
+    if not getattr(ctx, "close_mat", None) is not None or len(days) == 0:
+        return {}
+    all_days = list(ctx.all_days)
+    end_pos = ctx.all_idx[days[-1]] if days[-1] in ctx.all_idx else len(all_days) - 1
+    # Columns from (first wanted day - w + 1) to last wanted day, clamped.
+    first_pos = ctx.all_idx[days[0]] if days[0] in ctx.all_idx else 0
+    lo = max(0, first_pos - w + 1)
+    close = np.asarray(ctx.close_mat[:, lo:end_pos + 1], dtype=np.float64)
+    n_cols = close.shape[1]
+    valid = np.isfinite(close) & (close > 0.0)
+    filled = np.where(valid, close, 0.0)
+    cs = np.concatenate([np.zeros((close.shape[0], 1)), np.cumsum(filled, axis=1)], axis=1)
+    cv = np.concatenate([np.zeros((close.shape[0], 1)),
+                          np.cumsum(valid.astype(np.float64), axis=1)], axis=1)
+    out: Dict[str, float] = {}
+    # Window ending at column j (0-based in `close`) needs j >= w-1.
+    if n_cols >= w:
+        sums = cs[:, w:n_cols + 1] - cs[:, 0:n_cols - w + 1]
+        cnts = cv[:, w:n_cols + 1] - cv[:, 0:n_cols - w + 1]
+        # sums/cnts columns align to close columns w-1 .. n_cols-1.
+        with np.errstate(invalid="ignore", divide="ignore"):
+            means = np.where(cnts >= w, sums / np.where(cnts == 0, np.nan, cnts), np.nan)
+        ref = close[:, w - 1:]
+        ok = np.isfinite(means) & np.isfinite(ref) & (ref > 0.0)
+        above = ok & (ref > means)
+        denom = ok.sum(axis=0).astype(np.float64)
+        numer = above.sum(axis=0).astype(np.float64)
+        shares = np.where(denom > 0, numer / np.where(denom == 0, np.nan, denom), np.nan)
+        for k, sh in enumerate(shares):
+            col = w - 1 + k
+            day = all_days[lo + col]
+            out[day] = float(sh)
+    return out
+
+
+# --------------------------------------------------------------------------- #
 # TrialSpec
 # --------------------------------------------------------------------------- #
 @dataclasses.dataclass(frozen=True)
@@ -209,6 +512,13 @@ class TrialSpec:
     dd_brake_full: Optional[float] = None
     dd_brake_min_scale: float = 0.10
     dd_brake_power: float = 1.5
+    # Engine v2 (T-289), all default off (None); see docs "Engine v2".
+    index_gate: Optional[Dict[str, Any]] = None  # {index, sma_days, mode, confirm_days}
+    breadth_gate: Optional[Dict[str, Any]] = None  # {sma_days, off_below, on_above, mode}
+    dd_brake_daily: Optional[Dict[str, Any]] = None  # {start, full, min_scale, power, recover_frac, cooldown_days}
+    vol_target: Optional[Any] = None  # annual vol float or {target_vol, lookback}
+    sector_cap: Optional[Any] = None  # int or {max_per_sector}
+    tax_aware_hold: Optional[Any] = None  # bool/int/{days}: defer sells near long-term
     trial_id: Optional[str] = None
 
     def __post_init__(self) -> None:
@@ -246,6 +556,7 @@ class TrialSpec:
                 reject_future_outcome_column(r["column"], name[:-1] if name.endswith("s") else name)
                 if r["op"] not in _FILTER_OPS and r["op"] != "in":
                     raise ValueError(f"{name} op must be one of {_FILTER_OPS} or 'in', got {r['op']!r}")
+        _norm_v2_fields(self)  # validate + canonicalise; raises on bad v2 specs
 
     @property
     def book_weights(self) -> Tuple[float, ...]:
@@ -256,9 +567,16 @@ class TrialSpec:
         return tuple(col for col, _, _ in self.score)
 
     def spec_hash(self) -> str:
-        """Stable 12-hex hash over every economic field (trial_id excluded)."""
+        """Stable 12-hex hash over every economic field (trial_id excluded).
+
+        Unset engine-v2 fields are dropped so pre-v2 specs keep their
+        stored hashes (regression anchor for W3-0013/W3-0040).
+        """
         payload = self.to_dict()
         payload.pop("trial_id", None)
+        for k in V2_SPEC_FIELDS:
+            if payload.get(k) is None:
+                payload.pop(k, None)
         blob = json.dumps(payload, sort_keys=True, default=str)
         return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:12]
 
@@ -964,7 +1282,7 @@ def _select(
 ) -> Tuple[Dict[str, float], Dict[str, Any]]:
     """Pick up to n_stocks names and target values (ADV-capped) for one signal."""
     diag: Dict[str, Any] = {"vetoed": 0, "adv_reject": 0, "penny_reject": 0, "adv_capped": 0,
-                            "sessions_needed": [], "selected": []}
+                            "sector_capped": 0, "sessions_needed": [], "selected": []}
     rank_of = {ent: i + 1 for i, (ent, _) in enumerate(ranked)}
     if spec.rank_buffer:
         retained = [e for e, _ in ranked if e in held and rank_of[e] <= int(spec.rank_buffer)]
@@ -972,6 +1290,8 @@ def _select(
         stream = retained + fresh
     else:
         stream = [e for e, _ in ranked]
+    sector_cap_n = int(spec.sector_cap["max_per_sector"]) if getattr(spec, "sector_cap", None) else None
+    sector_counts: Dict[str, int] = {}
     chosen: List[Tuple[str, float, float]] = []  # (ent, adv, vol20)
     for ent in stream:
         if len(chosen) >= int(spec.n_stocks):
@@ -989,6 +1309,13 @@ def _select(
         if raw is None or raw < PENNY_PRICE_INR:
             diag["penny_reject"] += 1
             continue
+        if sector_cap_n is not None:
+            meta = data.panel_meta.get((str(s_date)[:10], ent)) or {}
+            sec_key = str(meta.get("sector")) if meta.get("sector") else f"__ent__:{ent}"
+            if sector_counts.get(sec_key, 0) >= sector_cap_n:
+                diag["sector_capped"] += 1
+                continue
+            sector_counts[sec_key] = sector_counts.get(sec_key, 0) + 1
         vol = 1.0
         if spec.weighting == "inv_vol":
             vol = fb._causal_entity_vol_20d(ent, s_date, data.ctx.all_days, data.ctx)
@@ -1047,6 +1374,17 @@ def _prepare_signals(
     return ranked_by_date, veto_by_date, scores
 
 
+def _index_series_for(data: EngineData, canon_name: str) -> List[Tuple[str, float]]:
+    """Index TRI pairs for a canonical name (case-insensitive fallback)."""
+    closes = getattr(data, "index_closes", {}) or {}
+    if canon_name in closes:
+        return closes[canon_name]
+    for k, v in closes.items():
+        if str(k).strip().lower() == str(canon_name).strip().lower():
+            return v
+    return []
+
+
 def _run_book(
     spec: TrialSpec,
     data: EngineData,
@@ -1083,7 +1421,7 @@ def _run_book(
     total_costs = 0.0
     total_taxes = 0.0
     trades = 0
-    counts = {"vetoed": 0, "adv_reject": 0, "penny_reject": 0, "adv_capped": 0}
+    counts = {"vetoed": 0, "adv_reject": 0, "penny_reject": 0, "adv_capped": 0, "sector_capped": 0}
     sessions_needed: List[int] = []
     exec_scales: Dict[str, float] = {}
     regime_bear_rebalances = 0
@@ -1096,12 +1434,41 @@ def _run_book(
     peak_nav = CAPITAL_INR
     gross_log: List[float] = []
 
+    # --- Engine v2 daily rules (T-289): evaluated at close, traded next open.
+    v2_daily_on = bool(spec.index_gate or spec.breadth_gate or spec.dd_brake_daily or spec.vol_target)
+    index_on_by_day: Dict[str, bool] = {}
+    if spec.index_gate:
+        _vals = align_index_to_days(
+            _index_series_for(data, str(spec.index_gate["index"])), ctx.all_days)
+        index_on_by_day = dict(zip(ctx.all_days, _index_gate_states(
+            _vals, int(spec.index_gate["sma_days"]), int(spec.index_gate["confirm_days"]))))
+    breadth_share_by_day: Dict[str, float] = {}
+    if spec.breadth_gate:
+        breadth_share_by_day = _daily_breadth_share_by_day(
+            data, int(spec.breadth_gate["sma_days"]), days)
+    brake_daily = _DailyBrake(spec.dd_brake_daily) if spec.dd_brake_daily else None
+    pending_scale: Optional[float] = None
+    pending_changed: List[str] = []
+    prev_components: Dict[str, float] = {}
+    br_on = True
+    last_target_weights: Dict[str, float] = {}
+    last_signal_date: Optional[str] = None
+    daily_log: List[Dict[str, Any]] = []
+    daily_scale_by_day: Dict[str, float] = {}
+    v2_rule_stats: Dict[str, Dict[str, int]] = {
+        r: {"trades": 0, "events": 0, "off_days": 0}
+        for r in ("index_gate", "breadth_gate", "dd_brake_daily", "vol_target")
+    }
+    deferred_sells = 0
+    traded_value = 0.0
+    no_holdings_days = 0
+
     def _exec_px(ent: str, day: str) -> Optional[float]:
         _, op, cl = _ctx_quote(data, ent, day)
         return op or cl
 
     def _sell_fifo(ent: str, qty: float, price: float, day: str) -> None:
-        nonlocal cash_at, cash_pt, total_costs, total_taxes, trades
+        nonlocal cash_at, cash_pt, total_costs, total_taxes, trades, traded_value
         tranches = lots.get(ent, [])
         if not tranches or qty <= 0.0 or price <= 0.0:
             return
@@ -1128,6 +1495,7 @@ def _run_book(
                 kept.append({"buy_date": tr["buy_date"], "qty": left, "buy_price": tr["buy_price"]})
         tax_incr = tax.charge(day, st_gain, lt_gain)
         total_costs += fee
+        traded_value += proceeds
         total_taxes += tax_incr
         cash_at += proceeds - fee - tax_incr
         cash_pt += proceeds - fee
@@ -1139,7 +1507,97 @@ def _run_book(
             lots.pop(ent, None)
             pos_peak.pop(ent, None)
 
-    for day in days:
+    def _trade_to(desired: Mapping[str, float], day: str, *, tax_defer=None,
+                  meta_date: Optional[str] = None) -> int:
+        """Sell/buy at ``day`` open to Rs ``desired`` targets (monthly logic)."""
+        nonlocal cash_at, cash_pt, total_costs, trades, traded_value
+        ops = 0
+        for ent in list(lots.keys()):
+            px = _exec_px(ent, day)
+            if px is None or px <= 0.0:
+                continue
+            cur_val = sum(t["qty"] for t in lots[ent]) * px
+            tgt = float(desired.get(ent, 0.0))
+            if tgt <= 0.0:
+                if tax_defer is not None and tax_defer(ent, px, day):
+                    continue
+                _sell_fifo(ent, sum(t["qty"] for t in lots[ent]), px, day)
+                ops += 1
+            elif cur_val > tgt + 1.0:
+                if tax_defer is not None and tax_defer(ent, px, day):
+                    continue
+                _sell_fifo(ent, (cur_val - tgt) / px, px, day)
+                ops += 1
+        needs: Dict[str, Tuple[float, float]] = {}
+        for ent, tgt in desired.items():
+            px = _exec_px(ent, day)
+            if px is None or px <= 0.0:
+                continue
+            cur_val = sum(t["qty"] for t in lots.get(ent, [])) * px
+            if float(tgt) - cur_val > 1.0:
+                needs[ent] = (float(tgt) - cur_val, px)
+        total_need = sum(v for v, _ in needs.values()) * (1.0 + HALF_COST)
+        buy_scale = min(1.0, cash_at / total_need) if total_need > 0.0 else 0.0
+        for ent, (need_val, px) in needs.items():
+            principal = need_val * buy_scale
+            fee = principal * HALF_COST
+            if principal <= 1.0 or cash_at < principal + fee - 1e-6:
+                continue
+            was_held = ent in lots
+            cash_at -= principal + fee
+            cash_pt -= principal + fee
+            total_costs += fee
+            traded_value += principal
+            lots.setdefault(ent, []).append({"buy_date": day, "qty": principal / px, "buy_price": px})
+            if not was_held:
+                pos_peak[ent] = px
+            meta = data.panel_meta.get((str(meta_date)[:10], ent)) if meta_date else None
+            if meta:
+                entity_meta[ent] = meta
+            trades += 1
+            ops += 1
+        return ops
+
+    def _run_daily_open(day: str) -> None:
+        """Next-open trade for yesterday's close-evaluated v2 scale."""
+        nonlocal pending_scale, pending_changed
+        scale = float(pending_scale) if pending_scale is not None else 1.0
+        changed = list(pending_changed)
+        pending_scale = None
+        pending_changed = []
+        if not changed or (not last_target_weights and not lots):
+            return
+        day_pos = ctx.all_idx.get(day, 0)
+        prev_day = ctx.all_days[day_pos - 1] if day_pos > 0 else day
+        open_nav = cash_at
+        for ent, trs in lots.items():
+            px = _exec_px(ent, day) or stale.get(ent, trs[0]["buy_price"])
+            open_nav += sum(t["qty"] for t in trs) * px
+        if open_nav <= 0.0:
+            return
+        desired: Dict[str, float] = {}
+        for ent, w in last_target_weights.items():
+            if ent in pending_stops:
+                continue
+            adv = _adv_at(data, ent, prev_day)
+            if adv is None or adv < ADV_MIN_INR:
+                continue
+            raw = _raw_at_signal(data, ent, prev_day)
+            if raw is None or raw < PENNY_PRICE_INR:
+                continue
+            tgt = min(open_nav * float(w) * scale, ADV_CAP_FRACTION * float(adv))
+            if tgt > 0.0:
+                desired[ent] = tgt
+        ops = _trade_to(desired, day, tax_defer=None, meta_date=last_signal_date)
+        if ops:
+            for r in changed:
+                if r in v2_rule_stats:
+                    v2_rule_stats[r]["trades"] += int(ops)
+                    v2_rule_stats[r]["events"] += 1
+            daily_log.append({"date": day, "scale": scale, "changed": changed,
+                              "ops": int(ops), "via": "daily"})
+
+    for day_i, day in enumerate(days):
         stopped_today: set = set()
         if pending_stops:
             for ent in sorted(pending_stops):
@@ -1152,6 +1610,8 @@ def _run_book(
                     stopped_out += 1
                     stopped_today.add(ent)
                 pending_stops.discard(ent)
+        if pending_scale is not None and day not in exec_by_day:
+            _run_daily_open(day)
         if day in exec_by_day:
             s_date = exec_by_day[day]
             open_nav = cash_at
@@ -1174,8 +1634,12 @@ def _run_book(
                     brake_scaled_rebalances += 1
             else:
                 scale = 1.0
-            exec_scales[day] = float(scale)
-            gross_log.append(float(scale))
+            folded_scale: Optional[float] = pending_scale
+            folded_changed: List[str] = list(pending_changed) if pending_scale is not None else []
+            pending_scale = None
+            pending_changed = []
+            exec_scales[day] = float(scale) * (float(folded_scale) if folded_scale is not None else 1.0)
+            gross_log.append(float(exec_scales[day]))
             held_now = frozenset(e for e, trs in lots.items() if sum(t["qty"] for t in trs) > 1e-9)
             desired, diag = _select(
                 spec, data, s_date, ranked_by_date.get(s_date, []),
@@ -1185,42 +1649,51 @@ def _run_book(
             for k in counts:
                 counts[k] += int(diag.get(k, 0))
             sessions_needed.extend(diag.get("sessions_needed", []))
-            for ent in list(lots.keys()):
-                px = _exec_px(ent, day)
-                if px is None or px <= 0.0:
-                    continue
-                cur_val = sum(t["qty"] for t in lots[ent]) * px
-                tgt = desired.get(ent, 0.0)
-                if tgt <= 0.0:
-                    _sell_fifo(ent, sum(t["qty"] for t in lots[ent]), px, day)
-                elif cur_val > tgt + 1.0:
-                    _sell_fifo(ent, (cur_val - tgt) / px, px, day)
-            needs: Dict[str, Tuple[float, float]] = {}
-            for ent, tgt in desired.items():
-                px = _exec_px(ent, day)
-                if px is None or px <= 0.0:
-                    continue
-                cur_val = sum(t["qty"] for t in lots.get(ent, [])) * px
-                if tgt - cur_val > 1.0:
-                    needs[ent] = (tgt - cur_val, px)
-            total_need = sum(v for v, _ in needs.values()) * (1.0 + HALF_COST)
-            buy_scale = min(1.0, cash_at / total_need) if total_need > 0.0 else 0.0
-            for ent, (need_val, px) in needs.items():
-                principal = need_val * buy_scale
-                fee = principal * HALF_COST
-                if principal <= 1.0 or cash_at < principal + fee - 1e-6:
-                    continue
-                was_held = ent in lots
-                cash_at -= principal + fee
-                cash_pt -= principal + fee
-                total_costs += fee
-                lots.setdefault(ent, []).append({"buy_date": day, "qty": principal / px, "buy_price": px})
-                if not was_held:
-                    pos_peak[ent] = px
-                meta = data.panel_meta.get((s_date, ent))
-                if meta:
-                    entity_meta[ent] = meta
-                trades += 1
+            if v2_daily_on and open_nav > 0.0:
+                last_target_weights = {e: float(v) / float(open_nav) for e, v in desired.items()}
+                last_signal_date = s_date
+            if folded_scale is not None:
+                desired = {e: float(v) * float(folded_scale)
+                           for e, v in desired.items() if float(v) * float(folded_scale) > 0.0}
+
+            def _tax_defer(ent: str, px: float, _day: str, _s_date: str = s_date) -> bool:
+                nonlocal deferred_sells
+                if not spec.tax_aware_hold:
+                    return False
+                trs = lots.get(ent) or []
+                if not trs or ent in pending_stops or ent in stopped_today:
+                    return False
+                held_days = (tl._d(_day) - tl._d(min(t["buy_date"] for t in trs))).days
+                lt_min = int(tl.sb.LTCG_MIN_HOLD_DAYS)
+                if held_days > lt_min or (lt_min - held_days) > int(spec.tax_aware_hold["days"]):
+                    return False
+                tot_qty = sum(t["qty"] for t in trs)
+                if tot_qty <= 0.0:
+                    return False
+                wavg = sum(t["qty"] * t["buy_price"] for t in trs) / tot_qty
+                if px <= wavg:  # gain must be positive
+                    return False
+                if ent not in {e for e, _ in ranked_by_date.get(_s_date, [])}:
+                    return False  # left the eligible universe: sell proceeds
+                adv = _adv_at(data, ent, _s_date)
+                if adv is None or adv < ADV_MIN_INR:
+                    return False
+                raw = _raw_at_signal(data, ent, _s_date)
+                if raw is None or raw < PENNY_PRICE_INR:
+                    return False
+                deferred_sells += 1
+                return True
+
+            _ops = _trade_to(desired, day,
+                             tax_defer=(_tax_defer if spec.tax_aware_hold else None),
+                             meta_date=s_date)
+            if folded_changed and _ops:
+                for _r in folded_changed:
+                    if _r in v2_rule_stats:
+                        v2_rule_stats[_r]["trades"] += int(_ops)
+                        v2_rule_stats[_r]["events"] += 1
+                daily_log.append({"date": day, "scale": float(folded_scale),
+                                  "changed": folded_changed, "ops": int(_ops), "via": "monthly_fold"})
         holdings_val = 0.0
         for ent, trs in lots.items():
             _, _, cl = _ctx_quote(data, ent, day)
@@ -1246,6 +1719,42 @@ def _run_book(
                 dist = fb._compute_trailing_stop_dist(stop_ns, _ctx_at(data, ent, day, "atr_mat"))
                 if dist is not None and pk > 0.0 and (pk - cl) / pk >= dist:
                     pending_stops.add(ent)
+        if holdings_val <= 0.0:
+            no_holdings_days += 1
+        if v2_daily_on:
+            comps: Dict[str, float] = {}
+            if spec.index_gate:
+                _on = index_on_by_day.get(day, True)
+                comps["index_gate"] = 1.0 if _on else (
+                    0.0 if spec.index_gate["mode"] == "all_cash" else 0.5)
+            if spec.breadth_gate:
+                _sv = _finite(breadth_share_by_day.get(day, float("nan")))
+                if _sv is not None:
+                    if _sv < float(spec.breadth_gate["off_below"]):
+                        br_on = False
+                    elif _sv > float(spec.breadth_gate["on_above"]):
+                        br_on = True
+                comps["breadth_gate"] = (0.0 if spec.breadth_gate["mode"] == "all_cash" else 0.5) \
+                    if not br_on else 1.0
+            if brake_daily is not None:
+                comps["dd_brake_daily"] = float(brake_daily.update(dd_now, day_i))
+            if spec.vol_target:
+                _lb = int(spec.vol_target["lookback"])
+                _navs = nav_at_list[-(_lb + 1):]
+                _rets = [_navs[k] / _navs[k - 1] - 1.0 for k in range(1, len(_navs)) if _navs[k - 1] > 0]
+                comps["vol_target"] = _vol_scale(_rets, float(spec.vol_target["target_vol"]))
+            combined = 1.0
+            for _v in comps.values():
+                combined *= float(_v)
+            changed = [k for k, v in comps.items()
+                       if abs(float(v) - prev_components.get(k, 1.0)) > 1e-9]
+            for k, v in comps.items():
+                if float(v) < 1.0:
+                    v2_rule_stats[k]["off_days"] += 1
+            prev_components.update(comps)
+            daily_scale_by_day[day] = float(combined)
+            pending_scale = float(combined)
+            pending_changed = changed
     if lots:
         last = days[-1]
         for ent in list(lots.keys()):
@@ -1267,6 +1776,22 @@ def _run_book(
         "stopped_out_count": stopped_out,
         "avg_gross_weight": float(np.mean(gross_log)) if gross_log else 1.0,
         "final_cash": cash_at,
+        "v2": {
+            "days_in_cash": int(no_holdings_days),
+            "days_cash_over_half": int(sum(1 for s in cash_share_list if s > 0.5)),
+            "turnover": float(traded_value / float(np.mean(nav_at_list)))
+            if nav_at_list and float(np.mean(nav_at_list)) > 0 else 0.0,
+            "traded_value_inr": float(traded_value),
+            "daily_trades": int(sum(int(e["ops"]) for e in daily_log)),
+            "index_gate": dict(v2_rule_stats["index_gate"]),
+            "breadth_gate": dict(v2_rule_stats["breadth_gate"]),
+            "dd_brake_daily": dict(v2_rule_stats["dd_brake_daily"]),
+            "vol_target": dict(v2_rule_stats["vol_target"]),
+            "sector_cap_capped": int(counts.get("sector_capped", 0)),
+            "tax_aware_deferred_sells": int(deferred_sells),
+            "trade_log": daily_log,
+            "daily_scale": daily_scale_by_day,
+        },
     }
 
 
@@ -1608,6 +2133,8 @@ def _ledger_row(
         "compute_seconds": round(float(seconds), 3), "pretax_cagr": float("nan"),
         "brake_scaled_rebalances": 0, "name_capped": float("nan"),
         "avg_cash_share": float("nan"), "days_cash_over_half": float("nan"),
+        "v2_days_in_cash": 0, "v2_gate_trades": 0, "v2_brake_trades": 0,
+        "v2_vol_trades": 0, "v2_turnover": float("nan"), "v2_deferred_tax_sells": 0,
     }
     if error or result is None or verdict is None:
         return row
@@ -1652,6 +2179,13 @@ def _ledger_row(
         "pretax_cagr": float(pret["cagr"]),
         "avg_cash_share": float(np.mean(cash_share)) if len(cash_share) else float("nan"),
         "days_cash_over_half": int(np.sum(cash_share > 0.5)) if len(cash_share) else 0,
+        "v2_days_in_cash": int((result.get("v2") or {}).get("days_in_cash", 0)),
+        "v2_gate_trades": int(((result.get("v2") or {}).get("index_gate") or {}).get("trades", 0))
+        + int(((result.get("v2") or {}).get("breadth_gate") or {}).get("trades", 0)),
+        "v2_brake_trades": int(((result.get("v2") or {}).get("dd_brake_daily") or {}).get("trades", 0)),
+        "v2_vol_trades": int(((result.get("v2") or {}).get("vol_target") or {}).get("trades", 0)),
+        "v2_turnover": float((result.get("v2") or {}).get("turnover", float("nan"))),
+        "v2_deferred_tax_sells": int((result.get("v2") or {}).get("tax_aware_deferred_sells", 0)),
     })
     return row
 
@@ -1877,6 +2411,27 @@ def _write_postmortem_file(
         "tax drag is absent from both the observed and null placebo paths, so a "
         "pre-tax edge can look significant while the after-tax edge is not.",
         "",
+        "## Engine v2 daily risk rules",
+        "",
+    ]
+    _v2 = result.get("v2") or {}
+    lines.append(f"Days in cash (no holdings at close): {_v2.get('days_in_cash', 0)} of {len(dates)}; "
+                 f"days with cash over half: {_v2.get('days_cash_over_half', 0)}.")
+    lines.append(f"Daily-rule trades: {_v2.get('daily_trades', 0)}; "
+                 f"turnover (traded value / mean NAV): {_num(_v2.get('turnover'), 2)}x.")
+    for _rule in ("index_gate", "breadth_gate", "dd_brake_daily", "vol_target"):
+        _st = _v2.get(_rule) or {}
+        lines.append(f"- {_rule}: trades {_st.get('trades', 0)}, events {_st.get('events', 0)}, "
+                     f"days scaled below 1 {_st.get('off_days', 0)}.")
+    lines.append(f"Tax-aware hold deferred sells: {_v2.get('tax_aware_deferred_sells', 0)}; "
+                 f"sector-cap rejections: {_v2.get('sector_cap_capped', 0)}.")
+    lines.append(
+        f"Spec: index_gate {spec.index_gate}; breadth_gate {spec.breadth_gate}; "
+        f"dd_brake_daily {spec.dd_brake_daily}; vol_target {spec.vol_target}; "
+        f"sector_cap {spec.sector_cap}; tax_aware_hold {spec.tax_aware_hold}."
+    )
+    lines += [
+        "",
         "## Why it worked or failed",
         "",
         "TODO",
@@ -2058,6 +2613,40 @@ def run_trials(
         return list(ex.map(lambda s: run_trial(s, **kw), specs))
 
 
+def run_grid(
+    base_spec: TrialSpec,
+    variants: Sequence[Any],
+    data: Optional[EngineData] = None,
+    *,
+    snapshot: Optional[Path] = None,
+    panel_path: Optional[Path] = None,
+    **kw: Any,
+) -> List[Dict[str, Any]]:
+    """Run ``base_spec`` variants in one process, sharing the price cache.
+
+    Each variant is a ``TrialSpec`` (used as-is) or a dict of field
+    overrides applied to ``base_spec`` (validated on construction).
+    Extra keyword arguments are forwarded to ``run_trials`` (ledger and
+    post-mortem dirs, ``placebo_draws``, ``workers``...). Data is built
+    once for the whole grid.
+    """
+    specs: List[TrialSpec] = []
+    for v in variants:
+        if isinstance(v, TrialSpec):
+            specs.append(v)
+        elif isinstance(v, Mapping):
+            d = dict(v)
+            if "score" in d and d["score"] is not None:
+                d["score"] = tuple((str(c), int(s), float(w)) for c, s, w in d["score"])
+            for k in ("filters", "vetoes"):
+                if k in d and d[k] is not None:
+                    d[k] = tuple(dict(r) for r in d[k])
+            specs.append(dataclasses.replace(base_spec, **d))
+        else:
+            raise TypeError(f"run_grid variant must be TrialSpec or dict, got {type(v).__name__}")
+    return run_trials(specs, data=data, snapshot=snapshot, panel_path=panel_path, **kw)
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="T-275 fast factor-loop trial engine")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -2103,6 +2692,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "n_beaten": r["n_beaten"], "passes_all_five": r["passes_all_five"],
             "strongest_index": r["strongest_index"], "placebo_p": r["placebo_p"],
             "seconds": r["seconds"], "postmortem": r["postmortem"],
+            "v2_days_in_cash": ((r.get("result") or {}).get("v2") or {}).get("days_in_cash"),
+            "v2_daily_trades": ((r.get("result") or {}).get("v2") or {}).get("daily_trades"),
         }, default=str))
     return 1 if bad else 0
 
