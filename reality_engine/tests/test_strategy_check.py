@@ -748,3 +748,11 @@ def test_direct_api_refuses_2026_window(tmp_path):
                               (), window=("2026-01-01", "2026-03-31"))
     with pytest.raises(ValueError, match="touches 2026"):
         sc.run_check_windowed(_spec(), tmp_path / "nope.duckdb", tmp_path / "nope.parquet")
+
+
+def test_live_looks_invalid_utf8_refuses(tmp_path):
+    from reality_engine.research import strategy_check as sc
+    p = tmp_path / "looks.jsonl"
+    p.write_bytes(b'\xff{"lock_id": "v1"}\n')
+    with pytest.raises(ValueError, match="UTF-8"):
+        sc._count_live_looks("v1", p)

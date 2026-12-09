@@ -2159,7 +2159,11 @@ def _count_live_looks(lock_id: str, live_looks: Path) -> int:
     if not p.exists():
         return 0
     n = 0
-    for i, line in enumerate(p.read_text(encoding="utf-8", errors="ignore").splitlines(), start=1):
+    try:
+        text = p.read_bytes().decode("utf-8")  # strict: an invalid byte is a malformed file
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"malformed live-looks file {p}: not valid UTF-8 ({exc})") from exc
+    for i, line in enumerate(text.splitlines(), start=1):
         if not line.strip():
             raise ValueError(f"malformed line {i} in live-looks file {p}: blank line")
         try:
