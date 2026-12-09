@@ -183,6 +183,7 @@ ORCH_LANES = [  # (lane id, instance, 5h window id, weekly window id, selection)
      {"model": "claude-sonnet-5-5", "options": {"thought_level": "high"}}),
 ]
 DEFAULT_WEEKLY_PER_WINDOW = 12.7  # weekly % one full 5h window costs; measured on Claude 9-10 Dec (63% of 5h = 8% wk)
+LANE_WEEKLY_PER_WINDOW = {"neo_claude": 50.0}  # measured 10 Dec: one full 5h window = ~50% of its week
 HANDOVER_PCT = 15.0  # an orchestrator hands over (writes its log, ends its turn) below this much 5h quota left
 QUOTA_LOG = Path("D:/RealityEngine/quota/quota_log.jsonl")
 
@@ -228,7 +229,7 @@ def weekly_per_window(log_rows: list[dict[str, Any]], lane: str) -> float:
         if b["five_used"] > a["five_used"] and b["week_used"] >= a["week_used"]:
             d5 += b["five_used"] - a["five_used"]
             dw += b["week_used"] - a["week_used"]
-    return 100.0 * dw / d5 if d5 >= 20 else DEFAULT_WEEKLY_PER_WINDOW
+    return 100.0 * dw / d5 if d5 >= 20 else LANE_WEEKLY_PER_WINDOW.get(lane, DEFAULT_WEEKLY_PER_WINDOW)
 
 
 def orchestrator_budget(caches: Path, now: dt.datetime, log_rows: list[dict[str, Any]] | None = None

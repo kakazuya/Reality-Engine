@@ -14,7 +14,7 @@ History `docs/state_history/` (previous: `STATE_2026-12-06_1554.md`); method `do
 2. Factor studies first (5 Dec): map `.scratch/promotable-trading-strategy/`; later T-239, T-229. Ticket 01 merged/pushed: `truth_2026-12-08` + `t260_v5/` (12-05 frozen); WF-08 `mcp:3a43092e` running Prove only; data audit (40 findings) -> W1 rebuild approved; `5741ec2b` -> 12-08. Open: T-264 BSE div, 2 `INE477B` (`T-260_v2_upstream_fixes.md`).
 3. T-255: `conftest.py` blocks SQLite writes to live stores; full-suite "no file changed" check not run, stays open. T-248/W6 SSD: 67 findings; PC 9%/83.1G.
 4. 9 Dec: Ember free to 15 Dec. Objective (`tasks/OBJECTIVE.md`): W1 silos A-D + ffs Silo C wiring merged, T-307 assembly running (`objective/W1_log.md`), W2 (`T-279..282`, `T-305` W4, `T-306` 13-source retrain merged; `D:/RealityEngine/forecaster/`, W1 re-run pending), W3 (`factor_loop.py`, `strategy_check.py`, `strategy_cleanroom.py`, `insider_features.py`; `TRIAL_SYNTHESIS.md`), W4 (T-283..288, T-299..303 done), W5, W7 (`T-296`, `T-297`, `T-298` merged; `ONTOLOGY_PROPAGATION.md`).
-5. Heartbeat restarts orchestrators on paid lanes by `harness_quota` budget, hand-over <15% 5h (10 Dec); `usage_report.py` for Shivam's 11 Dec review: `docs/HEARTBEAT_MANAGER.md`. W8 Colab `docs/COLAB.md`: AR + forecaster merged (T-308, T-309 pin 911be8e3).
+5. Heartbeat restarts orchestrators on paid lanes by `harness_quota` (`neo_claude` 50%), hand-over <15% 5h (10 Dec); `usage_report.py` (`docs/HEARTBEAT_MANAGER.md`). W8 Colab `docs/COLAB.md`: AR+forecaster merged (`T-308`, `T-309` pin `911be8e3`).
 
 ## Standing pointers
 Telegram T-214/218: `tasks/handoff/T-214_TG_BUILD_PLAN.md`. Run map `tasks/handoff/T-239_T-229_T-228_runmap_2026-12-05.md`.
