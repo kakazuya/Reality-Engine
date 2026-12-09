@@ -274,15 +274,189 @@ Reading of the residuals:
   CAGR/DD/Sharpe. Pooling is rule (B)-plus-framework as written;
   no tested pooling variant was run in round 2.
 
+## Live window (T-296)
+
+Two additions on top of the locked spec above; nothing in the
+2021–2025 prove run changes (re-run after this change: learn
++38.3394%/2.0470/−14.2457%, check +18.2388%/1.0961/−12.1128%,
+prove +29.8956%/1.6688/−14.2457%, costs Rs 18,25,218.84, orders
+1,710 — identical to the primary row).
+
+### Past window: `--window-start` / `--window-end`
+
+```powershell
+python -m reality_engine.research.strategy_cleanroom run `
+  --snapshot <truth>.duckdb --panel <forward_panel.parquet> `
+  --features <insider_features.parquet> `
+  --window-start 2025-07-01 --window-end 2025-12-31 --out result.json
+```
+
+Same strategy, fresh book: Rs 1 crore cash on the first session of
+the window. Signal rule: the last month-end signal **before** the
+window trades on the first session (this is also how the 2021 run
+starts); later in-window month-ends rebalance as usual. The daily
+NIFTY 500 / 200-session gate uses the full index history, so the
+gate state at the window start is whatever the full history says,
+not reset to on. Staged fills, the 15-session ADV test, caps,
+costs and tax are exactly as above, except the fiscal-year tax
+pools start empty at the window start (a window inside a fiscal
+year is taxed only on gains realised inside the window).
+
+Output adds, for that one window: final NAV before liquidation;
+after liquidating every holding at the last close with the 0.15%
+fee only; and after liquidating with the fee **and the tax that
+liquidation sale generates** under the window's fiscal-year
+pools (gains gross of fees, FIFO lots; a net loss nets to ~Rs 0
+and can refund tax already paid in the window, shown as a
+negative liquidation tax). Two CAGRs are reported, labelled:
+**CAGR since Rs 1 crore** (the original definition: base Rs 1
+crore pre-window, final = before-liquidation NAV,
+`years = (end − start).days / 365.25`) and **CAGR engine-style**
+(base = NAV at the close of the first session of the window,
+final = after-liquidation NAV including fee+tax,
+`years = (last session − first session).days / 365.25`). Sharpe
+and maximum drawdown are the same under both. The five indices
+get both CAGRs too (engine-style: their first and last in-window
+closes as base/final, years between those dates), and the
+per-window verdict (`passes_all_five_window`) uses the
+engine-style CAGR with the same beaten rule as decision 19.
+Costs, tax, orders and dropped buys are as above; tax here is
+the in-window realised tax (the liquidation tax is reported
+separately, see above).
+
+### Guarded live mode: `--window live`
+
+```powershell
+python -m reality_engine.research.strategy_cleanroom run `
+  --snapshot <truth>.duckdb --panel <forward_panel.parquet> `
+  --features <insider_features_truth_2026-12-08.parquet> `
+  --window live --lock-file LOCK.json `
+  [--live-looks D:/RealityEngine/objective/live_looks.jsonl] `
+  --out result.json
+```
+
+Computes 2026-01-01 to the last data day loaded (the last price
+session in the snapshot for panel names), and only if all of
+these hold; any failure prints `refused: …` to stderr and exits 2,
+before any data is loaded beyond hashing:
+
+1. **Hashes.** The lock record's recorded SHA-256 of the snapshot,
+   the panel and the features file equal the hashes of the files
+   actually loaded. We hash all three files ourselves, streamed —
+   **including the snapshot: the recorded-hash reuse shortcut
+   (same path + size + mtime as recorded) is never taken**, so a
+   changed snapshot cannot pass on stat alone. If the record also
+   carries a path or a size for a file, those must match the file
+   loaded (path compared by basename).
+2. **Lock identity and seal.** The record has a non-empty
+   `engine_signature` and a `lock_id` equal to the lock file stem
+   (the filename without `.json`), and a valid `record_sha256`
+   seal (absent or mismatched refuses). Exact definition:
+   `record_sha256` is the SHA-256 hexdigest of the UTF-8 bytes of
+   `json.dumps(payload, sort_keys=True, separators=(",", ":"),
+   ensure_ascii=False, default=str)`, where payload is
+   `{lock_id: record lock_id or lock_version, engine_signature,
+   spec_sha256, snapshot_sha256 (from the nested snapshot dict,
+   else None), panel_sha256 (likewise), extra_feature_sha256s:
+   [each extra_features entry's sha256, in record order]}`.
+   Plainly: the seal covers only these identity fields. Other
+   fields (the spec itself, checker numbers, indices,
+   `numbers_sha256`, `created_utc`) are **not** sealed — editing
+   them does not break `record_sha256` (they are pinned by
+   `numbers_sha256`/`spec_sha256` verification in the checker
+   tool, not by this guard). The formula above is implemented
+   exactly, with no alternative spellings, and is pinned by a
+   test that seals the same real-shape record with
+   `strategy_check.seal_record` (imported only inside that test)
+   and asserts both seals are equal.
+3. **One logged look.** The looks file (default
+   `D:/RealityEngine/objective/live_looks.jsonl`) contains exactly
+   one line with that exact `lock_id`, and every line is valid
+   UTF-8 JSON with a string `lock_id`.
+
+A real lock record (as written by `factor_loop lock` /
+`strategy_check lock` + seal; flat `*_sha256` keys and nested
+`files`/`hashes` containers are also accepted for the hashes):
+
+```json
+{"lock_id": "<file stem>", "engine_signature": "<non-empty>",
+ "spec_sha256": "<64 hex>", "record_sha256": "<64 hex>",
+ "snapshot": {"name": "...", "path": "...", "sha256": "<64 hex>",
+              "size_bytes": 0},
+ "panel": {"name": "...", "path": "...", "sha256": "<64 hex>",
+           "size_bytes": 0},
+ "extra_features": [{"name": "...", "path": "...",
+                     "sha256": "<64 hex>", "size_bytes": 0}]}
+```
+
+Any window touching 2026 without `--window live` is refused
+(exit 2). `--window live` cannot be combined with
+`--window-start/--window-end`, and `--lock-file`/`--live-looks`
+without `--window live` are refused. Past windows need no lock.
+The snapshot is opened read-only; the lock and looks files are
+only read, never written.
+
+### Validation on 2025-07-01..2025-12-31 (no look needed)
+
+| Metric | Clean-room | Engine fresh-book | Difference (ours − engine) |
+|---|---|---|---|
+| Final NAV after liquidation, fee+tax (Rs) | 97,26,540.72 | 97,24,104.05 | +2,436.67 |
+| Final NAV before liquidation (Rs) | 97,09,367.25 | — | — |
+| Final NAV after liquidation, fee only (Rs) | 96,94,848.27 | — | — |
+| Liquidation tax (Rs) | −31,692.46 (full refund) | ≈0 net (loss) | — |
+| CAGR engine-style | −4.6309% | −4.68% | +0.0491 pp |
+| CAGR since Rs 1 crore | −5.7168% | — | — |
+| Sharpe | −0.3080 | −0.285 | −0.0230 |
+| Max drawdown | −11.4441% | −11.45% | +0.0059 pp |
+| Costs (Rs) | 64,483.50 | 79,083.21 | −14,599.71 |
+| Tax in-window / net incl. liquidation (Rs) | 31,692.46 / 0.00 | ≈0 | — |
+| Orders | 150 | 150 | 0 |
+| Dropped buys | 21 | 21 | 0 |
+
+With the engine-style CAGR definition (first-session-close base
+Rs 99,60,374.07, after-liquidation final including fee+tax,
+183/365.25 years) the CAGR gap closes from −1.0368 pp (old
+definition) to +0.0491 pp, and the final NAV lands Rs 2,436.67
+(+0.025%) from the engine's. The liquidation sale nets a loss:
+it refunds the Rs 31,692.46 of in-window tax, so net tax
+including liquidation is Rs 0.00, matching the engine's ≈Rs 0.
+
+Remaining differences, attributed to the known sizing-to-cash
+residual described under Attribution above: orders, dropped
+buys, maximum drawdown and engine-style CAGR match (CAGR within
+0.05 pp); costs are Rs 14,599.71 lower here because under rule
+(A) this tool scales the day's planned buys pro rata when cash
+is short, executing less buy value (hence fewer slice fees)
+than an engine that sizes orders to cash at creation, and the
+Sharpe gap (−0.0230, similar to the prove-window −0.029) is the
+same residual's path effect. That attribution is by consistency
+with the T-293 measurements, not proof; no other difference is
+left unexplained on this window.
+
 ## Verification
 
-- `test_strategy_cleanroom.py`: 6 hand-computed tests pass —
-  staged buy/sell with hand-computed NAV, costs and ST tax;
-  pro-rata cash scaling (two Rs 20,000 planned buys, Rs 20,030
-  cash → factor 0.5, cash ends at exactly 0, next session no
-  fills); buy dropped at the session cap; FY tax netting with
-  refund and LT exemption by hand; 365/366-day boundary; ADV20
-  valid-count mean by hand.
+- `test_strategy_cleanroom.py`: 18 tests pass — the 6 original
+  hand-computed tests (staged buy/sell with hand-computed NAV,
+  costs and ST tax; pro-rata cash scaling; buy dropped at the
+  session cap; FY tax netting with refund and LT exemption;
+  365/366-day boundary; ADV20 valid-count mean) plus, for T-296:
+  pre-window-then-in-window signal dates by hand; a two-stock
+  window-start run by hand (pre-window signal trades session 1,
+  Rs 1 crore start, hand-computed orders/costs/final NAV before
+  and after liquidation, engine-style CAGR from the hand-computed
+  first-session base); terminal liquidation tax by hand (gain
+  taxed at 20% ST, loss refunding tax already paid, window book
+  untouched); each live-guard refusal (snapshot/panel/features
+  hash mismatch or missing, empty/missing signature,
+  `record_sha256` seal tampered/absent/wrong (including a deleted
+  `spec_sha256` changing the sealed payload), and the seal pinned
+  equal to `strategy_check.seal_record` on a real-shape record,
+  lock_id ≠ file stem, looks file with zero/two
+  matching lines, invalid JSON, missing/non-string lock_id,
+  invalid UTF-8, empty file); the 2026-without-live refusal at
+  API and CLI (exit 2); live-without-lock and bad-lock CLI
+  refusals (exit 2). The default prove run is unchanged after
+  the T-296 follow-ups (same numbers as the primary row above).
 - Real-data run reproduces the ledger's session count (1,240) and
   return count (1,239); cash minimum is Rs 0 under rule (A).
 - Snapshot opened read-only; no ledger, lock or live-store writes.

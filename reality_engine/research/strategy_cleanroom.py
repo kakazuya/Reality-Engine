@@ -12,15 +12,22 @@ CLI:
     python -m reality_engine.research.strategy_cleanroom run \
         --snapshot <truth>.duckdb --panel <forward_panel.parquet> \
         --features <insider_features.parquet> [--out result.json]
+    # Past window (fresh Rs 1 crore; pre-window signal trades day 1):
+    ... run ... --window-start YYYY-MM-DD --window-end YYYY-MM-DD
+    # Guarded live window (2026 to last data day; lock + one logged look):
+    ... run ... --window live --lock-file LOCK.json [--live-looks PATH]
 """
 
 from __future__ import annotations
 
 import argparse
 import bisect
+import hashlib
 import json
+import sys
 from collections import deque
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -50,6 +57,12 @@ INDEX_NAMES = [
     "BSE IPO",
 ]
 EPS_QTY = 1e-9
+LIVE_START = pd.Timestamp("2026-01-01")
+DEFAULT_LIVE_LOOKS_PATH = "D:/RealityEngine/objective/live_looks.jsonl"
+
+
+class LiveGuardError(ValueError):
+    """Refusal of a live/2026 window by the guarded-live checks (exit 2)."""
 
 
 def default_config() -> dict:
@@ -597,6 +610,9 @@ def simulate_book(sessions, px: dict[str, _Px], event_provider, tax: TaxBook,
         "min_cash": min_cash,
         "days_cash_only": days_cash_only,
         "outcomes": outcomes,
+        # FIFO lots snapshot ([qty, buy_date, lot_price] per entity) so
+        # callers can tax a hypothetical terminal liquidation.
+        "lots": {e: [list(lot) for lot in dq] for e, dq in lots.items()},
     }
 
 
@@ -635,6 +651,67 @@ def window_metrics(dates, values, start, end) -> dict:
             "final": float(pts[-1]), "n_returns": int(len(rets))}
 
 
+def _engine_cagr(base: float, final: float, first_date, last_date) -> float:
+    """Engine-style window CAGR (T-296 follow-up): base = value at the
+    close of the first session in the window, final = after-liquidation
+    value, years = (last session - first session).days / 365.25."""
+    years = (pd.Timestamp(last_date) - pd.Timestamp(first_date)).days / 365.25
+    if years <= 0 or base is None or not np.isfinite(base) or base <= 0 \
+            or final is None or not np.isfinite(final) or final < 0:
+        return 0.0
+    return float((final / base) ** (1.0 / years) - 1.0)
+
+
+def _index_engine_cagr(dates, values, start, end) -> dict:
+    """Engine-style index CAGR on a window: first in-window close as
+    base, last in-window close as final, years between those dates."""
+    ws, we = pd.Timestamp(start).normalize(), pd.Timestamp(end).normalize()
+    pts = [(pd.Timestamp(d).normalize(), float(v)) for d, v in zip(dates, values)
+           if ws <= pd.Timestamp(d).normalize() <= we and np.isfinite(v)]
+    if not pts:
+        return {"cagr_engine_style": 0.0, "first": 0.0, "last": 0.0,
+                "first_date": None, "last_date": None}
+    (fd, fv), (ld, lv) = pts[0], pts[-1]
+    return {"cagr_engine_style": _engine_cagr(fv, lv, fd, ld),
+            "first": fv, "last": lv,
+            "first_date": str(fd.date()), "last_date": str(ld.date())}
+
+
+def _terminal_liquidation_tax_delta(tax: TaxBook, lots: dict, holdings: dict,
+                                    price_of, sale_date) -> float:
+    """Cash tax (outflow > 0, refund < 0) from selling every holding at
+    ``price_of(entity)`` on ``sale_date``, under the usual FY pooling.
+
+    Works on a deep copy of ``tax`` (the window's own TaxBook, pools
+    starting empty at the window start), so the book's paid tax is
+    untouched.  Gains are gross of fees (rule B), FIFO by lot.
+    """
+    import copy as _copy
+
+    tax2 = _copy.deepcopy(tax)
+    sale_date = pd.Timestamp(sale_date)
+    total = 0.0
+    for entity in sorted(holdings):
+        qty_hold = float(holdings.get(entity) or 0.0)
+        if qty_hold <= EPS_QTY:
+            continue
+        price = float(price_of(entity) or 0.0)
+        if not np.isfinite(price) or price <= 0:
+            continue
+        remaining = qty_hold
+        for lot_qty, lot_date, lot_price in lots.get(entity, []):
+            take = min(remaining, float(lot_qty))
+            if take <= EPS_QTY:
+                continue
+            gain = take * (price - float(lot_price))
+            bucket = "LT" if tax2.is_long_term(lot_date, sale_date) else "ST"
+            total += tax2.add_realised(bucket, gain, sale_date)
+            remaining -= take
+            if remaining <= EPS_QTY:
+                break
+    return float(total)
+
+
 # ----------------------------------------------------------------------
 # Data loading (snapshot read-only via DuckDB; panel/features parquet)
 # ----------------------------------------------------------------------
@@ -647,10 +724,28 @@ class Bundle:
     panel_dates: list[pd.Timestamp]
     panel_entities: dict[pd.Timestamp, list[str]]
     features: dict[tuple[pd.Timestamp, str], float]
+    window_start: pd.Timestamp = WINDOW_START
+    # None means "to the last data day actually loaded" (live mode).
+    window_end: pd.Timestamp | None = WINDOW_END
+
+
+def _coerce_window(window_start, window_end):
+    ws = WINDOW_START if window_start is None else pd.Timestamp(window_start)
+    we = WINDOW_END if window_end is None else pd.Timestamp(window_end)
+    return ws.normalize(), we.normalize()
 
 
 def load_bundle(snapshot: str, panel_path: str, features_path: str,
-                cfg: dict) -> Bundle:
+                cfg: dict, window_start=None, window_end=None,
+                unbounded_end: bool = False) -> Bundle:
+    # Effective window: unbounded_end (live) loads to the last data day;
+    # otherwise both ends are bounded (defaults = the 2021-2025 prove window).
+    if unbounded_end:
+        eff_start = LIVE_START if window_start is None else pd.Timestamp(window_start).normalize()
+        eff_end = None
+    else:
+        eff_start, eff_end = _coerce_window(window_start, window_end)
+    px_end_str = "9999-12-31" if eff_end is None else str(eff_end.date())
     import duckdb
 
     panel = pd.read_parquet(panel_path, columns=["entity_id", "date"])
@@ -678,7 +773,7 @@ def load_bundle(snapshot: str, panel_path: str, features_path: str,
             " JOIN cr_entities c ON c.entity_id = p.entity_id"
             " WHERE p.date >= ?::DATE AND p.date <= ?::DATE"
             " ORDER BY p.entity_id, p.date",
-            [cfg["px_start"], str(WINDOW_END.date())],
+            [cfg["px_start"], px_end_str],
         ).fetchdf()
         taxdf = con.execute(
             "SELECT rule, value, effective_from, effective_to FROM tax_rules"
@@ -723,10 +818,12 @@ def load_bundle(snapshot: str, panel_path: str, features_path: str,
         }
 
     sess_dates = sorted({pd.Timestamp(d) for d in px_raw_dates(px_raw)
-                         if WINDOW_START <= pd.Timestamp(d) <= WINDOW_END})
+                         if eff_start <= pd.Timestamp(d)
+                         and (eff_end is None or pd.Timestamp(d) <= eff_end)})
     return Bundle(tax_rules=tax_rules, index_series=index_series, px_raw=px_raw,
                   sessions=sess_dates, panel_dates=panel_dates,
-                  panel_entities=panel_entities, features=features)
+                  panel_entities=panel_entities, features=features,
+                  window_start=eff_start, window_end=eff_end)
 
 
 def px_raw_dates(px_raw: dict[str, dict]):
@@ -779,20 +876,50 @@ def _adv_eligible(px: dict[str, _Px], entity: str, d, cfg: dict,
     return mean, n, ok
 
 
-def compute_selections(bundle: Bundle, px: dict[str, _Px], cfg: dict):
+def _signal_dates_for_window(panel_dates, window_start, window_end,
+                             first_signal_mode: str = "pre_window") -> list:
+    """Signal (month-end) dates that trade into a window.
+
+    ``pre_window`` (the locked rule, T-296): the last panel date strictly
+    before ``window_start`` is included — it trades on the first session
+    of the window — followed by every panel date inside the window
+    (``window_start <= d <= window_end``; no upper bound when
+    ``window_end`` is None, i.e. live mode).  ``window`` mode drops the
+    pre-window signal.  With no pre-window panel date, ``pre_window``
+    falls back to the in-window dates only.
+    """
+    ws = pd.Timestamp(window_start).normalize()
+    we = None if window_end is None else pd.Timestamp(window_end).normalize()
+    dates = [pd.Timestamp(d).normalize() for d in panel_dates]
+    in_window = [d for d in dates if d >= ws and (we is None or d <= we)]
+    if first_signal_mode == "pre_window":
+        pre = [d for d in dates if d < ws]
+        if pre:
+            return [max(pre)] + in_window
+    return in_window
+
+
+_UNSET = object()
+
+
+def compute_selections(bundle: Bundle, px: dict[str, _Px], cfg: dict,
+                       window_start=_UNSET, window_end=_UNSET):
     """Top-20 lists per signal date: [(entity, feature, adv20)].
 
     Also returns the ADV20 of each selected name for the 10% cap.
+    Window defaults to the bundle's window (2021-2025 prove by default);
+    pass ``window_end=None`` explicitly for "to the last data day".
     """
-    if cfg["first_signal_mode"] == "pre_window":
-        first_sig = max(d for d in bundle.panel_dates if d < WINDOW_START)
+    ws = getattr(bundle, "window_start", WINDOW_START) if window_start is _UNSET \
+        else pd.Timestamp(window_start).normalize()
+    if window_end is _UNSET:
+        we = getattr(bundle, "window_end", WINDOW_END)
     else:
-        first_sig = min(d for d in bundle.panel_dates if d >= WINDOW_START)
+        we = None if window_end is None else pd.Timestamp(window_end).normalize()
     mdates = _market_dates(px) if cfg.get("adv_window") == "market20" else None
     selections = {}
-    for d in bundle.panel_dates:
-        if d < first_sig or d > WINDOW_END:
-            continue
+    for d in _signal_dates_for_window(bundle.panel_dates, ws, we,
+                                      cfg.get("first_signal_mode", "pre_window")):
         ranked = []
         for entity in bundle.panel_entities.get(d, []):
             fv = bundle.features.get((d, entity))
@@ -845,12 +972,35 @@ class _Ctx:
     flip_states: list = field(default_factory=list)  # state after each flip
 
 
-def run_bundle(bundle: Bundle, cfg: dict | None = None) -> dict:
+def run_bundle(bundle: Bundle, cfg: dict | None = None,
+               window_start=_UNSET, window_end=_UNSET,
+               window_label: str | None = None) -> dict:
+    """Run the locked strategy on ``bundle`` over one window.
+
+    No explicit window = the bundle's window (2021-2025 prove when the
+    bundle was loaded with defaults).  ``window_end=None`` explicitly
+    means "to the last session in the bundle" (live mode).  The book
+    starts with Rs 1 crore cash on the first session; the last
+    month-end signal before the window trades on that first session
+    (see ``_signal_dates_for_window``); the gate uses full index
+    history; a fresh ``TaxBook`` means fiscal-year tax pools start
+    empty at the window start.
+    """
     cfg = {**default_config(), **(cfg or {})}
     px = _prepare_px(bundle, cfg)
-    sessions = bundle.sessions
+    ws = getattr(bundle, "window_start", WINDOW_START) if window_start is _UNSET \
+        else pd.Timestamp(window_start).normalize()
+    we_raw = getattr(bundle, "window_end", WINDOW_END) if window_end is _UNSET \
+        else window_end
+    sessions = [pd.Timestamp(s) for s in bundle.sessions
+                if pd.Timestamp(s) >= ws
+                and (we_raw is None or pd.Timestamp(s) <= pd.Timestamp(we_raw).normalize())]
+    we_eff = pd.Timestamp(we_raw).normalize() if we_raw is not None \
+        else (sessions[-1] if sessions else ws)
+    is_default = (ws == WINDOW_START and we_eff == WINDOW_END and window_label is None)
+    label = window_label or ("prove" if is_default else "window")
     mdates = _market_dates(px) if cfg.get("adv_window") == "market20" else None
-    selections = compute_selections(bundle, px, cfg)
+    selections = compute_selections(bundle, px, cfg, ws, we_eff)
     flips = compute_gate_flips(bundle, sessions, cfg)
 
     ctx = _Ctx(selections=selections, flips=flips)
@@ -921,57 +1071,483 @@ def run_bundle(bundle: Bundle, cfg: dict | None = None) -> dict:
 
     # NAV series with the initial point (last session before the window,
     # Rs 1 crore cash) prepended for window baselines.
-    pre = [d for d in bundle_sessions_before(bundle, sessions)]
-    nav_dates = ([pre[-1]] if pre else [WINDOW_START - pd.Timedelta(days=1)]) + list(sim["nav_dates"])
+    pre = [d for d in bundle_sessions_before(bundle, sessions, ws)]
+    nav_dates = ([pre[-1]] if pre else [ws - pd.Timedelta(days=1)]) + list(sim["nav_dates"])
     nav_values = [CAPITAL] + list(sim["nav"])
 
+    # Final NAV before/after liquidating holdings at the last close.
+    # Engine-style after-liquidation NAV charges the 0.15% fee AND the
+    # tax the liquidation sale itself generates under the window's FY
+    # pools (a net loss nights to ~Rs 0 tax; a refund is negative tax).
+    # The fee-only figure is kept alongside, labelled.
+    def _last_close(entity: str) -> float:
+        p = px.get(entity)
+        if p is None or not sessions:
+            return 0.0
+        i = p.idx_last_le(sessions[-1])
+        if i is None:
+            return 0.0
+        v = p.val_price[i]
+        return float(v) if np.isfinite(v) else 0.0
+
+    final_before = float(sim["final_nav"])
+    holdings_at_last = sum(q * _last_close(e) for e, q in sim["holdings"].items() if q > 0)
+    liquidation_fee = float(COST_FRAC * holdings_at_last)
+    final_after_fee_only = float(sim["cash"] + holdings_at_last - liquidation_fee)
+    liquidation_tax = _terminal_liquidation_tax_delta(
+        tax, sim.get("lots", {}), sim["holdings"], _last_close,
+        sessions[-1] if sessions else ws) if sessions else 0.0
+    final_after = float(final_after_fee_only - liquidation_tax)
+
+    totals = {k: sim[k] for k in
+              ("costs_inr", "tax_inr", "orders", "buy_orders",
+               "sell_orders", "executed_slices", "cancelled_orders",
+               "dropped_buy_orders", "dropped_buy_value_inr",
+               "forced_sell_orders", "pending_at_end", "min_cash",
+               "days_cash_only", "final_nav", "cash")}
+    totals["final_nav_before_liquidation"] = final_before
+    totals["final_nav_after_liquidation"] = final_after
+    totals["final_nav_after_liquidation_fee_only"] = final_after_fee_only
+    totals["liquidation_fee_inr"] = liquidation_fee
+    totals["liquidation_tax_inr"] = liquidation_tax
     result: dict = {"config": {k: cfg[k] for k in sorted(cfg)},
                     "windows": {}, "indices": {}, "beaten": {},
-                    "totals": {k: sim[k] for k in
-                               ("costs_inr", "tax_inr", "orders", "buy_orders",
-                                "sell_orders", "executed_slices", "cancelled_orders",
-                                "dropped_buy_orders", "dropped_buy_value_inr",
-                                "forced_sell_orders", "pending_at_end", "min_cash",
-                                "days_cash_only", "final_nav", "cash")},
+                    "totals": totals,
+                    "window": {"start": str(ws.date()), "end": str(we_eff.date()),
+                               "label": label},
+                    "final_nav_before_liquidation": final_before,
+                    "final_nav_after_liquidation": final_after,
+                    "final_nav_after_liquidation_fee_only": final_after_fee_only,
+                    "liquidation_fee_inr": liquidation_fee,
+                    "liquidation_tax_inr": liquidation_tax,
                     "final_holdings_n": len(sim["holdings"])}
-    all_beaten = True
-    idx_metrics = {}
+    # Per-window metrics (the effective window) + the five indices on
+    # the same window.  Two CAGR definitions are reported, labelled:
+    # 'since Rs 1 crore' (the original: base = pre-window NAV,
+    # years = (end-start).days/365.25, final = before-liquidation NAV)
+    # and engine-style (base = NAV at the first session's close,
+    # final = after-liquidation NAV incl. fee+tax, years between the
+    # first and last session dates).  Sharpe/DD are the same in both.
+    # The per-window beaten verdict uses the engine-style CAGR.
+    strat = window_metrics(nav_dates, nav_values, ws, we_eff)
+    first_session = sessions[0] if sessions else ws
+    last_session = sessions[-1] if sessions else we_eff
+    first_nav = float(sim["nav"][0]) if sim.get("nav") else CAPITAL
+    years_eng = (last_session - first_session).days / 365.25
+    eng_cagr = _engine_cagr(first_nav, final_after, first_session, last_session)
+    strat["cagr_since_capital"] = strat["cagr"]
+    strat["cagr_engine_style"] = eng_cagr
+    strat["base_first_session_nav"] = first_nav
+    strat["first_session"] = str(first_session.date())
+    strat["years_engine_style"] = float(years_eng)
+    result["strategy"] = strat
+    result["cagr_since_capital"] = strat["cagr_since_capital"]
+    result["cagr_engine_style"] = eng_cagr
+    result["strategy_engine_style"] = {
+        "cagr": eng_cagr, "cagr_engine_style": eng_cagr,
+        "cagr_since_capital": strat["cagr_since_capital"],
+        "sharpe": strat["sharpe"], "max_dd": strat["max_dd"],
+        "final": final_after, "base_first_session_nav": first_nav,
+        "first_session": str(first_session.date()),
+        "last_session": str(last_session.date()),
+        "years": float(years_eng)}
+    result["indices_window"] = {}
+    result["indices_window_engine_style"] = {}
+    result["beaten_window"] = {}
     for name in INDEX_NAMES:
         ds, tri = bundle.index_series[name]
-        idx_metrics[name] = {w: window_metrics(ds, tri, s, e) for w, (s, e) in WINDOWS.items()}
-    for wname, (s, e) in WINDOWS.items():
-        result["windows"][wname] = window_metrics(nav_dates, nav_values, s, e)
-    for name in INDEX_NAMES:
-        result["indices"][name] = idx_metrics[name]
-        beat_all = all(
-            result["windows"][w]["cagr"] > idx_metrics[name][w]["cagr"]
-            and result["windows"][w]["sharpe"] > idx_metrics[name][w]["sharpe"]
-            and result["windows"][w]["max_dd"] >= idx_metrics[name][w]["max_dd"]
-            for w in WINDOWS)
-        result["beaten"][name] = bool(beat_all)
-        all_beaten = all_beaten and beat_all
+        im = window_metrics(ds, tri, ws, we_eff)
+        eng_idx = _index_engine_cagr(ds, tri, ws, we_eff)
+        im["cagr_since_capital"] = im["cagr"]
+        im["cagr_engine_style"] = eng_idx["cagr_engine_style"]
+        im["first_session_close"] = eng_idx["first"]
+        im["last_session_close"] = eng_idx["last"]
+        result["indices_window"][name] = im
+        result["indices_window_engine_style"][name] = {
+            "cagr": eng_idx["cagr_engine_style"],
+            "cagr_engine_style": eng_idx["cagr_engine_style"],
+            "cagr_since_capital": im["cagr_since_capital"],
+            "sharpe": im["sharpe"], "max_dd": im["max_dd"],
+            "final": eng_idx["last"], "first": eng_idx["first"],
+            "first_date": eng_idx["first_date"],
+            "last_date": eng_idx["last_date"]}
+        result["beaten_window"][name] = bool(
+            eng_cagr > eng_idx["cagr_engine_style"]
+            and strat["sharpe"] > im["sharpe"]
+            and strat["max_dd"] >= im["max_dd"])
+    result["passes_all_five_window"] = bool(all(result["beaten_window"].values()))
+    if is_default:
+        all_beaten = True
+        idx_metrics = {}
+        for name in INDEX_NAMES:
+            ds, tri = bundle.index_series[name]
+            idx_metrics[name] = {w: window_metrics(ds, tri, s, e) for w, (s, e) in WINDOWS.items()}
+        for wname, (s, e) in WINDOWS.items():
+            result["windows"][wname] = window_metrics(nav_dates, nav_values, s, e)
+        for name in INDEX_NAMES:
+            result["indices"][name] = idx_metrics[name]
+            beat_all = all(
+                result["windows"][w]["cagr"] > idx_metrics[name][w]["cagr"]
+                and result["windows"][w]["sharpe"] > idx_metrics[name][w]["sharpe"]
+                and result["windows"][w]["max_dd"] >= idx_metrics[name][w]["max_dd"]
+                for w in WINDOWS)
+            result["beaten"][name] = bool(beat_all)
+            all_beaten = all_beaten and beat_all
+    else:
+        result["windows"][label] = strat
+        for name in INDEX_NAMES:
+            result["indices"][name] = {label: result["indices_window"][name]}
+        result["beaten"] = dict(result["beaten_window"])
+        all_beaten = result["passes_all_five_window"]
     result["diagnostics"] = {"order_outcomes": sim["outcomes"]}
     result["passes_all_five"] = bool(all_beaten)
     result["n_beaten"] = int(sum(result["beaten"].values()))
     return result
 
 
-def bundle_sessions_before(bundle: Bundle, sessions):
+def bundle_sessions_before(bundle: Bundle, sessions, window_start=None):
     # sessions strictly before the window still present in px data
+    ws = WINDOW_START if window_start is None else pd.Timestamp(window_start).normalize()
     out = set()
     for a in bundle.px_raw.values():
         for d in a["dates"]:
             ts = pd.Timestamp(d)
-            if ts < WINDOW_START:
+            if ts < ws:
                 out.add(ts)
     return sorted(out)
 
 
+# ----------------------------------------------------------------------
+# Guarded live mode (T-296): lock + one logged look, else refuse.
+#
+# What we do about the snapshot hash: we ALWAYS hash the three files
+# ourselves (streaming SHA-256), including the snapshot, and never
+# reuse a recorded hash.  The permitted reuse shortcut (same path +
+# size + mtime as recorded) is therefore never taken, so no size/mtime
+# shortcut can smuggle a changed snapshot past the guard.  If the lock
+# record does carry a path or a size for a file, those must also match
+# the file actually loaded (path compared by basename, so a bare
+# filename and a full path to the same file both pass).
+# ----------------------------------------------------------------------
+def _sha256_file(path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+_KIND_ALIASES = {
+    "snapshot": {"snapshot", "truth", "truthsnapshot", "duckdb",
+                 "snapshotfile", "snapshotpath", "snapshotduckdb"},
+    "panel": {"panel", "forwardpanel", "panelfile", "panelpath"},
+    "features": {"features", "feature", "featuresfile", "featurefile",
+                 "insiderfeatures", "insiderfeaturefile",
+                 "insiderfeaturesfile"},
+}
+_CONTAINER_KEYS = {"files", "filehashes", "hashes", "sha256", "artifacts",
+                   "inputs"}
+
+
+def _norm_key(k) -> str:
+    return "".join(ch for ch in str(k).lower() if ch.isalnum())
+
+
+def _key_kind(k, kind: str) -> bool:
+    nk = _norm_key(k)
+    for suffix in ("sha256", "hash", "sha"):
+        if nk.endswith(suffix) and len(nk) > len(suffix):
+            nk = nk[: -len(suffix)]
+            break
+    if nk in _KIND_ALIASES[kind]:
+        return True
+    # filename keys ("truth_2026-12-08.duckdb", "forward_panel.parquet", ...)
+    base = _norm_key(Path(str(k)).name)
+    if kind == "snapshot" and ("duckdb" in base or "truth" in base or "snapshot" in base):
+        return True
+    if kind == "panel" and "panel" in base:
+        return True
+    if kind == "features" and "feature" in base:
+        return True
+    return False
+
+
+def _lock_candidates(record: dict, kind: str) -> list:
+    found: list = []
+
+    def scan(container):
+        if not isinstance(container, dict):
+            return
+        for k, v in container.items():
+            if _key_kind(k, kind):
+                found.append(v)
+            elif _norm_key(k) in _CONTAINER_KEYS and isinstance(v, dict):
+                scan(v)
+
+    scan(record)
+    return found
+
+
+def _normalize_entry(entry, actual_path) -> list[dict]:
+    out: list[dict] = []
+    if isinstance(entry, list):
+        for e in entry:
+            out.extend(_normalize_entry(e, actual_path))
+    elif isinstance(entry, dict):
+        norm = {_norm_key(k): v for k, v in entry.items()}
+        h = next((norm[k] for k in ("sha256", "hash", "sha", "value", "digest")
+                  if k in norm), None)
+        p = next((norm[k] for k in ("path", "file", "filepath", "filename",
+                                    "name", "location") if k in norm), None)
+        s = next((norm[k] for k in ("size", "sizebytes", "bytes")
+                  if k in norm), None)
+        out.append({"sha256": None if h is None else str(h),
+                    "path": None if p is None else str(p), "size": s})
+    elif isinstance(entry, str):
+        v = entry.strip()
+        if len(v) == 64 and all(c in "0123456789abcdefABCDEF" for c in v):
+            out.append({"sha256": v, "path": None, "size": None})
+        else:
+            out.append({"sha256": None, "path": v, "size": None})
+    return out
+
+
+def _choose_lock_entry(record: dict, kind: str, actual_path) -> dict:
+    cands: list[dict] = []
+    for raw in _lock_candidates(record, kind):
+        cands.extend(_normalize_entry(raw, actual_path))
+    if not cands:
+        raise LiveGuardError(
+            f"lock record has no recorded SHA-256 for the {kind} file")
+    actual_base = Path(str(actual_path)).name.lower()
+    for c in cands:
+        if c["path"] and Path(c["path"]).name.lower() == actual_base:
+            return c
+    if len(cands) == 1:
+        return cands[0]
+    for c in cands:
+        if c["sha256"] and not c["path"]:
+            return c
+    return cands[0]
+
+
+def _record_seal(record: dict) -> str:
+    """Exact ``record_sha256`` seal of a lock record (record format;
+    STRATEGY_CHECK.md "Lock record"): SHA-256 hexdigest of the UTF-8
+    canonical JSON of the identity fields only — ``lock_id`` (or
+    ``lock_version``), ``engine_signature``, ``spec_sha256``,
+    ``snapshot_sha256``, ``panel_sha256`` and
+    ``extra_feature_sha256s`` (in the record's ``extra_features``
+    order).  Other fields (spec, checker, indices,
+    ``numbers_sha256``, ``created_utc``) are NOT sealed.
+    """
+    snapshot = record.get("snapshot")
+    panel = record.get("panel")
+    payload = {
+        "lock_id": record.get("lock_id") or record.get("lock_version"),
+        "engine_signature": record.get("engine_signature"),
+        "spec_sha256": record.get("spec_sha256"),
+        "snapshot_sha256": snapshot.get("sha256") if isinstance(snapshot, dict) else None,
+        "panel_sha256": panel.get("sha256") if isinstance(panel, dict) else None,
+        "extra_feature_sha256s": [
+            f.get("sha256") if isinstance(f, dict) else None
+            for f in (record.get("extra_features") or [])
+        ],
+    }
+    blob = json.dumps(payload, sort_keys=True, separators=(",", ":"),
+                      ensure_ascii=False, default=str).encode("utf-8")
+    return hashlib.sha256(blob).hexdigest()
+
+
+def _verify_record_seal(record: dict) -> str:
+    """Verify ``record_sha256`` exactly; refuse on absence or mismatch."""
+    recorded = record.get("record_sha256")
+    if not isinstance(recorded, str) or not recorded.strip():
+        raise LiveGuardError(
+            "lock record has no record_sha256 seal; refuse (re-seal or re-lock it)")
+    recorded = recorded.strip().lower()
+    if len(recorded) != 64 or any(c not in "0123456789abcdef" for c in recorded):
+        raise LiveGuardError(f"lock record_sha256 {recorded!r} is not 64 hex chars")
+    computed = _record_seal(record)
+    if recorded != computed:
+        raise LiveGuardError(
+            f"record_sha256 mismatch: lock records {recorded}, but the "
+            f"canonical JSON of its identity fields (lock_id, "
+            f"engine_signature, spec_sha256, snapshot_sha256, "
+            f"panel_sha256, extra_feature_sha256s) hashes to {computed}; "
+            f"the record was edited after sealing")
+    return recorded
+
+
+def validate_live_looks(live_looks_path, lock_id: str) -> int:
+    """Every line must be valid UTF-8 JSON with a string ``lock_id``;
+    exactly one line must carry ``lock_id``.  Returns 1 on success."""
+    path = Path(DEFAULT_LIVE_LOOKS_PATH if live_looks_path is None else live_looks_path)
+    if not path.is_file():
+        raise LiveGuardError(f"live-looks file not found: {path}")
+    try:
+        text = path.read_bytes().decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise LiveGuardError(
+            f"live-looks file {path} is not valid UTF-8: {exc}") from exc
+    except OSError as exc:
+        raise LiveGuardError(f"cannot read live-looks file {path}: {exc}") from exc
+    lines = text.splitlines()
+    if not lines:
+        raise LiveGuardError(f"live-looks file {path} is empty: no logged look")
+    matches = 0
+    for i, line in enumerate(lines, 1):
+        if not line.strip():
+            raise LiveGuardError(f"live-looks line {i} in {path} is empty")
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise LiveGuardError(
+                f"live-looks line {i} in {path} is not valid JSON: {exc}") from exc
+        if not isinstance(obj, dict) or not isinstance(obj.get("lock_id"), str):
+            raise LiveGuardError(
+                f"live-looks line {i} in {path} has no string lock_id")
+        if obj["lock_id"] == lock_id:
+            matches += 1
+    if matches != 1:
+        raise LiveGuardError(
+            f"live-looks file {path} has {matches} line(s) with lock_id "
+            f"{lock_id!r}; exactly one logged look is required")
+    return matches
+
+
+def validate_live_lock(lock_file, snapshot, panel, features,
+                       live_looks_path=None) -> dict:
+    """Guard checks for live mode; raises ``LiveGuardError`` on any failure.
+
+    (a) recorded SHA-256 of snapshot, panel and features equal the
+    hashes of the files actually loaded (hashed here, streamed);
+    (b) non-empty ``engine_signature``, ``lock_id`` equal to the
+    lock file stem, and a valid ``record_sha256`` seal over those
+    identity fields plus ``spec_sha256`` (absent or mismatched seal
+    refuses); (c) the looks file holds exactly one look for
+    this ``lock_id`` (see ``validate_live_looks``).
+    """
+    lp = Path(lock_file)
+    if not lp.is_file():
+        raise LiveGuardError(f"lock file not found: {lp}")
+    try:
+        record = json.loads(lp.read_bytes().decode("utf-8"))
+    except UnicodeDecodeError as exc:
+        raise LiveGuardError(f"lock file {lp} is not valid UTF-8: {exc}") from exc
+    except (json.JSONDecodeError, OSError) as exc:
+        raise LiveGuardError(f"lock file {lp} is not valid JSON: {exc}") from exc
+    if not isinstance(record, dict):
+        raise LiveGuardError(f"lock file {lp} does not contain a JSON object")
+    lock_id = record.get("lock_id")
+    if not isinstance(lock_id, str) or not lock_id:
+        raise LiveGuardError("lock record has no non-empty string lock_id")
+    if lock_id != lp.stem:
+        raise LiveGuardError(
+            f"lock_id {lock_id!r} does not equal the lock file stem {lp.stem!r}")
+    sig = record.get("engine_signature")
+    if not isinstance(sig, str) or not sig.strip():
+        raise LiveGuardError("lock record has no non-empty engine_signature")
+    seal = _verify_record_seal(record)
+    hashes = {}
+    for kind, actual in (("snapshot", snapshot), ("panel", panel),
+                         ("features", features)):
+        entry = _choose_lock_entry(record, kind, actual)
+        recorded = entry["sha256"]
+        if recorded is None:
+            raise LiveGuardError(
+                f"lock record has no recorded SHA-256 for the {kind} file")
+        recorded = recorded.strip().lower()
+        if len(recorded) != 64 or any(c not in "0123456789abcdef" for c in recorded):
+            raise LiveGuardError(
+                f"lock record {kind} SHA-256 {recorded!r} is not 64 hex chars")
+        if entry["path"] and Path(entry["path"]).name.lower() != Path(str(actual)).name.lower():
+            raise LiveGuardError(
+                f"lock record {kind} path {entry['path']!r} is not the file "
+                f"being loaded ({actual})")
+        try:
+            actual_hash = _sha256_file(actual)
+        except OSError as exc:
+            raise LiveGuardError(
+                f"cannot hash the {kind} file {actual}: {exc}") from exc
+        if recorded != actual_hash:
+            raise LiveGuardError(
+                f"{kind} SHA-256 mismatch: lock records {recorded}, "
+                f"but {actual} hashes to {actual_hash}")
+        if entry["size"] is not None:
+            try:
+                recorded_size = int(float(str(entry["size"]).replace(",", "")))
+            except (TypeError, ValueError):
+                recorded_size = None
+            if recorded_size is not None and recorded_size != Path(str(actual)).stat().st_size:
+                raise LiveGuardError(
+                    f"{kind} size mismatch: lock records {recorded_size} bytes, "
+                    f"but {actual} is {Path(str(actual)).stat().st_size} bytes")
+        hashes[kind] = actual_hash
+    validate_live_looks(live_looks_path, lock_id)
+    return {"lock_id": lock_id, "sha256": hashes, "record_sha256": seal}
+
+
+def _parse_window_date(value, label: str) -> pd.Timestamp:
+    try:
+        ts = pd.Timestamp(value)
+    except (ValueError, TypeError) as exc:
+        raise LiveGuardError(f"invalid {label} date {value!r}: {exc}") from exc
+    if pd.isna(ts):
+        raise LiveGuardError(f"invalid {label} date {value!r}")
+    return ts.normalize()
+
+
+def _refuse_2026(start, end, live: bool = False):
+    if not live and pd.Timestamp(end).normalize() >= LIVE_START:
+        raise LiveGuardError(
+            f"window {pd.Timestamp(start).date()}..{pd.Timestamp(end).date()} "
+            f"touches 2026; refused without --window live "
+            f"(blind 2026 needs the lock and the one logged look)")
+
+
 def run_cleanroom(snapshot: str, panel: str, features: str,
-                  cfg: dict | None = None) -> dict:
+                  cfg: dict | None = None, window_start=None, window_end=None,
+                  live: bool = False, lock_file=None, live_looks=None,
+                  window_label: str | None = None) -> dict:
+    """Run the clean-room strategy (default window 2021-2025).
+
+    ``window_start``/``window_end`` together run that past window.
+    ``live=True`` runs 2026-01-01 to the last data day and requires
+    ``lock_file`` (guarded; see ``validate_live_lock``).  Any window
+    touching 2026 without ``live`` raises ``LiveGuardError``.
+    """
     cfg = {**default_config(), **(cfg or {})}
-    bundle = load_bundle(snapshot, panel, features, cfg)
-    return run_bundle(bundle, cfg)
+    if live:
+        if window_start is not None or window_end is not None:
+            raise LiveGuardError(
+                "--window live cannot be combined with --window-start/--window-end")
+        if not lock_file:
+            raise LiveGuardError("--window live requires --lock-file LOCK.json")
+        guard = validate_live_lock(lock_file, snapshot, panel, features, live_looks)
+        bundle = load_bundle(snapshot, panel, features, cfg,
+                             window_start=LIVE_START, unbounded_end=True)
+        result = run_bundle(bundle, cfg, window_start=LIVE_START, window_end=None,
+                            window_label=window_label or "live")
+        result["live_lock"] = guard
+        return result
+    if lock_file or live_looks:
+        raise LiveGuardError(
+            "--lock-file/--live-looks are only used with --window live")
+    if window_start is None and window_end is None:
+        bundle = load_bundle(snapshot, panel, features, cfg)
+        return run_bundle(bundle, cfg)
+    if window_start is None or window_end is None:
+        raise LiveGuardError(
+            "--window-start and --window-end must be given together")
+    ws = _parse_window_date(window_start, "window-start")
+    we = _parse_window_date(window_end, "window-end")
+    if ws > we:
+        raise LiveGuardError(
+            f"window-start {ws.date()} is after window-end {we.date()}")
+    _refuse_2026(ws, we)
+    bundle = load_bundle(snapshot, panel, features, cfg, ws, we)
+    return run_bundle(bundle, cfg, ws, we, window_label=window_label)
 
 
 def _fmt_pct(x: float) -> str:
@@ -988,19 +1564,62 @@ def main(argv=None) -> int:
     r.add_argument("--out", default=None)
     r.add_argument("--config", default=None,
                    help="JSON file with config overrides (sensitivity runs)")
+    r.add_argument("--window-start", default=None, metavar="YYYY-MM-DD",
+                   help="past window start (with --window-end); refused if it touches 2026")
+    r.add_argument("--window-end", default=None, metavar="YYYY-MM-DD",
+                   help="past window end (with --window-start)")
+    r.add_argument("--window", default=None, metavar="live",
+                   help="only 'live' is accepted: guarded 2026 run, needs --lock-file")
+    r.add_argument("--lock-file", default=None,
+                   help="LOCK.json for --window live (lock_id must equal the file stem)")
+    r.add_argument("--live-looks", default=None,
+                   help=f"looks file for --window live (default {DEFAULT_LIVE_LOOKS_PATH})")
     args = ap.parse_args(argv)
     cfg = default_config()
     if args.config:
         with open(args.config, encoding="utf-8") as fh:
             cfg.update(json.load(fh))
-    result = run_cleanroom(args.snapshot, args.panel, args.features, cfg)
+    if args.window is not None and args.window != "live":
+        print(f"refused: --window {args.window!r} is not accepted; "
+              f"use --window live or --window-start/--window-end", file=sys.stderr)
+        return 2
+    try:
+        result = run_cleanroom(
+            args.snapshot, args.panel, args.features, cfg,
+            window_start=args.window_start, window_end=args.window_end,
+            live=args.window == "live", lock_file=args.lock_file,
+            live_looks=args.live_looks)
+    except LiveGuardError as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return 2
     if args.out:
         with open(args.out, "w", encoding="utf-8") as fh:
             json.dump(result, fh, indent=2, default=str)
-    for w in ("learn", "check", "prove"):
-        m = result["windows"][w]
-        print(f"{w}: CAGR {_fmt_pct(m['cagr'])}  Sharpe {m['sharpe']:.4f}  "
+    if set(result["windows"]) == {"learn", "check", "prove"}:
+        for w in ("learn", "check", "prove"):
+            m = result["windows"][w]
+            print(f"{w}: CAGR {_fmt_pct(m['cagr'])}  Sharpe {m['sharpe']:.4f}  "
+                  f"maxDD {_fmt_pct(m['max_dd'])}  final Rs {m['final']:,.2f}")
+    else:
+        m = result["strategy"]
+        winfo = result["window"]
+        print(f"window {winfo['label']} {winfo['start']}..{winfo['end']}: "
+              f"CAGR since Rs 1 crore {_fmt_pct(m['cagr_since_capital'])}  "
+              f"CAGR engine-style {_fmt_pct(m['cagr_engine_style'])}  "
+              f"Sharpe {m['sharpe']:.4f}  "
               f"maxDD {_fmt_pct(m['max_dd'])}  final Rs {m['final']:,.2f}")
+        print(f"final NAV before liquidation Rs {result['final_nav_before_liquidation']:,.2f}  "
+              f"after liquidation (0.15% fee only) Rs {result['final_nav_after_liquidation_fee_only']:,.2f}  "
+              f"after liquidation (fee+tax) Rs {result['final_nav_after_liquidation']:,.2f}  "
+              f"liquidation fee Rs {result['liquidation_fee_inr']:,.2f}  "
+              f"liquidation tax Rs {result['liquidation_tax_inr']:,.2f}")
+        for name, im in result["indices_window"].items():
+            print(f"  {name}: CAGR since-window-start {_fmt_pct(im['cagr_since_capital'])}  "
+                  f"CAGR engine-style {_fmt_pct(im['cagr_engine_style'])}  "
+                  f"Sharpe {im['sharpe']:.4f}  "
+                  f"maxDD {_fmt_pct(im['max_dd'])}  final {im['final']:,.2f}  "
+                  f"beaten={result['beaten_window'][name]}")
+        print(f"passes_all_five_window={result['passes_all_five_window']}")
     t = result["totals"]
     print(f"costs Rs {t['costs_inr']:,.2f}  tax Rs {t['tax_inr']:,.2f}  "
           f"orders {t['orders']} (buy {t['buy_orders']}, sell {t['sell_orders']})  "
