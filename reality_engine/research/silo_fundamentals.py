@@ -1,8 +1,9 @@
 """Silo B (W1, T-270): fundamentals / reporting-basis snapshot tables.
 
 Builds ONE new DuckDB file owning only Silo B tables -- results_key, results_facts,
-results_filings, ar_docs, ar_facts, deck_sources, deck_pages, deck_facts,
-deck_chart_trends, share_counts_clean, freshness and build_run -- from a source
+results_filings, identity_quarantine, value_accept_log, ar_docs, ar_facts, deck_sources,
+deck_pages, deck_facts, deck_chart_trends, share_counts_clean, freshness and build_run --
+from a source
 truth snapshot (read-only). Existing table/column names are kept; columns are only
 added. Every row carries run_id and a source (src_doc/src_page or src_row).
 
@@ -28,7 +29,8 @@ from reality_engine.research.build_run import BuildRun
 from reality_engine.scripts.snapshot_research_tables import MACROS, add_freshness
 
 SILO_NAME = "fundamentals"
-OWNED_TABLES = ["results_key", "results_facts", "results_filings", "identity_quarantine", "ar_docs", "ar_facts",
+OWNED_TABLES = ["results_key", "results_facts", "results_filings", "identity_quarantine", "value_accept_log",
+                "ar_docs", "ar_facts",
                 "deck_sources", "deck_pages", "deck_facts", "deck_chart_trends",
                 "share_counts_clean"]
 SYNTHETIC_FILTER = ("coalesce({col},'') NOT LIKE 'INE_AUTO%' AND coalesce({col},'') NOT LIKE 'PHASE5%' "
@@ -110,12 +112,24 @@ def reporting_quarter_norm_py(v):
 
 
 def _filename_known_utc(file: str):
-    """UTC timestamp from an XBRL filename's YYYYMMDDHHMMSS (IST), or None.
+    """Timestamp from an XBRL filename's date+time stamp, in the snapshot's convention.
 
     Allows a separator between date and time (`..._20261020_191249443.xml`,
     the integrated-filing naming that left 325 trial-build rows undated), and
     both date orders in held filenames: YYYYMMDD (`..._20261020_191249...`)
-    and DDMMYYYY (`INDAS_..._25012019012548`, `INTEGRATED_..._23102026081509`)."""
+    and DDMMYYYY (`INDAS_..._25012019012548`, `INTEGRATED_..._23102026081509`).
+
+    One-clock convention (B_check_3 defect 3): backfilled stamps must sit on
+    the same clock as the snapshot's dated rows they are ordered against.
+    Empirically (truth_2026-12-08 results_filings, 9 Dec 2026): dated
+    INTEGRATED rows equal filename stamp +06:30 exactly (28,937 of 35,008;
+    the snapshot builder's conversion), while the 8 dated IF_ separator rows
+    equal stamp -05:30 (true IST->UTC). So INTEGRATED filenames backfill at
+    stamp +06:30 and all other families at true IST->UTC (stamp -05:30),
+    each matching its own dated rows. The previous uniform IST->UTC put
+    INTEGRATED backfills ~12h before snapshot-stamped INTEGRATED rows.
+    The returned value is tz-naive, stored in known_at_utc like the snapshot.
+    """
     m = re.search(r"(\d{8})[_\s]?(\d{6})", str(file or ""))
     if not m:
         return pd.NaT
@@ -125,6 +139,8 @@ def _filename_known_utc(file: str):
         ts = pd.to_datetime(stamp, format="%d%m%Y%H%M%S", errors="coerce")
     if pd.isna(ts):
         return pd.NaT
+    if "INTEGRATED" in str(file or "").upper():
+        return ts + pd.Timedelta(hours=6, minutes=30)
     return ts.tz_localize("Asia/Kolkata").tz_convert("UTC").tz_localize(None)
 
 
@@ -352,24 +368,44 @@ def _results_key_transform(src: duckdb.DuckDBPyConnection, ent_map: pd.DataFrame
     rk["unit_quarantine"] = (file_bad | fv_bad | pu_bad | eps_bad).fillna(False)
     rk["RevenueFromOperations_clean"] = rk["RevenueFromOperations"].where(~file_bad)
     rk["ProfitLossForPeriod_clean"] = rk["ProfitLossForPeriod"].where(~file_bad)
-    # F09 round 2: the cleaned latest frame is authoritative for its files --
-    # decade-blanked values are NaN there, scale slips are rescaled (original
-    # kept in the raw column) with rev/pat_scale_fix recording the exponent.
-    # Non-latest revisions keep the raw file_bad rule above.
+    # F09 round 3: the causal cleaned latest frame is authoritative for its
+    # files -- quarantined values are NaN there, same-filing-evidence slips
+    # are rescaled (original kept raw) with rev/pat_scale_fix, and confirmed
+    # level shifts carry rev/pat_valid_from_utc (the confirming filing's
+    # known_at; readers must not serve the value before it). Non-latest
+    # revisions keep the raw file_bad rule above (as-filed history).
     rk["rev_scale_fix"] = pd.array([0] * len(rk), dtype="Int64")
     rk["pat_scale_fix"] = pd.array([0] * len(rk), dtype="Int64")
+    rk["rev_valid_from_utc"] = pd.Series(pd.NaT, index=rk.index, dtype="datetime64[ns, UTC]")
+    rk["pat_valid_from_utc"] = pd.Series(pd.NaT, index=rk.index, dtype="datetime64[ns, UTC]")
+    rk["rev_suspect_reason"] = pd.Series([""] * len(rk), index=rk.index, dtype="string")
+    rk["pat_suspect_reason"] = pd.Series([""] * len(rk), index=rk.index, dtype="string")
+    rk["ytd_RevenueFromOperations_clean"] = rk["ytd_RevenueFromOperations"].where(~file_bad)
+    rk["ytd_ProfitLossForPeriod_clean"] = rk["ytd_ProfitLossForPeriod"].where(~file_bad)
     if "file" in cleaned_latest:
         cmap = cleaned_latest.set_index("file")
         hit = rk["file"].isin(cmap.index)
         if hit.any():
             rk.loc[hit, "RevenueFromOperations_clean"] = rk.loc[hit, "file"].map(cmap["rev"])
             rk.loc[hit, "ProfitLossForPeriod_clean"] = rk.loc[hit, "file"].map(cmap["pat"])
+            if "ytd_rev" in cmap:
+                rk.loc[hit, "ytd_RevenueFromOperations_clean"] = rk.loc[hit, "file"].map(cmap["ytd_rev"])
+            if "ytd_pat" in cmap:
+                rk.loc[hit, "ytd_ProfitLossForPeriod_clean"] = rk.loc[hit, "file"].map(cmap["ytd_pat"])
             if "rev_scale_fix" in cmap:
                 rk.loc[hit, "rev_scale_fix"] = rk.loc[hit, "file"].map(cmap["rev_scale_fix"]).astype("Int64")
             if "pat_scale_fix" in cmap:
                 rk.loc[hit, "pat_scale_fix"] = rk.loc[hit, "file"].map(cmap["pat_scale_fix"]).astype("Int64")
-    rk["ytd_RevenueFromOperations_clean"] = rk["ytd_RevenueFromOperations"].where(~file_bad)
-    rk["ytd_ProfitLossForPeriod_clean"] = rk["ytd_ProfitLossForPeriod"].where(~file_bad)
+            if "rev_valid_from_utc" in cmap:
+                rk.loc[hit, "rev_valid_from_utc"] = pd.to_datetime(
+                    rk.loc[hit, "file"].map(cmap["rev_valid_from_utc"]), utc=True, errors="coerce").to_numpy()
+            if "pat_valid_from_utc" in cmap:
+                rk.loc[hit, "pat_valid_from_utc"] = pd.to_datetime(
+                    rk.loc[hit, "file"].map(cmap["pat_valid_from_utc"]), utc=True, errors="coerce").to_numpy()
+            if "rev_suspect_reason" in cmap:
+                rk.loc[hit, "rev_suspect_reason"] = rk.loc[hit, "file"].map(cmap["rev_suspect_reason"]).astype("string")
+            if "pat_suspect_reason" in cmap:
+                rk.loc[hit, "pat_suspect_reason"] = rk.loc[hit, "file"].map(cmap["pat_suspect_reason"]).astype("string")
     rk["PaidUpValueOfEquityShareCapital_clean"] = rk["PaidUpValueOfEquityShareCapital"].where(~(file_bad | fv_bad | pu_bad))
     rk["FaceValueOfEquityShareCapital_clean"] = rk["FaceValueOfEquityShareCapital"].where(~(file_bad | fv_bad | pu_bad))
     rk["BasicEarningsLossPerShareFromContinuingAndDiscontinuedOperations_clean"] = (
@@ -424,6 +460,15 @@ def build_quarter_facts_from_silo(con: duckdb.DuckDBPyConnection,
     d["pu"] = d["pu_c"]
     d["fv"] = d["fv_c"]
     d["fy_start"] = d["fy_start"].astype("string")
+    # F09 round 3: serve a confirmed level shift only from its valid_from
+    # (the confirming filing's known_at), never from the filing's own
+    # known_at. quarter_facts session-shifts this effective known_at itself.
+    eff = pd.to_datetime(d["known_at_utc"], utc=True, errors="coerce")
+    for col in ("rev_valid_from_utc", "pat_valid_from_utc"):
+        if col in d:
+            vf = pd.to_datetime(d[col], utc=True, errors="coerce")
+            eff = pd.concat([eff, vf], axis=1).max(axis=1, skipna=True)
+    d["known_at_utc"] = eff
     return fw.quarter_facts(d, sessions)
 
 
@@ -484,13 +529,38 @@ def build_silo(snapshot: Path, out: Path, limit_entities: int | None = None,
                    trading_isin AS filed_trading_isin, identity_reason AS reason,
                    '{run.run_id}' AS run_id, CAST(file AS VARCHAR) AS src_row
             FROM _fil WHERE identity_quarantined""")
+        # F09 round 3: bitemporal acceptance log for judged latest values.
+        # valid_from_utc is the first instant the clean value may be served
+        # (own known_at, or the confirming filing's known_at for confirmed
+        # level shifts; NULL = quarantined, never served).
+        _log_parts = []
+        for _vt, _raw, _cln, _fix, _vf, _rs in (
+                ("rev", "RevenueFromOperations", "RevenueFromOperations_clean", "rev_scale_fix",
+                 "rev_valid_from_utc", "rev_suspect_reason"),
+                ("pat", "ProfitLossForPeriod", "ProfitLossForPeriod_clean", "pat_scale_fix",
+                 "pat_valid_from_utc", "pat_suspect_reason")):
+            _sub = rk[rk["is_latest_revision"] & rk[_rs].fillna("").astype(str).ne("")].copy()
+            _sub["value_type"] = _vt
+            _sub["raw_value"] = _sub[_raw]
+            _sub["clean_value"] = _sub[_cln]
+            _sub["scale_fix"] = _sub[_fix]
+            _sub["valid_from_utc"] = _sub[_vf]
+            _sub["suspect_reason"] = _sub[_rs]
+            _log_parts.append(_sub[["entity_id", "period_end", "basis_family", "file", "value_type",
+                                    "known_at_utc", "raw_value", "clean_value", "scale_fix",
+                                    "valid_from_utc", "suspect_reason"]])
+        _log = pd.concat(_log_parts, ignore_index=True) if _log_parts else pd.DataFrame()
+        _log["run_id"] = run.run_id
+        _log["src_row"] = _log["file"].astype("string") if "file" in _log else pd.Series(dtype="string")
+        con.register("_accept", _log)
+        con.execute("CREATE TABLE value_accept_log AS SELECT * FROM _accept")
 
         shares = _share_counts_clean(rk, src)
         shares["run_id"] = run.run_id
         con.register("_sh", shares)
         con.execute("CREATE TABLE share_counts_clean AS SELECT * FROM _sh")
 
-        bad_df = pd.DataFrame({"file": sorted(bad_files)})
+        bad_df = pd.DataFrame({"file": pd.Series(sorted(bad_files), dtype="string")})
         con.register("_bad", bad_df)
         files_expr = ("file IN (SELECT file FROM _rk)" if ents is not None else "TRUE")
         con.execute(f"""CREATE TABLE results_facts AS

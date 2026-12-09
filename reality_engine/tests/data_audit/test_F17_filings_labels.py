@@ -62,9 +62,13 @@ def test_F17_filings_identity_and_labels(snap):
           AND coalesce(identity_source,'') NOT IN ('symbol_window','filed_trading_isin')""").fetchone()[0]
     assert unexplained_same == 0, (
         f"F17: {unexplained_same} filings map to a different issuer with no identity explanation "
-        f"({bad_same} same_issuer_clean=0 rows total; trial build round 2: 363 unexplained of audit 404). "
+        f"({bad_same} same_issuer_clean=0 rows total; exact recount on truth_2026-12-08: 363 = "
+        f"15 both-mapped majority conflicts (ASHAPURMIN 10, DVL 2, SRPL/VINNY/GILLETTE 1 each) "
+        f"+ 258 own-ISIN-unmapped window wins + 90 own-ISIN-unmapped filed wins; audit raw 404). "
         f"Every mismatch must carry identity_source symbol_window/filed_trading_isin plus a reason, "
-        f"or be quarantined (clean NULL, listed in identity_quarantine)")
+        f"or be quarantined (clean NULL, listed in identity_quarantine). Quarantine fires on 0 of "
+        f"111,727 trial filings (all 15 conflicts majority-resolved); the branch is demonstrated "
+        f"by the TIECO unit test in test_w1_fundamentals.py.")
     n_quar_filings = snap.execute(
         "SELECT count(*) FROM results_filings WHERE coalesce(identity_quarantined,false)").fetchone()[0]
     tables_now = {r[0] for r in snap.execute("SELECT table_name FROM information_schema.tables").fetchall()}

@@ -363,22 +363,190 @@ def test_B6_f08_integrated_filings_backfilled_revision_chain():
     assert cons["superseded_at_utc"].iloc[0] == cons["known_at_utc"].iloc[1]
     assert pd.isna(cons["superseded_at_utc"].iloc[-1])  # only the latest stays open
     assert rk["is_latest_revision"].groupby([rk["entity_id"], rk["period_end"], rk["basis_family"]]).sum().eq(1).all()
+    # One-clock convention (B_check_3 defect 3): INTEGRATED filename stamps
+    # backfill at stamp +06:30 (the snapshot's dated-row conversion); other
+    # families at true IST->UTC (stamp -05:30).
+    integ_first = cons.sort_values("revision_no")["known_at_utc"].iloc[0]
+    assert integ_first == pd.Timestamp("2026-10-23 13:55:30", tz="UTC")  # 07:25:30 + 06:30
+    if_file = rk[rk["file"].str.startswith("IF_")]["known_at_utc"].iloc[0]
+    assert if_file == pd.Timestamp("2026-10-20 13:42:49", tz="UTC")  # 19:12:49 IST -> UTC
+    assert silo._filename_known_utc("INTEGRATED_FILING_X_23102026081509_WEB.xml") == pd.Timestamp("2026-10-23 14:45:09")
 
 
-def test_B7_snap_scale_series_trial_examples():
-    """Real trial patterns: INE160H paise spike, INE093B lakhs dip, INE147P unit-switch
-    era rescaled, INE126M restart kept, isolated non-decade spike quarantined."""
-    def snap(vals):
-        return ffs.snap_scale_series(pd.Series(["E"] * len(vals)), pd.Series(vals, dtype=float))
-    out, fix, quar = snap([9.8e7, 2.778e12, 3.46e7, 3.5e7, 9.0e7])
-    assert fix[1] > 0 and 1e7 <= out[1] <= 1e9 and not quar[1]
-    out, fix, quar = snap([1.006e9, 1.0e4, 8.29e8, 9e8, 7e8])
-    assert fix[1] < 0 and 1e8 <= out[1] <= 1e10
-    switch = [2.4e6] * 5 + [1.76e9, 6.1e9, 6.2e9, 7.6e9]
-    out, fix, quar = snap(switch)
-    assert (fix[:5] < 0).any() and (fix[5:] == 0).all()  # short lakhs era rescaled up, rupees era kept
-    restart = [4e8, 4.3e8, 1.4e6, -3e5, 0.0, 2.4e6, -2.2e6, 0.0, 2.36e9, 9.7e8, 4.09e9, 3.59e9]
-    out, fix, quar = snap(restart)
-    assert (fix[8:] == 0).all() and not quar[8:].any()  # genuine restart level kept
-    out, fix, quar = snap([5e5, 5e5, 2e8, 5e5, 5e5])
-    assert quar[2] and pd.isna(out[2])  # isolated non-decade spike below snap ref floor: quarantined
+# --- Round 3 (B_check_3): causal scale cleaning ---------------------------- #
+
+def _scale_filings(revs, pats, exps, deps=None, fcs=None):
+    """One Consolidated series; known = period_end + 45d (10:00 UTC)."""
+    n = len(revs)
+    ends = []
+    y, m = 2022, 3
+    for _ in range(n):
+        ends.append(pd.Timestamp(y, m, 28) + pd.offsets.MonthEnd(0))
+        m += 3
+        if m > 12:
+            m -= 12
+            y += 1
+    ends = pd.DatetimeIndex(ends)
+    return pd.DataFrame({
+        "entity_id": "E", "basis": "Consolidated", "period_end": ends,
+        "fy_start": "2021-04-01",
+        "known_at_utc": pd.to_datetime((ends + pd.Timedelta(days=45)).strftime("%Y-%m-%dT10:00"), utc=True),
+        "file": [f"f{i}.xml" for i in range(n)],
+        "rev": revs, "pat": pats, "ytd_rev": np.nan, "ytd_pat": np.nan,
+        "expense": exps,
+        "dep": deps if deps is not None else [1e6] * n,
+        "fin_cost": fcs if fcs is not None else [1e6] * n,
+        "pu": 100.0, "fv": 10.0,
+    })
+
+
+def _cleaned(revs, pats, exps, deps=None, fcs=None):
+    out, _bad, _meta = ffs.quarantine_scale_glitches(_scale_filings(revs, pats, exps, deps, fcs))
+    return out.sort_values("period_end").reset_index(drop=True)
+
+
+def test_B7_causal_scale_clean_trial_examples():
+    """Real trial patterns under the causal cleaner (B_check_3): INE160H paise
+    spike quarantined (neighbours untouched), INE093B lakhs dip rescaled on
+    multi-line evidence, INE147P genuine shifts kept (never rescaled),
+    INE126M restart kept."""
+    # INE160H Standalone spike (trial silo latest series, 2020-06-30 prints 2.78e12)
+    out = _cleaned([1.18947e8, 1.25954e8, 9.5114e7, 1.24687e8, 9.8267e7, 2.778105e12, 3.4648e7, 6.9723e7, 5.6021e7],
+                   [4.9804e7, 3.128e6, 1.746e6, -5.08e6, 3.3099e7, -9.977501e11, -6.548e6, 1.1564e7, 1.8801e7],
+                   [8.3718e7, 1.25611e8, 1.13668e8, 1.44211e8, 1.15199e8, 3.866817e12, 4.4973e7, 5.9705e7, 6.2544e7],
+                   deps=[1.1429e7, 1.2039e7, 1.2039e7, 1.2039e7, 1.2039e7, 1.203922e12, 1.2039e7, 1.2039e7, 1.2039e7],
+                   fcs=[4.127e6, 2.833e6, 2.436e6, 1.011e6, 9.02e5, 9.85307e10, 9.75e5, 9.95e5, 1.118e6])
+    assert pd.isna(out["rev"].iloc[5]) and out["rev_suspect_reason"].iloc[5] == "scale_suspect_unconfirmed"
+    assert (out["rev_scale_fix"].fillna(0) == 0).all()
+    assert out["rev"].iloc[4] == 9.8267e7 and out["rev"].iloc[6] == 3.4648e7  # neighbours untouched
+    # INE093B Consolidated lakhs dip (2018-12-31 prints 1.0e4; every flow line /1e5)
+    out = _cleaned([8.26639e8, 1.006763e9, 1.0e4, 8.29196e8, 9.14396e8],
+                   [-2.46874e8, -1.93092e8, 0.0, -2.24438e8, -4.56908e8],
+                   [1.089591e9, 1.227807e9, 1.2e4, 1.077889e9, 1.129812e9],
+                   deps=[9.4887e7, 8.3872e7, 1000.0, 8.344e7, 6.8616e7],
+                   fcs=[1.3874e8, 1.44067e8, 1000.0, 1.46014e8, 1.41583e8])
+    assert out["rev_scale_fix"].iloc[2] == -5 and out["rev_suspect_reason"].iloc[2] == "rescaled_same_filing"
+    assert 3e8 <= out["rev"].iloc[2] <= 3e9  # rescaled back to the entity's own level
+    assert out["rev_valid_from_utc"].iloc[2] == out["known_at_utc"].iloc[2]  # served at own known_at
+    # INE147P Consolidated: tiny era, genuine jump, then genuine downsized era. Nothing rescaled.
+    out = _cleaned([2.413e6, 2.4e6, 2.4e6, 2.4e6, 2.4e6, 2.4e6, 1.6e6, 1.759298e9, 6.120506e9, 6.199973e9,
+                    7.608174e9, 6.769913e9, 7.466437e9, 8.258209e9, 9.052343e9, 7.37e7, 7.463e7, 7.4356e7, 1.3778e8],
+                   [-8.8332e7, -2.03424e8, -6.0475e8, -6.1732e7, -7.4878e7, -6.7823e7, -8.2569e7, 6.630427e9,
+                    5.610598e9, 1.71517e8, 2.015466e9, 1.131054e9, 5.39626e8, 1.044786e9, 2.266633e9,
+                    4.15398e8, 5.44912e8, 1.010533e9, 9.84895e8],
+                   [9.0879e7, 2.04715e8, 6.05748e8, 6.3877e7, 7.7022e7, 7.0068e7, 8.5208e7, 4.7556e7,
+                    3.860763e9, 5.766329e9, 2.701694e9, 5.326493e9, 6.157748e9, 6.847699e9, 6.064529e9,
+                    4.698e6, 4.535e6, 4.695e6, 4.932e6],
+                   deps=[0.0, 0.0, -4.27463e8, 0.0, 0.0, 0.0, 0.0, 0.0, 2.92768e8, 4.52194e8, 1.501394e9,
+                         7.16329e8, 7.21586e8, 7.22586e8, 6.40447e8, 5000.0, 5000.0, 5000.0, 5000.0],
+                   fcs=[1.14468e8, 1.18318e8, 1.20981e8, 1.24981e8, 1.30573e8, 1.34971e8, 1.36458e8, 4.5327e7,
+                        3.34243e8, 3.87763e8, 3.20203e8, 3.09667e8, 3.17206e8, 1.98158e8, 3.17329e8,
+                        3.697e6, 3.737e6, 3.738e6, 3.697e6])
+    assert (out["rev_scale_fix"].fillna(0) == 0).all()  # genuine shifts never rescaled
+    assert out["rev"].iloc[7] == 1.759298e9  # jump from tiny base kept as filed
+    assert out["rev_suspect_reason"].iloc[15] == "confirmed_new_level"
+    assert out["rev_valid_from_utc"].iloc[15] == out["known_at_utc"].iloc[16]  # bitemporal acceptance
+    assert out["rev"].iloc[15] == 7.37e7 and out["rev"].iloc[17] == 7.4356e7
+    # INE126M Consolidated restart after shutdown (revenue series from trial; other lines held flat)
+    restart = [4.26312e8, 5.03637e8, 5.86418e8, 6.05e8, 5.924e8, 4.709e8, 4.339e8, 3.588e8, 4.49e8, 4.429e8,
+               3.252e8, 4.021e8, 4.446e8, 4.336e8, 1.4e6, -3e5, 0.0, 0.0, 2.4e6, 0.0, -2.2e6, 0.0, 0.0,
+               2.3627e9, 9.696e8, 4.0853e9, 3.593e9]
+    out = _cleaned(restart, [1e7] * len(restart), [2e8] * len(restart))
+    assert (out["rev_scale_fix"].fillna(0) == 0).all()
+    assert out["rev"].iloc[23] == 2.3627e9 and out["rev"].iloc[24] == 9.696e8  # restart level kept
+
+
+def test_B7_ine065j_tiny_quarters_not_flipped():
+    """Real INE065J: 14 tiny quarters (~2.5e5) then a genuine jump to 2.6e8/4.4e9.
+    The old neighbour snap flipped the last 4 tiny quarters x1000 (B_check_3)."""
+    tiny = [2.5e5, 2.75e5, 2.9e5, 2.85e5, 2.95e5, 3.05e5, 2.47e5, 2.29e5, 2.43e5, 2.97e5,
+            2.74e5, 2.53e5, 2.93e5, 2.55e5]
+    revs = tiny + [2.6012e8, 4.387629e9, 3.755843e9]
+    out = _cleaned(revs, [-5e4] * len(revs), [3e5] * 14 + [2.58787e8, 4.380182e9, 3.756209e9])
+    assert out["rev"].tolist() == revs  # every value served exactly as filed
+    assert (out["rev_scale_fix"].fillna(0) == 0).all()
+    assert not out["rev_suspect_reason"].eq("scale_suspect_unconfirmed").any()
+
+
+def test_B8_genuine_persistent_shift_patterns():
+    """The checker's synthetic genuine patterns: persistent shifts >=316x at
+    mid/end/start, shell->operational, collapse and an isolated spike must
+    never be rescaled (old snap altered 8/8). PAT/expense stay flat here, so
+    no same-filing scale evidence exists; shifts confirm as genuine."""
+    flat_pat = lambda n: [1e7] * n
+    flat_exp = lambda n: [8e7] * n
+    patterns = {
+        "100x_mid": [1e8] * 6 + [1e10] * 4,
+        "500x_mid": [1e8] * 6 + [5e10] * 4,
+        "1000x_mid": [1e8] * 6 + [1e11] * 4,
+        "collapse_1000x": [1e8] * 6 + [1e5] * 4,
+        "shell_to_operational_500x": [1e5] * 5 + [5e7] * 5,
+        "end_shift_1000x": [1e8] * 8 + [1e11] * 2,
+        "start_shift": [1e5] * 2 + [1e8] * 8,
+    }
+    for name, revs in patterns.items():
+        out = _cleaned(revs, flat_pat(len(revs)), flat_exp(len(revs)))
+        assert (out["rev_scale_fix"].fillna(0) == 0).all(), name
+        assert out["rev"].tolist() == [float(r) for r in revs], name
+        assert set(out["rev_suspect_reason"]) <= {"accepted", "confirmed_new_level"}, name
+    # Isolated spike: only the spike is quarantined, neighbours untouched.
+    revs = [1e8] * 4 + [1e11] + [1e8] * 4
+    out = _cleaned(revs, flat_pat(len(revs)), flat_exp(len(revs)))
+    assert pd.isna(out["rev"].iloc[4]) and out["rev_suspect_reason"].iloc[4] == "scale_suspect_unconfirmed"
+    assert (out["rev_scale_fix"].fillna(0) == 0).all()
+    assert out["rev"].iloc[3] == 1e8 and out["rev"].iloc[5] == 1e8
+
+
+def test_B8_lookahead_confirmed_value_served_only_after_confirmation():
+    """A value whose confirming filing arrives later must be NULL at the
+    earlier as-of date and accepted only from the confirming known_at --
+    at both the cleaner level and through the silo quarter_facts reader."""
+    revs = [1e8] * 5 + [1e11] * 4
+    out = _cleaned(revs, [1e7] * 9, [8e7] * 9)
+    first_shift = out.iloc[5]
+    assert first_shift["rev_suspect_reason"] == "confirmed_new_level"
+    assert first_shift["rev_valid_from_utc"] == out["known_at_utc"].iloc[6] > first_shift["known_at_utc"]
+    # Served-at-t semantics of the acceptance log:
+    def served(row, t):
+        return row["rev"] if pd.notna(row["rev_valid_from_utc"]) and row["rev_valid_from_utc"] <= t else np.nan
+    assert pd.isna(served(first_shift, first_shift["known_at_utc"] + pd.Timedelta(days=1)))
+    assert served(first_shift, out["known_at_utc"].iloc[6]) == 1e11
+    # Through the silo reader: no TTM ending at the shift quarter is
+    # available before the confirming filing's session.
+    import duckdb
+    ends = out["period_end"].dt.strftime("%Y-%m-%d").tolist()
+    df = pd.DataFrame({
+        "entity_id": "E", "consolidated": "Consolidated", "period_end": ends, "fy_start": "2021-04-01",
+        "known_at_utc": out["known_at_utc"], "file": out["file"],
+        "RevenueFromOperations": revs, "RevenueFromOperations_clean": out["rev"],
+        "ProfitLossForPeriod": [1e7] * 9, "ProfitLossForPeriod_clean": out["pat"],
+        "ytd_RevenueFromOperations": np.nan, "ytd_RevenueFromOperations_clean": np.nan,
+        "ytd_ProfitLossForPeriod": np.nan, "ytd_ProfitLossForPeriod_clean": np.nan,
+        "Expenses": 8e7, "FinanceCosts": 1e6, "DepreciationDepletionAndAmortisationExpense": 1e6,
+        "PaidUpValueOfEquityShareCapital": 100.0, "PaidUpValueOfEquityShareCapital_clean": 100.0,
+        "FaceValueOfEquityShareCapital": 10.0, "FaceValueOfEquityShareCapital_clean": 10.0,
+        "rev_valid_from_utc": out["rev_valid_from_utc"], "pat_valid_from_utc": out["pat_valid_from_utc"],
+    })
+    con = duckdb.connect()
+    con.register("rk", df)
+    con.execute("CREATE TABLE results_key AS SELECT * FROM rk")
+    facts = silo.build_quarter_facts_from_silo(con)
+    con.close()
+    shift_period = pd.Timestamp(ends[5])
+    at_shift = facts[facts["period_end"] == shift_period]
+    assert len(at_shift), "confirmation never produced a TTM for the shift quarter"
+    assert at_shift["avail_date"].min() >= out["known_at_utc"].iloc[6].tz_localize(None).normalize(), (
+        "TTM for shift quarter served before its confirming filing (look-ahead)")
+    confirmed = facts[(facts["period_end"] == pd.Timestamp(ends[6]))]
+    assert len(confirmed) and confirmed["ttm_rev"].max() > 1.5e11
+
+
+def test_B8_two_line_evidence_does_not_rescale():
+    """Revenue + expense alone sharing a factor is not enough to rescale:
+    the era confirms as a genuine level shift (kept as filed, bitemporal)."""
+    revs = [1e9, 1.05e9, 1e4, 1.02e4, 9.8e3, 1.01e9, 1.03e9]
+    exps = [8e8, 8.4e8, 8000.0, 8160.0, 7840.0, 8.08e8, 8.24e8]
+    out = _cleaned(revs, [1e8] * 7, exps)
+    assert (out["rev_scale_fix"].fillna(0) == 0).all()
+    assert out["rev"].iloc[2] == 1e4 and out["rev_suspect_reason"].iloc[2] == "confirmed_new_level"
+    assert out["rev_valid_from_utc"].iloc[2] == out["known_at_utc"].iloc[3]

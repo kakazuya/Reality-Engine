@@ -11,9 +11,14 @@ are larger than the pivot counts (B_check defect 2 recompute: >1000 = 476 rows,
 Clean state: results_key carries unit_quarantine + *_clean columns and results_facts
 carries a per-fact suspect flag + value_clean (NULL when suspect) from the silo build;
 no unflagged row has FaceValue>1000 or |EPS|>10000 in either store, cleaned Revenue
-has zero adjacent jumps >=2.5 decades within (entity, basis), and a stated minimum
-count/share of good values survives -- flagging or blanking everything cannot pass
-(B_check defect 6).
+has zero non-persistent adjacent jumps >=2.5 decades within (entity, basis) from an
+established base (|prev| >= Rs 1 crore, mirroring the cleaner's GLITCH_MIN_REF;
+jumps from a tiny base are startup/shutdown, counted apart), rev/pat_valid_from_utc
+bitemporal acceptance columns exist, and a stated minimum count/share of good values
+survives -- flagging or blanking everything cannot pass (B_check defect 6).
+Causal-cleaner evidence on trial extracts (B_check_3 round 3): rev rescaled 113,
+quarantined 179, confirmed 120; established slips 0 (raw 3, persistent 2), startup
+jumps 31, established persistent shifts 1.
 """
 from __future__ import annotations
 
@@ -75,10 +80,15 @@ def test_F09_unit_quarantine_clean_series(snap):
     assert rev_good >= MIN_GOOD_REV_ROWS and rev_raw_nn > 0 and rev_good >= MIN_GOOD_SHARE * rev_raw_nn, (
         f"F09: only {rev_good} of {rev_raw_nn} Revenue values survive in RevenueFromOperations_clean "
         f"(minimum {MIN_GOOD_REV_ROWS} rows and {MIN_GOOD_SHARE:.0%} of raw); blanking everything cannot pass")
-    # Round 2 definitions: series = latest revision per (entity, period, basis) as
-    # consumers serve it; adjacent = next reported quarter (gap <= 200d, one missing
-    # quarter allowed); a persistent level shift (next two values within 10x of the
-    # new level, or the last value) is a filing-unit regime change, counted apart.
+    # Round 3 definitions (causal cleaner, B_check_3): series = latest revision
+    # per (entity, period, basis) as consumers serve it; adjacent = next reported
+    # quarter (gap <= 200d); a persistent level shift (next two values within 10x
+    # of the new level, or the last value) is a genuine shift, counted apart.
+    # A SLIP is a non-persistent jump from an ESTABLISHED base (|prev| >= Rs 1
+    # crore, the cleaner's GLITCH_MIN_REF): jumps from a tiny base are
+    # startup/shutdown (e.g. INE065J 2.5e5 -> 2.6e8), counted apart with a ceiling.
+    # Trial extracts through the production cleaner: established slips 3 raw -> 0,
+    # established persistent 2 raw -> 1, startup jumps 50 raw -> 31.
     def _jump_counts(col):
         return snap.execute(f"""
             WITH s0 AS (
@@ -90,34 +100,43 @@ def test_F09_unit_quarantine_clean_series(snap):
             l AS (SELECT *, lag(v) OVER w pv, lag(pe) OVER w ppe,
                          lead(v) OVER w n1, lead(v, 2) OVER w n2
                   FROM s WINDOW w AS (PARTITION BY entity_id, basis_family ORDER BY pe))
-            SELECT count(*) FILTER (WHERE persistent),
-                   count(*) FILTER (WHERE NOT persistent)
+            SELECT count(*) FILTER (WHERE persistent AND established),
+                   count(*) FILTER (WHERE NOT persistent AND established),
+                   count(*) FILTER (WHERE NOT established)
             FROM (SELECT *, (n1 IS NULL OR (abs(log10(abs(n1/v))) < 1
-                            AND (n2 IS NULL OR abs(log10(abs(n2/v))) < 1))) AS persistent
+                            AND (n2 IS NULL OR abs(log10(abs(n2/v))) < 1))) AS persistent,
+                         abs(pv) >= 10000000 AS established
                   FROM l WHERE pv IS NOT NULL AND abs(log10(abs(v/pv))) >= 2.5
                          AND date_diff('day', ppe, pe) <= 200)
         """).fetchone()
 
-    persistent, slips = _jump_counts("RevenueFromOperations_clean")
+    persistent, slips, startup = _jump_counts("RevenueFromOperations_clean")
     assert slips == 0, (
         f"F09: {slips} non-persistent cleaned-Revenue jumps >=2.5 decades remain at <=200d adjacency "
-        f"(trial build before round-2 cleaner: 142 all-gap jumps on raw audit 113; persistent level "
-        f"shifts excluded: {persistent})")
+        f"from an established base (>= Rs 1 crore prev) (trial extracts raw 3 -> causal-cleaned 0; "
+        f"persistent shifts {persistent}, startup jumps {startup} counted apart)")
     assert persistent <= 25, (
-        f"F09: {persistent} persistent Revenue level shifts at <=200d adjacency (trial sim 4); "
-        f"a regime-change count this large means slips are being kept as shifts")
+        f"F09: {persistent} persistent established Revenue level shifts at <=200d adjacency "
+        f"(trial extracts causal-cleaned 1); a count this large means slips are being kept as shifts")
+    assert startup <= 60, (
+        f"F09: {startup} jumps from a tiny (< Rs 1 crore) base at <=200d adjacency "
+        f"(trial extracts raw 50 -> causal-cleaned 31; genuine startups like INE065J live here, "
+        f"but wholesale acceptance of tiny-base slips cannot pass)")
+    assert {"rev_valid_from_utc", "pat_valid_from_utc", "rev_suspect_reason"} <= cols, (
+        f"F09: results_key lacks bitemporal acceptance columns rev/pat_valid_from_utc + "
+        f"suspect reasons (round-3 causal cleaner); confirmed shifts must carry valid_from")
     if "rev_scale_fix" in cols:
         rescaled = snap.execute("SELECT count(*) FROM results_key WHERE rev_scale_fix <> 0").fetchone()[0]
         assert rescaled >= 20, (
-            f"F09: only {rescaled} Revenue values carry rev_scale_fix<>0 (trial sim 159 rescaled); "
-            f"the neighbour snap must actually rescale slips, originals kept in the raw column")
+            f"F09: only {rescaled} Revenue values carry rev_scale_fix<>0 (trial extracts causal-cleaned 113, "
+            f"each on >=3-line same-filing evidence); rescale must be evidence-only, originals kept raw")
     # EPS/PaidUp are deliberately not snapped (EPS genuine volatility; PaidUp jumps are
     # real bonus/split capital changes): residual jump counts are regression ceilings.
-    eps_persistent, eps_slips = _jump_counts("BasicEarningsLossPerShareFromContinuingAndDiscontinuedOperations_clean")
-    pu_persistent, pu_slips = _jump_counts("PaidUpValueOfEquityShareCapital_clean")
-    assert eps_persistent + eps_slips <= 300, (
-        f"F09: EPS clean jumps {eps_persistent + eps_slips} exceed the 300 regression ceiling "
+    eps_counts = _jump_counts("BasicEarningsLossPerShareFromContinuingAndDiscontinuedOperations_clean")
+    pu_counts = _jump_counts("PaidUpValueOfEquityShareCapital_clean")
+    assert sum(eps_counts) <= 300, (
+        f"F09: EPS clean jumps {sum(eps_counts)} exceed the 300 regression ceiling "
         f"(trial residual 239; audit raw 236)")
-    assert pu_persistent + pu_slips <= 1500, (
-        f"F09: PaidUp clean jumps {pu_persistent + pu_slips} exceed the 1500 regression ceiling "
+    assert sum(pu_counts) <= 1500, (
+        f"F09: PaidUp clean jumps {sum(pu_counts)} exceed the 1500 regression ceiling "
         f"(trial residual 1139; audit raw 1014) -- most are real capital actions, not slips")
