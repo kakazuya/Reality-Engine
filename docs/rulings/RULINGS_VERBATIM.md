@@ -129,3 +129,7 @@ Rule: Until 15 Dec the orchestrator is Gemini 4 Hydrogen high (Antigravity Neo o
 ## 2026-12-09 | Models and keys
 Rule: Muse Ember runs at max effort on every device, harness and gateway (OpenCode Zen/Go, Kilo, Muse Code).
 > Run it on Max everywhere for every gateway. Be it Kilo, Open Go or Meta. The effort level should be max for every device, harness, and gateway.
+
+## 2026-12-09 | Models and keys
+Rule: Kilo is not used for Muse Ember; direct providers only (OpenCode Zen/Go, Meta through Muse Code).
+> forget kilo, we will use the direct provider.
