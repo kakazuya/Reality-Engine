@@ -1,6 +1,6 @@
 # W2 Growth Forecaster (`GROWTH_FORECASTER.md`)
 
-**Status:** Stage 3 complete (`T-279`..`T-282` merged; `predictions.parquet`, `attribution_loo.csv`, and `source_weights_sector_size.csv` built on `truth_2026-12-08` + `t260_v5`); pending final re-score once W1 announces the rebuilt snapshot.
+**Status:** Stage 3 complete (`T-279`..`T-282` merged; `predictions.parquet`, `attribution_loo.csv`, and `source_weights_sector_size.csv` built on `truth_2026-12-08` + `t260_v5`); pending final re-score once W1 announces the rebuilt snapshot. Independent PIT leak audit (`T-294`, `docs/research/FORECASTER_PIT_AUDIT.md`): **CLEAN WITH FINDINGS** — no target/training/2026 leak; upstream `t260_v5` pass-through valuation/ratio columns carry the known F01/F08 basis caveat and must be re-checked on the W1 rebuilt snapshot.
 
 ## Architecture
 
