@@ -1420,3 +1420,56 @@ def test_R7_serve_clean_nullable_entity_basis_no_lexsort_crash():
     assert served.loc[served["file"] == "a.xml", "RevenueFromOperations"].iloc[0] == 1e8
     assert pd.isna(served.loc[served["file"] == "b.xml", "RevenueFromOperations"].iloc[0])
     assert "unplaceable" in set(log["reason"])
+
+
+# --- Round 8 (B_check_8): tiny-ref + same-filing coupling + PAT-scale bound -- #
+
+def test_R8_tiny_ref_unit_slip_quarantined_ine065j_untouched():
+    """D1 residual: a x1000 revenue slip on a Rs 1.2e6 reference (below the
+    Rs 1e7 rev min_ref) is quarantined, while INE065J's Rs 2.5e5 tiny
+    quarters followed by a genuine Rs 2.6e8 -> 4.39e9 jump stay served
+    exactly as filed (reference below the Rs 5e5 tiny-ref floor)."""
+    from reality_engine.research import serve_clean as sc
+    served, _log = sc.serve_clean(_rk_raw(
+        [1.24e6, 1.28e6, 1.2e6, 1.2e9, 1.25e6, 1.22e6], [2e5] * 6, [9e5] * 6))
+    bad = _served_row(served, "f3.xml")
+    assert pd.isna(bad["RevenueFromOperations"]) and bad["RevenueFromOperations_raw"] == 1.2e9
+    assert _served_row(served, "f2.xml")["RevenueFromOperations"] == 1.2e6
+    tiny = [2.5e5, 2.75e5, 2.9e5, 2.85e5, 2.95e5, 3.05e5, 2.47e5, 2.29e5, 2.43e5, 2.97e5,
+            2.74e5, 2.53e5, 2.93e5, 2.55e5]
+    revs = tiny + [2.6012e8, 4.387629e9, 3.755843e9]
+    served2, _log2 = sc.serve_clean(_rk_raw(
+        revs, [-5e4] * len(revs), [3e5] * 14 + [2.58787e8, 4.380182e9, 3.756209e9]))
+    filed = served2[served2["revision_reason"] == "filed"].sort_values("period_end")
+    assert filed["RevenueFromOperations"].tolist() == [float(r) for r in revs]
+
+
+def test_R8_same_filing_rev_unit_suspect_couples_pat_245_decades():
+    """D1 residual: PAT at step 2.45 decades vs its own reference (below the
+    2.5 suspect line, not decade-aligned) quarantines when same-filing
+    revenue is a x1000 unit suspect moving the same direction."""
+    from reality_engine.research import serve_clean as sc
+    pats = [2.2e8, 2.2e8, 2.2e8, 6.204e10, 2.2e8, 2.2e8]  # target: step 2.45 vs ref 2.2e8
+    served, _log = sc.serve_clean(_rk_raw(
+        [1e8, 1e8, 1e8, 1e11, 1e8, 1e8], pats, [8e7] * 6))
+    bad = _served_row(served, "f3.xml")
+    assert pd.isna(bad["RevenueFromOperations"]) and bad["RevenueFromOperations_raw"] == 1e11
+    assert pd.isna(bad["ProfitLossForPeriod"]) and bad["ProfitLossForPeriod_raw"] == 6.204e10
+    good = _served_row(served, "f2.xml")
+    assert good["RevenueFromOperations"] == 1e8 and good["ProfitLossForPeriod"] == 2.2e8
+
+
+def test_R8_ine732s_exceptional_pat_scale_quarantined_recurring_nulled():
+    """D9 residual: INE732S shape (exc -5.1e9 slipped, PAT 3.9e7, rev 1e9).
+    The exceptional item is 130x PAT, so the PAT-scale scoped bound
+    quarantines it and ProfitLossRecurring is NULL (never PAT minus a
+    slipped exceptional item), while PAT itself stays served."""
+    from reality_engine.research import serve_clean as sc
+    excs = [np.nan, np.nan, np.nan, -5.1e9, np.nan, np.nan]
+    served, _log = sc.serve_clean(_rk_raw(
+        [1e9] * 6, [3.9e7] * 6, [8e8] * 6, excs=excs))
+    bad = _served_row(served, "f3.xml")
+    assert bad["ProfitLossForPeriod"] == 3.9e7
+    assert pd.isna(bad["ExceptionalItemsBeforeTax"]) and bad["ExceptionalItemsBeforeTax_raw"] == -5.1e9
+    assert pd.isna(bad["ProfitLossRecurring"])
+    assert _served_row(served, "f2.xml")["ProfitLossRecurring"] == 3.9e7

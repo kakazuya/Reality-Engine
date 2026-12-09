@@ -1,4 +1,4 @@
-"""serve_clean: serve-by-construction cleaning of filed result lines (W1 silo B, T-270 round 7).
+"""serve_clean: serve-by-construction cleaning of filed result lines (W1 silo B, T-270 round 8).
 
 Why this module exists. Rounds 1-6 kept the cleaned values in side columns
 (``*_clean``, ``*_valid_from_utc``) and every consumer had to remember to read
@@ -48,7 +48,10 @@ SCALE_UNIT_TOL_DECADES = 0.15
 SCALE_UNIT_MIN_LINES = 3  # evidence lines (incl. the judged one) sharing one unit factor
 SCALE_PENDING_MAX_LATER = 2  # later-known judged values within which a pending suspect must confirm
 SCALE_PENDING_MAX_NS = int(200 * 86400 * 1e9)  # ... or within 200 days of its own known_at
-SCOPE_BOUND = 25.0  # exceptional lines: |value| above 25x the filing's own revenue/PAT scale is suspect
+SCOPE_BOUND = 25.0  # exceptional lines: |value| above 25x the filing's own PAT scale is suspect (rev/expense fallback only when PAT absent)
+TINY_REF_MIN = 5e5  # B_check_8 D1: refs below a line's min_ref are still judged once ref >= Rs 5 lakh; below that unjudgeable (INE065J tiny base Rs 2.5e5 untouched)
+COUPLE_STEP_MIN = 2.0  # B_check_8 D1: same-filing line moving >=2 decades same direction as a suspect evidence line is suspect too
+RECURRING_PAT_BOUND = 10.0  # B_check_8 D9: |nonrecurring| above 10x max(|PAT|, Rs 1e6) nulls ProfitLossRecurring
 
 NAT = np.iinfo(np.int64).min  # time unknown
 NEVER = np.iinfo(np.int64).max  # never served
@@ -117,11 +120,27 @@ def fact_line(concept: str, context: str) -> str:
 
 
 def _scale_suspect(v_abs: float, ref: float, min_ref: float):
-    """(step_decades, round_k, suspect) for one value vs its reference, or None if not judgeable."""
-    if not np.isfinite(v_abs) or v_abs == 0 or not np.isfinite(ref) or ref < min_ref:
+    """(step_decades, round_k, suspect) for one value vs its reference, or None if not judgeable.
+
+    B_check_8 D1 residual: a reference below ``min_ref`` was unjudgeable, so
+    x1000 slips on tiny bases (rev refs Rs 1.2e6-6.5e6 < 1e7) served raw.
+    Once the reference exists and reaches TINY_REF_MIN (Rs 5e5) the same
+    suspect criteria apply (step >=2.5 decades, or >=1.5 decade-aligned);
+    this covers decade-aligned unit factors (k in SCALE_UNIT_DECADES within
+    SCALE_UNIT_TOL_DECADES are a subset) and volatile steps (e.g. 2.29 /
+    3.91 decades in the harness) alike. Below Rs 5e5 the line stays
+    unjudgeable -- INE065J's Rs 2.5e5 tiny quarters followed by a genuine
+    Rs 2.6e8 jump must stay untouched. Step/k are returned (suspect=False)
+    for unjudgeable-but-existent references so same-filing coupling can use
+    the direction/magnitude.
+    """
+    if not np.isfinite(v_abs) or v_abs == 0 or not np.isfinite(ref) or ref <= 0:
         return None
     step = float(np.log10(v_abs / ref))
     k = int(round(step))
+    effective_min = min(min_ref, TINY_REF_MIN)
+    if ref < effective_min:
+        return step, k, False
     suspect = abs(step) >= 2.5 or (abs(step) >= 1.5 and abs(step - k) <= GLITCH_DECADE_TOL)
     return step, k, suspect
 
@@ -206,15 +225,43 @@ def judge_lines(series: np.ndarray, known_ns: np.ndarray, period_ns: np.ndarray,
                 got = _scale_suspect(abs(v), ref, min_ref[ln])
                 info[ln] = (v, ref, 0.0, 0, False) if got is None else (v, ref, got[0], got[1], got[2])
             # Exceptional-type lines: also suspect when out of proportion with the filing's own scale.
+            # B_check_8 D9 residual: bound against PAT scale specifically (a
+            # x1e5 exceptional slip can hide under a revenue-scale bound:
+            # INE732S exc -5.1e9 vs PAT 3.9e7 served under a 25x Rs 1e9 rev
+            # bound). Rev/expense scale is only the fallback when no PAT
+            # (current or reference) exists on the filing.
             if scoped:
-                sc = [abs(V[x][i]) for x in ("rev", "pat", "expense") if x in V and np.isfinite(V[x][i])]
-                sc += [info[x][1] for x in ("rev", "pat") if x in info and np.isfinite(info[x][1])]
+                sc = [abs(V[x][i]) for x in ("pat", "patp") if x in V and np.isfinite(V[x][i])]
+                sc += [info[x][1] for x in ("pat",) if x in info and np.isfinite(info[x][1])]
+                if not sc:
+                    sc = [abs(V[x][i]) for x in ("rev", "expense") if x in V and np.isfinite(V[x][i])]
+                    sc += [info[x][1] for x in ("rev", "pat") if x in info and np.isfinite(info[x][1])]
                 scale = max(sc) if sc else np.nan
                 for ln in list(info):
                     if ln in scoped and np.isfinite(scale) and scale > 0 and abs(info[ln][0]) > SCOPE_BOUND * scale:
                         v, ref, step, k, susp = info[ln]
                         st = float(np.log10(abs(v) / scale))
                         info[ln] = (v, scale, st, int(round(st)), True)
+            # B_check_8 D1 residual (same-filing coupling): a PAT slip whose
+            # step vs its own reference lands at 2.44-2.47 decades (filed
+            # value already off-reference, so x1000 is not decade-aligned)
+            # escaped the per-line test while same-filing revenue at step
+            # ~3 was quarantined (INE07T2/INE293B/INE343D). When an evidence
+            # line on this filing is suspect at >=2.5 decades or at a unit
+            # factor, any other line moving >=COUPLE_STEP_MIN decades in the
+            # same direction is suspect too (pending confirmation applies
+            # as usual; per-line independence for non-coupled lines holds).
+            _triggers = [inf[2] for ln2, inf in info.items()
+                         if ln2 in evidence and inf[4] and np.isfinite(inf[2])
+                         and (abs(inf[2]) >= 2.5
+                              or (abs(inf[3]) in SCALE_UNIT_DECADES
+                                  and abs(inf[2] - inf[3]) <= SCALE_UNIT_TOL_DECADES))]
+            if _triggers:
+                for ln2, (v, ref, step, k, susp) in list(info.items()):
+                    if susp or not np.isfinite(step) or abs(step) < COUPLE_STEP_MIN:
+                        continue
+                    if any(step * t > 0 for t in _triggers):
+                        info[ln2] = (v, ref, step, k, True)
             slip_k = 0
             for ln, inf in info.items():
                 if inf[4] and ln in evidence:
@@ -481,8 +528,15 @@ def serve_clean_full(results: pd.DataFrame, facts: pd.DataFrame | None = None,
             exceptional = np.where(np.isfinite(bv), bv, np.where(np.isfinite(ev), ev, 0.0))
             nonrec = np.nan_to_num(dv) + exceptional * keep + np.nan_to_num(xv) * extra_keep
             unknown = du | bu | eu | xu
-            out["ProfitLossRecurring" if sfx == "q" else "ytd_ProfitLossRecurring"] = np.where(
-                np.isfinite(pat_s) & ~unknown, pat_s - nonrec, np.nan)
+            rec = np.where(np.isfinite(pat_s) & ~unknown, pat_s - nonrec, np.nan)
+            # B_check_8 D9 residual: an exceptional slip that escapes the
+            # scoped judge (e.g. large-PAT filings, or exc:=1e11) must not
+            # serve an absurd recurring PAT. Null it whenever the served
+            # non-recurring component is out of proportion with PAT itself.
+            absurd = ((nonrec != 0) & np.isfinite(pat_s)
+                      & (np.abs(nonrec) > RECURRING_PAT_BOUND * np.maximum(np.abs(pat_s), 1e6)))
+            rec = np.where(absurd, np.nan, rec)
+            out["ProfitLossRecurring" if sfx == "q" else "ytd_ProfitLossRecurring"] = rec
         return out
 
     all_rows = np.arange(n)
