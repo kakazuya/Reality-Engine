@@ -350,25 +350,66 @@ def load_master_companies(db_path: str | Path | None = None) -> list[dict]:
         con.close()
 
 
+_TAG_INDEX_CACHE: dict[tuple[int, int], tuple[dict[str, list], list]] = {}
+_SECTOR_WORD_RES = {
+    tag: [re.compile(rf"\b{re.escape(w)}\b") for w in words]
+    for tag, words in SECTOR_KEYWORDS.items()
+}
+
+
+def _get_tag_index(companies: list[dict]) -> tuple[dict[str, list], list]:
+    key = (id(companies), len(companies))
+    cached = _TAG_INDEX_CACHE.get(key)
+    if cached is not None:
+        return cached
+    by_anchor: dict[str, list] = {}
+    unanchored: list = []
+    for comp in companies:
+        name = (comp.get("name") or "").strip().lower()
+        sym = (comp.get("symbol") or "").strip()
+        isin = (comp.get("isin") or "").strip()
+        name_pat = re.compile(rf"\b{re.escape(name)}\b") if (name and len(name) >= 4) else None
+        sym_pat = re.compile(rf"\b{re.escape(sym.lower())}\b") if (sym and len(sym) >= 3) else None
+        if name_pat is None and sym_pat is None:
+            continue
+        for pat, src in ((name_pat, name), (sym_pat, sym.lower())):
+            if pat is None:
+                continue
+            toks = re.findall(r"[a-z0-9]+", src)
+            entry = (pat, sym, isin)
+            if toks:
+                by_anchor.setdefault(max(toks, key=len), []).append(entry)
+            else:
+                unanchored.append(entry)
+    if len(_TAG_INDEX_CACHE) > 8:
+        _TAG_INDEX_CACHE.clear()
+    _TAG_INDEX_CACHE[key] = (by_anchor, unanchored)
+    return by_anchor, unanchored
+
+
 def tag_text(text: str, companies: list[dict] | None = None) -> dict:
     """Keyword/company tagger -> {symbols, isins, sectors} (sorted lists)."""
     hay = (text or "").lower()
     symbols: set[str] = set()
     isins: set[str] = set()
-    for comp in companies or []:
-        name = (comp.get("name") or "").strip().lower()
-        sym = (comp.get("symbol") or "").strip()
-        isin = (comp.get("isin") or "").strip()
-        hit = bool(name and len(name) >= 4 and re.search(rf"\b{re.escape(name)}\b", hay))
-        if not hit and sym and len(sym) >= 3:
-            hit = bool(re.search(rf"\b{re.escape(sym.lower())}\b", hay))
-        if hit:
-            if sym:
-                symbols.add(sym)
-            if isin:
-                isins.add(isin)
-    sectors = [tag for tag, words in SECTOR_KEYWORDS.items()
-               if any(re.search(rf"\b{re.escape(w)}\b", hay) for w in words)]
+    if companies:
+        by_anchor, unanchored = _get_tag_index(companies)
+        words = set(re.findall(r"[a-z0-9]+", hay))
+        for w in words:
+            for pat, sym, isin in by_anchor.get(w, ()):
+                if pat.search(hay):
+                    if sym:
+                        symbols.add(sym)
+                    if isin:
+                        isins.add(isin)
+        for pat, sym, isin in unanchored:
+            if pat.search(hay):
+                if sym:
+                    symbols.add(sym)
+                if isin:
+                    isins.add(isin)
+    sectors = [tag for tag, res in _SECTOR_WORD_RES.items()
+               if any(rx.search(hay) for rx in res)]
     return {"symbols": sorted(symbols), "isins": sorted(isins), "sectors": sorted(sectors)}
 
 
@@ -648,10 +689,16 @@ def items_to_rows(items: list[dict], companies: list[dict] | None = None,
         source = str(item.get("source_name") or SOURCE_NAME)
         kind = str(item.get("doc_kind") or "notification")
         body = truncate_body(_clean_text(str(item.get("body") or "")) if "<" in str(item.get("body") or "") else str(item.get("body") or ""))
-        tags = tag_text(f"{title}\n{body}", companies)
-        symbols = _json_list(item.get("symbols_json") or item.get("symbols")) or tags["symbols"]
-        isins = _json_list(item.get("isins_json") or item.get("isins")) or tags["isins"]
-        sectors = _json_list(item.get("sectors_json") or item.get("sectors")) or tags["sectors"]
+        pre_sym = _json_list(item.get("symbols_json") or item.get("symbols"))
+        pre_isin = _json_list(item.get("isins_json") or item.get("isins"))
+        pre_sec = _json_list(item.get("sectors_json") or item.get("sectors"))
+        if pre_sym and pre_sec:
+            symbols, isins, sectors = pre_sym, pre_isin, pre_sec
+        else:
+            tags = tag_text(f"{title}\n{body}", companies)
+            symbols = pre_sym or tags["symbols"]
+            isins = pre_isin or tags["isins"]
+            sectors = pre_sec or tags["sectors"]
         extra = item.get("extra") if isinstance(item.get("extra"), dict) else {}
         if item.get("pdf_size"):
             extra = {**extra, "pdf_size": item["pdf_size"]}

@@ -53,7 +53,7 @@ extra_json TEXT` — plus `w4_build_meta(key, value)`.
   `source_name|doc_kind|url|title|published_date` (excludes body, so enriching
   a listing row with detail never duplicates it); unique index on
   `(source_name, content_hash)`.
-- `symbols_json` / `isins_json` come from a lightweight tagger over
+- `symbols_json` / `isins_json` come from a lightweight anchor-indexed tagger over
   `master_companies` (read-only via `connect_ro` when present, else empty —
   never fails); `sectors_json` from RBI sectoral keywords (`banking`, `nbfc`,
   `fema`, `payments`, `housing_finance`, `gold_loan`, `forex`,
