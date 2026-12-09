@@ -405,10 +405,12 @@ def build_results_notes_clean(src_path, dst_path, limit=0, run_id=None):
     news_ids = sorted({r[ni["news_id"]] for r in notes})
     doc_flags = {}
     if news_ids:
-        marks = ",".join("?" for _ in news_ids)
         dcols = {c: i for i, c in enumerate(doc_cols)}
-        for r in src.execute(f"SELECT * FROM docs WHERE news_id IN ({marks})", news_ids):
-            doc_flags[r[dcols["news_id"]]] = (r[dcols["has_standalone"]], r[dcols["has_consolidated"]])
+        for i in range(0, len(news_ids), 500):
+            chunk = news_ids[i:i + 500]
+            marks = ",".join("?" for _ in chunk)
+            for r in src.execute(f"SELECT * FROM docs WHERE news_id IN ({marks})", chunk):
+                doc_flags[r[dcols["news_id"]]] = (r[dcols["has_standalone"]], r[dcols["has_consolidated"]])
     out, retagged = [], 0
     for r in notes:
         hs, hc = doc_flags.get(r[ni["news_id"]], (None, None))
@@ -423,9 +425,13 @@ def build_results_notes_clean(src_path, dst_path, limit=0, run_id=None):
     counts["notes"] = len(out)
     counts["notes_basis_retagged"] = retagged
     counts["notes_short_body"] = sum(1 for r in out if r[len(note_cols) + 2])
-    marks = ",".join("?" for _ in news_ids)
-    docs = src.execute(f"SELECT * FROM docs WHERE news_id IN ({marks}) ORDER BY news_id",
-                       news_ids).fetchall() if news_ids else []
+    docs = []
+    for i in range(0, len(news_ids), 500):
+        chunk = news_ids[i:i + 500]
+        marks = ",".join("?" for _ in chunk)
+        docs.extend(src.execute(
+            f"SELECT * FROM docs WHERE news_id IN ({marks}) ORDER BY news_id", chunk).fetchall())
+    docs.sort(key=lambda r: r[doc_cols.index("news_id")])
     _insert_rows(dst, "docs", doc_cols + ["run_id", "src_row"],
                  [tuple(r) + (run.run_id, f"docs:{r[0]}") for r in docs])
     counts["docs"] = len(docs)
