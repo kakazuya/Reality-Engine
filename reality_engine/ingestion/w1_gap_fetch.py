@@ -181,6 +181,9 @@ def parse_bse_header(payload: Any) -> Optional[Dict[str, str]]:
 
     ``sector`` = IndustryNew when present else Sector (see module docstring);
     ``industry`` = Industry (fallback ISubGroup, then IGroup).
+    ``name`` never comes from ``COName``: that field is the compliance
+    officer (a person's name, G_C3_check_1 A1 -- 39 master rows carried
+    contact persons). Company names come from masters/NSE meta instead.
     """
     obj = _unwrap(payload)
     if not obj:
@@ -196,7 +199,7 @@ def parse_bse_header(payload: Any) -> Optional[Dict[str, str]]:
     return {
         "isin": isin.upper(),
         "scrip_code": clean_str(_lookup_ci(obj, "securitycode", "scripcode", "scripcd")),
-        "name": clean_str(_lookup_ci(obj, "coname", "securityname", "scripname", "issuername")),
+        "name": clean_str(_lookup_ci(obj, "companyname", "issuername", "securityname", "scripname")),
         "industry": industry,
         "sector": sector_new or sector_raw,
         "sector_raw": sector_raw,
@@ -218,11 +221,15 @@ def parse_nse_secinfo(payload: Any) -> Optional[Dict[str, str]]:
     if not obj:
         return None
     sec: Dict[str, Any] = {}
+    meta: Dict[str, Any] = {}
     eq = obj.get("equityResponse")
     if isinstance(eq, list) and eq and isinstance(eq[0], dict):
         sec = eq[0].get("secInfo") or {}
+        meta = eq[0].get("metaData") or eq[0].get("metadata") or {}
     if not sec:
         sec = obj.get("secInfo") or {}
+    if not meta:
+        meta = obj.get("metadata") or obj.get("metaData") or {}
     ii = obj.get("industryInfo") if isinstance(obj.get("industryInfo"), dict) else {}
     macro = clean_str(sec.get("macro") or ii.get("macro"))
     sector = clean_str(sec.get("sector") or ii.get("sector"))
@@ -232,6 +239,7 @@ def parse_nse_secinfo(payload: Any) -> Optional[Dict[str, str]]:
         return None
     return {"macro": macro, "sector": sector, "industry": industry,
             "basic_industry": basic,
+            "company_name": clean_str(meta.get("companyName") or meta.get("company_name")),
             "listing_date": clean_str(sec.get("listingDate"))}
 
 
@@ -533,7 +541,8 @@ def fetch_bse_industry(isins: Iterable[str], scrip_map: Dict[str, Dict[str, str]
                 parsed_nse = parse_nse_secinfo(payload)
                 if parsed_nse:
                     labelled = {"isin": isin, "scrip_code": code,
-                                "name": scrip.get("name") or sym_info.get("name", ""),
+                                "name": (parsed_nse.get("company_name")
+                                         or scrip.get("name") or sym_info.get("name", "")),
                                 "industry": parsed_nse["industry"] or parsed_nse["basic_industry"],
                                 "sector": parsed_nse["sector"] or parsed_nse["macro"],
                                 "group": ""}
@@ -583,6 +592,78 @@ def fetch_bse_industry(isins: Iterable[str], scrip_map: Dict[str, Dict[str, str]
               "master_csv": str(master_path), "unlabellable_csv": str(unlab_path)}
     logger.info("bse_industry: %s", result)
     return result
+
+
+def regenerate_master_names(master_csv: Path, raw_dir: Path,
+                            masters_dir: Path) -> Dict[str, int]:
+    """Rewrite ONLY the ``name`` column of a fetched industry master CSV.
+
+    Sources, in order, all already on disk (no fetch): BSE scrip-master
+    ``Issuer_Name``/``Scrip_Name`` for the ISIN, NSE raw
+    ``metaData.companyName`` for the ISIN, BSE header company-name fields
+    (``parse_bse_header``, which excludes ``COName``). A stored name equal
+    to the row's ``COName`` (compliance officer, G_C3_check_1 A1) with no
+    better source is cleared to blank rather than kept. Returns counts:
+    rows, changed, cleared_person_name, blank_after.
+    """
+    master_csv = Path(master_csv)
+    raw_dir = Path(raw_dir)
+    with open(master_csv, encoding="utf-8", newline="") as fh:
+        rows = list(csv.DictReader(fh))
+    masters = load_bse_masters(Path(masters_dir))
+    nse_names: Dict[str, str] = {}
+    for p in sorted(raw_dir.glob("nse_*.json")):
+        try:
+            payload = json.loads(p.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        parsed = parse_nse_secinfo(payload) or {}
+        eq = _unwrap(payload) or {}
+        eq0 = (eq.get("equityResponse") or [{}])[0] if isinstance(eq, dict) else {}
+        meta = (eq0.get("metaData") or eq0.get("metadata") or {}) if isinstance(eq0, dict) else {}
+        isin_m = clean_str(meta.get("isinCode") or meta.get("isin")).upper()
+        cname = parsed.get("company_name") or clean_str(meta.get("companyName"))
+        if isin_m and cname:
+            nse_names[isin_m] = cname
+    stats = {"rows": len(rows), "changed": 0, "cleared_person_name": 0,
+             "blank_after": 0}
+    for row in rows:
+        isin = clean_str(row.get("ISIN")).upper()
+        code = clean_str(row.get("scrip_code"))
+        candidates = [clean_str(masters.get(isin, {}).get("name")),
+                      nse_names.get(isin, "")]
+        coname = ""
+        raw_path = raw_dir / f"{code}.json" if code else None
+        if raw_path is not None and raw_path.is_file():
+            try:
+                payload = json.loads(raw_path.read_text(encoding="utf-8"))
+            except Exception:
+                payload = None
+            parsed_b = parse_bse_header(payload) if payload is not None else None
+            if parsed_b:
+                candidates.append(parsed_b.get("name", ""))
+            obj = _unwrap(payload) if payload is not None else None
+            if isinstance(obj, dict):
+                coname = clean_str(_lookup_ci(obj, "coname"))
+        new_name = next((c for c in candidates if c), "")
+        old_name = clean_str(row.get("name"))
+        if new_name:
+            if new_name != old_name:
+                stats["changed"] += 1
+            row["name"] = new_name
+        elif old_name and coname and old_name == coname:
+            row["name"] = ""
+            stats["cleared_person_name"] += 1
+        if not clean_str(row.get("name")):
+            stats["blank_after"] += 1
+    tmp = master_csv.with_suffix(".csv.tmp")
+    with open(tmp, "w", encoding="utf-8", newline="") as fh:
+        w = csv.DictWriter(fh, fieldnames=BSE_MASTER_FIELDS)
+        w.writeheader()
+        w.writerows({k: row.get(k, "") for k in BSE_MASTER_FIELDS} for row in rows)
+    tmp.replace(master_csv)
+    logger.info("regenerate_master_names: %s", stats)
+    return stats
 
 
 # ---------------------------------------------------------------------------

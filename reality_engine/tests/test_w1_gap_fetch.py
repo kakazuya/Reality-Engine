@@ -9,6 +9,7 @@ import zipfile
 import pytest
 
 from reality_engine.ingestion.w1_gap_fetch import (
+    BSE_MASTER_FIELDS,
     HostBlocked,
     HostPacer,
     ManifestWriter,
@@ -18,6 +19,7 @@ from reality_engine.ingestion.w1_gap_fetch import (
     parse_bhavcopy_zip,
     parse_bse_header,
     parse_nse_secinfo,
+    regenerate_master_names,
     save_bytes,
     verify_bhavcopy,
 )
@@ -232,6 +234,78 @@ def test_fetch_bse_industry_bse_then_nse_fallback(tmp_path):
     assert mrows and all(
         hashlib.sha256(open(r["local_file"], "rb").read()).hexdigest() == r["sha256"]
         for r in mrows)
+
+
+def test_parse_bse_header_name_never_from_coname():
+    # G_C3 A1: COName is the compliance officer (a person). Recorded shape
+    # of 505336 (HARSHILAGR): COdetails="Details of Compliance Officer ".
+    payload = dict(BSE_RELIANCE)
+    payload.update({"COName": "Shilpa Bansal", "COdetails": "Details of Compliance Officer "})
+    assert parse_bse_header(payload)["name"] == ""
+    payload["CompanyName"] = "Harshil Agrotech Ltd"
+    assert parse_bse_header(payload)["name"] == "Harshil Agrotech Ltd"
+
+
+def test_parse_nse_secinfo_company_name_from_metadata():
+    payload = {"equityResponse": [{"metaData": {
+        "companyName": "Vertoz Limited", "isinCode": "INE188Y01031"},
+        "secInfo": NSE_RELIANCE_QUOTE["equityResponse"][0]["secInfo"]}]}
+    p = parse_nse_secinfo(payload)
+    assert p["company_name"] == "Vertoz Limited"
+
+
+def test_announcement_broadcast_time_falls_back_when_exchdisstime_unusable():
+    # G_C3 A3: 14/38,420 held items have exchdisstime '-' or null; the
+    # loader must fall back to sort_date (all 14 carry it).
+    item = {"exchdisstime": "-", "sort_date": "2026-01-05 10:00:00", "an_dt": "05-Jan-2026 10:00:00"}
+    assert announcement_broadcast_time(item) == ("sort_date", "2026-01-05 10:00:00")
+    item2 = {"exchdisstime": None, "sort_date": "2026-01-05 10:00:00"}
+    assert announcement_broadcast_time(item2)[0] == "sort_date"
+
+
+def test_regenerate_master_names_replaces_person_with_issuer(tmp_path):
+    masters = tmp_path / "masters"
+    masters.mkdir()
+    (masters / "bse_scrips_Equity_Active.json").write_text(json.dumps([{
+        "SCRIP_CD": "505336", "ISIN_NUMBER": "INE098E01026", "Status": "Active",
+        "Issuer_Name": "HARSHIL AGROTECH LIMITED", "Scrip_Name": "Harshil Agro"}]))
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    hdr = dict(BSE_RELIANCE)
+    hdr.update({"SecurityCode": "505336", "ISIN": "INE098E01026",
+                "COName": "Shilpa Bansal"})
+    (raw / "505336.json").write_text(json.dumps(hdr))
+    (raw / "nse_VERTOZ.json").write_text(json.dumps({"equityResponse": [{
+        "metaData": {"companyName": "Vertoz Limited", "isinCode": "INE188Y01031"},
+        "secInfo": NSE_RELIANCE_QUOTE["equityResponse"][0]["secInfo"]}]}))
+    (raw / "999999.json").write_text(json.dumps(
+        {**hdr, "SecurityCode": "999999", "COName": "Jane Doe"}))
+    master = tmp_path / "bse_industry_master_2026-12-09.csv"
+    rows = [
+        {"ISIN": "INE098E01026", "scrip_code": "505336", "name": "Shilpa Bansal",
+         "industry": "Other Agricultural Products", "sector": "Fast Moving Consumer Goods",
+         "group": "Z", "status": "Active", "as_of_date": "2026-12-09",
+         "source": "BSE ComHeadernew"},
+        {"ISIN": "INE188Y01031", "scrip_code": "", "name": "VERTOZ",
+         "industry": "Petroleum Products", "sector": "Oil Gas & Consumable Fuels",
+         "group": "", "status": "", "as_of_date": "2026-12-09",
+         "source": "NSE GetQuoteApi secInfo"},
+        {"ISIN": "INE000000000", "scrip_code": "999999", "name": "Jane Doe",
+         "industry": "X", "sector": "Y", "group": "", "status": "",
+         "as_of_date": "2026-12-09", "source": "BSE ComHeadernew"},
+    ]
+    with open(master, "w", newline="", encoding="utf-8") as fh:
+        w = csv.DictWriter(fh, fieldnames=BSE_MASTER_FIELDS)
+        w.writeheader()
+        w.writerows(rows)
+    stats = regenerate_master_names(master, raw, masters)
+    out = list(csv.DictReader(open(master, encoding="utf-8")))
+    assert out[0]["name"] == "HARSHIL AGROTECH LIMITED"  # Issuer_Name, not COName
+    assert out[1]["name"] == "Vertoz Limited"             # NSE metaData.companyName
+    assert out[2]["name"] == ""                           # person cleared, none invented
+    assert stats["changed"] == 2
+    assert stats["cleared_person_name"] == 1
+    assert out[0]["industry"] == rows[0]["industry"]      # only name column touched
 
 
 def test_fetch_bse_industry_resume_skips_network(tmp_path):
