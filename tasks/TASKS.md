@@ -48,6 +48,7 @@ One row per line, kept in its section.
 - T-271 | OPEN W1 orchestrator | P1 | W1-C silo holdings, insider and labels (F04 F05 F06 F10 F13 F16 F21 F25 F26 F30) | accept: python -m pytest -q reality_engine/tests/data_audit -k 'F04 or F05 or F06 or F10 or F13 or F16 or F21 or F25 or F26 or F30' | from: OBJECTIVE W1, Shivam 9 Dec | opened 2026-12-09
 - T-272 | OPEN W1 orchestrator | P1 | W1-D scoped store hygiene (F18 F24 F27 F28 F29 F31 F32 F33 F34 F35-F39) | accept: python -m pytest -q reality_engine/tests/data_audit -k 'F18 or F24 or F27 or F28 or F29 or F31 or F32 or F33 or F34 or F35 or F36 or F37 or F38 or F39' | from: OBJECTIVE W1, Shivam 9 Dec | opened 2026-12-09
 - T-274 | OPEN W1 orchestrator | P1 | W1-audit-trail: build_run table plus run_id and source on every rebuilt row | accept: python -c "import pathlib,sys;sys.exit(0 if pathlib.Path('reality_engine/research/build_run.py').exists() else 1)" | from: OBJECTIVE W1, Shivam 9 Dec | opened 2026-12-09
+- T-290 | OPEN W1 orchestrator | P1 | W1-gaps: raw inputs the rebuild lacks (NSE corporate announcements for NSE-only listings, corporate-action broadcast dates, pre-2022-09 XBRL balance sheets, NSE bhavcopy 2022-08-08) | accept: python -c "import pathlib,sys;sys.exit(0 if pathlib.Path('docs/research/REBUILD_2026-12.md').exists() else 1)" | from: W1 silo C report | opened 2026-12-09
 
 ## OCR and extraction
 
@@ -103,8 +104,8 @@ One row per line, kept in its section.
 - T-262 | OPEN Antigravity | P1 | Clear T-258 Prove <=8% DD and B5 hurdle using T-257 flow vetoes, T-259 PEAD, and Price momentum | accept: python -m pytest -q reality_engine/tests/test_forward_backtest.py reality_engine/tests/test_strategy_runner.py | from: Shivam 2026-12-06 alignment | opened 2026-12-07
 - T-277 | OPEN W3W5 orchestrator | P1 | W3-events: order-win, fund-raise, capex and results-date event features from bse_ann (rule-based, point in time) | accept: python -c "import pathlib,sys;sys.exit(0 if pathlib.Path('reality_engine/research/announcement_features.py').exists() and pathlib.Path('reality_engine/tests/test_announcement_features.py').exists() else 1)" | from: OBJECTIVE W3 | opened 2026-12-09
 - T-278 | OPEN W3W5 orchestrator | P1 | W5-check: independent recomputation of a locked strategy's numbers (different code path from factor_loop) | accept: python -c "import pathlib,sys;sys.exit(0 if pathlib.Path('reality_engine/research/strategy_check.py').exists() and pathlib.Path('reality_engine/tests/test_strategy_check.py').exists() else 1)" | from: OBJECTIVE W5 | opened 2026-12-09
-- T-281 | OPEN W2 orchestrator | P1 | W2-model: expanding-window 2Q/4Q/8Q growth forecaster beating naive baseline on 2021-2023 and 2024-2025 + prediction parquet | accept: python -m pytest -q -k test_growth_forecaster | from: OBJECTIVE W2, Shivam 9 Dec | opened 2026-12-09
 - T-282 | OPEN W2 orchestrator | P1 | W2-attribution: leave-one-source-out ablation, sector x size source weights, and docs/research/GROWTH_FORECASTER.md | accept: python -m pytest -q -k test_forecaster_attribution | from: OBJECTIVE W2, Shivam 9 Dec | opened 2026-12-09
+- T-289 | OPEN W3W5 orchestrator | P1 | W3-engine-v2: daily-evaluated cash rules (index gates with chosen index/window, breadth gate, daily drawdown brake with re-entry rule), sector cap, holding rules | accept: python -c "import pathlib,sys;t=pathlib.Path('docs/research/FACTOR_LOOP.md').read_text(encoding='utf-8');sys.exit(0 if 'engine v2' in t.lower() else 1)" | from: OBJECTIVE W3 W5, batches A-D | opened 2026-12-09
 
 ## Machines
 
