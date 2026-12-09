@@ -1,0 +1,301 @@
+{
+ "books": [
+  {
+   "book_id": "W3-0115",
+   "label": "V1 CANDIDATE (formal run on engine v3): conviction insider buying (buy value relative to the buyer's prior holding, 3 months, point-in-time insider features T-2",
+   "spec": {
+    "hypothesis": "V1 CANDIDATE (formal run on engine v3): conviction insider buying (buy value relative to the buyer's prior holding, 3 months, point-in-time insider features T-276), top 20 equal weight, monthly review, daily NIFTY 500 / 200-day gate to cash, orders staged at 2% of the previous session's traded value over at most 10 sessions (Shivam's 2% rule). Same as W3-0077 plus staged execution. Independent recomputation: +30.2338% / Sharpe 1.6977 / max DD -14.2258% (T-291 checker).",
+    "expected": "Beats all five indices on CAGR, Sharpe and drawdown in learn, check and prove; staged execution costs about 0.1 point of CAGR.",
+    "score": [
+     [
+      "buy_to_prior_holding_3m",
+      1,
+      1
+     ]
+    ],
+    "n_stocks": 20,
+    "weighting": "equal",
+    "phase": "prove",
+    "cash_rule": "none",
+    "index_gate": {
+     "index": "NIFTY 500",
+     "sma_days": 200,
+     "mode": "all_cash",
+     "confirm_days": 1
+    },
+    "execution": {
+     "participation": 0.02,
+     "max_sessions": 10
+    }
+   }
+  },
+  {
+   "book_id": "W3-0169",
+   "label": "v2 sleeve D3 with W2 13-source forecaster (T-306): 60% buy_to_prior_holding_3m 10 names + 40% 13-src score_rev_4q 10 names, NIFTY 500/200 gate, staged 2% execut",
+   "spec": {
+    "hypothesis": "v2 sleeve D3 with W2 13-source forecaster (T-306): 60% buy_to_prior_holding_3m 10 names + 40% 13-src score_rev_4q 10 names, NIFTY 500/200 gate, staged 2% execution.",
+    "expected": "Verify 13-source W2 retrain (which added 4 W4 sources) preserves or improves D3 W3-0124 (+34.9%/1.80/-16.1%, 5/5).",
+    "score": [],
+    "n_stocks": null,
+    "weighting": "equal",
+    "phase": "prove",
+    "cash_rule": "none",
+    "sleeves": [
+     {
+      "score": [
+       [
+        "buy_to_prior_holding_3m",
+        1,
+        1.0
+       ]
+      ],
+      "n_stocks": 10,
+      "weight": 0.6
+     },
+     {
+      "score": [
+       [
+        "score_rev_4q",
+        1,
+        1.0
+       ]
+      ],
+      "n_stocks": 10,
+      "weight": 0.4
+     }
+    ],
+    "index_gate": {
+     "index": "NIFTY 500",
+     "sma_days": 200,
+     "mode": "all_cash",
+     "confirm_days": 1
+    },
+    "execution": {
+     "participation": 0.02,
+     "max_sessions": 10
+    }
+   }
+  },
+  {
+   "book_id": "W3-0170",
+   "label": "v2 sleeve D3 with W2 13-source forecaster + NIFTY MIDCAP 150/200 gate, staged 2% execution.",
+   "spec": {
+    "hypothesis": "v2 sleeve D3 with W2 13-source forecaster + NIFTY MIDCAP 150/200 gate, staged 2% execution.",
+    "expected": "Compare 13-source D3 under Midcap 150/200 against 9-source W3-0140 (+34.0%/1.77/-14.1%, 5/5).",
+    "score": [],
+    "n_stocks": null,
+    "weighting": "equal",
+    "phase": "prove",
+    "cash_rule": "none",
+    "sleeves": [
+     {
+      "score": [
+       [
+        "buy_to_prior_holding_3m",
+        1,
+        1.0
+       ]
+      ],
+      "n_stocks": 10,
+      "weight": 0.6
+     },
+     {
+      "score": [
+       [
+        "score_rev_4q",
+        1,
+        1.0
+       ]
+      ],
+      "n_stocks": 10,
+      "weight": 0.4
+     }
+    ],
+    "index_gate": {
+     "index": "NIFTY MIDCAP 150",
+     "sma_days": 200,
+     "mode": "all_cash",
+     "confirm_days": 1
+    },
+    "execution": {
+     "participation": 0.02,
+     "max_sessions": 10
+    }
+   }
+  },
+  {
+   "book_id": "W3-0171",
+   "label": "v2 sleeve D3 with W2 13-source forecaster + NIFTY SMALLCAP 250/150 gate, staged 2% execution.",
+   "spec": {
+    "hypothesis": "v2 sleeve D3 with W2 13-source forecaster + NIFTY SMALLCAP 250/150 gate, staged 2% execution.",
+    "expected": "Compare 13-source D3 under Smallcap 250/150 against 9-source W3-0139 (+31.0%/1.69/-12.8%, 5/5).",
+    "score": [],
+    "n_stocks": null,
+    "weighting": "equal",
+    "phase": "prove",
+    "cash_rule": "none",
+    "sleeves": [
+     {
+      "score": [
+       [
+        "buy_to_prior_holding_3m",
+        1,
+        1.0
+       ]
+      ],
+      "n_stocks": 10,
+      "weight": 0.6
+     },
+     {
+      "score": [
+       [
+        "score_rev_4q",
+        1,
+        1.0
+       ]
+      ],
+      "n_stocks": 10,
+      "weight": 0.4
+     }
+    ],
+    "index_gate": {
+     "index": "NIFTY SMALLCAP 250",
+     "sma_days": 150,
+     "mode": "all_cash",
+     "confirm_days": 1
+    },
+    "execution": {
+     "participation": 0.02,
+     "max_sessions": 10
+    }
+   }
+  },
+  {
+   "book_id": "W3-0180",
+   "label": "v2 3-sleeve test (50% buy_to_prior_holding_3m 10 names + 35% score_rev_4q 10 names + 15% W7 order_book_to_rev 10 names), NIFTY 500/200 gate, staged 2% execution",
+   "spec": {
+    "hypothesis": "v2 3-sleeve test (50% buy_to_prior_holding_3m 10 names + 35% score_rev_4q 10 names + 15% W7 order_book_to_rev 10 names), NIFTY 500/200 gate, staged 2% execution.",
+    "expected": "Test whether adding W7 order_book_to_rev (+27.2% standalone, 2023 +78%) as a 15% third sleeve improves D3 Sharpe or drawdown.",
+    "score": [],
+    "n_stocks": null,
+    "weighting": "equal",
+    "phase": "prove",
+    "cash_rule": "none",
+    "sleeves": [
+     {
+      "score": [
+       [
+        "buy_to_prior_holding_3m",
+        1,
+        1.0
+       ]
+      ],
+      "n_stocks": 10,
+      "weight": 0.5
+     },
+     {
+      "score": [
+       [
+        "score_rev_4q",
+        1,
+        1.0
+       ]
+      ],
+      "n_stocks": 10,
+      "weight": 0.35
+     },
+     {
+      "score": [
+       [
+        "order_book_to_rev",
+        1,
+        1.0
+       ]
+      ],
+      "n_stocks": 10,
+      "weight": 0.15
+     }
+    ],
+    "index_gate": {
+     "index": "NIFTY 500",
+     "sma_days": 200,
+     "mode": "all_cash",
+     "confirm_days": 1
+    },
+    "execution": {
+     "participation": 0.02,
+     "max_sessions": 10
+    }
+   }
+  },
+  {
+   "book_id": "W3-0184",
+   "label": "v2 4-sleeve (45% insider + 30% 13-src score_rev_4q + 12.5% order_book_to_rev + 12.5% capacity_utilisation_pct), NIFTY 500/200, staged 2%.",
+   "spec": {
+    "hypothesis": "v2 4-sleeve (45% insider + 30% 13-src score_rev_4q + 12.5% order_book_to_rev + 12.5% capacity_utilisation_pct), NIFTY 500/200, staged 2%.",
+    "expected": "Two weak-but-real W7 signals split the third sleeve; expect smoother 2022-23 than 0180 if their errors are uncorrelated.",
+    "score": [],
+    "n_stocks": null,
+    "weighting": "equal",
+    "phase": "prove",
+    "cash_rule": "none",
+    "sleeves": [
+     {
+      "score": [
+       [
+        "buy_to_prior_holding_3m",
+        1,
+        1.0
+       ]
+      ],
+      "n_stocks": 10,
+      "weight": 0.45
+     },
+     {
+      "score": [
+       [
+        "score_rev_4q",
+        1,
+        1.0
+       ]
+      ],
+      "n_stocks": 10,
+      "weight": 0.3
+     },
+     {
+      "score": [
+       [
+        "order_book_to_rev",
+        1,
+        1.0
+       ]
+      ],
+      "n_stocks": 5,
+      "weight": 0.125
+     },
+     {
+      "score": [
+       [
+        "capacity_utilisation_pct",
+        1,
+        1.0
+       ]
+      ],
+      "n_stocks": 5,
+      "weight": 0.125
+     }
+    ],
+    "index_gate": {
+     "index": "NIFTY 500",
+     "sma_days": 200,
+     "mode": "all_cash",
+     "confirm_days": 1
+    },
+    "execution": {
+     "participation": 0.02,
+     "max_sessions": 10
+    }
+   }
+  }
+ ]
+}

@@ -7,11 +7,24 @@ all 2026 month-ends reuse the single fit made at the last pre-2026 date).
 Features are cross-sectionally percentile-ranked within each date, so no
 date ever sees another date's values. The fit target is the within-training-
 date percentile rank of winsorized growth; the ensemble is
-0.7 * HistGradientBoosting + 0.3 * Ridge.
+0.7 * tree regressor + 0.3 * Ridge.
+
+Engines (T-307, W8 Colab): ``default`` is the original
+HistGradientBoostingRegressor ensemble and is unchanged. ``xgb-gpu`` swaps
+only the tree learner for XGBoost histogram trees (``device="cuda"`` when a
+GPU is usable, else CPU; falls back to HistGradientBoosting when XGBoost is
+unavailable or its fit fails) and forces serial fits, because one GPU cannot
+be shared usefully across the small per-date fits. Features, targets,
+walk-forward and the hard ``FIT_CUTOFF`` are identical for both engines.
 
     python -m reality_engine.research.growth_forecaster \
         --panel-features D:/RealityEngine/forecaster/panel_features.parquet \
         --out-dir D:/RealityEngine/forecaster --workers 4
+
+    python -m reality_engine.research.growth_forecaster \
+        --panel-features inputs/panel_features.parquet \
+        --out-dir outputs/forecaster_gpu --engine xgb-gpu \
+        --start 2021-01-01 --workers 1
 """
 
 from __future__ import annotations
@@ -19,6 +32,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -47,6 +61,12 @@ _FALLBACK = {"8q": "4q", "4q": "2q"}
 _HGB_PARAMS = dict(max_depth=4, max_leaf_nodes=15, min_samples_leaf=80,
                    l2_regularization=10.0, learning_rate=0.05, max_iter=100,
                    random_state=42)
+ENGINES = ("default", "xgb-gpu")
+_XGB_PARAMS = dict(n_estimators=100, max_depth=4, learning_rate=0.05,
+                   reg_lambda=10.0, min_child_weight=80.0, subsample=0.9,
+                   colsample_bytree=1.0, tree_method="hist", random_state=42,
+                   n_jobs=1)
+_XGB_STATE: dict = {"device": None, "cuda_failed": False}
 
 
 def _horizon(target: str) -> str:
@@ -67,6 +87,59 @@ def _known_col(df: pd.DataFrame, target: str) -> str:
         if c in df.columns:
             return c
     raise ValueError(f"panel is missing a known-date column for {target} (tried {h})")
+
+
+def _xgb_device() -> str:
+    """Best-effort XGBoost device: "cuda" when a GPU looks usable, else "cpu".
+
+    Cached per process. A later CUDA fit failure flips the cache to CPU
+    (see ``_fit_tree``), so a machine with a GPU but no CUDA XGBoost build
+    still runs, just on CPU.
+    """
+    if _XGB_STATE["device"] is not None:
+        return _XGB_STATE["device"]
+    device = "cpu"
+    if not _XGB_STATE["cuda_failed"]:
+        try:
+            import torch
+
+            if torch.cuda.is_available():
+                device = "cuda"
+        except Exception:
+            pass
+        if device == "cpu" and shutil.which("nvidia-smi"):
+            device = "cuda"
+    _XGB_STATE["device"] = device
+    return device
+
+
+def _fit_tree(engine: str, X_train: np.ndarray, y_rank: np.ndarray):
+    """Fit the tree learner for ``engine``; XGB failures degrade gracefully.
+
+    ``xgb-gpu``: XGBoost on CUDA when usable, then CPU, then (if XGBoost is
+    missing or both fits fail) the default HistGradientBoosting model.
+    ``default``: HistGradientBoosting exactly as before.
+    """
+    if engine == "xgb-gpu":
+        try:
+            from xgboost import XGBRegressor
+        except Exception:
+            pass
+        else:
+            for device in ("cuda", "cpu"):
+                if device == "cuda" and (_XGB_STATE["cuda_failed"]
+                                         or _xgb_device() != "cuda"):
+                    continue
+                try:
+                    model = XGBRegressor(device=device, **_XGB_PARAMS)
+                    model.fit(X_train, y_rank)
+                    return model
+                except Exception:
+                    if device == "cuda":
+                        _XGB_STATE["cuda_failed"] = True
+                        _XGB_STATE["device"] = "cpu"
+                    continue
+    return HistGradientBoostingRegressor(**_HGB_PARAMS).fit(X_train, y_rank)
 
 
 def _centered_ranks(values: np.ndarray) -> np.ndarray:
@@ -196,7 +269,7 @@ def _fit_one(ctx: dict, fit_t, target: str) -> dict:
     if not valid.any():
         return result
     Xtr = X_train[:, valid]
-    hgb = HistGradientBoostingRegressor(**_HGB_PARAMS).fit(Xtr, y_rank)
+    tree = _fit_tree(str(ctx.get("engine", "default")), Xtr, y_rank)
     ridge = Ridge(alpha=200.0).fit(np.nan_to_num(Xtr), y_rank)
     dates = ctx["dates"]
     for predict_t in ctx["predict_map"][fit_t]:
@@ -204,7 +277,7 @@ def _fit_one(ctx: dict, fit_t, target: str) -> dict:
         if not len(idx):
             continue
         Xp = X[idx][:, valid]
-        scores = 0.7 * hgb.predict(Xp) + 0.3 * ridge.predict(np.nan_to_num(Xp))
+        scores = 0.7 * tree.predict(Xp) + 0.3 * ridge.predict(np.nan_to_num(Xp))
         result["preds"][predict_t] = (idx, scores)
     return result
 
@@ -252,6 +325,7 @@ def fit_predict_expanding(
     fit_cutoff: str = FIT_CUTOFF,
     min_train: int = 200,
     workers: int = 1,
+    engine: str = "default",
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Expanding-window ensemble scores/predictions per (date, entity_id).
 
@@ -260,7 +334,18 @@ def fit_predict_expanding(
     cutoff reuse the fit from the last pre-cutoff date. A target with fewer
     than ``min_train`` training rows falls back to the next shorter horizon
     of the same metric (``is_fallback=True`` in the log).
+
+    ``engine="xgb-gpu"`` (T-307) swaps only the tree learner (see module
+    docstring) and forces ``workers=1``: GPU fits are serial by design.
+    ``start_date`` may precede the default 2021-01-01 (e.g. ``2010-01-01``)
+    when the panel itself reaches back that far; predictions then start at
+    the panel's earliest date at/after ``start_date``.
     """
+    if engine not in ENGINES:
+        raise ValueError(f"engine must be one of {ENGINES}, got {engine!r}")
+    if engine == "xgb-gpu" and int(workers) != 1:
+        print("[forecaster] engine=xgb-gpu runs serial fits (workers=1)", flush=True)
+        workers = 1
     work = df.reset_index(drop=True).copy()
     work["date"] = pd.to_datetime(work["date"]).dt.normalize()
     work["entity_id"] = work["entity_id"].astype(str)
@@ -290,6 +375,7 @@ def fit_predict_expanding(
             work[_known_col(work, tgt)]).to_numpy(dtype="datetime64[ns]")
     ctx = {"X": X.astype(np.float32), "y": y_by_target, "known": known_by_target,
            "dates": dates, "date_codes": date_codes, "cutoff": np.datetime64(cutoff, "ns"),
+           "engine": str(engine),
            "min_train": int(min_train),
            "predict_map": {np.datetime64(k, "ns"): [np.datetime64(v, "ns") for v in vs]
                            for k, vs in predict_map.items()}}
@@ -498,6 +584,12 @@ def main(argv=None) -> int:
     ap.add_argument("--panel", default=None, help="forward panel parquet (with --snapshot)")
     ap.add_argument("--out-dir", default="D:/RealityEngine/forecaster")
     ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--engine", choices=ENGINES, default="default",
+                    help="default = HGB ensemble (unchanged); xgb-gpu = XGBoost "
+                         "CUDA when usable else CPU, serial fits")
+    ap.add_argument("--start", default="2021-01-01",
+                    help="first prediction date (panel must reach back to it; "
+                         "see docs/COLAB.md on the 2010-01-01 path)")
     args = ap.parse_args(argv)
     if args.panel_features:
         df = pd.read_parquet(args.panel_features)
@@ -506,7 +598,8 @@ def main(argv=None) -> int:
     else:
         ap.error("give --panel-features, or --snapshot together with --panel")
         return 2
-    predictions, fit_log = fit_predict_expanding(df, workers=args.workers)
+    predictions, fit_log = fit_predict_expanding(
+        df, workers=args.workers, engine=args.engine, start_date=args.start)
     scores = score_predictions(predictions)
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -518,7 +611,10 @@ def main(argv=None) -> int:
     fit_log.to_parquet(tmp_log, index=False)
     os.replace(tmp_log, out_dir / "fit_log.parquet")
     report = {
-        "ticket": "T-281",
+        "ticket": "T-281/T-307",
+        "engine": args.engine,
+        "start": args.start,
+        "xgb_device": (_xgb_device() if args.engine == "xgb-gpu" else None),
         "fit_cutoff": FIT_CUTOFF,
         "sources": sorted(ALL_SOURCES),
         "n_prediction_rows": int(len(predictions)),

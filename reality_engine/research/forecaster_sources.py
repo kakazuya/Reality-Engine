@@ -173,6 +173,21 @@ SOURCE_GROUPS: dict[str, tuple[str, ...]] = {
         "w4_nsdl_fpi_sec_net_6m",
         "w4_nsdl_fpi_sec_auc_share",
     ),
+    # --- T-307: W7 economy quantities (monthly_quantity_panel, T-297) ---
+    # Not built from the snapshot by build_source_features (all-NaN there);
+    # wired in by joining the PIT w7_quantity_features parquet on
+    # (date, entity_id) into the panel before fitting (Colab notebook stage 0,
+    # or any prebuilt panel that already carries these columns). Panels
+    # without these columns are unaffected: prepare_feature_matrix only
+    # picks columns that are present.
+    "w7_quantities": (
+        "order_book_to_rev",
+        "capacity_yoy_pct",
+        "capacity_utilisation_pct",
+        "volume_yoy_pct",
+        "inventory_to_rev",
+        "raw_material_to_rev",
+    ),
 }
 
 # --------------------------------------------------------------------------- #
