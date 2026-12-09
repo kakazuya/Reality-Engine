@@ -701,3 +701,88 @@ def test_R6_F21_blanked_known_at_source_fails():
     with pytest.raises(AssertionError, match="known_at_source"):
         mod.test_F21_known_at_and_bse_history(con)
     con.close()
+
+
+# --------------------------------------------------------------------------- #
+# B1-B3 fix (G_C3_check_1): stated-date tier 1, pre-decision exclusion, window+hash
+# --------------------------------------------------------------------------- #
+def test_B1_stated_date_variants_parse():
+    assert [str(d) for d in silo.stated_record_dates("Record date is 03-Jul-2026 for split")] == ["2026-07-03"]
+    assert [str(d) for d in silo.stated_record_dates("Record Date for Dividend - 01.06.2026")] == ["2026-06-01"]
+    assert [str(d) for d in silo.stated_record_dates("record date 12/02/2024 dividend")] == ["2024-02-12"]
+    assert [str(d) for d in silo.stated_record_dates("fixed Friday, November 06, 2026 as the Record Date")] == ["2026-11-06"]
+    assert [str(d) for d in silo.stated_record_dates("Record date on 8 June 2026 entitlement")] == ["2026-06-08"]
+    assert silo.stated_record_dates("Board outcome recommending a dividend of Rs 5") == []  # no stated date
+    assert silo.stated_record_dates("") == []
+
+
+def test_B1_wrong_cycle_stated_date_rejected_correct_cycle_wins():
+    # STYRENIX shape from G_C3_check_1: stated record 2023-10-31 matched to ex 2024-02-12.
+    acts = pd.DataFrame([{"id": 7, "isin": "INE001A01010", "entity_id": "INE001A", "symbol": "STY",
+                          "subject": "Dividend - Rs 6 Per Share", "action_type": "DIVIDEND",
+                          "ex_date": "2024-02-12"}])
+    wrong = _corp_ann("INE001A", "2023-10-20 05:00:00",
+                      "Record Date for dividend is 31-Oct-2023", ann_id="wrong-cycle")
+    right = _corp_ann("INE001A", "2024-02-05 05:00:00",
+                      "Intimation of Record Date - February 12, 2024 for dividend", ann_id="right-cycle")
+    only_wrong = silo.match_corporate_actions(acts, pd.DataFrame([wrong]), "run-b1")
+    assert only_wrong["known_at_source"].iloc[0] == "ex_date_fallback"  # never the wrong cycle
+    both = silo.match_corporate_actions(acts, pd.DataFrame([wrong, right]), "run-b1")
+    assert both["matched_announcement_id"].iloc[0] == "right-cycle"
+    assert both["known_at_source"].iloc[0] == "bse_announcement"
+
+
+def test_B2_predecision_intimation_excluded_even_with_matching_date():
+    intim = ("Board Meeting Intimation for consideration of dividend and record date | "
+             "meeting scheduled to consider final dividend, if any; record date 01-Jun-2026")
+    assert silo._corp_pre_decision(intim)
+    assert silo._corp_announcement_tier(intim, "dividend") == 0
+    assert silo._corp_pre_decision("Prior intimation of board meeting to consider bonus issue")
+    assert silo._corp_pre_decision("Schedule of analyst meet on 10-Jun-2026 to discuss dividend policy")
+    assert not silo._corp_pre_decision("Board Meeting Outcome | dividend recommended, to consider no longer")
+    # Conditional record-date notices issued before the deciding meeting (sample60 M3/M12/M13):
+    assert silo._corp_pre_decision(
+        "Notice Of Record Date | fixed 7th June for payment of dividend, if declared at the Board Meeting scheduled on 30th May")
+    assert silo._corp_pre_decision(
+        "Intimation Of Record Date | record date for payment of Interim Dividend, if any, declared by the Board shall be March 06, 2026")
+    assert silo._corp_pre_decision(
+        "Record Date For Interim Dividend | fixed March 20 as Record Date for the proposed Interim Dividend, if considered and approved by the Board at its meeting")
+    assert not silo._corp_pre_decision(
+        "Corporate Action-Board approves Dividend | Recommended a final dividend of Rs. 21, subject to approval of shareholders")
+    assert silo._corp_pre_decision(
+        "Record date is fixed on 23rd November subject to approval of payment of Interim Dividend by the Board at its meeting to be held on 12th November")
+    acts = pd.DataFrame([{"id": 8, "isin": "INE001A01010", "entity_id": "INE001A", "symbol": "AAA",
+                          "subject": "Dividend - Rs 5 Per Share", "action_type": "DIVIDEND",
+                          "ex_date": "2026-06-01"}])
+    anns = pd.DataFrame([
+        _corp_ann("INE001A", "2026-05-10 05:00:00", intim, ann_id="intimation"),
+        _corp_ann("INE001A", "2026-05-20 05:00:00",
+                  "Board Meeting Outcome | Interim Dividend of Rs 5 per share recommended and approved", ann_id="outcome"),
+    ])
+    got = silo.match_corporate_actions(acts, anns, "run-b2")
+    assert got["matched_announcement_id"].iloc[0] == "outcome"  # earliest VALID known_at
+    assert str(pd.Timestamp(got["known_at_utc"].iloc[0]))[:10] == "2026-05-20"
+
+
+def test_B1_tier2_requires_exactly_one_candidate():
+    acts = pd.DataFrame([{"id": 9, "isin": "INE001A01010", "entity_id": "INE001A", "symbol": "AAA",
+                          "subject": "Dividend - Rs 5 Per Share", "action_type": "DIVIDEND",
+                          "ex_date": "2026-06-01"}])
+    a1 = _corp_ann("INE001A", "2026-05-10 05:00:00", "Outcome | dividend of Rs 5 recommended", ann_id="d1")
+    a2 = _corp_ann("INE001A", "2026-05-15 05:00:00", "Outcome | dividend of Rs 5 approved by shareholders", ann_id="d2")
+    ambig = silo.match_corporate_actions(acts, pd.DataFrame([a1, a2]), "run-b1b")
+    assert ambig["known_at_source"].iloc[0] == "ex_date_fallback"  # two tier-2 candidates: guess nothing
+    uniq = silo.match_corporate_actions(acts, pd.DataFrame([a1]), "run-b1b")
+    assert uniq["matched_announcement_id"].iloc[0] == "d1"
+
+
+def test_B3_matched_window_and_full_text_hash():
+    import hashlib
+    long_text = ("x " * 500) + "Record Date for sub-division is 06-Nov-2026 and split from Rs 5 to Rs 1 " + ("y " * 500)
+    acts = pd.DataFrame([{"id": 10, "isin": "INE0CJD01037", "entity_id": "INE0CJD", "symbol": "KMEW",
+                          "subject": "Face Value Split", "action_type": "SPLIT", "ex_date": "2026-11-06"}])
+    anns = pd.DataFrame([_corp_ann("INE0CJD", "2026-10-12 12:06:51", long_text, ann_id="long1")])
+    got = silo.match_corporate_actions(acts, anns, "run-b3")
+    assert got["matched_text_hash"].iloc[0] == hashlib.sha256(long_text.encode()).hexdigest()
+    window = got["matched_text"].iloc[0]
+    assert len(window) <= 600 and "Record Date" in window and "06-Nov-2026" in window

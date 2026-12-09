@@ -17,10 +17,13 @@ def test_F21_known_at_and_bse_history(snap):
         assert n_ca >= 20000, f"F21: corporate_action_known_at has only {n_ca} rows (blanked output must fail; in-scope actions = 22,967)"
         cols = {r[0] for r in snap.execute(
             "SELECT column_name FROM information_schema.columns WHERE table_name='corporate_action_known_at'").fetchall()}
-        # R6 contract: derived known_at with source + matched announcement id.
-        # Measured on truth_2026-12-08 + fetched feeds: bse_announcement 9,846 (42.9%),
-        # nse_announcement 220 (1.0%), ex_date_fallback 12,901 (56.2%) of 22,967 in-scope
-        # actions (split/bonus/dividend/rights/demerger/buyback); broadcast_date is 100% NULL.
+        # R6+B1-B3 contract (G_C3_check_1 fix): tier-1 requires a stated record/ex date
+        # within +-5d of ex_date; tier-2 (no stated date) only when exactly one candidate
+        # lies in the window; pre-decision intimations excluded before tiering; when in
+        # doubt fall back to ex_date. Measured on truth_2026-12-08 + fetched feeds:
+        # bse_announcement 4,905 (21.4%), nse_announcement 206 (0.9%), ex_date_fallback
+        # 17,856 (77.8%) of 22,967 in-scope actions; broadcast_date is 100% NULL.
+        # Hand-read sample60 (seed 11): 0/30 clear false matches, 0 missed fallback candidates.
         if "known_at_source" not in cols:
             raise AssertionError(
                 f"F21/R6: corporate_action_known_at lacks known_at_source/matched_announcement_id {sorted(cols)}; "
@@ -41,15 +44,23 @@ def test_F21_known_at_and_bse_history(snap):
                    count(*) FILTER (WHERE known_at_source='nse_announcement'),
                    count(*) FILTER (WHERE known_at_source='ex_date_fallback')
             FROM corporate_action_known_at""").fetchone()
-        assert n_bse_src >= 5000, f"F21/R6: only {n_bse_src} bse_announcement matches (measured 9,846; announcement join must actually run)"
-        assert n_nse_src >= 50, f"F21/R6: only {n_nse_src} nse_announcement matches (measured 220; NSE feed must be joined too)"
-        assert n_fb >= 1000, f"F21/R6: only {n_fb} ex_date_fallback rows (measured 12,901; unmatched rows must be labelled fallback, never dropped)"
+        assert n_bse_src >= 4000, f"F21/R6: only {n_bse_src} bse_announcement matches (measured 4,905 under B1-B3; announcement join must actually run)"
+        assert n_nse_src >= 100, f"F21/R6: only {n_nse_src} nse_announcement matches (measured 206; NSE feed must be joined too)"
+        assert n_fb >= 10000, f"F21/R6: only {n_fb} ex_date_fallback rows (measured 17,856; conservative fallback must absorb ambiguous/wrong-cycle/pre-decision candidates, never dropped)"
         mismatch = snap.execute("""
             SELECT count(*) FROM corporate_action_known_at
             WHERE (known_at_source IN ('bse_announcement','nse_announcement')
                    AND (matched_announcement_id IS NULL OR trim(CAST(matched_announcement_id AS VARCHAR))=''))
                OR (known_at_source='ex_date_fallback' AND matched_announcement_id IS NOT NULL)""").fetchone()[0]
         assert mismatch == 0, f"F21/R6: {mismatch} rows have matched_announcement_id inconsistent with known_at_source"
+        # B3: matched rows carry the full-text hash and a <=600-char centred window.
+        if "matched_text_hash" in cols and "matched_text" in cols:
+            bad_hash = snap.execute("""
+                SELECT count(*) FROM corporate_action_known_at
+                WHERE known_at_source IN ('bse_announcement','nse_announcement')
+                  AND (matched_text_hash IS NULL OR trim(CAST(matched_text_hash AS VARCHAR))=''
+                       OR matched_text IS NULL OR length(CAST(matched_text AS VARCHAR)) > 600)""").fetchone()[0]
+            assert bad_hash == 0, f"F21/B3: {bad_hash} matched rows lack matched_text_hash or exceed the 600-char window"
         # Never later than the ex-date (UTC bound: known < ex_date + 1 day) and never earlier
         # than the 120-day window (known >= ex_date - 121 days, UTC slack for IST conversion).
         outside = snap.execute("""

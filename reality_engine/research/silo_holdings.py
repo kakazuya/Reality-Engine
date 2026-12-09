@@ -909,9 +909,128 @@ CORPORATE_ACTION_PATTERNS = {
     "demerger": re.compile(r"de[- ]?merg\w*|scheme of arrangement|amalgamation|composite scheme", re.I),
     "buyback": re.compile(r"buy[- ]?back", re.I),
 }
-_CORP_RECORD_RX = re.compile(r"record date|ex[- ]?date|entitlement date|date of entitlement", re.I)
+_CORP_RECORD_RX = re.compile(r"record date|ex[- ]?date|entitlement date|date of entitlement|book closure", re.I)
 _CORP_EXCLUDE_RX = re.compile(r"trading window|newspaper publication|\bSAST\b|insider trading|price movement|volume movement", re.I)
 _CORP_INTIMATION_RX = re.compile(r"board meeting intimation|meeting.*scheduled.*to consider|scheduled on.{0,80}to consider", re.I)
+# B2 (G_C3_check_1): pre-decision intimations are excluded BEFORE any tiering. A board-meeting
+# intimation ("to consider ... dividend, if any") precedes the decision, so its known_at would
+# be earlier than the true public date = look-ahead. The outcome announcement is earliest valid.
+_CORP_PREDECISION_RX = re.compile(
+    r"board meeting intimation|intimation of (?:the )?board meeting|prior intimation"
+    r"|(?:schedule|scheduled|intimation).{0,60}(?:analyst|investor) meet", re.I)
+_CORP_TO_CONSIDER_RX = re.compile(r"\bto consider\b", re.I)
+_CORP_OUTCOME_RX = re.compile(
+    r"approved|recommended|declared|outcome of (?:the )?board meeting|board approves|considered and approved|has approved", re.I)
+_MONTH_RX = (r"(january|february|march|april|may|june|july|august|september|sept|october|november|december"
+             r"|jan|feb|mar|apr|jun|jul|aug|sep|oct|nov|dec)")
+_MONTH_NUM = {m: i + 1 for i, m in enumerate(
+    ["january", "february", "march", "april", "may", "june",
+     "july", "august", "september", "october", "november", "december"])}
+_MONTH_NUM.update({m[:3]: n for m, n in list(_MONTH_NUM.items())})
+# B1: stated-date formats held in BSE/NSE announcement text.
+_DATE_DMY_MONTH_RX = re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)?[- ]" + _MONTH_RX + r"[- ,]+(\d{4})\b", re.I)
+_DATE_MONTH_DMY_RX = re.compile(r"\b" + _MONTH_RX + r"\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(\d{4})\b", re.I)
+_DATE_DMY_SLASH_RX = re.compile(r"\b(\d{1,2})[/.](\d{1,2})[/.](\d{4})\b")
+
+
+def _parse_dates_in(text: str) -> list:
+    """All calendar dates stated in text (dd-Mon-yyyy, Month dd yyyy, dd/mm/yyyy, dd.mm.yyyy)."""
+    import datetime as _dt
+    out = []
+    for m in _DATE_DMY_MONTH_RX.finditer(text or ""):
+        try:
+            out.append(_dt.date(int(m.group(3)), _MONTH_NUM[m.group(2).lower()[:3]], int(m.group(1))))
+        except (ValueError, KeyError):
+            pass
+    for m in _DATE_MONTH_DMY_RX.finditer(text or ""):
+        try:
+            out.append(_dt.date(int(m.group(3)), _MONTH_NUM[m.group(1).lower()[:3]], int(m.group(2))))
+        except (ValueError, KeyError):
+            pass
+    for m in _DATE_DMY_SLASH_RX.finditer(text or ""):
+        d, mo, y = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        try:  # Indian exchanges write dd/mm/yyyy; fall back to swapped only if impossible
+            out.append(_dt.date(y, mo, d))
+        except ValueError:
+            try:
+                out.append(_dt.date(y, d, mo))
+            except ValueError:
+                pass
+    return out
+
+
+def stated_record_dates(text: str) -> list:
+    """Dates stated near a record/ex/entitlement/book-closure keyword (B1 context window)."""
+    if not text:
+        return []
+    dates = []
+    for m in _CORP_RECORD_RX.finditer(text):
+        lo, hi = max(0, m.start() - 80), min(len(text), m.end() + 160)
+        dates.extend(_parse_dates_in(text[lo:hi]))
+    return sorted(set(dates))
+
+
+_CORP_CONDITIONAL_RX = re.compile(r"\bif\s+(?:any|declared|considered)\b", re.I)
+_CORP_DECIDED_RX = re.compile(
+    r"outcome of (?:the )?board meeting|board approves|has (?:declared|recommended|approved)"
+    r"|recommended (?:a |payment)|approved payment", re.I)
+
+
+def _corp_pre_decision(text: str) -> bool:
+    """B2: True for intimation-before-decision announcements (never a valid known_at).
+
+    Includes conditional record-date notices issued before the deciding meeting
+    ('if declared at the Board Meeting scheduled...', 'dividend, if any, declared...',
+    'if considered and approved by the Board') unless a past-tense decision is stated.
+    """
+    if _CORP_PREDECISION_RX.search(text or ""):
+        return True
+    if _CORP_TO_CONSIDER_RX.search(text or "") and not _CORP_OUTCOME_RX.search(text or ""):
+        return True
+    if _CORP_CONDITIONAL_RX.search(text or "") and not _CORP_DECIDED_RX.search(text or ""):
+        return True
+    if re.search(r"(?:subject to|pending) (?:the )?approval.{0,120}meeting to be held",
+                 text or "", re.I | re.S):
+        return True  # record date fixed subject to a FUTURE deciding meeting (sample60 M25 shape)
+    return False
+
+
+def _corp_tier2_eligible(text: str, kind: str) -> bool:
+    """Tier-2 candidate: kind keywords, not routine-excluded, not pre-decision (B2 first)."""
+    if not text or not CORPORATE_ACTION_PATTERNS[kind].search(text):
+        return False
+    if _CORP_EXCLUDE_RX.search(text):
+        return False
+    if _corp_pre_decision(text):
+        return False
+    if _CORP_INTIMATION_RX.search(text):
+        return False
+    return True
+
+
+def matched_text_window(text: str, kind: str, ex_date) -> tuple[str, str]:
+    """B3: (600-char window centred on the matched keyword/date, sha256 of the full text)."""
+    import hashlib as _hashlib
+    full = str(text or "")
+    digest = _hashlib.sha256(full.encode("utf-8", errors="ignore")).hexdigest()
+    if len(full) <= 600:
+        return full, digest
+    centre = None
+    exd = pd.Timestamp(ex_date).date() if pd.notna(ex_date) else None
+    if exd is not None:
+        for m in _CORP_RECORD_RX.finditer(full):
+            lo, hi = max(0, m.start() - 80), min(len(full), m.end() + 160)
+            for d in _parse_dates_in(full[lo:hi]):
+                if abs((d - exd).days) <= 5:
+                    centre = m.start()
+                    break
+            if centre is not None:
+                break
+    if centre is None:
+        m = CORPORATE_ACTION_PATTERNS[kind].search(full) if kind in CORPORATE_ACTION_PATTERNS else None
+        centre = m.start() if m else 300
+    lo = max(0, min(centre - 300, len(full) - 600))
+    return full[lo:lo + 600], digest
 
 
 def canonical_action_kind(action_type, subject) -> str | None:
@@ -947,31 +1066,34 @@ def ex_date_fallback_utc(ex_date) -> pd.Timestamp:
 
 
 def _corp_announcement_tier(text: str, kind: str) -> int:
-    """1 = record-date-fixing announcement (outranks earlier mentions); 2 = broad definitive
-    mention; 0 = no match / excluded routine mention. KMEW shape: the 2026-08-14 split outcome
-    is tier 2, the 2026-10-12 record-date announcement is tier 1 and wins."""
-    if not text or not CORPORATE_ACTION_PATTERNS[kind].search(text):
-        return 0
-    if _CORP_EXCLUDE_RX.search(text):
-        return 0
-    if _CORP_RECORD_RX.search(text):
-        return 1
-    if _CORP_INTIMATION_RX.search(text):
-        return 0
-    return 2
+    """Legacy helper retained: 2 = tier-2 eligible, 0 = excluded/no match.
+
+    B1/B2 (G_C3_check_1): tier 1 is no longer keyword-only. In match_corporate_actions a
+    tier-1 match additionally requires a stated record/ex date within +-5 days of the action
+    ex_date; pre-decision intimations are excluded before either tier is considered.
+    """
+    return 2 if _corp_tier2_eligible(text, kind) else 0
 
 
 CORP_ACTION_KNOWN_AT_COLS = ["action_id", "isin", "entity_id", "symbol", "action_type", "action_kind",
                              "subject", "ex_date", "known_at_utc", "known_at_source", "known_at_parse",
-                             "matched_announcement_id", "matched_src_row", "matched_text", "run_id", "src_row"]
+                             "matched_announcement_id", "matched_src_row", "matched_text",
+                             "matched_text_hash", "run_id", "src_row"]
 
 
 def match_corporate_actions(actions: pd.DataFrame, announcements: pd.DataFrame, run_id: str) -> pd.DataFrame:
-    """R6/F21: derive corporate_action_known_at by joining actions to same-entity announcements.
+    """R6/F21 (B1-B3 fix, G_C3_check_1): derive corporate_action_known_at conservatively.
 
-    Window is the IST calendar dates [ex_date-120d, ex_date]. Earliest tier-1 (record-date)
-    match wins; else earliest tier-2 match; else the ex_date 00:00 IST fallback (labelled
-    ex_date_fallback). known_at is therefore never after the ex_date (IST date).
+    A known_at earlier than the true public date is look-ahead, so when in doubt fall back:
+    - Tier 1: kind keywords + same entity + announcement STATED record/ex date within
+      +-5 days of ex_date (dd-Mon-yyyy / dd/mm/yyyy / Month dd, yyyy variants). An
+      announcement stating a different cycle's date is rejected outright.
+    - Tier 2: no stated date. Accepted ONLY if exactly one candidate of that kind lies in
+      the window [ex_date-120d, ex_date] (IST dates); multiple candidates -> fallback.
+    - Pre-decision intimations (B2) are excluded before tiering in both tiers.
+    - Else ex_date 00:00 IST fallback (labelled). known_at is never after the ex_date.
+    matched_text is a 600-char window centred on the keyword/date; matched_text_hash is the
+    sha256 of the full announcement text (B3).
     ``announcements`` needs entity_id, known_at_utc, text, source_feed, ann_id, src_row.
     Actions outside the six kinds are dropped. Empty inputs -> empty frame with the columns.
     """
@@ -989,13 +1111,16 @@ def match_corporate_actions(actions: pd.DataFrame, announcements: pd.DataFrame, 
         ann = ann.dropna(subset=["known_at_utc"])
         ann["ist_date"] = ann["known_at_utc"].dt.tz_convert("Asia/Kolkata").dt.date
         for ent, g in ann.sort_values("known_at_utc").groupby(ann["entity_id"].astype(str), sort=False):
+            texts = [str(x or "") for x in g["text"]]
             by_ent[str(ent)] = {
                 "dates": g["ist_date"].to_numpy(dtype=object),
-                "texts": [str(x or "") for x in g["text"]],
+                "texts": texts,
+                "stated": [stated_record_dates(t) for t in texts],
                 "known": g["known_at_utc"].to_numpy(dtype="datetime64[ns]"),
                 "feed": [str(x or "") for x in g["source_feed"]],
                 "ann_id": [str(x or "") for x in g["ann_id"]],
                 "src": [str(x or "") for x in g["src_row"]],
+                "tier2_cache": {},
             }
     rows = []
     for r in acts.itertuples(index=False):
@@ -1005,28 +1130,35 @@ def match_corporate_actions(actions: pd.DataFrame, announcements: pd.DataFrame, 
         ex_raw = rec.get("ex_date")
         ex_ts = pd.Timestamp(ex_raw) if pd.notna(ex_raw) else pd.NaT
         kind = str(rec["action_kind"])
-        known, source, ann_id, ann_src, ann_text = ex_date_fallback_utc(ex_ts), "ex_date_fallback", "", "", ""
+        known, source, ann_id, ann_src, ann_text, ann_hash = (
+            ex_date_fallback_utc(ex_ts), "ex_date_fallback", "", "", "", "")
         if pd.notna(ex_ts) and ent in by_ent:
             exd = ex_ts.date()
             lo_date = exd - pd.Timedelta(days=120)
             bundle = by_ent[ent]
-            tier2_hit = None
+            cache = bundle["tier2_cache"]
+            if kind not in cache:
+                cache[kind] = [_corp_tier2_eligible(t, kind) for t in bundle["texts"]]
+            tier1_hits: list[int] = []
+            tier2_hits: list[int] = []
             for j, d in enumerate(bundle["dates"]):
                 if d < lo_date or d > exd:
                     continue
-                tier = _corp_announcement_tier(bundle["texts"][j], kind)
-                if tier == 1:
-                    tier2_hit = j if tier2_hit is None else tier2_hit
-                    pick = j
-                    break
-                if tier == 2 and tier2_hit is None:
-                    tier2_hit = j
-            else:
-                pick = tier2_hit
+                if not cache[kind][j]:
+                    continue  # excluded / pre-decision (B2) — never a candidate in any tier
+                stated = bundle["stated"][j]
+                if stated:
+                    if any(abs((sd - exd).days) <= 5 for sd in stated):
+                        tier1_hits.append(j)
+                    # else: states a different cycle's date -> rejected outright (B1)
+                else:
+                    tier2_hits.append(j)
+            pick = tier1_hits[0] if tier1_hits else (tier2_hits[0] if len(tier2_hits) == 1 else None)
             if pick is not None:
                 known = pd.Timestamp(bundle["known"][pick])
                 source = bundle["feed"][pick]
-                ann_id, ann_src, ann_text = bundle["ann_id"][pick], bundle["src"][pick], bundle["texts"][pick][:300]
+                ann_id, ann_src = bundle["ann_id"][pick], bundle["src"][pick]
+                ann_text, ann_hash = matched_text_window(bundle["texts"][pick], kind, exd)
         rows.append({
             "action_id": rec.get("id"), "isin": isin, "entity_id": ent,
             "symbol": str(rec.get("symbol") or ""), "action_type": str(rec.get("action_type") or ""),
@@ -1034,7 +1166,7 @@ def match_corporate_actions(actions: pd.DataFrame, announcements: pd.DataFrame, 
             "ex_date": ex_ts.normalize() if pd.notna(ex_ts) else pd.NaT,
             "known_at_utc": known, "known_at_source": source, "known_at_parse": source,
             "matched_announcement_id": ann_id or None, "matched_src_row": ann_src or None,
-            "matched_text": ann_text or None, "run_id": run_id,
+            "matched_text": ann_text or None, "matched_text_hash": ann_hash or None, "run_id": run_id,
             "src_row": f"corporate_actions:{rec.get('id')}",
         })
     return pd.DataFrame(rows, columns=CORP_ACTION_KNOWN_AT_COLS)
