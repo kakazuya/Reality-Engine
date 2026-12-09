@@ -8,6 +8,12 @@ same numbers. The semantics it reproduces are documented in
 ``docs/research/FACTOR_LOOP.md`` (money/universe/sizing, tax, engine v2 index
 gate, engine v3 staged execution) and stated inline where they bite.
 
+Role: this module is the lock/verify tool of record. Imports are clean, but
+its staged-fill, tax and gate conventions are shared with the engine (see
+"Conventions shared with the engine" in ``docs/research/STRATEGY_CHECK.md``),
+so it does not by itself supply independence certification; true independent
+recomputation is supplied by the clean-room check (T-293).
+
 Supported spec subset (anything else is refused with a clear error, never
 silently ignored):
 
@@ -915,6 +921,9 @@ def run_book(spec: CheckedSpec, panel: pd.DataFrame, market: Market) -> Dict[str
 
     counts = {"vetoed": 0, "adv_reject": 0, "penny_reject": 0, "adv_capped": 0}
     sessions_needed: List[int] = []
+    # Sessions-needed diagnostic: at the spec's staged participation when
+    # staged execution is on, else the 2%-of-ADV-per-day build diagnostic.
+    diag_build_fraction = participation if staged else 0.02
 
     def _select(s_date: str, open_nav: float):
         diag = dict(counts)
@@ -946,7 +955,7 @@ def run_book(spec: CheckedSpec, panel: pd.DataFrame, market: Market) -> Dict[str
                     tgt = cap
                 if tgt > 0.0:
                     desired[ent] = tgt
-                    per_day = 0.02 * adv
+                    per_day = diag_build_fraction * adv
                     sessions_needed.append(int(math.ceil(tgt / per_day)) if per_day > 0 else 5)
         return desired
 
@@ -1709,12 +1718,60 @@ def _lock_numbers(result: Mapping[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _indices_metrics(result: Mapping[str, Any]) -> Dict[str, Any]:
+    """Five-index metrics per window (the numbers recorded beside `checker`)."""
+    out: Dict[str, Any] = {}
+    for name, per in (result.get("indices") or {}).items():
+        out[str(name)] = {}
+        for w in ("learn", "check", "prove"):
+            idx = (per.get(w) or {}).get("index") or {}
+            out[str(name)][w] = {k: idx.get(k) for k in
+                                 ("cagr", "sharpe_ann", "max_dd", "after_tax_cagr")}
+    return out
+
+
+def _numbers_payload(checker: Any, indices: Any) -> Dict[str, Any]:
+    return {"checker": checker, "indices": indices}
+
+
+def _numbers_sha256(payload: Mapping[str, Any]) -> str:
+    return hashlib.sha256(canonical_json(payload).encode("utf-8")).hexdigest()
+
+
+def _diff_paths(a: Any, b: Any, prefix: str = "", limit: int = 10) -> List[str]:
+    if len(prefix) > 200:
+        return [prefix]
+    if isinstance(a, Mapping) and isinstance(b, Mapping):
+        out: List[str] = []
+        for k in sorted(set(a) | set(b), key=str):
+            p = f"{prefix}.{k}" if prefix else str(k)
+            if k not in a or k not in b:
+                out.append(p)
+            else:
+                out += _diff_paths(a[k], b[k], p, limit)
+            if len(out) >= limit:
+                return out[:limit]
+        return out
+    if isinstance(a, list) and isinstance(b, list):
+        if len(a) != len(b):
+            return [prefix or "$"]
+        out = []
+        for i, (x, y) in enumerate(zip(a, b)):
+            out += _diff_paths(x, y, f"{prefix}[{i}]", limit)
+            if len(out) >= limit:
+                return out[:limit]
+        return out
+    return [] if a == b else [prefix or "$"]
+
+
 def write_lock(spec_raw: Mapping[str, Any], version: str, out: Path,
                snapshot: Path, panel_path: Path,
                extra_paths: Sequence[Path] = ()) -> Tuple[Path, Dict[str, Any]]:
     spec = parse_spec(spec_raw)
     result = run_check(spec_raw, Path(snapshot), Path(panel_path), list(extra_paths or ()))
     commit, dirty = _git_commit()
+    checker_block = _lock_numbers(result)
+    indices_metrics = _indices_metrics(result)
     record = {
         "lock_version": version,
         "created_utc": datetime.datetime.now(datetime.timezone.utc).strftime(
@@ -1726,7 +1783,10 @@ def write_lock(spec_raw: Mapping[str, Any], version: str, out: Path,
         "extra_features": [_file_record(Path(p).resolve()) for p in extra_paths or ()],
         "git_commit": commit,
         "git_dirty": dirty,
-        "checker": _lock_numbers(result),
+        "checker": checker_block,
+        "indices": indices_metrics,
+        "numbers_sha256": _numbers_sha256(
+            _numbers_payload(checker_block, indices_metrics)),
     }
     out_path = Path(out)
     if out_path.suffix == ".json":
@@ -1739,7 +1799,10 @@ def write_lock(spec_raw: Mapping[str, Any], version: str, out: Path,
     return target, record
 
 
-def verify_lock(lock_path: Path) -> Dict[str, Any]:
+def verify_lock(lock_path: Path, recompute: bool = False) -> Dict[str, Any]:
+    """Check lock hashes; with ``recompute``, also re-run the day-loop and
+    fail if the recomputed checker/index numbers differ from those recorded
+    (even when a hand edit also updated ``numbers_sha256``)."""
     record = json.loads(Path(lock_path).read_text(encoding="utf-8"))
     checks: List[Dict[str, Any]] = []
 
@@ -1781,6 +1844,38 @@ def verify_lock(lock_path: Path) -> Dict[str, Any]:
                        "pass": bool(spec_ok and canon_ok)})
     except Exception as exc:  # noqa: BLE001 - verify reports, never raises
         checks.append({"item": "spec", "path": None, "pass": False, "note": str(exc)})
+
+    stored_checker = record.get("checker")
+    stored_indices = record.get("indices")
+    if stored_checker is None or stored_indices is None or not record.get("numbers_sha256"):
+        checks.append({"item": "numbers", "path": None, "pass": False,
+                       "note": "lock lacks checker/indices numbers or numbers_sha256"})
+    else:
+        actual_numbers = _numbers_sha256(
+            _numbers_payload(stored_checker, stored_indices))
+        checks.append({"item": "numbers", "path": None,
+                       "expected_sha256": record.get("numbers_sha256"),
+                       "actual_sha256": actual_numbers,
+                       "pass": bool(actual_numbers == record.get("numbers_sha256"))})
+
+    if recompute:
+        try:
+            snap_path = Path(str((record.get("snapshot") or {})["path"]))
+            panel_path_r = Path(str((record.get("panel") or {})["path"]))
+            extras_r = [Path(str(f["path"]))
+                        for f in record.get("extra_features") or []]
+            result2 = run_check(record.get("spec") or {}, snap_path, panel_path_r, extras_r)
+            payload2 = _numbers_payload(_lock_numbers(result2), _indices_metrics(result2))
+            stored_payload = _numbers_payload(stored_checker, stored_indices)
+            diffs = _diff_paths(stored_payload, payload2)
+            checks.append({"item": "recomputed_numbers", "path": None,
+                           "expected_numbers_sha256": record.get("numbers_sha256"),
+                           "recomputed_numbers_sha256": _numbers_sha256(payload2),
+                           "differing_paths": diffs[:10],
+                           "pass": bool(not diffs)})
+        except Exception as exc:  # noqa: BLE001 - verify reports, never raises
+            checks.append({"item": "recomputed_numbers", "path": None,
+                           "pass": False, "note": str(exc)})
     overall = "PASS" if checks and all(c["pass"] for c in checks) else "FAIL"
     return {"overall": overall, "lock": str(lock_path), "checks": checks}
 
@@ -1837,8 +1932,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_lock.add_argument("--panel", required=True)
     p_lock.add_argument("--extra-feature", action="append", default=[])
 
-    p_verify = sub.add_parser("verify", help="recompute lock file hashes")
+    p_verify = sub.add_parser("verify", help="recompute lock file and numbers hashes")
     p_verify.add_argument("lockfile")
+    p_verify.add_argument("--recompute", action="store_true",
+                          help="also re-run the check and compare every recorded number")
 
     args = parser.parse_args(argv)
     try:
@@ -1878,7 +1975,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(f"version: {record['lock_version']}  git: {record.get('git_commit')}")
             return 0
         if args.cmd == "verify":
-            outcome = verify_lock(Path(args.lockfile))
+            outcome = verify_lock(Path(args.lockfile), recompute=bool(args.recompute))
             print(json.dumps(outcome, indent=1))
             print(f"VERIFY: {outcome['overall']}", file=sys.stderr)
             return 0 if outcome["overall"] == "PASS" else 1

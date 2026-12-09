@@ -9,6 +9,7 @@ lock tests). Run with an empty REALITY_DATA_ROOT:
 from __future__ import annotations
 
 import ast
+import hashlib
 import json
 from pathlib import Path
 
@@ -286,6 +287,54 @@ def test_cli_check_expect_and_lock_verify(tmp_path):
     outcome = sc.verify_lock(lockfile)
     assert outcome["overall"] == "FAIL"
     assert [c for c in outcome["checks"] if c["item"] == "panel"][0]["pass"] is False
+
+
+def test_sessions_needed_uses_spec_participation():
+    panel, mkt, idx = _frames()
+    market = sc.build_market(mkt, idx, None)
+    spec = sc.parse_spec(_spec(execution={"participation": 0.001,
+                                           "max_sessions": 10}))
+    book = sc.run_book(spec, panel, market)
+    # Per name target CAP/15 at 0.1% of Rs 10 cr ADV = Rs 1,00,000/session
+    # -> ceil(666666.67 / 100000) = 7 sessions (the old hardcoded 2% gave 1).
+    assert book["sessions_needed"] == [7, 7]
+
+
+def test_lock_numbers_hash_tamper_and_recompute(tmp_path):
+    spec_path, snap, panel_path = _write_tiny_inputs(tmp_path)
+    locks = tmp_path / "locks_numbers"
+    assert sc.main(["lock", str(spec_path), "--version", "v1",
+                    "--out", str(locks), "--snapshot", str(snap),
+                    "--panel", str(panel_path)]) == 0
+    lockfile = locks / "v1.json"
+    record = json.loads(lockfile.read_text(encoding="utf-8"))
+    assert record["numbers_sha256"]
+    assert set(record["indices"]) == set(sc.INDEX5)
+    assert sc.main(["verify", str(lockfile)]) == 0
+    assert sc.main(["verify", str(lockfile), "--recompute"]) == 0
+
+    # Hand-edit one recorded number: verify must fail on the numbers hash.
+    record["checker"]["costs_inr"] += 1.0
+    lockfile.write_text(json.dumps(record, indent=1, sort_keys=True),
+                        encoding="utf-8")
+    outcome = sc.verify_lock(lockfile)
+    assert outcome["overall"] == "FAIL"
+    assert [c for c in outcome["checks"] if c["item"] == "numbers"][0]["pass"] is False
+
+    # Even if the editor also repairs numbers_sha256, --recompute re-runs
+    # the day-loop and still fails.
+    payload = {"checker": record["checker"], "indices": record["indices"]}
+    record["numbers_sha256"] = hashlib.sha256(
+        sc.canonical_json(payload).encode("utf-8")).hexdigest()
+    lockfile.write_text(json.dumps(record, indent=1, sort_keys=True),
+                        encoding="utf-8")
+    assert sc.verify_lock(lockfile)["overall"] == "PASS"
+    assert sc.main(["verify", str(lockfile), "--recompute"]) == 1
+    outcome = sc.verify_lock(lockfile, recompute=True)
+    assert outcome["overall"] == "FAIL"
+    rec = [c for c in outcome["checks"] if c["item"] == "recomputed_numbers"][0]
+    assert rec["pass"] is False
+    assert "checker.costs_inr" in rec["differing_paths"]
 
 
 def test_cli_refuses_unsupported_spec(tmp_path):

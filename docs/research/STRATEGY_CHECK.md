@@ -11,6 +11,14 @@ under "Semantics reproduced" below. Read-only throughout: it never writes
 the ledger, the engine cache, or any live store. The snapshot is queried
 directly (no cache file), so a demo run takes minutes, not seconds.
 
+**Role.** This tool is the lock/verify tool of record: it recomputes the
+locked spec, writes the lock record, and verifies it. Its imports are
+clean, but its staged-fill, tax and gate code follows conventions shared
+with the engine (see "Conventions shared with the engine" below), so a
+shared mistake could certify identically — the T-278 check failed this
+tool on exactly that ground. Independence is therefore supplied
+separately by the clean-room check (T-293), not by this module alone.
+
 ## Run it
 
 ```powershell
@@ -110,6 +118,31 @@ filter, veto or extra feature.
   beaten in a window only if strategy CAGR and Sharpe are higher and
   drawdown no deeper, and overall only if beaten in all three windows.
 
+## Conventions shared with the engine
+
+The following conventions are reproduced from the engine because they
+define the locked semantics this tool certifies. They were **not
+independently derived** in this module; they are validated by the
+clean-room check (T-293), which derives its day-loop separately:
+
+- A staged **buy session is consumed even when the slice scales to
+  Rs 0**: buy slices increment their session count before the
+  cash-scaling/fill check, so a slice scaled to zero (cash shortage, or
+  principal ≤ Rs 1) still counts toward `max_sessions`, and the order
+  can drop on that consumed session.
+- When the **previous session's traded value and ADV20 are both
+  missing**, the staged slice cap is `None` and the order's remainder
+  trades **uncapped** that session.
+- The index gate is **ON during index warm-up**: before the first full
+  SMA window (counted from 2020-09-01) the gate state stays on.
+- **Pending sells at book end** exit through the unstaged final
+  liquidation: unfilled sell orders are recorded completed at closure
+  without further slices, and the remaining holdings are sold unstaged
+  at the last close.
+- The ADV universe test requires a minimum of **15 valid sessions**
+  (the ADV value itself exists from 5 valid sessions in the deque, but
+  a name is tradable only backed by at least 15).
+
 ## `--expect` comparison
 
 EXPECT.json may be our own result shape (nested `windows`), a flat
@@ -134,6 +167,7 @@ python -m reality_engine.research.strategy_check lock SPEC.json `
   --snapshot SNAP.duckdb --panel PANEL.parquet `
   [--extra-feature EXTRA.parquet ...]
 python -m reality_engine.research.strategy_check verify LOCKS/v1.json
+python -m reality_engine.research.strategy_check verify LOCKS/v1.json --recompute
 ```
 
 `lock` runs the recomputation and writes `<version>.json` under `--out`
@@ -144,13 +178,22 @@ sha256, each extra feature's path/size/sha256, the git commit (and
 worktree-dirty flag) of the running code, the UTC time, and the
 checker's recomputed learn/check/prove numbers (after- and pre-tax),
 costs, tax, trades, cash days, staged-execution counts, verdict legs
-and per-index prove numbers. Paths are stored resolved-absolute, so
+and per-index prove numbers. The record also carries the five indices'
+metrics for every window (`indices`) and `numbers_sha256`, the sha256
+of the canonical JSON of the `checker` block together with those
+five-index metrics. Paths are stored resolved-absolute, so
 `verify` works from any directory on the locking machine.
 
-`verify` recomputes every file hash and size plus the spec hash from the
-stored spec, prints each check, and exits 1 if anything changed or is
-missing. It does not re-run the numbers — the hashes pin the inputs the
-numbers were computed from.
+`verify` recomputes every file hash and size, the spec hash from the
+stored spec, and `numbers_sha256`; it prints each check and exits 1 if
+anything changed or is missing, including a hand-edited recorded
+number. `verify --recompute` additionally re-runs the whole check from
+the stored spec and input paths and fails if any recomputed number
+differs from the recorded one — even when an edit also repaired
+`numbers_sha256` to match. Without `--recompute` the numbers are pinned
+by their hash rather than re-derived. A lock written before
+`numbers_sha256` existed fails verification (missing numbers hash) and
+must be re-locked.
 
 ## Demo evidence (T-278, 9 Dec 2026)
 
@@ -201,16 +244,19 @@ Runtime 236 s including hashing the 10.9 GB snapshot.
 ## Verification
 
 `python -m pytest -q reality_engine/tests/test_strategy_check.py`
-(empty `REALITY_DATA_ROOT`, 11 tests): AST independence (no engine
+(empty `REALITY_DATA_ROOT`, 13 tests): AST independence (no engine
 imports); a synthetic two-stock panel with hand-computed NAV, cost and
 tax (AAA doubles: final Rs 1,05,61,666.67 after tax on Rs 1 crore,
 costs Rs 5,000, tax Rs 1,00,000, 4 trades); veto backfill to the second
 name; FY tax hand checks (exemption, cross-bucket set-off, no retroactive
 re-tax across 2024-07-23); spec refusals for every unsupported feature;
 point-in-time extra join (a value known after the signal never leaks
-back); `--expect` tolerance pass/fail; CLI check + lock + verify on tiny
+back); `--expect` tolerance pass/fail; sessions-needed diagnostic at the
+spec's staged participation; CLI check + lock + verify on tiny
 temp snapshot/panel files, including tamper detection (rewriting the
-panel flips `verify` to FAIL). The real-data demos above reproduce the
+panel flips `verify` to FAIL, editing a recorded number fails the
+numbers hash, and editing a number plus repairing `numbers_sha256`
+still fails `verify --recompute`). The real-data demos above reproduce the
 engine's staged and unstaged W3-0077 numbers to the rupee (costs/tax
 within Rs 0.01 of the stored figures).
 
@@ -226,4 +272,5 @@ within Rs 0.01 of the stored figures).
   score from exactly one source.
 - No market cache: each run re-reads the snapshot (2–4 minutes on the
   demo inputs) but writes nothing outside `--out`/lock targets.
-- `verify` pins inputs by hash; it does not re-run the day-loop.
+- `verify` pins inputs and recorded numbers by hash; only
+  `verify --recompute` re-runs the day-loop (minutes on real inputs).
