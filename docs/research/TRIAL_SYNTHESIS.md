@@ -139,3 +139,32 @@ Specs: `D:/RealityEngine/w3/specs/phase12_m.json`, `phase13_n.json`, `phase13_n_
 1. Merge `T-277` (BSE announcement features) upon Check 4 PASS.
 2. Re-run `v1` (`W3-0115`) and `D3` candidates (`0124`, `0139`, `0140`, `0148`, `0149`) on the W1 rebuilt snapshot once announced (and test W2 13-source `predictions.parquet` once `T-306` passes check).
 3. Lock `v1` (or `D3` if W2 + W1 pass before lock) and run the single blind 2026 check (`strategy_check` + `strategy_cleanroom`).
+
+## Synthesis 5: trials W3-0161 to W3-0180 (10 Dec 2026, 01:48 IST)
+
+Specs: `D:/RealityEngine/w3/specs/phase14_o.json`, `phase15_p.json` (W2 13-source forecaster `T-306`), `phase16_q.json` (W7 PIT `monthly_quantity_panel` `T-297`), `phase17_r.json` (3-sleeve `D3` + W7 order book).
+
+### Results
+
+| Batch | Trials | What was tried | Result |
+|---|---|---|---|
+| O (controls/Phase 1) | 0161-0165 | `nonprom_dir_kmp` (0161), `n_buyers_3m` (0162), `implied_pat_growth` (0163), `-reversal_1m` (0164), `-size` (0165) under NIFTY 500/200 | **0/5 pass**: `-size` control +9.1%/-27.7% (placebo 0.952, 0/5); `implied_pat_growth` +15.9% (0/5); `-reversal_1m` +15.4%/-32.5% (0/5); `nonprom_dir_kmp` +25.6%/-23.7% (1/5); `n_buyers_3m` +26.6%/-18.9% (1/5) |
+| O (D3 `score_rev_2q`) | 0166-0167 | `D3 score_rev_2q` under Smallcap 250/150 (0166) and Midcap 150/200 (0167) | **Both pass 5/5**: `0166` +26.7%/1.50/-12.5% (all 5y positive); `0167` +30.0%/1.59/-12.4% (shallowest DD yet) |
+| P (W2 13-src) | 0168-0172 | W2 13-source `score_rev_4q` (`T-306`) standalone (0168) and inside `D3` on N500/200 (0169), MC150/200 (0170), SC250/150 (0171), SC250/150+`sector_cap=4` (0172) | **3/4 D3 pass 5/5**: `0169` **+34.45%/1.78/-15.95%** (check **+26.4%**, 2025 +11.7%, p=0.084); `0170` +33.6%/1.75/-14.2% (check +24.6%); `0171` +29.9%/1.65/-14.3% (check +24.2%, 2025 +10.0%). Standalone `0168` +35.2%/-19.1% (4/5); `0172` +28.3% (3/5) |
+| Q (W7 quantities) | 0173-0179 | Isolated W7 `economy_quantities` (`T-297`): `order_book_to_rev` (0173), `capacity_yoy_pct` (0174), `capacity_utilisation_pct` (0175), `volume_yoy_pct` (0176), `-inventory_to_rev` (0177), `-raw_material_to_rev` (0178), `+raw_material_to_rev` (0179) | **0/7 pass standalone**: `order_book_to_rev` +27.2%/-21.4% (1/5, 2023 +78%) and `capacity_utilisation_pct` +24.7%/-19.1% (0/5, placebo 0.048) beat random (+15.5%); others +12.4%..+22.8% |
+| R (3-sleeve) | 0180 | `50%` insider + `35%` 13-src `score_rev_4q` + `15%` W7 `order_book_to_rev`, N500/200 | **PASS 5/5**: +32.9%/1.73/-16.1% (check +24.1%, 2025 +10.0%, placebo p=0.048) |
+
+### Recurring strengths
+1. **Size confounding decisively ruled out (`W3-0165`):** Pure small-cap size (`-size`) under the identical NIFTY 500/200 gate earns only `+9.1%` prove (`-27.7% DD`, `2024: -0.5%`, `2025: -12.8%`, `p=0.952`). Likewise sell-side consensus growth (`implied_pat_growth`, `W3-0163`) earns `+15.9%` (`0/5`). Both `buy_to_prior_holding_3m` (`+30.2%`) and W2 ML `score_rev_4q` (`+35.2%..+39.9%`) represent genuine information edges, not size or consensus growth exposure.
+2. **W2 13-source retrain (`T-306`) boosts out-of-sample check window:** Swapping 9-source for 13-source `score_rev_4q` lifted 2024-2025 check CAGR by **+3.7 to +4.0pp** across all three D3 index gates (`+22.6% -> +26.4%`, `+20.6% -> +24.6%`, `+20.5% -> +24.2%`), pushed `2025` to `+7.1%..+11.7%`, and lowered `W3-0169` prove DD to `-15.95%` (`p=0.084`).
+3. **Rolling 36m confirmation extended (`run_v2_rolling2.py`):** All five tested Batch L/N D3 variants (`0128`, `0148`, `0149`, `0150`, `0151`) pass **9/9** 36-month rolling windows (`5/5` indices).
+4. **W7 ontology (`order_book_to_rev`) integrates cleanly:** Standalone order-book backlog (`+27.2%`) beats random by +11.7pp and passes `5/5` as a 15% third sleeve (`W3-0180`: `+32.9%/-16.1%`, check `+24.1%`).
+
+### Recurring mistakes and open gaps
+1. **Isolated sparse-coverage signals (`15-35%` non-null) still fail drawdown alone:** W7 quantity features (`order_book_to_rev`, `capacity_utilisation_pct`) improve over random (`+24.7..+27.2%`) but lack cross-sectional breadth to pass `5/5` standalone; they belong inside multi-sleeve books.
+2. **Pre-2021 history for W2/W7:** Neither W2 (`2021-01+`) nor W7 (`2020-01+`) covers `2016-2020` yet, leaving `v1` (`W3-0115`) as the only candidate currently tested on the `2016-2020` holdout and `2019-2020` stress window until W2 extends backward.
+
+### Statistical position and next
+180 W3 trials counted (`m_total = 754`). **16 distinct D3/3-sleeve v2 configs** now pass `5/5` on all legs (`0124`, `0126`-`0128`, `0138`-`0140`, `0142`, `0148`-`0151`, `0166`-`0167`, `0169`-`0171`, `0180`).
+1. Merge `T-277` (BSE event features) after fix round 5 + Check 5 PASS.
+2. When W1 announces the rebuilt snapshot, run `v1` (`W3-0115`) and top v2 candidates (`W3-0169`, `0170`, `0171`, `0124`, `0139`, `0140`) on the rebuilt snapshot, then lock `v1` (or v2 if W2/W1 pass and beat `v1` across tests) and execute the single blind 2026 run.
