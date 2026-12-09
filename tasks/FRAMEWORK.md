@@ -1,10 +1,17 @@
 # Reality Engine — Framework (authority file)
 
-**Status:** the single authority for objectives, rules and order of work, set by Shivam on 2026-10-08. It overrides `AGENTS.md`, `FUNDAMENTAL_REALITY_ENGINE_OBJECTIVES.md`, the council verdicts and every older plan wherever they disagree. Only Shivam changes it.
+**Status:** the single authority for objectives, rules and order of work, set by Shivam on 2026-10-08. It overrides `AGENTS.md`, `FUNDAMENTAL_REALITY_ENGINE_OBJECTIVES.md`, the council verdicts and every older plan wherever they disagree. Shivam changes it; since 9 Dec 2026 Claude may also change it when the evidence proves the change (not an unproven marginal gain).
 **Sources:** Shivam's answers A1–A22 in `tasks/FRAMEWORK_OPEN_QUESTIONS.md` and the follow-up answers of 2026-10-08. Council working notes are in `tasks/council_2026-10-06/` (record only, not authority).
 **Live state** (what is running, what is next) lives in `tasks/STATE.md`, which is overwritten, never appended to.
 
 ---
+
+## 9 Dec 2026 amendments (Shivam; these override the sections below; plan `tasks/OBJECTIVE.md`)
+- Rules here are a rule book, not physics: cash in bear turns and the 8% drawdown are principles ("never lose money"), with exceptions where evidence supports them.
+- Pass bar: beat **each** of the five §3 indices separately (not only the one chosen in advance) on 2021-2025 and on blind 2026, after cost and tax, on raw and risk-adjusted return; worst drawdown no deeper than that of the index beaten over the same period. 8% is a reported target, not a kill switch.
+- Prove split: learn on 2021-2023, check on 2024-2025; older point-in-time data (2015-2020) may be used for learning. 2026 is looked at once per locked version.
+- Universe for the week: ADV at least ₹50 lakh; a position at most 2% of a day's traded volume; 15-30 stocks, monthly review, long only, cash allowed.
+- No cap on trials; every trial is counted in the multiple-testing control and gets a post-mortem.
 
 ## 1. North star
 
