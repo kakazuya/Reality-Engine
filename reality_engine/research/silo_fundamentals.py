@@ -129,8 +129,27 @@ def _entity_map(src: duckdb.DuckDBPyConnection) -> pd.DataFrame:
     return rk
 
 
+SUSPECT_CASE = """CASE
+        WHEN concept = 'FaceValueOfEquityShareCapital' AND value IS NOT NULL
+             AND (value > 1000 OR value <= 0 OR (value > 0 AND value < 0.5)) THEN 1
+        WHEN concept = 'PaidUpValueOfEquityShareCapital' AND value <= 0 THEN 1
+        WHEN concept LIKE '%EarningsLossPerShare%' AND abs(value) > 10000 THEN 1
+        WHEN concept IN ('PercentageOfGrossNpa', 'PercentageOfNpa') AND value > 0 AND value < 1 THEN 1
+        ELSE 0 END"""
+# Mirrors parse_nse_results_xbrl.fact_suspect at the results_facts (EAV) level (B_check defect 2):
+# the snapshot's results_facts carries no suspect column, so the silo computes it per fact row.
+
+
 def _clean_trading_isin(filings: pd.DataFrame, src: duckdb.DuckDBPyConnection) -> pd.DataFrame:
-    """trading_isin_clean via symbol windows (F17); same_issuer_clean vs the filing ISIN."""
+    """trading_isin_clean via symbol windows (F17); same_issuer_clean vs the filing ISIN.
+
+    Only a window containing period_end may supply the clean ISIN (B_check defect 3: the old
+    fallback picked the window with the max last_date, applying a future assignment to an
+    earlier filing). With no containing window the filed trading_isin stands (NULL stays NULL).
+    same_issuer_clean is 1/0 only for a valid filing ISIN with a resolved clean ISIN; an
+    invalid filing ISIN or an unresolved clean value stays NULL with an explicit
+    same_issuer_clean_reason -- never fiat-True.
+    """
     out = filings.copy()
     tables = {r[0] for r in src.execute("SELECT table_name FROM information_schema.tables").fetchall()}
     windows = []
@@ -157,17 +176,24 @@ def _clean_trading_isin(filings: pd.DataFrame, src: duckdb.DuckDBPyConnection) -
         pe = period_end.iloc[i]
         inside = [c for c in cand if pd.notna(c.f) and pd.notna(c.l) and pd.notna(pe)
                   and pd.Timestamp(c.f) <= pe <= pd.Timestamp(c.l)]
-        dated = [c for c in cand if pd.notna(c.l)]
-        pick = inside[0] if inside else (max(dated, key=lambda c: c.l) if dated else cand[0])
+        if not inside:
+            continue  # no future-window fallback: leave the filed trading_isin (or NULL) as-is
+        pick = sorted(inside, key=lambda c: (pd.Timestamp(c.f), pd.Timestamp(c.l), str(c.isin)))[0]
         cur_isin = filing_isin.iloc[i]
         if pd.isna(clean.iloc[i]) or (pd.notna(cur_isin) and str(clean.iloc[i])[:7] != str(cur_isin)[:7]):
             clean.iloc[i] = pick.isin
     out["trading_isin_clean"] = clean
     valid = (filing_isin.astype("string").str.match(r"^IN[E9F][A-Z0-9]{9}$")
-             & filing_isin.ne("IN0000000000")).fillna(False)
-    prefix_eq = clean.astype("string").str[:7].eq(filing_isin.astype("string").str[:7]).fillna(False)
-    same_val = np.where(valid.to_numpy(), prefix_eq.to_numpy(), True)
-    out["same_issuer_clean"] = np.where(clean.isna().to_numpy(), np.nan, same_val).astype(float)
+             & filing_isin.ne("IN0000000000")).fillna(False).to_numpy(dtype=bool)
+    prefix_eq = clean.astype("string").str[:7].eq(filing_isin.astype("string").str[:7]).fillna(False).to_numpy(dtype=bool)
+    resolved = clean.notna().to_numpy()
+    same = np.full(len(out), np.nan)
+    same[valid & resolved & prefix_eq] = 1.0
+    same[valid & resolved & ~prefix_eq] = 0.0
+    out["same_issuer_clean"] = same
+    out["same_issuer_clean_reason"] = np.select(
+        [~valid, valid & ~resolved, valid & resolved & prefix_eq],
+        ["invalid_isin", "unresolved", "match"], default="mismatch")
     return out
 
 
@@ -264,12 +290,14 @@ def build_quarter_facts_from_silo(con: duckdb.DuckDBPyConnection,
                            "DepreciationDepletionAndAmortisationExpense": "dep",
                            "PaidUpValueOfEquityShareCapital_clean": "pu_c",
                            "FaceValueOfEquityShareCapital_clean": "fv_c"})
-    d["rev"] = d["rev_c"].fillna(d["RevenueFromOperations"])
-    d["pat"] = d["pat_c"].fillna(d["ProfitLossForPeriod"])
-    d["ytd_rev"] = d["ytd_rev_c"].fillna(d["ytd_RevenueFromOperations"])
-    d["ytd_pat"] = d["ytd_pat_c"].fillna(d["ytd_ProfitLossForPeriod"])
-    d["pu"] = d["pu_c"].fillna(d["PaidUpValueOfEquityShareCapital"])
-    d["fv"] = d["fv_c"].fillna(d["FaceValueOfEquityShareCapital"])
+    # *_clean is authoritative (B_check defect 1): a quarantined value is NaN in
+    # *_clean and must stay NaN here -- never fall back to the as-filed raw value.
+    d["rev"] = d["rev_c"]
+    d["pat"] = d["pat_c"]
+    d["ytd_rev"] = d["ytd_rev_c"]
+    d["ytd_pat"] = d["ytd_pat_c"]
+    d["pu"] = d["pu_c"]
+    d["fv"] = d["fv_c"]
     d["fy_start"] = d["fy_start"].astype("string")
     return fw.quarter_facts(d, sessions)
 
@@ -335,7 +363,9 @@ def build_silo(snapshot: Path, out: Path, limit_entities: int | None = None,
         files_expr = ("file IN (SELECT file FROM _rk)" if ents is not None else "TRUE")
         con.execute(f"""CREATE TABLE results_facts AS
             SELECT f.*, '{run.run_id}' AS run_id, CAST(f.file AS VARCHAR) AS src_row,
-                   f.file IN (SELECT file FROM _bad) AS file_quarantined
+                   f.file IN (SELECT file FROM _bad) AS file_quarantined,
+                   {SUSPECT_CASE} AS suspect,
+                   CASE WHEN {SUSPECT_CASE} = 1 THEN NULL ELSE f.value END AS value_clean
             FROM src.results_facts f WHERE {files_expr}""")
 
         con.execute(f"""CREATE TABLE ar_docs AS
@@ -360,7 +390,7 @@ def build_silo(snapshot: Path, out: Path, limit_entities: int | None = None,
             SELECT *, '{run.run_id}' AS run_id, CAST(isin AS VARCHAR) AS src_row
             FROM src.deck_chart_trends WHERE {ent_where.format(c='isin')}""")
 
-        add_freshness(con, log=lambda m: None)
+        add_freshness(con, log=lambda m: None, run_id=run.run_id)
         counts = {t: con.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in OWNED_TABLES}
         run.finish(con, bytes_written=out.stat().st_size if out.exists() else None,
                    notes=f"limit_entities={limit_entities}")

@@ -448,9 +448,11 @@ def quarter_facts(fin: pd.DataFrame, sessions: pd.DatetimeIndex | None = None) -
             return out[QUARTER_KEEP + ["basis"]].sort_values(
                 ["entity_id", "avail_date", "period_end"], kind="mergesort").reset_index(drop=True)
         em = pd.concat(parts, ignore_index=True)
-        steps = d.assign(_c=causal_basis_series(d), _k=pd.to_datetime(d["known_at_utc"], utc=True))
+        steps = d.assign(_c=causal_basis_series(d),
+                         _k=pd.to_datetime(d["known_at_utc"], utc=True).astype("datetime64[ns, UTC]"))
         steps = (steps.dropna(subset=["_c", "_k"]).sort_values(["entity_id", "_k"], kind="mergesort")
-                 .groupby(["entity_id", "_k"], as_index=False)["_c"].first())
+                 .groupby(["entity_id", "_k"], as_index=False)["_c"].first()
+                 .sort_values("_k", kind="mergesort"))  # merge_asof needs the on-key globally sorted
         em["_k"] = pd.to_datetime(em["_known_ns"], unit="ns", utc=True)
         em = em.sort_values("_k", kind="mergesort")
         merged = pd.merge_asof(em, steps, on="_k", by="entity_id", direction="backward", allow_exact_matches=True)

@@ -85,6 +85,8 @@ GLITCH_WINDOW = 4  # reference = median of the last 4 accepted values
 GLITCH_CONFIRM = 2  # a new level is accepted when 2 consecutive flagged values agree
 SHARE_STEP = (1 / 1.5, 3.0)  # filed share count vs the last accepted one, after splits / bonuses
 SHARE_AGREE = (0.8, 1.25)
+MAX_SHARE_FALLBACK_DAYS = 400  # B_check defect 5: last-verified share-count fallback serves at most
+# 400 days past its basis date (about 4 missing quarters); older serves NaN, never a years-stale count
 MAX_OCF_TO_YTD_REV = 10.0  # non-financial: |year-to-date OCF| above 10x year-to-date revenue is a unit error
 MAX_REV_TO_MCAP = 300.0  # row guards against the market cap of the same day
 MAX_ABS_PAT_TO_MCAP = 10.0
@@ -308,6 +310,11 @@ def clean_share_counts(filings: pd.DataFrame, events: pd.DataFrame) -> tuple[pd.
       accepted count's date (the stale face value case);
     - anything else is a glitch: the last accepted count is served instead, until
       GLITCH_CONFIRM consecutive flagged counts agree (a real new level).
+    Fallback rows (missing or glitch share count) serve the last verified count
+    adjusted by the splits / bonuses between its basis date and this period_end,
+    and only within MAX_SHARE_FALLBACK_DAYS of that basis date; beyond the bound
+    the served count is NaN (B_check defect 5: the fallback was age-unbounded and
+    unadjusted, so a stale pre-split count could serve for years).
     Point in time: each decision uses only earlier filings and the corporate action
     calendar up to that filing.
     """
@@ -320,17 +327,28 @@ def clean_share_counts(filings: pd.DataFrame, events: pd.DataFrame) -> tuple[pd.
     out = np.full(len(d), np.nan)
     basis = np.full(len(d), np.datetime64("NaT", "ns"), dtype="datetime64[ns]")
     counts = {"accepted": 0, "post_event_count": 0, "pre_event_count": 0, "glitch_replaced": 0, "new_level": 0,
-              "last_verified_fallback": 0}
+              "last_verified_fallback": 0, "fallback_expired": 0}
     prev_s, prev_b, pending, previous = np.nan, None, [], object()
+
+    def serve_fallback(i, ps, pb) -> bool:
+        """Serve the last verified count, CA-adjusted to this period_end, within the age bound."""
+        age_days = (pe[i] - pb) / np.timedelta64(1, "D")
+        if age_days > MAX_SHARE_FALLBACK_DAYS:
+            counts["fallback_expired"] += 1
+            return False
+        out[i] = ps * share_factor(table, ent[i], pb, pe[i])
+        basis[i] = pe[i]
+        return True
+
     for i in range(len(d)):
         if ent[i] != previous:
             prev_s, prev_b, pending, previous = np.nan, None, [], ent[i]
         s = raw[i]
         if not np.isfinite(s) or s <= 0:
             # F19: pu/fv failed (missing or quarantined): serve the last verified count
-            # (shp_index carries no share-count column to fall back to).
-            if prev_b is not None:
-                out[i], basis[i] = prev_s, prev_b
+            # (shp_index carries no share-count column to fall back to), bounded and
+            # corporate-action adjusted (B_check defect 5).
+            if prev_b is not None and serve_fallback(i, prev_s, prev_b):
                 counts["last_verified_fallback"] += 1
             continue
         if prev_b is None:
@@ -359,9 +377,10 @@ def clean_share_counts(filings: pd.DataFrame, events: pd.DataFrame) -> tuple[pd.
             )
             if agree:
                 kind, b = "new_level", pe[i]
-            else:
-                out[i], basis[i] = prev_s, prev_b
+            elif serve_fallback(i, prev_s, prev_b):
                 counts["glitch_replaced"] += 1
+                continue
+            else:
                 continue
         prev_s, prev_b, pending = s, b, []
         out[i], basis[i] = s, b
@@ -542,7 +561,11 @@ def ar_equity_points(
     """Annual-report equity per (entity, March FY end), gated for unit, period, basis and magnitude.
 
     `ar`: entity_id, fiscal_year, item, value, unit, period, basis, value_check, avail_date.
-    `basis`: entity_id -> 'Consolidated' / 'Standalone' (the company's XBRL basis).
+    `basis`: either entity_id -> 'Consolidated' / 'Standalone' (static, legacy) or a causal
+    timeline DataFrame (entity_id, avail_date, basis) giving the basis public at each date
+    (B_check defect 5: the last basis over the full history decided past AR rows). With a
+    timeline, each AR row's wanted basis is the last one with avail_date <= the row's own
+    avail_date; rows before any timeline entry default to Standalone.
     `reference`: XBRL equity points (entity_id, equity, avail_date); `paid_up`: entity_id,
     pu, avail_date. The magnitude gate compares with the last equity (XBRL or an AR point
     already accepted) public before the AR, else with the filed paid-up capital.
@@ -557,7 +580,26 @@ def ar_equity_points(
     meta["rows_equity_item_march_fy"] = int(len(d))
     d = d[d["mult"].notna() & d["year"].eq(d["fy_end"].dt.year)]
     meta["rows_unit_and_current_period_parsed"] = int(len(d))
-    want = d["entity_id"].map(basis).fillna("Standalone").str.lower()
+    if isinstance(basis, pd.DataFrame):
+        tl = (basis.assign(avail_date=pd.to_datetime(basis["avail_date"]),
+                           basis=basis["basis"].astype("string").str.lower())
+              .dropna(subset=["entity_id", "avail_date", "basis"])
+              .sort_values("avail_date", kind="mergesort"))
+        timelines = {str(k): (g["avail_date"].to_numpy(dtype="datetime64[ns]"), g["basis"].to_numpy())
+                     for k, g in tl.groupby("entity_id", sort=False)}
+        avail_ns = pd.to_datetime(d["avail_date"]).to_numpy(dtype="datetime64[ns]")
+
+        def _causal_want(entity, avail) -> str:
+            dates_vals = timelines.get(str(entity))
+            if dates_vals is None:
+                return "standalone"
+            dates, vals = dates_vals
+            k = int(np.searchsorted(dates, avail, side="right"))
+            return str(vals[k - 1]) if k > 0 else "standalone"
+
+        want = pd.Series([_causal_want(e, a) for e, a in zip(d["entity_id"], avail_ns)], index=d.index)
+    else:
+        want = d["entity_id"].map(basis).fillna("Standalone").str.lower()
 
     def _stated(s):
         s = str(s or "-").strip().lower()
@@ -1264,17 +1306,23 @@ def recurring_pat(raw: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
+def clean_expr(col: str, alias: str, have: set) -> str:
+    """SQL fragment for one concept: the silo ``<Concept>_clean`` column, when present, is
+    authoritative -- a quarantined (NULL clean) value stays NULL and never falls back to the
+    as-filed raw value (B_check defect 1: coalesce(clean, raw) restored the unit slip)."""
+    return f"{col}_clean AS {alias}" if f"{col}_clean" in have else f"{col} AS {alias}"
+
+
 def load_filings(con, sessions: pd.DatetimeIndex) -> tuple[pd.DataFrame, dict]:
     """All result filings annotated with the causal basis at known_at (F01/F09).
 
     When the snapshot carries silo ``<Concept>_clean`` columns (unit-quarantined
-    series), the cleaned value wins over the as-filed one. Both bases are kept;
-    quarter_facts serves parallel causal series from them.
+    series), the cleaned value is taken as authoritative (NULL stays NULL). Both
+    bases are kept; quarter_facts serves parallel causal series from them.
     """
     have = {r[0] for r in con.execute(
         "SELECT column_name FROM information_schema.columns WHERE table_name='results_key'").fetchall()}
-    clean = lambda col, alias: (f"coalesce({col}_clean, {col}) AS {alias}" if f"{col}_clean" in have  # noqa: E731
-                                else f"{col} AS {alias}")
+    clean = lambda col, alias: clean_expr(col, alias, have)  # noqa: E731
     gnpa = ", PercentageOfGrossNpa AS gnpa_pct" if "PercentageOfGrossNpa" in have else ""
     raw = con.execute(
         f"""SELECT file, trading_isin, taxonomy, consolidated, period_end, fy_start, known_at_utc, known_at_precision,
@@ -1417,9 +1465,21 @@ def load_ar_equity(con, sessions: pd.DatetimeIndex, chosen: pd.DataFrame, xbrl_e
     ).df()
     ar = ar.merge(fw._isin_entity(con), on="isin", how="inner")
     ar["avail_date"] = fw.pit_sessions(ar["known_at_utc"], sessions)
-    basis = (chosen.sort_values("known_at_utc", kind="mergesort")
-             .groupby("entity_id", sort=False)["basis"].last() if "basis" in chosen
-             else chosen.groupby("entity_id")["consolidated"].first())
+    # B_check defect 5: causal basis timeline -- the basis public at each session
+    # (causal_basis_at_known at the filing's session), never the last basis over
+    # the full history deciding earlier AR rows.
+    if "causal_basis_at_known" in chosen and "basis" in chosen and "session_utc" in chosen:
+        basis = (chosen.dropna(subset=["entity_id", "causal_basis_at_known"])
+                 .assign(avail_date=lambda f: pd.to_datetime(f["session_utc"]).dt.tz_localize(None).dt.normalize(),
+                         basis=lambda f: f["causal_basis_at_known"].astype("string"))
+                 [["entity_id", "avail_date", "basis"]]
+                 .sort_values(["entity_id", "avail_date"], kind="mergesort")
+                 .drop_duplicates(["entity_id", "avail_date"], keep="last"))
+    elif "basis" in chosen:
+        basis = (chosen.sort_values("known_at_utc", kind="mergesort")
+                 .groupby("entity_id", sort=False)["basis"].last())
+    else:
+        basis = chosen.groupby("entity_id")["consolidated"].first()
     paid_up = chosen.assign(avail_date=chosen["session_utc"].dt.tz_localize(None).dt.normalize())[
         ["entity_id", "pu", "avail_date"]]
     points, meta = ar_equity_points(ar, basis, xbrl_equity, paid_up)

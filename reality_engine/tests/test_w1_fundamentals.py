@@ -148,3 +148,139 @@ def test_F22_silo_norm_helpers_match_sql_domains():
     for raw, want in [("Rs million", "million"), ("in thousands", "thousand"), ("%", "percent"),
                       ("US$", "other"), ("INR", "INR")]:
         assert silo.unit_norm_py(raw)[0] == want, raw
+
+
+# --- B_check_1 defect tests ------------------------------------------------- #
+
+def test_B1_clean_column_is_authoritative_no_raw_fallback():
+    have = {"RevenueFromOperations_clean"}
+    assert ffs.clean_expr("RevenueFromOperations", "rev", have) == "RevenueFromOperations_clean AS rev"
+    assert ffs.clean_expr("RevenueFromOperations", "rev", set()) == "RevenueFromOperations AS rev"
+    assert ispd.clean_expr("RevenueFromOperations", have) == "RevenueFromOperations_clean"
+    assert ispd.clean_expr("RevenueFromOperations", set()) == "RevenueFromOperations"
+    assert "coalesce" not in ffs.clean_expr("RevenueFromOperations", "rev", have)
+
+
+def test_B1_silo_quarter_facts_quarantined_value_stays_nan():
+    import duckdb
+    con = duckdb.connect()
+    ends = ENDS[:4]
+    # Q1 quarantined: clean NaN, raw poisoned 1000 (the coalesce bug served TTM 1036).
+    df = pd.DataFrame({
+        "entity_id": "e1", "consolidated": "Consolidated", "period_end": ends,
+        "fy_start": "2022-04-01",
+        "known_at_utc": pd.to_datetime(["2022-08-10T10:00", "2022-11-10T10:00",
+                                        "2023-02-10T10:00", "2023-05-10T10:00"], utc=True),
+        "RevenueFromOperations": [1000.0, 11.0, 12.0, 13.0],
+        "RevenueFromOperations_clean": [np.nan, 11.0, 12.0, 13.0],
+        "ProfitLossForPeriod": [100.0, 1.1, 1.2, 1.3],
+        "ProfitLossForPeriod_clean": [np.nan, 1.1, 1.2, 1.3],
+        "ytd_RevenueFromOperations": np.nan, "ytd_RevenueFromOperations_clean": np.nan,
+        "ytd_ProfitLossForPeriod": np.nan, "ytd_ProfitLossForPeriod_clean": np.nan,
+        "Expenses": 8.0, "FinanceCosts": 0.5, "DepreciationDepletionAndAmortisationExpense": 0.5,
+        "PaidUpValueOfEquityShareCapital": 100.0, "PaidUpValueOfEquityShareCapital_clean": 100.0,
+        "FaceValueOfEquityShareCapital": 10.0, "FaceValueOfEquityShareCapital_clean": 10.0,
+    })
+    con.register("rk", df)
+    con.execute("CREATE TABLE results_key AS SELECT * FROM rk")
+    out = silo.build_quarter_facts_from_silo(con)
+    assert not (out["ttm_rev"].fillna(0) >= 100).any(), "quarantined raw revenue leaked into TTM"
+    con.close()
+
+
+def test_B2_results_facts_suspect_sql_matches_parser():
+    import duckdb
+    rows = [("FaceValueOfEquityShareCapital", 134123705.0), ("FaceValueOfEquityShareCapital", 10.0),
+            ("FaceValueOfEquityShareCapital", -2.0), ("FaceValueOfEquityShareCapital", 0.2),
+            ("PaidUpValueOfEquityShareCapital", -5.0), ("PaidUpValueOfEquityShareCapital", 1e9),
+            ("BasicEarningsLossPerShareFromContinuingAndDiscontinuedOperations", 22.7e6),
+            ("BasicEarningsLossPerShareFromContinuingAndDiscontinuedOperations", 5.0),
+            ("PercentageOfGrossNpa", 0.02), ("RevenueFromOperations", 123.0)]
+    con = duckdb.connect()
+    con.register("facts", pd.DataFrame(rows, columns=["concept", "value"]))
+    got = con.execute(f"""SELECT concept, value, {silo.SUSPECT_CASE} AS suspect,
+        CASE WHEN {silo.SUSPECT_CASE} = 1 THEN NULL ELSE value END AS value_clean FROM facts""").df()
+    con.close()
+    for r in got.itertuples(index=False):
+        assert int(r.suspect) == fact_suspect(r.concept, r.value), r
+        assert pd.isna(r.value_clean) if r.suspect else r.value_clean == r.value
+
+
+def test_B3_clean_trading_isin_no_future_window_no_fiat():
+    import duckdb
+    filings = pd.DataFrame({
+        "symbol": ["SYM", "SYM", "SYM", "XYZ"],
+        "isin": ["INE000A00001", "INE000A00001", "BADISIN", "INE000A00001"],
+        "trading_isin": [None, None, "INE000A00001", "INE111C00003"],
+        "period_end": ["2024-06-30", "2023-06-30", "2024-06-30", "2024-06-30"],
+    })
+    src = duckdb.connect()
+    src.execute("CREATE TABLE nse_symbol_isin (symbol VARCHAR, isin VARCHAR, first_date VARCHAR, last_date VARCHAR)")
+    src.execute("INSERT INTO nse_symbol_isin VALUES ('SYM', 'INE000A00001', '2024-01-01', '2024-12-31')")
+    out = silo._clean_trading_isin(filings, src)
+    src.close()
+    # inside the window: resolved and matching
+    assert out["trading_isin_clean"].iloc[0] == "INE000A00001"
+    assert out["same_issuer_clean"].iloc[0] == 1.0 and out["same_issuer_clean_reason"].iloc[0] == "match"
+    # before the window: no future-window pick, stays unresolved NULL
+    assert pd.isna(out["trading_isin_clean"].iloc[1]) and pd.isna(out["same_issuer_clean"].iloc[1])
+    assert out["same_issuer_clean_reason"].iloc[1] == "unresolved"
+    # invalid filing ISIN: NULL + reason, never fiat-True
+    assert pd.isna(out["same_issuer_clean"].iloc[2]) and out["same_issuer_clean_reason"].iloc[2] == "invalid_isin"
+    # unknown symbol, different filed trading_isin: honest mismatch 0
+    assert out["same_issuer_clean"].iloc[3] == 0.0 and out["same_issuer_clean_reason"].iloc[3] == "mismatch"
+
+
+def test_B4_freshness_carries_run_id_and_source():
+    import duckdb
+    from reality_engine.scripts.snapshot_research_tables import add_freshness
+    con = duckdb.connect()
+    con.execute("CREATE TABLE t (known_at_utc TIMESTAMP)")
+    con.execute("INSERT INTO t VALUES ('2026-12-01')")
+    add_freshness(con, log=lambda m: None, run_id="run-xyz")
+    cols = {r[0] for r in con.execute("DESCRIBE freshness").fetchall()}
+    assert {"run_id", "source"} <= cols
+    assert con.execute("SELECT run_id, source FROM freshness WHERE table_name='t'").fetchone() == \
+        ("run-xyz", "snapshot_research_tables:add_freshness")
+    con.close()
+
+
+def test_B5_ar_equity_uses_causal_basis_at_avail_date():
+    ar = pd.DataFrame({
+        "entity_id": ["A", "B"], "fiscal_year": ["2021-03-31", "2021-03-31"],
+        "item": ["Total equity", "Total equity"], "value": [500.0, 500.0],
+        "unit": ["Rs crore", "Rs crore"], "period": ["FY21", "FY21"],
+        "basis": ["consolidated", "consolidated"], "value_check": ["page", "page"],
+        "avail_date": pd.to_datetime(["2021-08-01", "2021-08-01"]),
+    })
+    # A is Consolidated-causal by the AR date; B switches only in 2022, so its
+    # consolidated AR must be rejected in 2021 (the old last-basis pick accepted it).
+    timeline = pd.DataFrame({
+        "entity_id": ["A", "A", "B", "B"],
+        "avail_date": pd.to_datetime(["2021-01-01", "2021-07-01", "2021-01-01", "2022-01-01"]),
+        "basis": ["Standalone", "Consolidated", "Standalone", "Consolidated"],
+    })
+    reference = pd.DataFrame(columns=["entity_id", "equity", "avail_date"])
+    paid_up = pd.DataFrame({"entity_id": ["A", "B"], "pu": [1e9, 1e9],
+                            "avail_date": pd.to_datetime(["2021-02-01"] * 2)})
+    out, meta = ffs.ar_equity_points(ar, timeline, reference, paid_up)
+    assert out["entity_id"].tolist() == ["A"]
+    assert meta["rows_basis_matched"] == 1
+
+
+def test_B5_share_fallback_bounded_and_corporate_action_adjusted():
+    assert ffs.MAX_SHARE_FALLBACK_DAYS == 400
+    events = pd.DataFrame({"entity_id": ["A"], "ex_date": pd.to_datetime(["2024-06-15"]),
+                           "kind": ["split"], "price_factor": [0.1]})  # shares x10
+    filings = pd.DataFrame({
+        "entity_id": ["A", "A", "C", "C"],
+        "period_end": pd.to_datetime(["2024-03-31", "2024-06-30", "2024-03-31", "2025-06-30"]),
+        "known": pd.to_datetime(["2024-05-10", "2024-08-10", "2024-05-10", "2025-08-10"]),
+        "shares": [1e8, np.nan, 1e8, np.nan],
+    })
+    out, counts = ffs.clean_share_counts(filings, events)
+    a_jun = out[(out["entity_id"] == "A")].iloc[1]
+    assert a_jun["shares_clean"] == pytest.approx(1e9)  # 1e8 adjusted x10 for the split before period_end
+    assert a_jun["shares_basis"] == pd.Timestamp("2024-06-30")
+    assert pd.isna(out[(out["entity_id"] == "C")].iloc[1]["shares_clean"])  # 456d stale: expired
+    assert counts["last_verified_fallback"] == 1 and counts["fallback_expired"] == 1

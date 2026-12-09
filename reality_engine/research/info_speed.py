@@ -303,10 +303,17 @@ def clean_shares(pu: pd.Series, fv: pd.Series) -> pd.Series:
     return (pu / fv).where(ok)
 
 
+def clean_expr(col: str, have: set) -> str:
+    """SQL fragment for one concept: the silo ``<Concept>_clean`` column, when present, is
+    authoritative -- a quarantined (NULL clean) value stays NULL and never falls back to the
+    as-filed raw value (B_check defect 1: coalesce(clean, raw) restored the unit slip)."""
+    return f"{col}_clean" if f"{col}_clean" in have else col
+
+
 def load_results(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
     have = {r[0] for r in con.execute(
         "SELECT column_name FROM information_schema.columns WHERE table_name='results_key'").fetchall()}
-    clean = lambda col: f"coalesce({col}_clean, {col})" if f"{col}_clean" in have else col  # noqa: E731
+    clean = lambda col: clean_expr(col, have)  # noqa: E731
     rows = con.execute(f"""
         SELECT trading_isin AS isin, consolidated, period_start, period_end, known_at_utc,
                coalesce(ProfitOrLossAttributableToOwnersOfParent, ProfitLossForPeriod) AS pat,

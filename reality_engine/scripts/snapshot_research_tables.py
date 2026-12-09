@@ -435,13 +435,22 @@ def _add_research_tables(con, sources, log, only):
     return report
 
 
-def add_freshness(con, log=print):
+def add_freshness(con, log=print, run_id=None, source="snapshot_research_tables:add_freshness"):
     """freshness: max known_at_utc per table with known_at_utc, lag vs the newest (F20).
 
     Written on every snapshot build so a lagging research table (results,
     shareholding, AR/decks, announcements) is visible before the panel is built on
     it. Catch-up commands per table are listed in docs/research/REBUILD_2026-12.md.
+    Every row carries run_id and source (B_check defect 4): builders pass their
+    BuildRun id; without one, the latest build_run row in the file is used, else
+    'unknown' (never silently absent).
     """
+    if run_id is None:
+        try:
+            got = con.execute("SELECT run_id FROM build_run LIMIT 1").fetchone()
+            run_id = got[0] if got else "unknown"
+        except Exception:
+            run_id = "unknown"
     rows = []
     for (t,) in con.execute("""
         SELECT table_name FROM information_schema.columns
@@ -454,10 +463,10 @@ def add_freshness(con, log=print):
         rows.append((t, n, mx))
     newest = max((mx for _, _, mx in rows if mx is not None), default=None)
     con.execute("CREATE OR REPLACE TABLE freshness (table_name VARCHAR, n_rows BIGINT, "
-                "max_known_at_utc TIMESTAMP, lag_days BIGINT)")
+                "max_known_at_utc TIMESTAMP, lag_days BIGINT, run_id VARCHAR, source VARCHAR)")
     for t, n, mx in rows:
         lag = (newest - mx).days if mx is not None and newest is not None else None
-        con.execute("INSERT INTO freshness VALUES (?,?,?,?)", [t, n, mx, lag])
+        con.execute("INSERT INTO freshness VALUES (?,?,?,?,?,?)", [t, n, mx, lag, str(run_id), source])
         if lag is not None and lag > 30:
             log(f"  freshness LAG {t}: max known {mx} ({lag}d behind newest {newest}) -- catch-up ingestion needed")
     return rows
