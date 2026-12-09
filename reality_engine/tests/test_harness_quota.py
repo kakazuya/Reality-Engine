@@ -72,18 +72,21 @@ def test_fixed_order_in_the_claude_first_window(tmp_path):
     assert hq.choose(tmp_path, later, later)["pick"] is None  # after the window OpenCode is not used
 
 
-def test_maker_is_free_muse_ember_until_15_dec(tmp_path):
+def test_ember_chains_until_15_dec(tmp_path):
     _cache(tmp_path, "antigravity", [_w("gemini-pro", 10)])
     out = hq.choose(tmp_path, NOW, claude_first_until=None)
-    assert out["maker"] == out["pick"]  # OpenCode cache missing: maker falls back to the verifier pick
+    assert out["maker"] == out["pick"] and out["task_chain"] == []  # no Ember provider on: verifier pick
     _cache(tmp_path, "opencode", [])
     out = hq.choose(tmp_path, NOW, claude_first_until=None)
-    assert out["maker"]["model"] == "opencode/muse-ember-1.1-free"
+    assert [l["model"] for l in out["task_chain"]] == ["opencode/muse-ember-1.1-free", "opencode-go/muse-ember-1.1-free"]
     assert out["pick"]["instanceId"] == "antigravity"  # verifiers unchanged
-    assert out["maker"]["options"] == {"variant": "max"} and "maker_alt" not in out
     _cache(tmp_path, "muse", [])
-    alt = hq.choose(tmp_path, NOW, claude_first_until=None)["maker_alt"]
-    assert alt["instanceId"] == "muse" and alt["options"] == {"reasoningEffort": "max"}
+    out = hq.choose(tmp_path, NOW, claude_first_until=None)
+    assert [l["instanceId"] for l in out["task_chain"]] == ["muse", "opencode", "opencode"]
+    assert [l["model"] for l in out["ember_chain"]] == ["opencode/muse-ember-1.1-free",
+                                                       "opencode-go/muse-ember-1.1-free", "muse-ember-1.1"]
+    assert out["maker"]["options"] == {"reasoningEffort": "max"} and out["maker_alt"]["options"] == {"variant": "max"}
+    assert all(l["options"] in ({"variant": "max"}, {"reasoningEffort": "max"}) for l in out["ember_chain"])
     after = dt.datetime(2026, 12, 16, 0, 0, tzinfo=dt.timezone.utc)
     _cache(tmp_path, "antigravity", [_w("gemini-pro", 10)], checked="2026-12-15T23:30:00Z")
     assert hq.choose(tmp_path, after, claude_first_until=None)["maker"]["instanceId"] == "antigravity"

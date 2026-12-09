@@ -26,6 +26,9 @@ current sign-ins really have. Settings (model, effort) go in `target.options`.
   - direct CLI runs: `opencode run -m opencode/muse-ember-1.1-free#max ...`; `muse exec --model muse-ember-1.1
     --reasoning-effort max ...` (Muse also has `ultra`; Shivam said max)
   The picker (`harness_quota.py`) returns `maker` (OpenCode) and `maker_alt` (Muse Code), both at max.
+- **Ember fallback order** (Shivam 9 Dec), from `harness_quota.py`; move to the next lane only when one is unavailable:
+  - running tasks (workers): `task_chain` = Meta (Muse Code) -> OpenCode Zen -> OpenCode Go
+  - everything else on Ember (heartbeat thread, short calls): `ember_chain` = OpenCode Zen -> OpenCode Go -> Meta
 - **No DeepSeek** until after 15 Dec. No peak/off-peak split this week.
 - **Orchestrator / reviewer** (Shivam 9 Dec correction): `gemini-4-hydrogen` at high through `antigravity_neo` or
   `antigravity` (SV), or `claudeAgent` `claude-sonnet-5-5` at high. No Opus and no Neon as orchestrator until 15 Dec.

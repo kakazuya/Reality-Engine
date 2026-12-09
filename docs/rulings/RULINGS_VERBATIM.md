@@ -133,3 +133,7 @@ Rule: Muse Ember runs at max effort on every device, harness and gateway (OpenCo
 ## 2026-12-09 | Models and keys
 Rule: Kilo is not used for Muse Ember; direct providers only (OpenCode Zen/Go, Meta through Muse Code).
 > forget kilo, we will use the direct provider.
+
+## 2026-12-09 | Models and keys
+Rule: Ember fallback order. General: OpenCode, then OpenCode Go, then Meta direct. Running tasks: Meta's own provider first, then OpenCode (Zen, then Go).
+> Also to note that you have fallback options for Ember at each level. So suppose open code you have put as the highest priority. If open code is not replying as unavailable, you use open code go, and if it is also unavailable, use meta direct. Understood? So there will be 3 levels. But for running tasks, I would flip the priority. For any running task on Ember, use the Meta's own provider as the first priority and then open code as the second priority.
