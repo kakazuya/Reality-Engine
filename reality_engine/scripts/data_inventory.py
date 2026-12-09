@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "reality_engine" / "data"
 RAW = Path("D:/RealityEngine/raw")
 OUT = ROOT / "tasks" / "DATA_INVENTORY.md"
-DOCS = ["AGENTS.md", "tasks/STATE.md", "plugins/reality-data/catalog_descriptions.yaml", "tasks/SCHEMA_FINAL_2026-10-29.md", "docs/W4_DATED_SOURCES.md"]
+DOCS = ["AGENTS.md", "tasks/STATE.md", "plugins/reality-data/catalog_descriptions.yaml", "tasks/SCHEMA_FINAL_2026-10-29.md", "docs/W4_DATED_SOURCES.md", "docs/W4_PIB_NSDL.md", "docs/W4_RBI_ARCHIVE.md"]
 SKIP = ("_fts_", "sqlite_")
 
 
