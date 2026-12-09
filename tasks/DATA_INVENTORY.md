@@ -1,7 +1,7 @@
 # Data inventory: generated, do not edit
 
-Generated 2026-12-09 19:47 IST by `reality_engine/scripts/data_inventory.py`. Check here before saying data is not held. 'Undocumented' means no main doc names it.
-Undocumented: 0 tables and 2 of 33 raw folders.
+Generated 2026-12-10 00:37 IST by `reality_engine/scripts/data_inventory.py`. Check here before saying data is not held. 'Undocumented' means no main doc names it.
+Undocumented: 0 tables and 4 of 37 raw folders.
 
 ## Report tables held cell by cell (`equity_intelligence.mkt_report_cells`)
 
@@ -202,18 +202,50 @@ Undocumented: 0 tables and 2 of 33 raw folders.
 | results_xbrl.db | `filings_isin` | 406,483 | yes |
 | pilot3/pages.db | `doc` | 15,348 | yes |
 | pilot3/pages.db | `doc_page` | 23,259 | yes |
+| w4_sources/ar_2010_2020.db | `ar_index` | 39,105 | yes |
+| w4_sources/ar_2010_2020.db | `ar_texts` | 2,789 | yes |
+| w4_sources/ar_2010_2020.db | `build_run` | 1 | yes |
+| w4_sources/ar_2010_2020.db | `dated_items` | 39,067 | yes |
+| w4_sources/ar_2010_2020.db | `w4_build_meta` | 1 | yes |
+| w4_sources/news_2010_2020.db | `build_run` | 1 | yes |
+| w4_sources/news_2010_2020.db | `dated_items` | 515,624 | yes |
+| w4_sources/news_2010_2020.db | `w4_build_meta` | 1 | yes |
 | w4_sources/news_dated.db | `dated_items` | 665,655 | yes |
 | w4_sources/news_dated.db | `w4_build_meta` | 1 | yes |
+| w4_sources/pib_nsdl_2010_2020.db | `build_run` | 4 | yes |
+| w4_sources/pib_nsdl_2010_2020.db | `dated_items` | 13,308 | yes |
+| w4_sources/pib_nsdl_2010_2020.db | `nsdl_fpi_daily_flows` | 21,511 | yes |
+| w4_sources/pib_nsdl_2010_2020.db | `nsdl_fpi_fortnight_flows` | 8,150 | yes |
+| w4_sources/pib_nsdl_2010_2020.db | `w4_build_meta` | 1 | yes |
 | w4_sources/pib_nsdl_dated.db | `dated_items` | 3,684 | yes |
 | w4_sources/pib_nsdl_dated.db | `nsdl_fpi_daily_flows` | 25,205 | yes |
 | w4_sources/pib_nsdl_dated.db | `nsdl_fpi_fortnight_flows` | 4,052 | yes |
 | w4_sources/pib_nsdl_dated.db | `w4_build_meta` | 1 | yes |
+| w4_sources/policy_2010_2020.db | `build_run` | 1 | yes |
+| w4_sources/policy_2010_2020.db | `dated_items` | 893 | yes |
+| w4_sources/policy_2010_2020.db | `w4_build_meta` | 1 | yes |
 | w4_sources/policy_dated.db | `dated_items` | 26,432 | yes |
 | w4_sources/policy_dated.db | `w4_build_meta` | 1 | yes |
+| w4_sources/rbi_2010_2020.db | `build_run` | 1 | yes |
+| w4_sources/rbi_2010_2020.db | `dated_items` | 33,109 | yes |
+| w4_sources/rbi_2010_2020.db | `w4_build_meta` | 9 | yes |
 | w4_sources/rbi_dated.db | `dated_items` | 14,371 | yes |
 | w4_sources/rbi_dated.db | `w4_build_meta` | 9 | yes |
+| w4_sources/results_2010_2020.db | `build_run` | 3 | yes |
+| w4_sources/results_2010_2020.db | `dated_items` | 22,401 | yes |
+| w4_sources/results_2010_2020.db | `quarterly_results` | 22,401 | yes |
+| w4_sources/results_2010_2020.db | `results_part2_shp` | 8,366 | yes |
+| w4_sources/results_2010_2020.db | `symbol_status` | 495 | yes |
+| w4_sources/results_2010_2020.db | `w4_build_meta` | 2 | yes |
+| w4_sources/sebi_2010_2020.db | `build_run` | 1 | yes |
+| w4_sources/sebi_2010_2020.db | `dated_items` | 19,579 | yes |
+| w4_sources/sebi_2010_2020.db | `w4_build_meta` | 1 | yes |
 | w4_sources/sebi_dated.db | `dated_items` | 11,115 | yes |
 | w4_sources/sebi_dated.db | `w4_build_meta` | 1 | yes |
+| w4_sources/shp_2015_2020.db | `build_run` | 1 | yes |
+| w4_sources/shp_2015_2020.db | `dated_items` | 35,134 | yes |
+| w4_sources/shp_2015_2020.db | `shp_history` | 35,134 | yes |
+| w4_sources/shp_2015_2020.db | `w4_build_meta` | 1 | yes |
 
 ## Raw folders on D
 
@@ -222,6 +254,7 @@ Undocumented: 0 tables and 2 of 33 raw folders.
 | _dedupe | 1 | 0.00 | 2026-10-28 `sha_index.db` | yes |
 | ar_queue | 0 | 0.00 | - | yes |
 | bhavcopy | 30 | 0.01 | 2026-12-05 `ind_close_all_04122026.csv` | yes |
+| commodity_series | 3 | 0.00 | 2026-12-09 `_manifest.csv` | yes |
 | linked_docs | 1 | 0.00 | 2026-11-18 `sha_index.db` | **undocumented** |
 | pilot60_history | 0 | 0.00 | - | yes |
 | raw_market/bse_bhav | 18 | 0.01 | 2026-12-05 `BhavCopy_BSE_CM_0_0_0_20261204_F_0000.CSV` | yes |
@@ -230,10 +263,13 @@ Undocumented: 0 tables and 2 of 33 raw folders.
 | raw_market/bse_corpact | 211 | 0.01 | 2026-12-05 `2026-12-01_2026-12-04.json` | yes |
 | raw_market/bse_deliv | 17 | 0.00 | 2026-12-05 `SCBSEALL_20261204.zip` | yes |
 | raw_market/bse_index | 153 | 0.00 | 2026-12-05 `TE1000_2026.json` | yes |
+| raw_market/bse_industry | 976 | 0.00 | 2026-12-09 `_manifest.csv` | **undocumented** |
 | raw_market/bse_insider | 3 | 0.00 | 2026-12-05 `2026-12-01_2026-12-04.csv` | yes |
 | raw_market/masters | 11 | 0.06 | 2026-10-08 `nse_EQUITY_L.csv` | yes |
 | raw_market/mc_fiidii | 2 | 0.00 | 2026-12-05 `2026.csv` | yes |
 | raw_market/nsdl_fpi_daily | 3 | 0.00 | 2026-12-05 `fpi_daily_2026-12.html` | yes |
+| raw_market/nse_announcements | 153 | 0.03 | 2026-12-09 `coverage_2026-12-09.csv` | yes |
+| raw_market/nse_bhavcopy | 13 | 0.00 | 2026-12-09 `_manifest.csv` | **undocumented** |
 | raw_market/nse_block | 16 | 0.00 | 2026-12-05 `2026-12-04_2026-12-04.csv` | yes |
 | raw_market/nse_bulk | 18 | 0.00 | 2026-12-05 `2026-12-04_2026-12-04.csv` | yes |
 | raw_market/nse_cm_isin | 34 | 0.01 | 2026-12-08 `BhavCopy_NSE_CM_0_0_0_20261108_F_0000.csv.zip` | yes |
