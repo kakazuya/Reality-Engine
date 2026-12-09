@@ -4036,6 +4036,13 @@ def lock_strategy(spec_path: Path, version: str, snapshot: Path, panel: Path,
     rec["engine_signature"] = locked_signature(spec)
     rec["engine_signature_fields_excluded"] = sorted(LOCK_SIGNATURE_EXCLUDE)
     rec_path.write_text(json.dumps(rec, indent=1, sort_keys=True), encoding="utf-8")
+    seal = subprocess.run([sys.executable, "-m", "reality_engine.research.strategy_check", "seal",
+                           str(rec_path)], capture_output=True, text=True)
+    if seal.returncode != 0:
+        sys.stderr.write(seal.stderr)
+        print(json.dumps({"status": "error", "error": "strategy_check seal failed"}))
+        return seal.returncode
+    rec = json.loads(rec_path.read_text(encoding="utf-8"))
     print(json.dumps({"status": "locked", "lock_id": version, "record": str(rec_path),
                       "engine_signature": rec["engine_signature"]}))
     return 0

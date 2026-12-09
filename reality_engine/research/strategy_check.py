@@ -49,15 +49,47 @@ score columns, unknown spec keys, and future-outcome columns anywhere a
 signal input is taken. ``phase`` learn/check/prove all run the one
 2021-2025 path and slice it, exactly as the engine does.
 
+Windowed runs (T-295): ``check ... --window live --lock-file LOCK.json``
+recomputes the 2026 window (2026-01-01 to the last day of data) from
+Rs 1 crore cash, but only after the engine's one logged look: the lock
+must verify, carry an ``engine_signature``, match the spec on the command
+line, and ``live_looks.jsonl`` must hold exactly one entry for its
+``lock_id``. ``--window-start/--window-end`` entirely before 2026-01-01
+runs a fresh-cash research window with no lock. First-signal rule: the
+engine's rule, same as the legacy prove path — the last panel signal
+before the window trades at the window's first session (for 2026, the
+2025-12-31 signal builds the book on the first 2026 session), later
+in-window signals rebalance as usual, and the daily gate/universe tests
+apply from the first window day (their histories still come from the
+full loaded data). ``--first-signal in_window`` keeps the alternative
+in-window-signals-only reading selectable for analysis; it is refused
+for ``--window live``. The result reports one window (``live`` or
+``custom``) with totals and per-index beaten verdicts. A window touching
+2026 without ``--window live`` is refused.
+
 CLI::
 
     python -m reality_engine.research.strategy_check check SPEC.json \
         --snapshot SNAP.duckdb --panel PANEL.parquet \
         [--extra-feature EXTRA.parquet ...] [--expect EXPECT.json] [--out R.json]
+    python -m reality_engine.research.strategy_check check SPEC.json \
+        --snapshot SNAP.duckdb --panel PANEL.parquet \
+        [--extra-feature EXTRA.parquet ...] --window live \
+        --lock-file LOCK.json [--live-looks LOOKS.jsonl] [--out R.json]
+    python -m reality_engine.research.strategy_check check SPEC.json \
+        --snapshot SNAP.duckdb --panel PANEL.parquet \
+        [--extra-feature EXTRA.parquet ...] \
+        --window-start YYYY-MM-DD --window-end YYYY-MM-DD [--out R.json]
     python -m reality_engine.research.strategy_check lock SPEC.json \
         --version v1 --out LOCKS_DIR --snapshot SNAP --panel PANEL \
         [--extra-feature EXTRA.parquet ...]
     python -m reality_engine.research.strategy_check verify LOCK.json
+    python -m reality_engine.research.strategy_check seal LOCK.json
+
+``seal`` recomputes and stores ``record_sha256`` (over lock_id,
+engine_signature, spec_sha256 and the input file hashes) in a lock
+record; ``factor_loop lock`` calls it after adding ``lock_id`` and
+``engine_signature`` to the record this tool writes.
 
 Run tests with an empty ``REALITY_DATA_ROOT`` and ``PYTHONPATH=.``.
 """
@@ -97,6 +129,8 @@ WINDOWS: Dict[str, Tuple[str, str]] = {
     "check": ("2024-01-01", "2025-12-31"),
     "prove": ("2021-01-01", "2025-12-31"),
 }
+LIVE_START = "2026-01-01"
+DEFAULT_LIVE_LOOKS = Path("D:/RealityEngine/objective/live_looks.jsonl")
 INDEX5: Tuple[str, ...] = (
     "NIFTY SMALLCAP 250", "BSE 250 SMALLCAP", "NIFTY MIDCAP 150",
     "BSE SENSEX", "BSE IPO",
@@ -860,14 +894,40 @@ def _gate_states(vals: Sequence[float], sma_days: int, confirm_days: int) -> Lis
     return out
 
 
-def run_book(spec: CheckedSpec, panel: pd.DataFrame, market: Market) -> Dict[str, Any]:
+FIRST_SIGNAL_MODES = ("pre_window", "in_window")
+
+
+def run_book(spec: CheckedSpec, panel: pd.DataFrame, market: Market,
+             window: Optional[Tuple[str, str]] = None,
+             first_signal: str = "pre_window") -> Dict[str, Any]:
+    """Run the day-loop book.
+
+    ``window=None`` is the legacy prove path (2021-2025). A ``(lo, hi)``
+    window starts a fresh Rs 1 crore cash book on its first session; the
+    gate and ADV histories still come from the full market/index data
+    loaded into ``market``. First-signal rule (engine rule, the default):
+    the last panel signal before the window maps onto the window's first
+    session, exactly as the legacy path (and the engine) do — for a 2026
+    window that is the 2025-12-31 signal. ``first_signal="in_window"``
+    (analysis only, refused for live) instead uses only signals dated
+    inside the window, so the book sits in cash until the first
+    in-window signal trades at the next session.
+    """
+    if first_signal not in FIRST_SIGNAL_MODES:
+        raise ValueError(f"first_signal must be one of {FIRST_SIGNAL_MODES}, got {first_signal!r}")
     ranked_by_date, veto_by_date = prepare_signals(spec, panel)
-    lo, hi = WINDOWS["prove"]
+    windowed = window is not None
+    if windowed:
+        lo, hi = str(window[0])[:10], str(window[1])[:10]
+    else:
+        lo, hi = WINDOWS["prove"]
     days = [d for d in market.days if lo <= d <= hi]
     if len(days) < 2:
         raise ValueError(f"insufficient trading days in window {lo}..{hi}: {len(days)}")
     exec_by_day: Dict[str, str] = {}
     for s_date in sorted(ranked_by_date):
+        if windowed and first_signal == "in_window" and not (lo <= str(s_date)[:10] <= hi):
+            continue
         pos = bisect.bisect_right(days, s_date)
         if pos < len(days):
             exec_by_day[days[pos]] = s_date
@@ -1376,13 +1436,13 @@ def run_book(spec: CheckedSpec, panel: pd.DataFrame, market: Market) -> Dict[str
 # --------------------------------------------------------------------------- #
 # Windows, indices, verdict legs, and the full check result
 # --------------------------------------------------------------------------- #
-def _index_stats(market: Market, name: str, window: str) -> Dict[str, Any]:
-    lo, hi = WINDOWS[window]
+def _index_stats_range(market: Market, name: str, lo: str, hi: str) -> Dict[str, Any]:
     pairs = [(str(d)[:10], float(v)) for d, v in market.index_series.get(name, [])
              if lo <= str(d)[:10] <= hi]
     if len(pairs) < 3:
         return {"cagr": float("nan"), "sharpe_ann": float("nan"), "max_dd": float("nan"),
-                "after_tax_cagr": float("nan"), "n": len(pairs)}
+                "after_tax_cagr": float("nan"), "total_return": float("nan"),
+                "n": len(pairs)}
     st = slice_stats([p[0] for p in pairs], [p[1] for p in pairs])
     gross_mult = pairs[-1][1] / pairs[0][1] if pairs[0][1] > 0 else float("nan")
     net_mult = buy_hold_after_tax_multiple(pairs[0][0], pairs[-1][0], gross_mult,
@@ -1390,7 +1450,14 @@ def _index_stats(market: Market, name: str, window: str) -> Dict[str, Any]:
     years = float(st.get("years") or float("nan"))
     at_cagr = float(net_mult ** (1.0 / years) - 1.0) \
         if years and math.isfinite(years) and net_mult > 0 else float("nan")
-    return {**st, "after_tax_cagr": at_cagr, "gross_multiple": gross_mult}
+    return {**st, "after_tax_cagr": at_cagr, "gross_multiple": gross_mult,
+            "total_return": float(gross_mult - 1.0) if math.isfinite(gross_mult)
+            else float("nan")}
+
+
+def _index_stats(market: Market, name: str, window: str) -> Dict[str, Any]:
+    lo, hi = WINDOWS[window]
+    return _index_stats_range(market, name, lo, hi)
 
 
 def _clean(obj: Any) -> Any:
@@ -1408,7 +1475,57 @@ def _clean(obj: Any) -> Any:
     return obj
 
 
-def compute_result(spec: CheckedSpec, panel: pd.DataFrame, market: Market) -> Dict[str, Any]:
+def _beaten_legs(sst: Mapping[str, Any], ist: Mapping[str, Any]) -> Dict[str, bool]:
+    def _depth(x: Any) -> float:
+        return abs(float(x)) if x is not None and math.isfinite(float(x)) else float("nan")
+
+    def _fin(x: Any) -> bool:
+        return x is not None and math.isfinite(float(x))
+
+    return {
+        "cagr": bool(_fin(sst.get("cagr")) and _fin(ist.get("cagr"))
+                     and float(sst["cagr"]) > float(ist["cagr"])),
+        "sharpe": bool(_fin(sst.get("sharpe_ann")) and _fin(ist.get("sharpe_ann"))
+                       and float(sst["sharpe_ann"]) > float(ist["sharpe_ann"])),
+        "drawdown": bool(_depth(sst.get("max_dd")) <= _depth(ist.get("max_dd"))),
+    }
+
+
+def _total_return(navs: Sequence[float]) -> float:
+    if len(navs) < 2 or float(navs[0]) <= 0.0:
+        return float("nan")
+    return float(navs[-1]) / float(navs[0]) - 1.0
+
+
+def _refuse_2026_window(lo: str, hi: str, label: Optional[str],
+                        live_authorized: bool) -> None:
+    """Function-level live guard: a window touching 2026 (hi >= 2026-01-01,
+    or labelled live) computes only through the guarded live path, which
+    sets ``live_authorized`` after :func:`check_live_lock` passes."""
+    if live_authorized:
+        return
+    if hi >= LIVE_START or label == "live":
+        raise ValueError(
+            f"refusing window {lo}..{hi}: it touches 2026; a 2026 window runs only "
+            "through the guarded live path (verified lock with engine_signature, "
+            "matching loaded files, exactly one logged engine look) — "
+            "use `check --window live --lock-file LOCK.json`")
+
+
+def compute_result(spec: CheckedSpec, panel: pd.DataFrame, market: Market,
+                   window: Optional[Tuple[str, str]] = None,
+                   window_label: Optional[str] = None,
+                   first_signal: str = "pre_window",
+                   live_authorized: bool = False) -> Dict[str, Any]:
+    """Legacy (``window=None``) learn/check/prove result, or a single
+    windowed result labelled ``live``/``custom`` when ``window`` is given.
+    ``live_authorized`` is internal: only the verified live path sets it."""
+    if window is not None:
+        _refuse_2026_window(str(window[0])[:10], str(window[1])[:10],
+                            window_label, live_authorized)
+        return _compute_windowed_result(spec, panel, market, window,
+                                        window_label or "custom",
+                                        first_signal=first_signal)
     book = run_book(spec, panel, market)
     dates = book["dates"]
     windows: Dict[str, Any] = {}
@@ -1429,29 +1546,10 @@ def compute_result(spec: CheckedSpec, panel: pd.DataFrame, market: Market) -> Di
         for w in ("learn", "check", "prove"):
             ist = _index_stats(market, name, w)
             sst = strat_by_window[w]
-
-            def _depth(x: Any) -> float:
-                return abs(float(x)) if x is not None and math.isfinite(float(x)) else float("nan")
-
-            beaten = bool(
-                math.isfinite(float(sst["cagr"])) and math.isfinite(float(ist["cagr"]))
-                and float(sst["cagr"]) > float(ist["cagr"])
-                and math.isfinite(float(sst["sharpe_ann"])) and math.isfinite(float(ist["sharpe_ann"]))
-                and float(sst["sharpe_ann"]) > float(ist["sharpe_ann"])
-                and _depth(sst["max_dd"]) <= _depth(ist["max_dd"]))
+            leg = _beaten_legs(sst, ist)
+            beaten = bool(leg["cagr"] and leg["sharpe"] and leg["drawdown"])
             beat_all = beat_all and beaten
-            per[w] = {
-                "strategy": sst, "index": ist, "beaten": beaten,
-                "legs": {
-                    "cagr": bool(math.isfinite(float(sst["cagr"]))
-                                 and math.isfinite(float(ist["cagr"]))
-                                 and float(sst["cagr"]) > float(ist["cagr"])),
-                    "sharpe": bool(math.isfinite(float(sst["sharpe_ann"]))
-                                   and math.isfinite(float(ist["sharpe_ann"]))
-                                   and float(sst["sharpe_ann"]) > float(ist["sharpe_ann"])),
-                    "drawdown": bool(_depth(sst["max_dd"]) <= _depth(ist["max_dd"])),
-                },
-            }
+            per[w] = {"strategy": sst, "index": ist, "beaten": beaten, "legs": leg}
         indices[name] = per
         legs[name] = {w: {"beaten": per[w]["beaten"], "legs": per[w]["legs"]}
                       for w in per}
@@ -1491,12 +1589,111 @@ def compute_result(spec: CheckedSpec, panel: pd.DataFrame, market: Market) -> Di
     return _clean(result)
 
 
+def _compute_windowed_result(spec: CheckedSpec, panel: pd.DataFrame, market: Market,
+                             window: Tuple[str, str], label: str,
+                             first_signal: str = "pre_window") -> Dict[str, Any]:
+    lo, hi = str(window[0])[:10], str(window[1])[:10]
+    book = run_book(spec, panel, market, window=(lo, hi), first_signal=first_signal)
+    dates = book["dates"]
+    st_at = dict(slice_stats(dates, book["nav_after_tax"]))
+    st_pt = dict(slice_stats(dates, book["nav_pre_tax"]))
+    st_at["total_return"] = _total_return(book["nav_after_tax"])
+    st_pt["total_return"] = _total_return(book["nav_pre_tax"])
+    indices: Dict[str, Any] = {}
+    legs: Dict[str, Any] = {}
+    n_beaten = 0
+    for name in INDEX5:
+        ist = _index_stats_range(market, name, lo, hi)
+        leg = _beaten_legs(st_at, ist)
+        beaten = bool(leg["cagr"] and leg["sharpe"] and leg["drawdown"])
+        indices[name] = {label: {"strategy": st_at, "index": ist,
+                                 "beaten": beaten, "legs": leg}}
+        legs[name] = {label: {"beaten": beaten, "legs": leg}}
+        if beaten:
+            n_beaten += 1
+    result = {
+        "spec": spec.to_dict(),
+        "spec_sha256": spec_sha256(spec),
+        "window": {"label": label, "start": lo, "end": hi, "first_signal": first_signal},
+        "strategy": {
+            "windows": {label: {"after_tax": st_at, "pre_tax": st_pt}},
+            "costs_inr": book["costs_inr"],
+            "taxes_inr": book["taxes_inr"],
+            "trades": book["trades"],
+            "days_in_cash": book["days_in_cash"],
+            "days_cash_over_half": book["days_cash_over_half"],
+            "avg_cash_share": book["avg_cash_share"],
+            "daily_rule_trades": book["daily_rule_trades"],
+            "gate_off_days": book["gate_off_days"],
+            "turnover": book["turnover"],
+            "counts": book["counts"],
+            "total_return": st_at["total_return"],
+            "total_return_pre_tax": st_pt["total_return"],
+            "final_nav_inr": float(book["nav_after_tax"][-1]) if book["nav_after_tax"] else None,
+            "final_nav_pre_tax_inr": float(book["nav_pre_tax"][-1]) if book["nav_pre_tax"] else None,
+            "v3": book["v3"],
+        },
+        "indices": indices,
+        "verdict": {
+            "legs": legs,
+            "n_beaten": int(n_beaten),
+            "passes_all_five": bool(n_beaten == len(INDEX5)),
+        },
+        "nav_path": {
+            "dates": list(dates),
+            "after_tax": [float(x) for x in book["nav_after_tax"]],
+            "pre_tax": [float(x) for x in book["nav_pre_tax"]],
+        },
+    }
+    return _clean(result)
+
+
 def run_check(spec_raw: Mapping[str, Any], snapshot: Path, panel_path: Path,
               extra_paths: Sequence[Path] = ()) -> Dict[str, Any]:
     spec = parse_spec(spec_raw)
     panel = load_panel(Path(panel_path), [Path(p) for p in extra_paths or ()])
     market = load_market(Path(snapshot), panel)
     return compute_result(spec, panel, market)
+
+
+def run_check_windowed(spec_raw: Mapping[str, Any], snapshot: Path, panel_path: Path,
+                       extra_paths: Sequence[Path] = (),
+                       window: Tuple[str, Optional[str]] = (LIVE_START, None),
+                       window_label: Optional[str] = None,
+                       first_signal: str = "pre_window",
+                       live_authorized: bool = False) -> Dict[str, Any]:
+    """Windowed recomputation. ``window[1] is None`` (live) ends the window
+    on the last day present in the loaded market data. A window touching
+    2026 is refused here (before any file is read) unless
+    ``live_authorized`` — set only by :func:`run_live_check` after the
+    full live guard passes."""
+    lo0 = str(window[0])[:10]
+    hi0 = str(window[1])[:10] if window[1] else None
+    if not live_authorized and (lo0 >= LIVE_START or (hi0 is not None and hi0 >= LIVE_START)):
+        _refuse_2026_window(lo0, hi0 or lo0, window_label, live_authorized)
+    spec = parse_spec(spec_raw)
+    panel = load_panel(Path(panel_path), [Path(p) for p in extra_paths or ()])
+    market = load_market(Path(snapshot), panel)
+    lo = lo0
+    hi = hi0 if hi0 else (market.days[-1] if market.days else lo)
+    label = window_label or ("live" if lo == LIVE_START and not window[1] else "custom")
+    return compute_result(spec, panel, market, window=(lo, hi), window_label=label,
+                          first_signal=first_signal, live_authorized=live_authorized)
+
+
+def run_live_check(spec_raw: Mapping[str, Any], snapshot: Path, panel_path: Path,
+                   extra_paths: Sequence[Path] = (), *,
+                   lock_path: Path,
+                   live_looks_path: Path = DEFAULT_LIVE_LOOKS) -> Dict[str, Any]:
+    """The guarded live path — the only caller allowed to set
+    ``live_authorized``: verify the lock, bind the files actually loaded
+    to it, require exactly one logged engine look, then recompute 2026."""
+    check_live_lock(spec_raw, Path(lock_path), Path(live_looks_path),
+                    snapshot_path=Path(snapshot), panel_path=Path(panel_path),
+                    extra_paths=[Path(p) for p in extra_paths or ()])
+    return run_check_windowed(
+        spec_raw, Path(snapshot), Path(panel_path), list(extra_paths or ()),
+        window=(LIVE_START, None), window_label="live", live_authorized=True)
 
 
 # --------------------------------------------------------------------------- #
@@ -1549,12 +1746,12 @@ def extract_expected(expect: Any) -> Tuple[Dict[str, float], List[str]]:
         for container_key in ("windows", "strategy"):
             cont = src.get(container_key)
             if isinstance(cont, Mapping):
-                for w in ("learn", "check", "prove"):
+                for w in ("learn", "check", "prove", "live", "custom"):
                     sub = cont.get(w)
                     if isinstance(sub, Mapping):
                         inner = sub.get("after_tax") if isinstance(sub.get("after_tax"), Mapping) else sub
                         out[w] = inner
-        for w in ("learn", "check", "prove"):
+        for w in ("learn", "check", "prove", "live", "custom"):
             sub = src.get(w)
             if isinstance(sub, Mapping):
                 inner = sub.get("after_tax") if isinstance(sub.get("after_tax"), Mapping) else sub
@@ -1572,7 +1769,7 @@ def extract_expected(expect: Any) -> Tuple[Dict[str, float], List[str]]:
                         consumed.add((w, k))
                     break
     flat = expect
-    for w in ("learn", "check", "prove"):
+    for w in ("learn", "check", "prove", "live", "custom"):
         for metric, keys in (
                 ("cagr", (f"{w}_cagr", f"cagr_{w}")),
                 ("sharpe_ann", (f"{w}_sharpe_ann", f"{w}_sharpe", f"sharpe_{w}")),
@@ -1619,6 +1816,7 @@ def extract_expected(expect: Any) -> Tuple[Dict[str, float], List[str]]:
             consumed.add(key)
     unmapped = [str(k) for k in flat if k not in consumed
                 and k not in ("windows", "strategy", "learn", "check", "prove",
+                              "live", "custom", "window",
                               "after_tax", "pre_tax", "verdict", "indices",
                               "nav_path", "spec", "spec_sha256")]
     return exp, unmapped
@@ -1764,6 +1962,49 @@ def _diff_paths(a: Any, b: Any, prefix: str = "", limit: int = 10) -> List[str]:
     return [] if a == b else [prefix or "$"]
 
 
+def _record_payload(record: Mapping[str, Any]) -> Dict[str, Any]:
+    """Identity fields sealed by ``record_sha256``: who the lock is
+    (lock_id, engine signature), which spec, and which input files."""
+    return {
+        "lock_id": record.get("lock_id") or record.get("lock_version"),
+        "engine_signature": record.get("engine_signature"),
+        "spec_sha256": record.get("spec_sha256"),
+        "snapshot_sha256": (record.get("snapshot") or {}).get("sha256")
+        if isinstance(record.get("snapshot"), Mapping) else None,
+        "panel_sha256": (record.get("panel") or {}).get("sha256")
+        if isinstance(record.get("panel"), Mapping) else None,
+        "extra_feature_sha256s": [
+            (f or {}).get("sha256") if isinstance(f, Mapping) else None
+            for f in record.get("extra_features") or []],
+    }
+
+
+def _record_sha256(record: Mapping[str, Any]) -> str:
+    return hashlib.sha256(canonical_json(_record_payload(record)).encode("utf-8")).hexdigest()
+
+
+def seal_record(record: Mapping[str, Any]) -> Dict[str, Any]:
+    """Return a copy of a lock record with ``record_sha256`` (re)computed
+    over its identity fields. This detects accidental or casual edits;
+    it is not a signature — anyone can recompute it."""
+    out = dict(record)
+    out["record_sha256"] = _record_sha256(out)
+    return out
+
+
+def seal_lock(lock_path: Path) -> Dict[str, Any]:
+    """Recompute and store ``record_sha256`` in the lock file at
+    ``lock_path``; returns the updated record. ``factor_loop lock``
+    calls this after adding ``lock_id``/``engine_signature``."""
+    lock_path = Path(lock_path)
+    record = json.loads(lock_path.read_text(encoding="utf-8"))
+    if not isinstance(record, Mapping):
+        raise ValueError(f"lock file {lock_path} must hold one JSON object")
+    sealed = seal_record(record)
+    lock_path.write_text(json.dumps(sealed, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+    return sealed
+
+
 def write_lock(spec_raw: Mapping[str, Any], version: str, out: Path,
                snapshot: Path, panel_path: Path,
                extra_paths: Sequence[Path] = ()) -> Tuple[Path, Dict[str, Any]]:
@@ -1788,6 +2029,10 @@ def write_lock(spec_raw: Mapping[str, Any], version: str, out: Path,
         "numbers_sha256": _numbers_sha256(
             _numbers_payload(checker_block, indices_metrics)),
     }
+    # Sealed here over lock_version-as-lock_id with no engine_signature
+    # yet; `factor_loop lock` adds lock_id/engine_signature and re-seals
+    # (seal_lock), and `verify` checks this hash on every record.
+    record["record_sha256"] = _record_sha256(record)
     out_path = Path(out)
     if out_path.suffix == ".json":
         target = out_path
@@ -1858,6 +2103,27 @@ def verify_lock(lock_path: Path, recompute: bool = False) -> Dict[str, Any]:
                        "actual_sha256": actual_numbers,
                        "pass": bool(actual_numbers == record.get("numbers_sha256"))})
 
+    # Identity: the record's lock_id must equal the file's stem (a record
+    # copied/renamed under another name is refused), and record_sha256
+    # must seal lock_id/engine_signature/spec_sha256/file hashes.
+    lock_id_val = record.get("lock_id") or record.get("lock_version")
+    stem_ok = bool(lock_id_val) and str(lock_id_val) == Path(lock_path).stem
+    checks.append({"item": "lock_id_stem", "path": None,
+                   "expected": Path(lock_path).stem,
+                   "actual": str(lock_id_val) if lock_id_val else None,
+                   "pass": bool(stem_ok),
+                   "note": None if stem_ok else
+                   "lock_id in the record does not equal the lock file stem"})
+    if not record.get("record_sha256"):
+        checks.append({"item": "record_sha256", "path": None, "pass": False,
+                       "note": "lock lacks record_sha256; seal or re-lock it"})
+    else:
+        actual_record = _record_sha256(record)
+        checks.append({"item": "record_sha256", "path": None,
+                       "expected_sha256": record.get("record_sha256"),
+                       "actual_sha256": actual_record,
+                       "pass": bool(actual_record == record.get("record_sha256"))})
+
     if recompute:
         try:
             snap_path = Path(str((record.get("snapshot") or {})["path"]))
@@ -1881,6 +2147,166 @@ def verify_lock(lock_path: Path, recompute: bool = False) -> Dict[str, Any]:
 
 
 # --------------------------------------------------------------------------- #
+# Live-window guard (T-295): recompute only after the one logged engine look
+# --------------------------------------------------------------------------- #
+def _count_live_looks(lock_id: str, live_looks: Path) -> int:
+    """Number of live-look entries logged for ``lock_id`` (0 if file absent).
+
+    Fail closed: a malformed line (not a JSON object with a string
+    ``lock_id``) raises ValueError instead of being skipped, and lock ids
+    are compared exactly (no stripping, no coercion)."""
+    p = Path(live_looks)
+    if not p.exists():
+        return 0
+    n = 0
+    try:
+        text = p.read_bytes().decode("utf-8")  # strict: an invalid byte is a malformed file
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"malformed live-looks file {p}: not valid UTF-8 ({exc})") from exc
+    for i, line in enumerate(text.splitlines(), start=1):
+        if not line.strip():
+            raise ValueError(f"malformed line {i} in live-looks file {p}: blank line")
+        try:
+            entry = json.loads(line)
+        except ValueError as exc:
+            raise ValueError(f"malformed line {i} in live-looks file {p}: {exc}") from exc
+        if not isinstance(entry, Mapping) or not isinstance(entry.get("lock_id"), str):
+            raise ValueError(
+                f"malformed line {i} in live-looks file {p}: "
+                "expected a JSON object with a string lock_id")
+        if entry["lock_id"] == lock_id:
+            n += 1
+    return n
+
+
+def _loaded_file_sha256(cli_path: Path, frec: Any, what: str) -> str:
+    """SHA-256 of the file actually passed on the command line. When it is
+    the locked path itself, ``verify`` already hashed it, so reuse that;
+    a substituted copy at another path is hashed here and compared."""
+    cli_path = Path(cli_path)
+    if not cli_path.exists():
+        raise ValueError(f"--window live: {what} file passed on the command line "
+                         f"does not exist: {cli_path}")
+    locked_path = frec.get("path") if isinstance(frec, Mapping) else None
+    if locked_path and cli_path.resolve() == Path(str(locked_path)).resolve():
+        return str(frec.get("sha256"))
+    return sha256_file(cli_path)
+
+
+def check_live_lock(spec_raw: Mapping[str, Any], lock_path: Path,
+                    live_looks_path: Path = DEFAULT_LIVE_LOOKS,
+                    snapshot_path: Optional[Path] = None,
+                    panel_path: Optional[Path] = None,
+                    extra_paths: Optional[Sequence[Path]] = None) -> Dict[str, Any]:
+    """Refuse (ValueError) unless the lock verifies, carries an
+    ``engine_signature`` sealed by a matching ``record_sha256``, matches
+    ``spec_raw``, the files actually loaded (``snapshot_path``,
+    ``panel_path``, ``extra_paths`` — when given) hash to the locked
+    hashes with exactly the locked extra-feature set, and exactly one
+    engine look is already logged for its ``lock_id``. Returns the lock
+    record. This tool never writes a look; it only recomputes after one."""
+    lock_path = Path(lock_path)
+    if not lock_path.exists():
+        raise ValueError(f"--window live needs a readable --lock-file: {lock_path} does not exist")
+    try:
+        record = json.loads(lock_path.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise ValueError(f"lock file {lock_path} is not valid JSON: {exc}") from exc
+    if not isinstance(record, Mapping):
+        raise ValueError(f"lock file {lock_path} must hold one JSON object")
+    outcome = verify_lock(lock_path)
+    if outcome["overall"] != "PASS":
+        failing = [str(c.get("item")) for c in outcome["checks"] if not c.get("pass")]
+        raise ValueError(
+            f"lock record {lock_path} does not verify (failing: {failing}); "
+            "the locked spec or an input file changed since locking")
+    sig = record.get("engine_signature")
+    if not sig or not str(sig).strip():
+        raise ValueError(
+            f"lock record {lock_path} has no engine_signature; "
+            "re-lock with the engine lock command before any live recomputation")
+    if not record.get("record_sha256"):
+        raise ValueError(
+            f"lock record {lock_path} has no record_sha256; "
+            "seal it (`strategy_check seal`) or re-lock before any live recomputation")
+    if _record_sha256(record) != record.get("record_sha256"):
+        raise ValueError(
+            f"lock record {lock_path} record_sha256 does not match its identity "
+            "fields (lock_id/engine_signature/spec_sha256/input hashes were edited); "
+            "seal or re-lock it before any live recomputation")
+    lock_id = record.get("lock_id") or record.get("lock_version")
+    if not lock_id or not str(lock_id).strip():
+        raise ValueError(f"lock record {lock_path} has no lock_id; cannot check the logged engine look")
+    lock_id = str(lock_id)
+    cli_spec = parse_spec(spec_raw)
+    try:
+        stored_spec = parse_spec(record.get("spec") or {})
+    except ValueError as exc:
+        raise ValueError(f"lock record {lock_path} spec does not parse: {exc}") from exc
+    if spec_sha256(cli_spec) != spec_sha256(stored_spec):
+        raise ValueError(
+            f"spec does not match lock record {lock_path} "
+            f"(spec_sha256 {spec_sha256(cli_spec)} vs lock {record.get('spec_sha256')}); "
+            "--window live recomputes the locked spec only")
+    # Bind the files actually loaded to the lock: not only the paths
+    # recorded in the lock must still hash correctly (verify above), the
+    # --snapshot/--panel/--extra-feature files handed to this run must be
+    # those files, and the extra-feature set must match exactly.
+    if snapshot_path is not None:
+        actual = _loaded_file_sha256(Path(snapshot_path), record.get("snapshot"), "snapshot")
+        want = (record.get("snapshot") or {}).get("sha256") \
+            if isinstance(record.get("snapshot"), Mapping) else None
+        if actual != want:
+            raise ValueError(
+                f"snapshot file passed on the command line ({snapshot_path}, sha256 {actual}) "
+                f"does not match the lock record ({want}); refusing substituted input")
+    if panel_path is not None:
+        actual = _loaded_file_sha256(Path(panel_path), record.get("panel"), "panel")
+        want = (record.get("panel") or {}).get("sha256") \
+            if isinstance(record.get("panel"), Mapping) else None
+        if actual != want:
+            raise ValueError(
+                f"panel file passed on the command line ({panel_path}, sha256 {actual}) "
+                f"does not match the lock record ({want}); refusing substituted input")
+    if extra_paths is not None:
+        locked_extras = list(record.get("extra_features") or [])
+        if len(extra_paths) != len(locked_extras):
+            raise ValueError(
+                f"extra-feature files passed on the command line ({len(extra_paths)}) do not "
+                f"match the lock record set ({len(locked_extras)}); refusing substituted input")
+        actual_hashes = sorted(
+            _loaded_file_sha256(Path(p), locked_extras[i], f"extra-feature[{i}]")
+            if i < len(locked_extras) else sha256_file(Path(p))
+            for i, p in enumerate(extra_paths))
+        want_hashes = sorted(
+            str((f or {}).get("sha256")) if isinstance(f, Mapping) else ""
+            for f in locked_extras)
+        if actual_hashes != want_hashes:
+            raise ValueError(
+                "extra-feature files passed on the command line do not match the lock "
+                f"record set (sha256 {actual_hashes} vs locked {want_hashes}); "
+                "refusing substituted input")
+    n_looks = _count_live_looks(lock_id, Path(live_looks_path))
+    if n_looks != 1:
+        raise ValueError(
+            f"--window live requires exactly one logged engine look for lock {lock_id!r} "
+            f"in {live_looks_path}; found {n_looks}. This tool never authorises a look: "
+            "the engine's blind run must have happened first")
+    return dict(record)
+
+
+def _validate_window_dates(start: str, end: str) -> Tuple[str, str]:
+    try:
+        lo = _d(start).isoformat()
+        hi = _d(end).isoformat()
+    except (ValueError, TypeError) as exc:
+        raise ValueError(f"window dates must be YYYY-MM-DD (got start={start!r}, end={end!r}): {exc}") from exc
+    if lo > hi:
+        raise ValueError(f"window start {lo} is after window end {hi}")
+    return lo, hi
+
+
+# --------------------------------------------------------------------------- #
 # CLI
 # --------------------------------------------------------------------------- #
 def _load_json(path: Path) -> Any:
@@ -1889,10 +2315,12 @@ def _load_json(path: Path) -> Any:
 
 def _summary_line(result: Mapping[str, Any]) -> str:
     strat = result.get("strategy") or {}
-    prove = (((strat.get("windows") or {}).get("prove") or {}).get("after_tax") or {})
+    win = result.get("window") or {}
+    label = str(win.get("label") or "prove")
+    prove = (((strat.get("windows") or {}).get(label) or {}).get("after_tax") or {})
     v3 = strat.get("v3") or {}
     parts = [
-        f"prove CAGR={prove.get('cagr')}",
+        f"{label} CAGR={prove.get('cagr')}",
         f"Sharpe={prove.get('sharpe_ann')}",
         f"maxDD={prove.get('max_dd')}",
         f"costs=Rs {strat.get('costs_inr')}",
@@ -1922,6 +2350,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_check.add_argument("--expect", default=None,
                          help="EXPECT.json to compare against (tolerances in docs)")
     p_check.add_argument("--out", default=None, help="write full JSON result here")
+    p_check.add_argument("--window", choices=("live",), default=None,
+                         help="recompute the 2026 live window (guarded; needs --lock-file)")
+    p_check.add_argument("--window-start", default=None,
+                         help="research window start YYYY-MM-DD (with --window-end; must end before 2026-01-01)")
+    p_check.add_argument("--window-end", default=None,
+                         help="research window end YYYY-MM-DD (with --window-start; must end before 2026-01-01)")
+    p_check.add_argument("--first-signal", choices=FIRST_SIGNAL_MODES, default="pre_window",
+                         help="windowed first-signal rule: pre_window = engine rule (last "
+                              "pre-window signal trades at the first window session; default); "
+                              "in_window = analysis only, refused for --window live")
+    p_check.add_argument("--lock-file", default=None,
+                         help="verified lock record required by --window live")
+    p_check.add_argument("--live-looks", default=str(DEFAULT_LIVE_LOOKS),
+                         help="live-look log checked by --window live (default: %(default)s)")
 
     p_lock = sub.add_parser("lock", help="write a lock record (hashes + checker numbers)")
     p_lock.add_argument("spec")
@@ -1937,17 +2379,56 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     p_verify.add_argument("--recompute", action="store_true",
                           help="also re-run the check and compare every recorded number")
 
+    p_seal = sub.add_parser("seal", help="recompute and store record_sha256 in a lock record")
+    p_seal.add_argument("lockfile")
+
     args = parser.parse_args(argv)
     try:
         if args.cmd == "check":
-            result = run_check(_load_json(Path(args.spec)), Path(args.snapshot),
-                               Path(args.panel), list(args.extra_feature or ()))
+            spec_raw = _load_json(Path(args.spec))
+            extras = list(args.extra_feature or ())
+            if args.window == "live":
+                if args.window_start or args.window_end:
+                    raise ValueError("--window live cannot be combined with --window-start/--window-end")
+                if args.first_signal == "in_window":
+                    raise ValueError(
+                        "--first-signal in_window is analysis-only and is refused for "
+                        "--window live: the live recomputation must use the engine "
+                        "(pre_window) first-signal rule")
+                if not args.lock_file:
+                    raise ValueError(
+                        "--window live requires --lock-file LOCK.json (a verified lock "
+                        "record with an engine_signature and exactly one logged engine look)")
+                result = run_live_check(
+                    spec_raw, Path(args.snapshot), Path(args.panel), extras,
+                    lock_path=Path(args.lock_file),
+                    live_looks_path=Path(args.live_looks))
+            elif args.window_start or args.window_end:
+                if not (args.window_start and args.window_end):
+                    raise ValueError("--window-start and --window-end must be given together")
+                lo, hi = _validate_window_dates(str(args.window_start), str(args.window_end))
+                if hi >= LIVE_START:
+                    raise ValueError(
+                        f"refusing research window {lo}..{hi}: it touches 2026; "
+                        f"use --window live --lock-file LOCK.json after the logged engine look "
+                        f"(research windows must end before {LIVE_START})")
+                result = run_check_windowed(
+                    spec_raw, Path(args.snapshot), Path(args.panel), extras,
+                    window=(lo, hi), window_label="custom",
+                    first_signal=args.first_signal)
+            else:
+                result = run_check(spec_raw, Path(args.snapshot), Path(args.panel), extras)
             result["inputs"] = {
                 "spec": str(Path(args.spec)),
                 "snapshot": str(Path(args.snapshot)),
                 "panel": str(Path(args.panel)),
                 "extra_features": [str(p) for p in args.extra_feature or ()],
             }
+            if args.window == "live":
+                result["inputs"]["lock_file"] = str(Path(args.lock_file))
+                result["inputs"]["live_looks"] = str(Path(args.live_looks))
+            if args.window == "live" or args.window_start or args.window_end:
+                result["inputs"]["first_signal"] = args.first_signal
             expect_result = None
             if args.expect:
                 expect_result = compare_expect(result, _load_json(Path(args.expect)))
@@ -1979,6 +2460,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(json.dumps(outcome, indent=1))
             print(f"VERIFY: {outcome['overall']}", file=sys.stderr)
             return 0 if outcome["overall"] == "PASS" else 1
+        if args.cmd == "seal":
+            sealed = seal_lock(Path(args.lockfile))
+            print(f"record_sha256: {sealed['record_sha256']}")
+            return 0
     except (ValueError, FileNotFoundError, KeyError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

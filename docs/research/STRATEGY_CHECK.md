@@ -168,6 +168,7 @@ python -m reality_engine.research.strategy_check lock SPEC.json `
   [--extra-feature EXTRA.parquet ...]
 python -m reality_engine.research.strategy_check verify LOCKS/v1.json
 python -m reality_engine.research.strategy_check verify LOCKS/v1.json --recompute
+python -m reality_engine.research.strategy_check seal LOCKS/v1.json
 ```
 
 `lock` runs the recomputation and writes `<version>.json` under `--out`
@@ -181,19 +182,118 @@ costs, tax, trades, cash days, staged-execution counts, verdict legs
 and per-index prove numbers. The record also carries the five indices'
 metrics for every window (`indices`) and `numbers_sha256`, the sha256
 of the canonical JSON of the `checker` block together with those
-five-index metrics. Paths are stored resolved-absolute, so
-`verify` works from any directory on the locking machine.
+five-index metrics. The record also carries `record_sha256`, the sha256
+of the canonical JSON of its identity fields (`lock_id`,
+`engine_signature`, `spec_sha256`, and the snapshot/panel/extra-feature
+file hashes): `lock` seals what it writes, and `seal LOCK.json`
+recomputes and stores it — `factor_loop lock` adds `lock_id` and
+`engine_signature` after this tool's `lock` and then seals, so the hash
+covers the engine's additions too. Paths are stored resolved-absolute,
+so `verify` works from any directory on the locking machine.
 
 `verify` recomputes every file hash and size, the spec hash from the
-stored spec, and `numbers_sha256`; it prints each check and exits 1 if
-anything changed or is missing, including a hand-edited recorded
-number. `verify --recompute` additionally re-runs the whole check from
+stored spec, `numbers_sha256`, and `record_sha256`, and checks that the
+record's `lock_id` equals the lock file's stem (a record copied under
+another name fails); it prints each check and exits 1 if anything
+changed or is missing, including a hand-edited recorded number.
+`verify --recompute` additionally re-runs the whole check from
 the stored spec and input paths and fails if any recomputed number
 differs from the recorded one — even when an edit also repaired
 `numbers_sha256` to match. Without `--recompute` the numbers are pinned
 by their hash rather than re-derived. A lock written before
 `numbers_sha256` existed fails verification (missing numbers hash) and
-must be re-locked.
+must be re-locked; a lock without `record_sha256` likewise fails until
+sealed or re-locked.
+
+## Live window (T-295)
+
+```powershell
+python -m reality_engine.research.strategy_check check SPEC.json `
+  --snapshot SNAP.duckdb --panel PANEL.parquet `
+  [--extra-feature EXTRA.parquet ...] `
+  --window live --lock-file LOCK.json [--live-looks LOOKS.jsonl] `
+  [--expect EXPECT.json] [--out RESULT.json]
+python -m reality_engine.research.strategy_check check SPEC.json `
+  --snapshot SNAP.duckdb --panel PANEL.parquet `
+  [--extra-feature EXTRA.parquet ...] `
+  --window-start 2025-07-01 --window-end 2025-12-31 [--out RESULT.json]
+```
+
+`--window live` recomputes the 2026 window (2026-01-01 to the last day of
+data in the loaded snapshot) for the locked spec, after the engine's one
+blind look. It runs under exactly the same book rules as the 2021-2025
+path (costs, tax, universe, staged execution, daily index gate), starting
+with Rs 1 crore cash on the first session of the window. First-signal
+rule (the engine's, and the legacy prove path's): the last panel signal
+**before** the window trades at the window's first session — for 2026
+the 2025-12-31 signal builds the book on the first 2026 session, just as
+the 2020-12-31 signal started the 2021 book — and later in-window
+month-ends rebalance as usual. The daily gate and universe tests apply
+from the first window day; their histories still come from the full
+loaded data (the 200-session gate mean and ADV deques include
+pre-window sessions). `--first-signal in_window` selects the alternative
+in-window-signals-only reading (cash until the first in-window signal
+trades at the next session) for **analysis only**; it is refused for
+`--window live`. The result carries one window (`live`): after- and
+pre-tax CAGR on the window length, Sharpe, max drawdown, the strategy's
+total return (`total_return`, `total_return_pre_tax`) and the five
+indices' same-window numbers (each with `total_return`) and per-index
+beaten verdicts for that single window, plus costs, tax, trades, cash
+days and the staged-execution counts for the window.
+
+Guards — the tool refuses with exit 2 and recomputes nothing unless all
+hold: `--window live` requires `--lock-file`; the lock record verifies
+(spec hash, input file hashes/sizes, numbers hash, `record_sha256`, and
+`lock_id` equal to the file stem — the same checks as `verify`); it
+carries an `engine_signature` sealed by that `record_sha256`; the spec
+on the command line matches the locked spec; the files actually loaded
+(`--snapshot`, `--panel`, each `--extra-feature`, hashed at read time)
+match the lock record's hashes and the extra-feature set matches
+exactly, so a substituted input file refuses even when the locked paths
+are untouched; and the live-look log
+(`D:/RealityEngine/objective/live_looks.jsonl`, overridable with
+`--live-looks` for tests) already contains **exactly one** entry for the
+lock's `lock_id` (compared exactly, no stripping). This tool never
+authorises or logs a look: the engine's blind run must have happened
+first, and a second logged look also refuses (it would mean the lock was
+already used). A malformed line in the looks file also refuses (fail
+closed, never skipped). The guards live in the functions, not only in
+the CLI: `compute_result` and `run_check_windowed` refuse any window
+touching 2026 unless called through the guarded live path
+(`run_live_check`, the only place the internal `live_authorized` flag is
+set, after the full guard above passes).
+
+Plainly: `record_sha256` (like `numbers_sha256`) is a hash anyone can
+recompute — it detects accidental or casual edits to a lock record, and
+the file binding stops a substituted input being passed by mistake. It
+is not a signature and does not stop a determined editor who re-seals.
+The defence against a different strategy being run or recomputed is the
+engine's guard: the live spec's engine signature must match the locked
+record's `engine_signature`, and only one look per lock is allowed.
+
+`--window-start/--window-end` entirely before 2026-01-01 runs a
+fresh-cash research window with no lock (labelled `custom`). A window
+touching 2026 without `--window live` is refused, as are `--window live`
+combined with `--window-start/--window-end`, a lone start or end date,
+and `--first-signal in_window` with `--window live`.
+
+Validation on a past window (no 2026 data touched), staged W3-0077 spec
+(first entry of `phase07_h.json` plus `execution {"participation": 0.02,
+"max_sessions": 10}`), window 2025-07-01..2025-12-31 from fresh cash,
+default engine first-signal rule (2025-06-30 signal trades 2025-07-01):
+final NAV Rs 97,24,104.05, total return −2.37%, CAGR −4.68%, Sharpe
+−0.285, maxDD −11.45%, costs Rs 79,083.21, tax ≈ Rs 0, 304 trades
+(150 orders, 21 dropped buys), 0 cash days, gate off 0 days, 0/5 indices
+beaten. This reproduces the engine's own fresh-book run on the same
+window (internal `_run_book` with `window_override`, in-memory frames,
+no ledger/cache writes: final NAV Rs 97,24,104.05, CAGR −4.68%, Sharpe
+−0.285, maxDD −11.45%) with diff Rs 0.00 on final NAV and 0.00 points
+on CAGR (costs and trades also identical). For reference, the
+analysis-only `--first-signal in_window` reading on the same window
+(cash until the 2025-07-31 signal trades 2025-08-01) gives final NAV
+Rs 96,72,033.90, CAGR −6.44%, Sharpe −0.466, maxDD −11.52%, 262 trades —
+the two readings differ only in the first trade's timing and its
+knock-on path.
 
 ## Demo evidence (T-278, 9 Dec 2026)
 
@@ -244,7 +344,7 @@ Runtime 236 s including hashing the 10.9 GB snapshot.
 ## Verification
 
 `python -m pytest -q reality_engine/tests/test_strategy_check.py`
-(empty `REALITY_DATA_ROOT`, 13 tests): AST independence (no engine
+(empty `REALITY_DATA_ROOT`, 20 tests): AST independence (no engine
 imports); a synthetic two-stock panel with hand-computed NAV, cost and
 tax (AAA doubles: final Rs 1,05,61,666.67 after tax on Rs 1 crore,
 costs Rs 5,000, tax Rs 1,00,000, 4 trades); veto backfill to the second
@@ -256,7 +356,21 @@ spec's staged participation; CLI check + lock + verify on tiny
 temp snapshot/panel files, including tamper detection (rewriting the
 panel flips `verify` to FAIL, editing a recorded number fails the
 numbers hash, and editing a number plus repairing `numbers_sha256`
-still fails `verify --recompute`). The real-data demos above reproduce the
+still fails `verify --recompute`); T-295 windowed runs — a synthetic
+2026 window with hand-computed NAV from fresh cash under the engine
+first-signal rule (pre-window signal trades on the first session, the
+next signal's rebalance trim and 20% ST tax hand-derived) and under
+`--first-signal in_window`, the live-guard refusals (no lock file,
+unverifiable lock, no `engine_signature`, spec mismatch, zero and two
+logged looks, a research window touching 2026, `in_window` with
+`--window live`), a guarded `--window live` CLI success on tiny inputs,
+a lock-free past research window, and the T-295 check defeats
+(substituted CLI panel and extra feature refused despite the untouched
+locked files, renamed lock record and edited `lock_id`/
+`engine_signature` caught by the stem/`record_sha256` checks, `seal`
+repairing an unsealed record, a malformed looks line and an
+exact-match look id, and direct `compute_result`/`run_check_windowed`
+calls with a 2026 window refused). The real-data demos above reproduce the
 engine's staged and unstaged W3-0077 numbers to the rupee (costs/tax
 within Rs 0.01 of the stored figures).
 

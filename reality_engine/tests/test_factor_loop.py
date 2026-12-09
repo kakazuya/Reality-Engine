@@ -934,16 +934,28 @@ def test_lock_strategy_adds_engine_signature(tmp_path, monkeypatch):
         stdout = '{"status": "checker-ok"}\n'
         stderr = ""
 
+    calls = []
+
     def fake_run(cmd, capture_output=True, text=True):
-        assert cmd[3] == "lock" and "--version" in cmd
-        locks.mkdir(parents=True, exist_ok=True)
-        (locks / "vtest.json").write_text(json.dumps({"lock_version": "vtest", "spec_sha256": "x"}), encoding="utf-8")
+        calls.append(cmd[3])
+        if cmd[3] == "lock":
+            assert "--version" in cmd
+            locks.mkdir(parents=True, exist_ok=True)
+            (locks / "vtest.json").write_text(
+                json.dumps({"lock_version": "vtest", "spec_sha256": "x"}), encoding="utf-8")
+        else:
+            assert cmd[3] == "seal"
+            rec = json.loads((locks / "vtest.json").read_text(encoding="utf-8"))
+            rec["record_sha256"] = "sealed-by-test"
+            (locks / "vtest.json").write_text(json.dumps(rec), encoding="utf-8")
         return _Res()
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     rc = fl.lock_strategy(spec_json, "vtest", tmp_path / "snap.duckdb", tmp_path / "panel.parquet", [], locks)
     assert rc == 0
     rec = json.loads((locks / "vtest.json").read_text(encoding="utf-8"))
+    assert calls == ["lock", "seal"]  # the record is sealed after the engine adds its fields
+    assert rec["record_sha256"] == "sealed-by-test"
     assert rec["lock_id"] == "vtest"
     assert rec["engine_signature"] == fl.locked_signature(spec)
     assert "hypothesis" in rec["engine_signature_fields_excluded"]
