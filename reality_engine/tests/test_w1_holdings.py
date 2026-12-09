@@ -32,6 +32,30 @@ def test_F04_canonical_sector_casing_and_generic():
     assert silo.canonical_sector(None) is None
 
 
+def test_R1_taxonomy_known_at_uses_financial_filings_only():
+    # HDFC shape (C_check_2 R1): INDAS filing 2019 is not evidence for the NBFC label.
+    df = pd.DataFrame({
+        "ent": ["INE001A"] * 3,
+        "taxonomy": ["INDAS", "NBFC", "BANKING"],
+        "known_at_utc": pd.to_datetime(["2019-01-24T10:00", "2020-01-28T10:00", "2021-03-01T10:00"])})
+    got = silo.taxonomy_known_at(df)
+    assert str(got["taxonomy_known_at"].iloc[0])[:10] == "2020-01-28"
+    # entity with no financial filing gets no taxonomy known_at (never the overall min)
+    other = silo.taxonomy_known_at(df[df["taxonomy"] == "INDAS"])
+    assert len(other) == 0
+
+
+def test_R1_bse_kw_known_at_uses_sector_matching_filings():
+    bm = pd.DataFrame({
+        "isin": ["INE001A01010"] * 3,
+        "industry": ["Fabricated Metals", "Computers - Software", "Computers - Software"],
+        "known_at_utc": pd.to_datetime(["2015-01-01", "2020-06-01", "2019-06-01"])})
+    got = silo.bse_kw_known_at(bm, {"INE001A01010": "Information Technology"})
+    assert str(got["bse_kw_known_at"].iloc[0])[:10] == "2019-06-01"  # earliest IT filing, not 2015 metals
+    assert silo.segment_sector_of("Finance - Housing") == "Financial Services"
+    assert silo.segment_sector_of("Miscellaneous") is None
+
+
 def test_F05_resolve_renames_and_reused_symbols():
     ins = pd.DataFrame({
         "symbol": ["LTM", "LTM", "CREATIVE", "CREATIVE", "NOPE", "CREATIVE"],

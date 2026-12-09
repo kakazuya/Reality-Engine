@@ -75,6 +75,59 @@ SEGMENT_SECTOR = [
     (r"capital goods|engineering|machinery|equipment", "Capital Goods"),
 ]
 OPEN_MARKET_MODES = {"MARKET PURCHASE", "MARKET SALE"}
+FINANCIAL_TAXONOMIES = {"BANKING", "NBFC", "INSURANCE", "HOUSING FINANCE"}
+
+
+def segment_sector_of(text) -> str | None:
+    """Canonical sector mapped from one segment/industry text; None when unmapped."""
+    if text is None or (isinstance(text, float) and np.isnan(text)):
+        return None
+    for pat, sector in SEGMENT_SECTOR:
+        if re.search(pat, str(text), re.I):
+            return sector
+    return None
+
+
+def taxonomy_known_at(frame: pd.DataFrame) -> pd.DataFrame:
+    """R1: earliest results_key filing date per entity among FINANCIAL-taxonomy rows only.
+
+    The taxonomy-derived label (Financial Services) is evidence only from a BANKING/NBFC/
+    INSURANCE/HOUSING FINANCE filing; an earlier INDAS filing of the same entity is not
+    evidence for that label (18/25 taxonomy ISINs looked ahead ~1y under the unfiltered
+    min, e.g. HDFC INE001A01036: overall 2019-01-24 vs financial 2020-01-28).
+    Frame needs ent, taxonomy, known_at_utc. Returns ent, taxonomy_known_at.
+    """
+    if frame is None or frame.empty:
+        return pd.DataFrame(columns=["ent", "taxonomy_known_at"])
+    f = frame.copy()
+    f["ent"] = f["ent"].astype(str)
+    f["known_at_utc"] = pd.to_datetime(f["known_at_utc"], errors="coerce")
+    fin = f[f["taxonomy"].astype(str).str.upper().isin(FINANCIAL_TAXONOMIES)].dropna(subset=["known_at_utc"])
+    if fin.empty:
+        return pd.DataFrame(columns=["ent", "taxonomy_known_at"])
+    return fin.groupby("ent", as_index=False)["known_at_utc"].min().rename(columns={"known_at_utc": "taxonomy_known_at"})
+
+
+def bse_kw_known_at(frame: pd.DataFrame, sector_by_isin: dict) -> pd.DataFrame:
+    """R1: earliest board_meeting date per ISIN whose industry maps to the chosen sector.
+
+    Same latent pattern as taxonomy: the unfiltered per-ISIN min can predate the first
+    filing that actually carries the keyword supporting the label. Frame needs isin,
+    industry, known_at_utc. Returns isin, bse_kw_known_at.
+    """
+    cols = ["isin", "bse_kw_known_at"]
+    if frame is None or frame.empty:
+        return pd.DataFrame(columns=cols)
+    f = frame.copy()
+    f["known_at_utc"] = pd.to_datetime(f["known_at_utc"], errors="coerce")
+    f = f.dropna(subset=["known_at_utc"])
+    f["mapped"] = f["industry"].map(segment_sector_of)
+    f["chosen"] = f["isin"].astype(str).map(sector_by_isin)
+    hit = f[f["mapped"].notna() & (f["mapped"] == f["chosen"])]
+    if hit.empty:
+        return pd.DataFrame(columns=cols)
+    return hit.groupby(hit["isin"].astype(str), as_index=False)["known_at_utc"].min().rename(
+        columns={"known_at_utc": "bse_kw_known_at"})
 
 
 def canonical_sector(value) -> str | None:
@@ -487,23 +540,23 @@ def _build_company_industry(src, data_dir: Path, ents: set | None, extra_csv: Pa
                row_number() OVER (PARTITION BY substr(trading_isin,1,7) ORDER BY count(*) DESC) rn
         FROM results_key WHERE trading_isin IS NOT NULL AND taxonomy IS NOT NULL
         GROUP BY 1,2) WHERE rn = 1""").df()
-    tax_known = src.execute("""SELECT substr(trading_isin,1,7) ent, min(known_at_utc) AS taxonomy_known_at
-                               FROM results_key WHERE trading_isin IS NOT NULL GROUP BY 1""").df()
+    # R1: taxonomy evidence date = earliest FINANCIAL-taxonomy filing (not any filing).
+    tax_rows = src.execute("""SELECT substr(trading_isin,1,7) ent, taxonomy, known_at_utc
+                              FROM results_key WHERE trading_isin IS NOT NULL AND taxonomy IS NOT NULL""").df()
+    tax_known = taxonomy_known_at(tax_rows)
     out = out.merge(tax, left_on="entity_id", right_on="ent", how="left")
     out = out.merge(tax_known, on="ent", how="left")
-    bm_known = src.execute("""SELECT isin, min(known_at_utc) AS bse_kw_known_at FROM board_meetings
-                              WHERE known_at_utc IS NOT NULL GROUP BY 1""").df()
-    out = out.merge(bm_known, on="isin", how="left")
-    bse_kw = []
-    for v in out.get("bse_industry", pd.Series([None] * len(out))):
-        s = None
-        if pd.notna(v):
-            for pat, sector in SEGMENT_SECTOR:
-                if re.search(pat, str(v), re.I):
-                    s = sector
-                    break
-        bse_kw.append(s)
+    bse_kw = [segment_sector_of(v) if pd.notna(v) else None
+              for v in out.get("bse_industry", pd.Series([None] * len(out)))]
     out["sector_bse_kw"] = bse_kw
+    # R1: BSE-keyword evidence date = earliest board_meeting whose industry maps to the
+    # chosen sector (not the earliest board_meeting of any industry).
+    bm_rows = src.execute("""SELECT isin, industry, known_at_utc FROM board_meetings
+                             WHERE known_at_utc IS NOT NULL AND industry IS NOT NULL
+                               AND trim(industry) <> '-'""").df()
+    sector_by_isin = {str(i): s for i, s in zip(out["isin"].astype(str), bse_kw) if s is not None}
+    bm_known = bse_kw_known_at(bm_rows, sector_by_isin)
+    out = out.merge(bm_known, on="isin", how="left")
     out["sector_taxonomy"] = np.where(out.get("taxonomy", "").astype(str).str.upper().isin(
         ["BANKING", "NBFC", "INSURANCE", "HOUSING FINANCE"]), "Financial Services", None)
     # D1 point-in-time contract. Precedence for `sector`: ours > nse > bse_kw > taxonomy > macro.
@@ -533,6 +586,9 @@ def _build_company_industry(src, data_dir: Path, ents: set | None, extra_csv: Pa
     out["label_source"] = [p[1] for p in picks]
     out["label_pit"] = [p[2] for p in picks]
     out["known_at"] = pd.to_datetime([p[3] for p in picks], errors="coerce")
+    # R1 latent guard: pit=1 without a known_at is not PIT evidence — downgrade to
+    # pit=0 so effective_from never falls back to listing for a pit=1 row.
+    out["label_pit"] = np.where((out["label_pit"] == 1) & out["known_at"].isna(), 0, out["label_pit"])
     out["industry"] = out["industry_nse"].fillna(out.get("industry"))
     # Effective window by ISIN (never symbol): listing/first-trade to last-trade/window end.
     sm = src.execute("""SELECT isin, nse_listing_date, first_trade, last_trade FROM security_master""").df()

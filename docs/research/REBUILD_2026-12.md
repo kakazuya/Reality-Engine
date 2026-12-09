@@ -30,5 +30,7 @@ Independent-check fixes (C_check_1, 2026-12-09): **D1 PIT labels** — every `co
 
 Notes: `snapshot_research_tables.py` specs for C-owned tables are superseded by this silo at assembly (its `bse_insider` spec still writes NULL `known_at_utc`; assembly should take `bse_insider_known_at` + `corporate_action_known_at` from here and `events` from the rebuilt `symbol_isin_history`). Full-build still needs: NSE announcements ingest (above), `broadcast_date` carried by the corporate-actions source, and the panel-level `|insider_net_to_mcap|` clip named under F06.
 
+Fix round 2 (C_check_2, 2026-12-09) — **R1 taxonomy/BSE evidence dates** (`silo_holdings.py:taxonomy_known_at`, `bse_kw_known_at`, `_build_company_industry`): taxonomy `known_at` is now the earliest BANKING/NBFC/INSURANCE/HOUSING FINANCE filing per entity (was min over all filings; HDFC INE001A01036 2019-01-24 → 2020-01-28), BSE-keyword `known_at` is the earliest board_meeting whose industry maps to the chosen sector, and a pit=1 row with no `known_at` is downgraded to pit=0 (no listing-date fallback). Re-proof on full label build (truth_2026-12-08): pit=1 with `effective_from` earlier than its financial-taxonomy evidence = 0/26 taxonomy rows; pit=1 known_at NULL = 0. Unit tests `test_R1_*`.
+
 ## Differences against truth_2026-12-08
 (filled in when the rebuilt snapshot is assembled)
