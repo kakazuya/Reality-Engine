@@ -31,3 +31,8 @@ Notes: `forward_fundamentals_store.py` edits stay out of the F11 return logic (p
 
 ## Differences against truth_2026-12-08
 (filled in when the rebuilt snapshot is assembled)
+
+## Defects found by full-data trial builds (orchestrator log)
+| Date | Silo | Defect | Fix |
+|---|---|---|---|
+| 9 Dec | B | `factor_weights.py:basis_family` crashed on NULL `consolidated` (full data only; the 30-entity slice had none) | NA counts as Standalone; test `test_basis_family_tolerates_null_consolidated` |

@@ -284,3 +284,13 @@ def test_B5_share_fallback_bounded_and_corporate_action_adjusted():
     assert a_jun["shares_basis"] == pd.Timestamp("2024-06-30")
     assert pd.isna(out[(out["entity_id"] == "C")].iloc[1]["shares_clean"])  # 456d stale: expired
     assert counts["last_verified_fallback"] == 1 and counts["fallback_expired"] == 1
+
+
+def test_basis_family_tolerates_null_consolidated():
+    """Full-data defect found by the trial build (9 Dec): NULL/NA `consolidated` must not crash, and counts as Standalone."""
+    import pandas as pd
+
+    from reality_engine.research import factor_weights as fw
+
+    out = fw.basis_family(pd.DataFrame({"consolidated": ["Consolidated", None, "Standalone", pd.NA]}))
+    assert out.tolist() == ["Consolidated", "Standalone", "Standalone", "Standalone"]

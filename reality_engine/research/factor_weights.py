@@ -227,7 +227,7 @@ CAUSAL_CONSOLIDATED_MIN_PERIODS = 4  # distinct Consolidated periods public befo
 def basis_family(fin: pd.DataFrame) -> pd.Series:
     """'Consolidated' / 'Standalone' per row (Standalone and Non-Consolidated are one family)."""
     return pd.Series(
-        np.where(fin["consolidated"].astype("string").eq(CONSOLIDATED), CONSOLIDATED, STANDALONE),
+        np.where(fin["consolidated"].astype("string").eq(CONSOLIDATED).fillna(False).to_numpy(dtype=bool), CONSOLIDATED, STANDALONE),
         index=fin.index,
     )
 
