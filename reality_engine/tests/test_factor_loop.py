@@ -384,3 +384,10 @@ def test_index_numbers_match_brief():
         assert st["max_dd"] == pytest.approx(maxdd, abs=0.003), name
         assert st["after_tax_cagr"] < st["cagr"]  # Rs 1 cr buy-hold tax bites
 
+
+
+def test_future_outcome_blocklist_is_case_insensitive():
+    from reality_engine.research.factor_loop import is_future_outcome_column
+    assert is_future_outcome_column("RET_EX_12M")
+    assert is_future_outcome_column(" Fwd_1y_pat ")
+    assert not is_future_outcome_column("FWD_EY_1Y")

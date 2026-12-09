@@ -155,7 +155,7 @@ ALLOWED_ESTIMATE_PREFIXES: Tuple[str, ...] = ("fwd_ey_1y", "est_")
 
 def is_future_outcome_column(col: Any) -> bool:
     """True if ``col`` is a future/realised outcome, never a PIT signal."""
-    c = str(col)
+    c = str(col).strip().lower()
     if c in ALLOWED_ESTIMATE_COLUMNS or c.startswith(ALLOWED_ESTIMATE_PREFIXES):
         return False
     if c in FORBIDDEN_OUTCOME_COLUMNS or c.startswith(FORBIDDEN_OUTCOME_PREFIXES):
@@ -917,17 +917,9 @@ def _adv_sessions_at(data: EngineData, ent: str, s_date: str) -> Optional[float]
             return None
         v = float(mat[ei, di])
         return v if v == v else None
-    # Legacy EngineData built without the sessions matrix: count valid
-    # raw sessions up to the signal (the ADV deque holds the last 20
-    # valid sessions whenever they occurred), capped at ADV_WINDOW.
-    ctx = data.ctx
-    ei = ctx.ent_to_idx.get(ent)
-    di = ctx.all_idx.get(str(s_date)[:10])
-    if ei is None or di is None:
-        return None
-    upto = np.asarray(ctx.raw_mat[ei, :di + 1], dtype=np.float64)
-    total = int(np.sum(np.isfinite(upto) & (upto > 0.0)))
-    return float(min(total, ADV_WINDOW))
+    # EngineData built without the sessions matrix cannot prove >= 15 valid
+    # sessions: fail closed (no ADV, name not tradable).
+    return None
 
 
 def _adv_at(data: EngineData, ent: str, s_date: str) -> Optional[float]:
