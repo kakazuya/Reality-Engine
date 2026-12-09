@@ -95,6 +95,12 @@ footer{border-top:3px solid var(--ink);font-size:14px}
 </div></div>
 
 <div class="band" style="padding-top:0"><div class="wrap">
+  <h2>Machines and SSD write limits</h2>
+  <p class="small mute" id="ssd-note"></p>
+  <div class="scroll" style="margin-top:10px"><table class="stack"><thead><tr><th>Machine</th><th>Drive</th><th>Wear</th><th>Written / rated</th><th>Daily write limit</th><th>C: free</th><th>Source</th></tr></thead><tbody id="ssdrows"></tbody></table></div>
+</div></div>
+
+<div class="band" style="padding-top:0"><div class="wrap">
   <h2>Strategy map: tickets 01 to 10</h2>
   <div class="scroll"><table class="stack"><thead><tr><th>Ticket</th><th>Status</th><th>Mode</th><th>Assignee</th><th>Gist</th></tr></thead><tbody id="maprows"></tbody></table></div>
 </div></div>
@@ -195,6 +201,16 @@ const asks = D.stages.decisions;
 $('ask-h').textContent = asks.length ? `Waiting for you (${asks.length})` : 'Nothing waiting for you';
 $('asks').innerHTML = asks.map((a, i) => `<div class="ask"><span class="num">${i + 1}</span><div><b>${esc(a.what)}</b><div class="small mute">${esc(a.where)} · since ${esc(a.since)}</div></div></div>`).join('');
 $('gates').innerHTML = D.stages.gates.map(g => `<div class="gate"><b>${esc(g.doc)}</b>${pill(g.status === 'done' ? 'done' : g.status)}<span class="small mute">${esc(g.note)}</span></div>`).join('');
+
+// machines and SSD write limits
+const ssd = D.ssd || {machines: [], w6_gate_gb_day: 20};
+$('ssd-note').textContent = `Daily write limits over 5 years vs the ${ssd.w6_gate_gb_day ?? 20} GB/day W6 gate. Latest disk_health ledger row wins; otherwise the verified reading in docs/DISK_HEALTH.md.`;
+$('ssdrows').innerHTML = (ssd.machines || []).map(m => {
+  const limit = m.cautious_limit_gb != null
+    ? `${m.cautious_limit_gb} GB/day cautious (${m.adopted_limit_gb} adopted; ${m.daily_limit_gb} full) vs ${m.w6_gate_gb_day} GB/day W6 gate`
+    : `Uncapped <1% wear (${m.fallback_limit_gb} GB/day fallback)`;
+  return `<tr><td data-l="Machine">${esc(m.machine)}</td><td data-l="Drive" class="small">${esc(m.model)}</td><td data-l="Wear" class="n">${esc(m.wear_pct)}%</td><td data-l="Written / rated" class="n">${esc(m.tb_written)} / ${esc(m.rated_tbw)} TBW</td><td data-l="Daily write limit" class="small">${esc(limit)}</td><td data-l="C: free" class="n">${m.c_free_pct != null ? esc(m.c_free_pct) + '%' : '—'}</td><td data-l="Source" class="small mute">${esc(m.source)}${m.note ? ' — ' + esc(m.note) : ''}</td></tr>`;
+}).join('');
 
 // strategy map tickets
 const mapState = s => /closed/i.test(s) ? 'done' : /resolved/i.test(s) ? 'testing' : /claimed/i.test(s) ? 'doing' : 'todo';

@@ -23,16 +23,29 @@ smartctl cannot read this drive: it sits behind the Intel RST VMD driver, which 
 `--from-cdi DiskInfo.txt` to record a report already taken).
 The PC averaged ~8 GB per powered hour so far, which is inside budget. `disk_health.py` flags any day above budget.
 
-## PC daily write limit for 5 more years (T-273, 9 Dec 2026)
-Last readable SMART is the 3 Dec row above (wear 9%, 27.5 TB written, rated 220 TBW). On 9 Dec a non-elevated shell
-could not read SMART (CIM PermissionDenied; `smartctl` access denied), and `RE-DiskHealth` failed at 09:00 (result
-2147942402, file not found), so no newer reading exists. Arithmetic (5 years = 1,826 days):
+## PC daily write limit for 5 more years (T-273, 9 Dec 2026; verified live 10 Dec 2026)
+Last readable SMART before 10 Dec was the 3 Dec row above (wear 9%, 27.5 TB written, rated 220 TBW). On 9 Dec a
+non-elevated shell could not read SMART (CIM PermissionDenied; `smartctl` access denied), and `RE-DiskHealth` failed
+at 09:00 (result 2147942402, file not found), so no newer reading existed then. Arithmetic (5 years = 1,826 days):
 - by wear: 220 x (1 - 0.09) = 200.2 TB left -> 200,200 GB / 1,826 = **109.6 GB/day** (80% of it: 87.7)
 - by host writes: 220 - 27.5 = 192.5 TB left -> **105.4 GB/day** (80% of it: **84.3**)
-**Daily write limit adopted for the PC: 84 GB/day** (80% of the more cautious figure). That is above the 20 GB/day line in
-`tasks/OBJECTIVE.md` W6, so the PC may write results; large database builds still run on the laptop (objective section 6).
-Open: the objective text says "91% worn", the 3 Dec reading says 9% used (27.5/220 TB = 12.5%); an elevated read is needed
-to settle it (re-register `RE-DiskHealth`, see above). If the true wear is 91%, the limit falls to about 10 GB/day.
+**Daily write limit adopted for the PC: 84 GB/day** (80% of the more cautious figure, from the 3 Dec reading). That is
+above the 20 GB/day line in `tasks/OBJECTIVE.md` W6, so the PC may write results; large database builds still run on
+the laptop (objective section 6).
+
+**10 Dec 2026 live verification (Perfect_Machine, read-only `smartctl.exe -a /dev/sda`, Crucial P3 1 TB NVMe
+`CT1000P3SSD8`, rated 220 TBW).** This settles the 9% vs 91% question: **Percentage Used = 9%** (91% health remaining,
+i.e. 9% used, not 91% worn). Data Units Written = **30.2 TB** (59,158,980 units), Available Spare = 100%, Media and
+Data Integrity Errors = 0, Temperature = 43 C, Power On Hours = 3,566, Unsafe Shutdowns = 226. Free space: C: 95.4 GB /
+804.3 GB (11.9%), D: 119.1 GB / 194.8 GB (61.2%). Arithmetic over 1,826 days:
+(220 - 30.2) x 1000 / 1826 = **103.9 GB/day**, and 80% cautious = **83.1 GB/day** (was 84.3 GB/day on 3 Dec from
+27.5 TB). 83.1 GB/day is well above the 20 GB/day W6 threshold, so the PC may write results while large DB builds stay
+on the laptop; the Control Room page (`reality_engine/scripts/control_room.py`, `collect()` / `render()`) shows
+83 GB/day cautious / 84 GB/day adopted vs the 20 GB/day W6 gate.
+Still open: the scheduled task `RE-DiskHealth` on the PC failed (-2147024894) because it runs
+`python -m reality_engine.scripts.disk_health` with Start In `C:\Users\warri\Downloads\Info_Diffusion_Model` and
+full-path `smartctl` (`/dev/sda -d nvme`), so no PC row lands in `C:/RealityEngine/ledger/disk_health.jsonl` yet; until
+it is re-registered, the Control Room falls back to this 10 Dec reading for the PC.
 
 ## Daily log, monthly review
 - `reality_engine/scripts/disk_health.py` reads each drive's own health log with smartmontools (`smartctl`,

@@ -10,6 +10,7 @@ The page is a renderer only. Every number in it is read at build time from the r
   D:/RealityEngine/t3_wf08/db_audit/findings.csv  data audit findings
   tasks/efficiency/worker_reviews.jsonl  worker verdicts
   tasks/DATA_INVENTORY.md                store row counts (generated daily)
+  C:/RealityEngine/ledger/disk_health.jsonl  SSD wear/write limits per machine (fallback: docs/DISK_HEALTH.md)
   git log                                commits of the last 7 days
 
     python -m reality_engine.scripts.control_room build            # writes reports/control_room/control_room.html
@@ -40,6 +41,8 @@ MAP_DIR = REPO / ".scratch" / "promotable-trading-strategy" / "issues"
 REVIEWS = REPO / "tasks" / "efficiency" / "worker_reviews.jsonl"
 INVENTORY = REPO / "tasks" / "DATA_INVENTORY.md"
 LEDGER = Path("D:/RealityEngine/ledger/ledger.db")
+DISK_LEDGER = Path("C:/RealityEngine/ledger/disk_health.jsonl")
+W6_GATE_GB_DAY = 20
 EVENTS = Path("D:/RealityEngine/control_room/events.jsonl")
 FINDINGS = Path("D:/RealityEngine/t3_wf08/db_audit/findings.csv")
 OUT = REPO / "reports" / "control_room" / "control_room.html"
@@ -147,6 +150,61 @@ def models() -> dict[str, Any]:
         return {"error": str(exc)}
 
 
+def disk_health_summary(ledger_path: Path | str | None = None) -> dict[str, Any]:
+    """Machines and SSD write limits (docs/DISK_HEALTH.md). Latest ledger row per drive wins when present;
+    otherwise the verified fallback reading is used (PC: 10 Dec 2026 SMART, laptop agavaibh: 9 Dec 2026)."""
+    path = Path(ledger_path) if ledger_path is not None else DISK_LEDGER
+    rows = _read_jsonl(path)
+    drives = [r for r in rows if r.get("device") != "volumes" and r.get("model")]
+    volume_rows = [r for r in rows if r.get("device") == "volumes"]
+
+    def latest_model(prefix: str) -> dict[str, Any] | None:
+        cand = [r for r in drives if str(r.get("model", "")).startswith(prefix)]
+        return max(cand, key=lambda r: str(r.get("at", ""))) if cand else None
+
+    def c_free_pct(host: str | None) -> Any:
+        cand = [r for r in volume_rows if host and r.get("host") == host]
+        if not cand:
+            return None
+        row = max(cand, key=lambda r: str(r.get("at", "")))
+        vol = next((v for v in row.get("volumes", []) if v.get("vol") == "C"), None)
+        return vol.get("free_pct") if vol else None
+
+    pc_row = latest_model("CT1000P3SSD8")
+    if pc_row:
+        wear, tb, rated = pc_row.get("wear_pct"), pc_row.get("tb_written"), pc_row.get("rated_tbw") or 220
+        full = round((rated - tb) * 1000 / 1826, 1) if tb is not None and rated else 103.9
+        cautious = round(full * 0.8, 1)
+        pc = {"machine": "Perfect_Machine (PC)", "model": "CT1000P3SSD8", "wear_pct": wear, "tb_written": tb,
+              "rated_tbw": rated, "daily_limit_gb": full, "cautious_limit_gb": cautious,
+              "adopted_limit_gb": int(round(cautious)), "w6_gate_gb_day": W6_GATE_GB_DAY,
+              "passes_w6": cautious > W6_GATE_GB_DAY, "c_free_pct": c_free_pct(pc_row.get("host")),
+              "at": pc_row.get("at", ""), "source": "ledger: disk_health.jsonl",
+              "note": f"Percentage Used {wear}% of {rated} TBW; 80% cautious limit vs {W6_GATE_GB_DAY} GB/day W6 gate."}
+    else:
+        pc = {"machine": "Perfect_Machine (PC)", "model": "CT1000P3SSD8", "wear_pct": 9, "tb_written": 30.2,
+              "rated_tbw": 220, "daily_limit_gb": 103.9, "cautious_limit_gb": 83.1, "adopted_limit_gb": 84,
+              "w6_gate_gb_day": W6_GATE_GB_DAY, "passes_w6": True, "c_free_pct": 11.9, "at": "2026-12-10",
+              "source": "fallback: docs/DISK_HEALTH.md (10 Dec 2026 SMART)",
+              "note": "10 Dec 2026 SMART: Percentage Used 9% (91% health remaining, not 91% worn), 30.2 TB written, "
+                       "spare 100%, media errors 0. 83 GB/day cautious / 84 GB/day adopted, above the 20 GB/day W6 gate: "
+                       "PC may write results; large DB builds stay on the laptop."}
+    lap_row = latest_model("PM9C1b")
+    if lap_row:
+        wear, tb, rated = lap_row.get("wear_pct"), lap_row.get("tb_written"), lap_row.get("rated_tbw") or 300
+        c_free, at, source = c_free_pct(lap_row.get("host")), lap_row.get("at", ""), "ledger: disk_health.jsonl"
+    else:
+        wear, tb, rated, c_free, at, source = 0, 1.563, 300, 12.6, "2026-12-09", "fallback: docs/DISK_HEALTH.md (9 Dec 2026)"
+    fallback_gb = int(round((rated - tb) * 1000 / (365 * 5 * 0.85))) if tb is not None and rated else 192
+    laptop = {"machine": "agavaibh (laptop)", "model": "PM9C1b Samsung 512GB", "wear_pct": wear, "tb_written": tb,
+              "rated_tbw": rated, "daily_limit_gb": None, "cautious_limit_gb": None, "adopted_limit_gb": None,
+              "fallback_limit_gb": fallback_gb, "uncapped_below_wear_pct": 1, "w6_gate_gb_day": W6_GATE_GB_DAY,
+              "passes_w6": None, "c_free_pct": c_free, "at": at, "source": source,
+              "note": f"Uncapped while wear <1% (wear {wear}%); {fallback_gb} GB/day fallback if the reading is "
+                      "stale (>=8 days) or wear reaches 1%."}
+    return {"ledger_path": str(path), "w6_gate_gb_day": W6_GATE_GB_DAY, "machines": [pc, laptop]}
+
+
 def collect() -> dict[str, Any]:
     stages = json.loads(STAGES.read_text(encoding="utf-8"))
     recent = commits()
@@ -155,6 +213,7 @@ def collect() -> dict[str, Any]:
         "stages": stages, "tickets": tickets(), "map": map_tickets(), "runs": ledger_runs(),
         "events": _read_jsonl(EVENTS)[-60:][::-1], "findings": findings(), "inventory": inventory(),
         "commits": recent[:50], "commit_count": len(recent), "reviews": _read_jsonl(REVIEWS)[-12:][::-1], "models": models(),
+        "ssd": disk_health_summary(),
     }
 
 
