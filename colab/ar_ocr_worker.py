@@ -36,8 +36,27 @@ SHARD_COLUMNS = ["doc_id", "scripcode", "year", "file_key", "isin", "symbol", "p
 MANIFEST_COLUMNS = ["doc_id", "page", "outcome", "detail", "fetched_at", "notebook_version"]
 
 
-def load_helpers():
-    nb = json.loads((REPO / "colab" / "ar_2010_2020_ocr.ipynb").read_text(encoding="utf-8"))
+def load_helpers(colab_dir=None):
+    """Exec the OCR notebook's cell-3 helpers.
+
+    Lookup order: repo copy next to this script, then the shared Colab
+    folder (--colab-dir), then the cwd. The Colab-folder fallback lets
+    a locally uploaded queue copy run (jobs/scripts/ has no repo tree
+    around it); the repo copy wins whenever the script runs from a
+    checkout, so there is still one copy of the polite-fetch rules.
+    """
+    candidates = [REPO / "colab" / "ar_2010_2020_ocr.ipynb"]
+    if colab_dir:
+        candidates.append(Path(colab_dir) / "ar_2010_2020_ocr.ipynb")
+    candidates.append(Path.cwd() / "colab" / "ar_2010_2020_ocr.ipynb")
+    for nb_path in candidates:
+        if nb_path.exists():
+            break
+    else:
+        raise FileNotFoundError(
+            "ar_2010_2020_ocr.ipynb not found; tried: "
+            + ", ".join(str(p) for p in candidates))
+    nb = json.loads(nb_path.read_text(encoding="utf-8"))
     src = "".join(nb["cells"][3]["source"])
     ns = {}
     exec(compile(src, "ar_ocr_helpers", "exec"), ns)
@@ -55,7 +74,7 @@ def main():
     ap.add_argument("--docs-per-shard", type=int, default=2)
     args = ap.parse_args()
 
-    h = load_helpers()
+    h = load_helpers(args.colab_dir)
     colab = Path(args.colab_dir)
     queue_dir, out_dir = colab / "outputs" / "ar_ocr_queue", colab / "outputs" / "ar_ocr"
     out_dir.mkdir(parents=True, exist_ok=True)
