@@ -44,6 +44,26 @@ def test_F10_canonical_insider_dedup(snap):
             if bse_n > 0:
                 assert bse_1970 == 0, f"F10/C3_check_5: {bse_1970} BSE-feed rows have trade_from in 1970 (SQLite CAST defect)"
                 assert bse_ge2019 >= 100000, f"F10/C3_check_5: only {bse_ge2019} BSE-feed rows have trade_from >= 2019 (of {bse_n})"
+                # audit_02 HIGH (truth_2026-12-10): BSE rows carried NULL
+                # known_at_utc (bse_insider_known_at never carried into v2) and
+                # upper-case BUY/SELL sides, so load_insider dropped BSE whole
+                # and BSE BUY value_signed_clean was negative. Scoped to the
+                # buy/sell sides: PLEDGE/REVOKE/OTHER BSE sides legitimately
+                # remain (they are not Buy/Sell trades).
+                if {"value_signed_clean", "securities_value_clean"} <= cols:
+                    bse_null_known, bse_side_unnorm, bse_buy_bad, bse_buysell_n = snap.execute("""
+                        SELECT count(*) FILTER (WHERE known_at_utc IS NULL),
+                               count(*) FILTER (WHERE upper(transaction_type) IN ('BUY','SELL')
+                                                AND transaction_type NOT IN ('Buy','Sell')),
+                               count(*) FILTER (WHERE transaction_type = 'Buy'
+                                                AND securities_value_clean > 0
+                                                AND (value_signed_clean IS NULL OR value_signed_clean <= 0)),
+                               count(*) FILTER (WHERE upper(transaction_type) IN ('BUY','SELL'))
+                        FROM insider_trades_v2 WHERE source_feed='insider_trades_v2_bse'""").fetchone()
+                    assert bse_null_known == 0, f"F10/audit_02: {bse_null_known} BSE-feed rows have NULL known_at_utc (bse_insider_known_at not carried into insider_trades_v2)"
+                    assert bse_side_unnorm == 0, f"F10/audit_02: {bse_side_unnorm} BSE buy/sell rows have transaction_type outside ('Buy','Sell') (upper-case BUY/SELL not normalised)"
+                    assert bse_buysell_n >= 10000, f"F10/audit_02: only {bse_buysell_n} BSE buy/sell rows (of {bse_n}); side assert would be vacuous"
+                    assert bse_buy_bad == 0, f"F10/audit_02: {bse_buy_bad} BSE Buy rows with securities_value_clean > 0 have non-positive value_signed_clean"
         return
     refiled = snap.execute("""
         WITH x AS (

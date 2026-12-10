@@ -1034,3 +1034,107 @@ def test_C3check5_bse_sqlite_text_dates_never_1970(tmp_path):
     assert not bool(out.loc["bse:1", "is_superseded"])  # keeper
     assert not bool(out.loc["bse:2", "is_superseded"])  # distinct date: live
     assert bool(out.loc["bse:3", "is_superseded"])      # same-date refile: superseded
+
+
+def test_audit02_bse_known_at_fill_and_side_normalization_before_dedup():
+    # audit_02 HIGH on truth_2026-12-10: all 150,006 BSE v2 rows had NULL
+    # known_at_utc (bse_insider_known_at never carried in) and upper-case
+    # BUY/SELL sides, so load_insider dropped BSE entirely and every live
+    # BSE BUY carried a negative value_signed_clean.
+    from pathlib import Path
+
+    key = silo.BSE_DEPOSITORY_KEY
+    bi = pd.DataFrame({
+        "file": ["2022-04-01_2022-04-30.csv"] * 3,
+        "line_no": [246, 247, 248],
+        "isin": ["INE001A01010"] * 3,
+        "raw_json": [
+            '{"' + key + '": "04/20/2022 12:00:00 AM"}',
+            '{"' + key + '": "04/21/2022 12:00:00 AM"}',
+            "{}",
+        ],
+    })
+    bi["entity_id"] = bi["isin"].str[:7]
+    bi["known_at_utc"] = [silo.parse_bse_insider_known_at_utc(r) for r in bi["raw_json"]]
+    bi["src_row"] = bi["file"] + ":" + bi["line_no"].astype(str)
+    known_map = silo.bse_insider_known_at_map(bi)
+    assert known_map["bse:2022-04-01_2022-04-30.csv:246"] == pd.Timestamp("2022-04-20 18:29:59")
+    assert "bse:2022-04-01_2022-04-30.csv:248" not in known_map  # unparseable: no inventing
+
+    v2b = pd.DataFrame({
+        "symbol": ["AAA"] * 5,
+        "person_raw": ["A Shah", "B Patel", "C Rao", "D Mehta", "E Lal"],
+        "person_category": ["Promoter"] * 5,
+        "transaction_type": ["BUY", "SELL", "BUY", "sell", "PLEDGE"],
+        "acquisition_mode": ["Market Purchase"] * 4 + ["Pledge"],
+        "securities_qty": [100.0] * 5,
+        "securities_value": [1000.0, 400.0, 500.0, 300.0, 700.0],
+        "trade_from": pd.to_datetime(["2022-04-19", "2022-04-19", "2022-04-19",
+                                      "2022-04-18", "2022-04-17"]),
+        # row 2 already carries a held known_at: it must be preserved verbatim
+        "known_at_utc": [None, "2022-05-01 10:00:00", None, None, None],
+        "src_row": ["bse:2022-04-01_2022-04-30.csv:246", "bse:2022-04-01_2022-04-30.csv:247",
+                    "bse:2022-04-01_2022-04-30.csv:248", "2022-04-01_2022-04-30.csv:246",
+                    "bse:2022-04-01_2022-04-30.csv:247"],
+        "isin_v2": ["INE001A01010"] * 5,
+        "source_feed": ["insider_trades_v2_bse"] * 5,
+        "prev_app_id": [pd.NA] * 5,
+        "intimation_date": [pd.NaT] * 5,
+    })
+    filled = silo.fill_bse_insider_known_at(v2b, known_map).set_index("person_raw")
+    assert filled.loc["A Shah", "known_at_utc"] == pd.Timestamp("2022-04-20 18:29:59")  # IST EOD, naive UTC
+    assert filled.loc["B Patel", "known_at_utc"] == pd.Timestamp("2022-05-01 10:00:00")  # preserved
+    assert pd.isna(filled.loc["C Rao", "known_at_utc"])  # no depository date held: stays NULL
+    assert filled.loc["D Mehta", "known_at_utc"] == pd.Timestamp("2022-04-20 18:29:59")  # 'bse:' + bare src_row
+
+    # Builder pipeline shape (real silo functions): normalise sides, resolve,
+    # validate, dedup, sign. The NSE 'Buy' row is the same trade as BSE 'BUY'
+    # row 1: only after normalisation does dedup collapse them.
+    nse = pd.DataFrame({
+        "symbol": ["AAA"], "person_raw": ["A Shah"], "person_category": ["Promoter"],
+        "transaction_type": ["Buy"], "acquisition_mode": ["Market Purchase"],
+        "securities_qty": [100.0], "securities_value": [1000.0],
+        "trade_from": pd.to_datetime(["2022-04-19"]),
+        "known_at_utc": [pd.Timestamp("2022-04-20 09:00:00")],
+        "src_row": ["nse_insider:1"], "isin_v2": [None],
+        "source_feed": ["nse_insider"], "prev_app_id": [pd.NA],
+        "intimation_date": pd.to_datetime(["2022-04-20"])})
+    canon = pd.concat([silo.fill_bse_insider_known_at(v2b, known_map), nse],
+                      ignore_index=True, sort=False)
+    canon["known_at_utc"] = pd.to_datetime(canon["known_at_utc"], utc=True, errors="coerce").dt.tz_localize(None)
+    canon["trade_from"] = pd.to_datetime(canon["trade_from"], errors="coerce")
+    canon["intimation_date"] = pd.to_datetime(canon["intimation_date"], errors="coerce")
+    canon = silo.normalize_insider_transaction_types(canon)
+    windows = pd.DataFrame({"symbol": ["AAA"], "isin": ["INE001A01010"],
+                            "first_date": ["2020-01-01"], "last_date": ["2026-12-31"]})
+    canon = silo.resolve_insider_entities(canon, windows)
+    canon = silo.validate_insider_values(canon)
+    canon = silo.dedup_canonical_insider(canon)
+    canon["value_signed_clean"] = np.where(canon["transaction_type"].eq("Buy"),
+                                           canon["securities_value_clean"],
+                                           -canon["securities_value_clean"])
+    by_person = canon.set_index("person_raw")
+    assert by_person.loc["A Shah", "transaction_type"].tolist() == ["Buy", "Buy"]
+    bse_buy = canon[canon["src_row"] == "bse:2022-04-01_2022-04-30.csv:246"].iloc[0]
+    assert bool(bse_buy["is_superseded"])  # BUY collapsed onto the earlier NSE Buy
+    assert bse_buy["value_signed_clean"] > 0  # BUY sign fixed (was negative on truth_2026-12-10)
+    assert by_person.loc["B Patel", "transaction_type"] == "Sell"
+    assert by_person.loc["B Patel", "value_signed_clean"] == -400.0
+    assert by_person.loc["D Mehta", "transaction_type"] == "Sell"  # lower-case sell normalised
+    assert by_person.loc["E Lal", "transaction_type"] == "PLEDGE"  # other sides untouched
+    buy_known = canon.loc[canon["person_raw"] == "A Shah", "known_at_utc"]
+    assert buy_known.notna().all()  # BSE row now carries its filled known_at
+
+    # Builder wiring (source order is the contract): bse_insider scanned once,
+    # before insider_trades_v2 is built; fill+normalise precede resolve/dedup/sign.
+    src_text = Path(silo.__file__).read_text(encoding="utf-8")
+    assert src_text.count('SELECT file, line_no, isin, raw_json FROM bse_insider') == 1
+    assert src_text.index('SELECT file, line_no, isin, raw_json FROM bse_insider') < \
+        src_text.index("CREATE TABLE insider_trades_v2")
+    assert src_text.index("fill_bse_insider_known_at(v2b") < src_text.index("canon = pd.concat")
+    i_norm = src_text.index("canon = normalize_insider_transaction_types(canon)")
+    assert i_norm < src_text.index("canon = resolve_insider_entities(canon, windows)")
+    assert src_text.index("canon = resolve_insider_entities(canon, windows)") < \
+        src_text.index("canon = dedup_canonical_insider(canon)")
+    assert src_text.index("canon = dedup_canonical_insider(canon)") < \
+        src_text.index('canon["value_signed_clean"]')

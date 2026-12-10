@@ -2119,13 +2119,18 @@ def load_insider(con, sessions: pd.DatetimeIndex) -> pd.DataFrame:
         cols = {r[0] for r in con.execute(
             "SELECT column_name FROM information_schema.columns WHERE table_name = 'insider_trades_v2'").fetchall()}
         sup = " AND NOT is_superseded" if "is_superseded" in cols else ""
+        # audit_02 HIGH: side matching is case-insensitive — BSE v2 rows held
+        # 'BUY'/'SELL' (now normalised to Buy/Sell by silo_holdings, but rows
+        # built before that normalisation must still serve uniformly).
         ins = con.execute(f"""SELECT entity_id, known_at_utc, transaction_type,
                                      securities_value_clean AS securities_value
                                FROM insider_trades_v2
                                WHERE known_at_utc IS NOT NULL AND securities_value_clean > 0
-                                 AND transaction_type IN ('Buy', 'Sell'){sup}""").df()
+                                 AND upper(transaction_type) IN ('BUY', 'SELL'){sup}""").df()
         ins["avail_date"] = fw.pit_sessions(ins["known_at_utc"], sessions)
-        ins["net_value"] = np.where(ins["transaction_type"].eq("Buy"), ins["securities_value"], -ins["securities_value"])
+        ins["net_value"] = np.where(
+            ins["transaction_type"].astype(str).str.upper().eq("BUY"),
+            ins["securities_value"], -ins["securities_value"])
         events = ins.dropna(subset=["avail_date", "entity_id"])[["entity_id", "avail_date", "net_value"]]
         con.register("_t260_insider", events)
         try:

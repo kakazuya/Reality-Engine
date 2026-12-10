@@ -302,6 +302,85 @@ def parse_bse_insider_known_at_utc(raw_json):
     return pd.Timestamp(ts).normalize() + pd.Timedelta(hours=18, minutes=29, seconds=59)
 
 
+def normalize_insider_transaction_type(value):
+    """Canonical insider side: any-case BUY -> 'Buy', SELL -> 'Sell' (audit_02 HIGH).
+
+    BSE v2 rows carry upper-case 'BUY'/'SELL' while NSE/XBRL carry 'Buy'/'Sell';
+    consumers matching 'Buy' exactly (dedup key, value_signed_clean sign,
+    forward-store load_insider) dropped or mis-signed every BSE buy. Other
+    sides (PLEDGE/REVOKE/OTHER/pledge ...) keep their held spelling.
+    """
+    try:
+        if pd.isna(value):
+            return value
+    except (TypeError, ValueError):
+        pass
+    s = str(value).strip()
+    upper = s.upper()
+    if upper == "BUY":
+        return "Buy"
+    if upper == "SELL":
+        return "Sell"
+    return s
+
+
+def normalize_insider_transaction_types(frame: pd.DataFrame) -> pd.DataFrame:
+    """Copy of `frame` with transaction_type sides normalised (see above)."""
+    out = frame.copy()
+    if "transaction_type" in out.columns:
+        out["transaction_type"] = out["transaction_type"].map(normalize_insider_transaction_type)
+    return out
+
+
+def bse_insider_known_at_map(bi: pd.DataFrame) -> dict:
+    """src_row -> known_at_utc for parsed bse_insider rows, keyed 'bse:' + src_row.
+
+    bse_insider_known_at.src_row is '<file>:<line_no>'; EI insider_trades_v2
+    BSE source_key (silo v2b src_row) is 'bse:<file>:<line_no>', so the map is
+    keyed by 'bse:' + src_row (the bare src_row is kept as a second key).
+    Rows whose depository date did not parse (known_at NaT) are omitted.
+    """
+    if bi is None or bi.empty or "known_at_utc" not in bi.columns or "src_row" not in bi.columns:
+        return {}
+    known = pd.to_datetime(bi["known_at_utc"], errors="coerce")
+    if getattr(known.dtype, "tz", None) is not None:
+        known = known.dt.tz_convert("UTC").dt.tz_localize(None)
+    out: dict = {}
+    for src, ts in zip(bi["src_row"].astype(str), known):
+        if pd.isna(ts):
+            continue
+        out["bse:" + src] = ts
+        out.setdefault(src, ts)
+    return out
+
+
+def fill_bse_insider_known_at(v2b: pd.DataFrame, known_map: dict) -> pd.DataFrame:
+    """Fill NULL known_at_utc in BSE v2 rows from `known_map`; never overwrite.
+
+    Existing non-null values are preserved verbatim. Lookup tries the v2b
+    src_row as held ('bse:<file>:<line_no>') and 'bse:' + src_row, so both
+    prefixed EI source_keys and bare file:line keys resolve. Filled values
+    keep the naive-UTC IST-EOD convention of parse_bse_insider_known_at_utc.
+    """
+    out = v2b.copy()
+    if out.empty or "known_at_utc" not in out.columns or "src_row" not in out.columns or not known_map:
+        return out
+    known = pd.to_datetime(out["known_at_utc"], errors="coerce")
+    if getattr(known.dtype, "tz", None) is not None:
+        known = known.dt.tz_convert("UTC").dt.tz_localize(None)
+    filled = known.copy()
+    for pos, src in enumerate(out["src_row"].astype(str)):
+        if pd.notna(known.iloc[pos]):
+            continue
+        cand = known_map.get(src)
+        if cand is None:
+            cand = known_map.get("bse:" + src)
+        if cand is not None and pd.notna(cand):
+            filled.iloc[pos] = cand
+    out["known_at_utc"] = filled
+    return out
+
+
 def resolve_insider_entities(ins: pd.DataFrame, windows: pd.DataFrame) -> pd.DataFrame:
     """Symbol -> (isin, entity_id) for insider rows (F05).
 
@@ -1559,6 +1638,21 @@ def build_silo(snapshot: Path, out: Path, data_dir: Path | None = None, extra_cs
         con.execute("CREATE TABLE unlabelled_entities AS SELECT * FROM _unlab")
         counts["unlabelled_entities"] = len(unlab)
 
+        # --- bse_insider_known_at (F21, audit_02 HIGH): parse FIRST, before
+        # insider_trades_v2, reusing this one parsed frame both for the
+        # bse_insider_known_at table (written below) and to backfill the NULL
+        # known_at_utc of BSE v2b rows (EI known_at is NULL on all BSE rows;
+        # the depository date in raw_json is the PIT bound). The map covers
+        # every row regardless of the entity slice; the table keeps the slice.
+        bi_all = src.execute("SELECT file, line_no, isin, raw_json FROM bse_insider").df()
+        bi_all["entity_id"] = bi_all["isin"].astype(str).str[:7]
+        bi_all["known_at_utc"] = ([parse_bse_insider_known_at_utc(r) for r in bi_all["raw_json"]]
+                                  if not bi_all.empty else pd.Series(dtype="datetime64[ns]"))
+        bi_all["src_row"] = (bi_all["file"].astype(str) + ":" + bi_all["line_no"].astype(str)
+                             if not bi_all.empty else pd.Series(dtype="string"))
+        bse_known_map = bse_insider_known_at_map(bi_all)
+        bi_table = bi_all[bi_all["entity_id"].isin(ents)].copy() if ents is not None else bi_all.copy()
+
         # --- canonical insider: nse_insider + XBRL PIT + BSE rows of insider_trades_v2 ---
         ins = src.execute("""SELECT symbol, acquirer_name AS person_raw, person_category, transaction_type,
             acquisition_mode, securities_qty, securities_value, TRY_CAST(intimation_date AS DATE) AS intimation_date,
@@ -1581,6 +1675,13 @@ def build_silo(snapshot: Path, out: Path, data_dir: Path | None = None, extra_cs
                 v2b["source_feed"] = "insider_trades_v2_bse"
                 v2b["prev_app_id"] = pd.NA
                 v2b["intimation_date"] = pd.NaT
+                # audit_02 HIGH: carry bse_insider_known_at into v2 (fill NULLs
+                # only, preserve held values) and normalise BUY/SELL case.
+                _bse_null_before = int(pd.to_datetime(v2b["known_at_utc"], errors="coerce").isna().sum())
+                v2b = fill_bse_insider_known_at(v2b, bse_known_map)
+                counts["insider_bse_known_at_filled"] = _bse_null_before - int(
+                    pd.to_datetime(v2b["known_at_utc"], errors="coerce").isna().sum())
+                v2b = normalize_insider_transaction_types(v2b)
                 frames.append(v2b)
         except Exception:
             v2b = pd.DataFrame()
@@ -1588,6 +1689,10 @@ def build_silo(snapshot: Path, out: Path, data_dir: Path | None = None, extra_cs
         canon["known_at_utc"] = pd.to_datetime(canon["known_at_utc"], utc=True, errors="coerce").dt.tz_localize(None)
         canon["trade_from"] = pd.to_datetime(canon["trade_from"], errors="coerce")
         canon["intimation_date"] = pd.to_datetime(canon["intimation_date"], errors="coerce")
+        # audit_02 HIGH: normalise side case (BUY->Buy, SELL->Sell) BEFORE
+        # resolve/dedup/value_signed_clean so BSE buys dedup against NSE buys
+        # and get a positive value_signed_clean.
+        canon = normalize_insider_transaction_types(canon)
         canon = resolve_insider_entities(canon, windows)
         if "isin_v2" in canon:
             fill = canon["isin_resolved"].isna() & canon["isin_v2"].notna()
@@ -1783,17 +1888,14 @@ def build_silo(snapshot: Path, out: Path, data_dir: Path | None = None, extra_cs
             counts["corporate_action_candidate_tier1"] = int(
                 ca_known["candidate_match_tier"].eq("tier1").sum()) if "candidate_match_tier" in ca_known else 0
         counts["corporate_actions_broadcast_date_nonnull"] = int(ca_all["broadcast_date"].notna().sum())
-        # bse_insider depository parse: EVERY row (slice filters by entity, never skipped).
-        bi = src.execute("SELECT file, line_no, isin, raw_json FROM bse_insider").df()
-        bi["entity_id"] = bi["isin"].astype(str).str[:7]
-        if ents is not None:
-            bi = bi[bi["entity_id"].isin(ents)].copy()
-        bi["known_at_utc"] = [parse_bse_insider_known_at_utc(r) for r in bi["raw_json"]]
+        # bse_insider_known_at table: reuse the frame parsed BEFORE
+        # insider_trades_v2 above (no second bse_insider scan); slice by entity.
+        bi = bi_table.drop(columns=["raw_json"], errors="ignore").copy()
         counts["bse_insider_rows"] = len(bi)
-        counts["bse_insider_parsed"] = int(bi["known_at_utc"].notna().sum()) if not bi.empty else 0
-        bi = bi.drop(columns=["raw_json"])
+        counts["bse_insider_parsed"] = int(pd.to_datetime(bi["known_at_utc"], errors="coerce").notna().sum()) if not bi.empty else 0
         bi["run_id"] = run.run_id
-        bi["src_row"] = bi["file"].astype(str) + ":" + bi["line_no"].astype(str)
+        if "src_row" in bi.columns:  # keep held column order: ..., run_id, src_row
+            bi["src_row"] = bi.pop("src_row")
         con.register("_bi", bi)
         con.execute("CREATE TABLE bse_insider_known_at AS SELECT * FROM _bi")
         counts["bse_insider_known_at"] = len(bi)
