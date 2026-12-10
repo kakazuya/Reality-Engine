@@ -184,6 +184,17 @@ def test_min_history_masks_new_entity():
     assert veteran["score_rev_4q"].notna().any()
 
 
+def test_bagging_sparse_column_does_not_crash():
+    # A feature finite on only a few training rows can become single-valued
+    # in an 80% subsample; bagging must refilter columns per seed (T-311 run fix).
+    df = _panel(n_months=14, n_ent=24)
+    df["ins_buy_val_mcap_3m"] = np.nan
+    df.loc[df.index[::120], "ins_buy_val_mcap_3m"] = 1.0
+    preds, _ = fit_predict_expanding(df, start_date="2021-06-01", min_train=50,
+                                     workers=1, n_seeds=3)
+    assert preds["score_rev_4q"].notna().any()
+
+
 def test_refit_noise_decomposition_small_panel():
     df = _panel(n_months=16, n_ent=24)
     out = refit_noise_decomposition(df, targets=("rev_4q",), start="2021-06-01",

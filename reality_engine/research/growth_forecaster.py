@@ -326,14 +326,36 @@ def _fit_one(ctx: dict, fit_t, target: str) -> dict:
             rng = np.random.default_rng(crc)
             sub = np.sort(rng.choice(n, size=max(1, int(0.8 * n)), replace=False))
             seed = 42 + s
-        tree = _fit_tree(engine, Xtr[sub], y_rank[sub], random_state=seed,
-                         monotonic_cst=mono)
-        ridge = Ridge(alpha=200.0).fit(np.nan_to_num(Xtr[sub]), y_rank[sub])
+        # A subsample can leave a sparse column single-valued (HGB binning
+        # crash); refilter columns per seed, keeping tree/ridge inputs matched.
+        X_sub = Xtr[sub]
+        finite_s = np.isfinite(X_sub)
+        with np.errstate(invalid="ignore"):
+            import warnings as _w
+
+            with _w.catch_warnings():
+                _w.simplefilter("ignore", RuntimeWarning)
+                min_s = np.nanmin(np.where(finite_s, X_sub, np.nan), axis=0)
+                max_s = np.nanmax(np.where(finite_s, X_sub, np.nan), axis=0)
+        valid_s = finite_s.any(axis=0) & (max_s > min_s)
+        if not valid_s.any():
+            for predict_t in ctx["predict_map"][fit_t]:
+                idx = np.flatnonzero(dates == predict_t)
+                if not len(idx):
+                    continue
+                zeros = np.zeros(len(idx))
+                accum[predict_t] = (idx, accum[predict_t][1] + zeros) \
+                    if predict_t in accum else (idx, zeros)
+            continue
+        mono_s = mono[valid_s] if mono is not None else None
+        tree = _fit_tree(engine, X_sub[:, valid_s], y_rank[sub], random_state=seed,
+                         monotonic_cst=mono_s)
+        ridge = Ridge(alpha=200.0).fit(np.nan_to_num(X_sub[:, valid_s]), y_rank[sub])
         for predict_t in ctx["predict_map"][fit_t]:
             idx = np.flatnonzero(dates == predict_t)
             if not len(idx):
                 continue
-            Xp = X[idx][:, valid]
+            Xp = X[idx][:, valid][:, valid_s]
             scores = 0.7 * tree.predict(Xp) + 0.3 * ridge.predict(np.nan_to_num(Xp))
             if predict_t in accum:
                 accum[predict_t] = (idx, accum[predict_t][1] + scores)
