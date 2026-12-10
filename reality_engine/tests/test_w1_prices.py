@@ -331,3 +331,158 @@ def test_corp_action_exceptions_table_lists_non_equity_bonus(mini):
     rows = mini.execute("SELECT isin, kind, reason, source_row FROM corp_action_exceptions").fetchall()
     assert len(rows) == 1 and rows[0][0] == "INE900A01009" and "non-equity bonus" in rows[0][2]
     assert rows[0][3].startswith("corp_action:INE900A")
+
+
+# ---------------- F40 (T-307): relisting joins, DVR lines, surrounding-trade factors ----------------
+
+def _make_f40_mini(tmp_path, monkeypatch):
+    root = tmp_path / "mini40"
+    raw = root / "raw"
+    for folder in ("masters", "nse_corpact_sme", "bse_corpact", "nse_full"):
+        (raw / folder).mkdir(parents=True)
+    (raw / "masters" / "bse_scrips_a.json").write_text(json.dumps(
+        [{"SCRIP_CD": "500001", "ISIN_NUMBER": "INE310B01099", "scrip_id": "DUM",
+          "FACE_VALUE": "10", "Status": "Active"}]))
+    (raw / "masters" / "nse_EQUITY_L.csv").write_text(
+        "SYMBOL,NAME OF COMPANY,ISIN NUMBER\n"
+        "CON,Con Ltd,INE310B01001\nSER,Ser Ltd,INE320B01011\nORD,Ord Ltd,INE330B01001\n"
+        "ORDDVR,Ord Ltd,INE330B01011\nRGT2,Rgt Ltd,INE340B01001\nSPL2,Spl Ltd,INE350B01001\n")
+    (raw / "masters" / "nse_SME_EQUITY_L.csv").write_text("SYMBOL,NAME_OF_COMPANY,ISIN_NUMBER\n")
+    (raw / "nse_corpact_sme" / "a.json").write_text("[]")
+    (raw / "bse_corpact" / "a.json").write_text("[]")
+    db_path = root / "live.db"
+    db = sqlite3.connect(db_path)
+    for table, columns in SCHEMA.items():
+        db.execute(f"CREATE TABLE {table} ({columns})")
+    nse = [
+        # CON: consolidation (no ratio in text) with no trade on the ex-date; resumes 10:1
+        _row(D0, "CON", "INE310B01001", 10.0), _row("2019-06-17", "CON", "INE310B01001", 95.0, open_=95.0),
+        # SER: serial ISIN change with a 0.205 open ratio and a volume spike; no corp action
+        _row(D0, "SER", "INE320B01001", 1000.0),
+        _row(D1, "SER", "INE320B01011", 210.0, open_=205.0, volume=100000),
+        _row("2019-06-05", "SER", "INE320B01011", 205.0, volume=100000),
+        # ORD/ORDDVR: concurrent ordinary + DVR lines of one issuer
+        _row(D0, "ORD", "INE330B01001", 10.0), _row(D1, "ORD", "INE330B01001", 10.0),
+        _row(D0, "ORDDVR", "INE330B01011", 100.0, volume=5000), _row(D1, "ORDDVR", "INE330B01011", 100.0, volume=5000),
+        # RGT2: rights with no ratio and no trade on the ex-date
+        _row(D0, "RGT2", "INE340B01001", 90.0), _row("2019-06-05", "RGT2", "INE340B01001", 40.0, open_=40.0),
+        # SPL2: same-ISIN split signature (clean 0.2 open ratio, shares x5, turnover flat)
+        _row(D0, "SPL2", "INE350B01001", 1000.0, volume=100),
+        _row(D1, "SPL2", "INE350B01001", 210.0, open_=205.0, volume=500),
+        _row("2019-06-05", "SPL2", "INE350B01001", 205.0, volume=600),
+    ]
+    db.executemany("INSERT INTO mkt_nse_eq_daily VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)", nse)
+    db.executemany("INSERT INTO corporate_actions VALUES (?,?,?,?,?,?)", [
+        ("INE310B01001", "CON", "Consolidation of Shares ", "x", "2019-06-05", "10"),
+        ("INE340B01001", "RGT2", "Right Issue of Equity Shares", "x", D1, "10"),
+    ])
+    db.commit(); db.close()
+    monkeypatch.setattr(bts, "RAW", raw)
+    monkeypatch.setattr(bts.cfg, "DB_PATH", db_path)
+    out = root / "silo.duckdb"
+    bts.build(out, native=False)
+    return out
+
+
+@pytest.fixture
+def mini40(tmp_path, monkeypatch):
+    out = _make_f40_mini(tmp_path, monkeypatch)
+    con = duckdb.connect(str(out), read_only=True)
+    yield con
+    con.close()
+
+
+def test_f40_surrounding_consolidation_and_rights_factors(mini40):
+    # CON: surrounding-trade consolidation factor 10 applied to the pre-gap close
+    assert _adj(mini40, "INE310B", D0) == pytest.approx(100.0)
+    # RGT2: surrounding-trade rights factor (40/90) applied to the pre-ex close
+    assert _adj(mini40, "INE340B", D0) == pytest.approx(40.0)
+
+
+def test_f40_serial_isin_split_inferred_despite_volume_spike(mini40):
+    # SER: clean-ratio serial change 1000 -> 205 open infers factor 0.2 on the old series
+    assert _adj(mini40, "INE320B", D0) == pytest.approx(200.0)
+    assert _adj(mini40, "INE320B", D1) == pytest.approx(210.0)
+    # SPL2: same-ISIN split signature (shares x5, turnover flat, level persists) also infers 0.2
+    assert _adj(mini40, "INE350B", D0) == pytest.approx(200.0)
+
+
+def test_f40_dvr_line_is_a_separate_entity(mini40):
+    ord_closes = {r[0] for r in mini40.execute(
+        "SELECT close FROM px_daily WHERE entity_id = 'INE330B'").fetchall()}
+    dvr_closes = {r[0] for r in mini40.execute(
+        "SELECT close FROM px_daily WHERE entity_id = 'INE330B01011'").fetchall()}
+    assert ord_closes == {10.0} and dvr_closes == {100.0}
+
+
+def test_f40_segmentation_break_rules():
+    con = duckdb.connect(":memory:")
+    con.execute("CREATE TABLE px_nse (date DATE, symbol VARCHAR, isin VARCHAR, entity_id VARCHAR, "
+                "series VARCHAR, open DOUBLE, close DOUBLE, volume DOUBLE, value_inr DOUBLE)")
+    con.execute("CREATE TABLE px_bse (date DATE, symbol VARCHAR, name VARCHAR, isin VARCHAR, entity_id VARCHAR, "
+                "sc_code VARCHAR, open DOUBLE, close DOUBLE, volume DOUBLE, value_inr DOUBLE)")
+    con.execute("CREATE TABLE corp_action_raw (entity_id VARCHAR, isin VARCHAR, ex_date DATE, kind VARCHAR, "
+                "params VARCHAR, text VARCHAR, source VARCHAR)")
+    days = pd.bdate_range("2020-01-01", periods=500)
+    def rows(sym, isin, lo, hi, ent, value=10000.0):
+        return [(days[i], sym, isin, ent, "EQ", 100.0, 100.0, 100.0, value) for i in range(lo, hi)]
+    data = (rows("ZZZ", "INE904B01001", 0, 500, "INE904B")  # market calendar filler
+            + rows("AAA", "INE900B01001", 0, 10, "INE900B") + rows("AAA", "INE900B01011", 210, 220, "INE900B")
+            + rows("BBB", "INE901B01001", 0, 10, "INE901B") + rows("BBB", "INE901B01011", 210, 220, "INE901B")
+            + rows("CCC", "INE902B01001", 0, 10, "INE902B") + rows("CCC", "INE902B01001", 210, 220, "INE902B")
+            + rows("DDD", "INE903B01001", 0, 10, "INE903B") + rows("DDVDVR", "INE903B01011", 0, 10, "INE903B")
+            # EEE: phantom old-ISIN row on the main run's last day (low value: primary pick
+            # stays with the main line) then same-ISIN resumption after a 200-session gap
+            + rows("EEE", "INE905B01001", 0, 6, "INE905B") + rows("EEE", "INE905B01011", 3, 201, "INE905B")
+            + rows("EEE", "INE905B01001", 200, 201, "INE905B", value=1.0) + rows("EEE", "INE905B01011", 400, 410, "INE905B")
+            # GGG: far segment starts same-day under two ISINs; primary pick (value tie ->
+            # ISIN ascending) makes INE906B01011 the segment's first primary ISIN
+            + rows("GGG", "INE906B01001", 0, 10, "INE906B") + rows("GGG", "INE906B01011", 210, 220, "INE906B")
+            + rows("GGG", "INE906B01021", 210, 230, "INE906B")
+            # HHH: phantom stub run (1 primary day, wins on value) inside the real run,
+            # then a genuine relisting under the stub's ISIN - the stub must not mask the break
+            + rows("HHH", "INE907B01001", 0, 10, "INE907B") + rows("HHH", "INE907B01011", 5, 6, "INE907B", value=99999.0)
+            + rows("HHH", "INE907B01011", 210, 220, "INE907B")
+            # III: phantom stub run inside the real run, then same-ISIN resumption after a
+            # long gap - the stub must not fake a break (INE235C pattern)
+            + rows("III", "INE908B01001", 0, 200, "INE908B") + rows("III", "INE908B01011", 150, 151, "INE908B", value=99999.0)
+            + rows("III", "INE908B01001", 400, 410, "INE908B"))
+    con.executemany("INSERT INTO px_nse VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", data)
+    con.execute("INSERT INTO corp_action_raw VALUES ('INE901B', 'INE901B01011', ?, 'split', '{}', 'split', 'nse')",
+                [days[210]])
+    out = bts._apply_f40_segmentation(con)
+    ent = {(r[1], str(r[0])[:10]): r[2] for r in con.execute("SELECT date, isin, entity_id FROM px_nse").fetchall()}
+    assert ent[("INE900B01001", str(days[0].date()))] == "INE900B"          # old segment keeps prefix
+    assert ent[("INE900B01011", str(days[210].date()))] == "INE900B01011"    # relisting = new entity
+    assert ent[("INE901B01011", str(days[210].date()))] == "INE901B"         # split-linked ISIN change: continuation
+    assert ent[("INE902B01001", str(days[210].date()))] == "INE902B"         # same ISIN after gap: continuation
+    assert ent[("INE903B01011", str(days[0].date()))] == "INE903B01011"      # DVR line: own entity
+    assert ent[("INE903B01001", str(days[0].date()))] == "INE903B"
+    assert ent[("INE905B01011", str(days[400].date()))] == "INE905B"         # phantom row: same-ISIN resumption stays
+    assert ent[("INE906B01011", str(days[210].date()))] == "INE906B01011"    # segment entity = first primary ISIN
+    assert ent[("INE907B01011", str(days[210].date()))] == "INE907B01011"    # stub run does not mask a real break
+    assert ent[("INE908B01001", str(days[400].date()))] == "INE908B"         # stub run does not fake a break
+    assert {(b["prefix"], b["new_entity"]) for b in out["breaks"]} == {
+        ("INE900B", "INE900B01011"), ("INE906B", "INE906B01011"), ("INE907B", "INE907B01011")}
+    assert out["dvr_secondary"] == [{"isin": "INE903B01011", "prefix": "INE903B"}]
+    con.close()
+
+
+def test_f40_truncated_returns_use_zero_terminal():
+    sessions = pd.bdate_range("2019-01-01", periods=400)
+    import numpy as np
+    tri = pd.DataFrame({"date": sessions, "tri": 1000.0 + np.arange(400, dtype=float)})
+    px = pd.DataFrame([("OUT", sessions[50], 110.0)], columns=["entity_id", "date", "tr_close"])
+    term = pd.DataFrame([("OUT", 0.0)], columns=["entity_id", "terminal_tr_close"])
+    con = duckdb.connect(":memory:")
+    con.register("px_daily", px)
+    con.register("index_tri", tri.assign(index_name="NIFTY 500"))
+    con.register("delisting_events", term)
+    panel = pd.DataFrame([("OUT", sessions[10], 100.0, None, None, pd.NaT, pd.NaT)],
+                         columns=["entity_id", "date", "tr_close", "ret_ex_6m", "ret_ex_12m", "known_6m", "known_12m"])
+    out, filled = ffs.apply_truncated_returns(panel, con, sessions)
+    expected = 0.0 / 100.0 - 1 - ((1000.0 + 50) / (1000.0 + 10) - 1)   # extinguished at nil, not last trade 110
+    row = out.iloc[0]
+    assert row["ret_ex_6m"] == pytest.approx(expected) and row["ret_ex_12m"] == pytest.approx(expected)
+    assert filled == {"6m": 1, "12m": 1}
+    con.close()
