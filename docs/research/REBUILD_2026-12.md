@@ -212,3 +212,13 @@ Silent-change counts measured by the A_check_2 checker (9 Dec): inferred-jump na
 - 10 Dec 03:57 IST: A_check_1 fix: `assemble_snapshot.py:_stamp_events` gives the rebuilt `events` table `run_id` and `src_row` (7 tests pass).
 - 10 Dec 04:33 IST: `assemble_snapshot.py:_pit_stats` now handles tables that carry `known_at_utc` without `known_at_src` (e.g. `bse_insider_known_at`, discovered on the first full assembly run); fixture updated in `test_assemble_snapshot.py` (7 tests pass).
 
+## AR atom extraction: wide selector + Ember bulk path (T-313 r2, 10 Dec 2026)
+
+| Finding / item | What was wrong | Code changed (file:function) | Data test | Unit test | Status |
+|---|---|---|---|---|---|
+| Page delivery 48.6% (check 1 item 3) | v2 buckets (fin8/cf3/notes4/audit2/op8, cap 52k) miss directors'/MD&A/dividend prose facts; they score ~4 in the financial bucket while statement pages score 20+ | `reality_engine/ingestion/ar_extract_vllm.py`: `PROSE_PATTERNS`, `SELECTOR_CONFIGS` (`wide` default fin20/cf8/notes12/audit6/op20 + prose top8 cap 120,000; `v2` kept selectable by name), `score_pages` (6th prose score), `select_pages(selector=...)`, `_window` | Gold-12 delivery sim (`checks/t313_atom/delivery_r2.json`): wide pseudo 91/110 = 82.7%, occurrence 103/110 = 93.6% (v2: 49.1% / 74.5%); avg selected 107,049 chars/doc | `test_ar_extract_ember.py`: wide default, v2 by name, prose bucket, kwargs override | DONE |
+| No Ember bulk path (Colab units capped delivery) | Only the Colab vLLM runner existed; ~120 units cannot cover the wide selector for 36,365 docs | `reality_engine/ingestion/ar_extract_ember.py` (new): `LANES` Go→Zen→Muse Code, `run_ember_extraction` (workers + per-lane ceiling, free-limit rotation, resumable shards), `OpencodeCliTransport`/`ReplyFileTransport`, `build_assignment` (P0 first, first 790 to Colab, rest Ember), `pick_trial_docs`, `prepare_prompts`, `docs_from_text_db`; `ar_extract_vllm.py:validate_rows` provenance parameters + loader `status_reason` handling | Trial: 20 random ARs (seed 23, gold excluded) read live on the Go lane; grades/throughput in `checks/T313_selector_ember.md` | `test_ar_extract_ember.py` (15 tests: rotation, ceiling, resume, loader round-trip, CLI parsing) | DONE (trial grades in report) |
+| Notebook drift | `colab/ar_extract_vllm.ipynb` core is a verbatim copy of the module | Notebook regenerated (core cell + version 2026-12-10.3) | `test_notebook_drift_sentinels` | in `test_ar_extract_vllm.py` | DONE |
+
+Contract: `docs/AR_ATOM_CONTRACT.md` (page selection + Ember bulk path sections). Assignment file for the full worklist: `checks/t313_atom/assignment_w1.csv` (790 Colab / 35,575 Ember).
+

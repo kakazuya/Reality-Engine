@@ -36,6 +36,14 @@ two-reader matching (``atoms``/``review_queue``) with a documented
 confidence formula. Reader model is config: Qwen4-35B-A3B-FP8 preferred,
 Qwen3-32B-AWQ fallback (``effective_model_id()``).
 
+Selector round 2 (T-313 r2, 10 Dec 2026): the wide selector
+(``fin20/cf8/notes12/audit6/op20`` + dedicated prose bucket top8, cap
+120,000 chars) is the default; the v2 selector stays selectable by name
+(``selector="v2"``: fin8/cf3/notes4/audit2/op8, no prose bucket, cap
+52,000). Docs not assigned to Colab are read by the free Muse Ember
+runner in ``reality_engine/ingestion/ar_extract_ember.py`` (same prompt,
+same shard format, Ember provenance per row).
+
 Provenance on every row follows ``.claude/skills/read-provenance`` and
 ``.claude/skills/row-contract``: ``reader``, ``read_model``, ``read_gateway``,
 ``read_harness``, ``prompt_fp`` (``ar_vllm_extract:<12 hex>``, the same hash
@@ -77,6 +85,7 @@ __all__ = [
     "MANIFEST_COLUMNS", "STORE_COLUMNS", "REMOTE_EXTRACT", "REMOTE_TRIAL",
     "REMOTE_TEXT_SHARDS", "W4_ROOT", "STORE_CAP_GB",
     "prompt_fingerprint", "prompt_fp", "score_pages", "select_pages",
+    "SELECTOR_CONFIGS", "DEFAULT_SELECTOR_CONFIG", "PROSE_PATTERNS",
     "build_chunk", "build_messages", "parse_model_json", "parse_value",
     "norm_text", "known_at_for", "validate_rows", "apply_arithmetic_flags",
     "value_inr_for", "apply_restated_flags", "build_atom_context_rows",
@@ -89,7 +98,7 @@ __all__ = [
     "default_out", "pull_extract", "estimate_units", "main",
 ]
 
-NOTEBOOK_VERSION = "ar_extract_vllm-2026-12-10.2"
+NOTEBOOK_VERSION = "ar_extract_vllm-2026-12-10.3"
 # Reader model is a config (T-313 Addendum 1): Qwen4-35B-A3B-FP8 preferred,
 # Qwen3-32B-AWQ fallback. A switch changes the fingerprint, so the trial +
 # grade must be redone. Override only via env AR_EXTRACT_MODEL_ID.
@@ -200,7 +209,23 @@ PERIOD_KINDS = (
     "current_year", "previous_year", "current_date", "previous_date", "not_stated",
 )
 MAX_PAGE_CHARS = 16000
-MAX_CHUNK_CHARS = 52000
+# Wide selector cap (T-313 r2 default). The v2 cap stays as MAX_CHUNK_CHARS_V2
+# and is reachable via SELECTOR_CONFIGS["v2"]; either way the cap is inside
+# the fingerprint, so switching selector voids any grade marker.
+MAX_CHUNK_CHARS = 120000
+MAX_CHUNK_CHARS_V2 = 52000
+# Named page-selector configs (T-313 check 1, item 3 proposal): bucket tops
+# plus the character cap. "wide" = fin20/cf8/notes12/audit6/op20 + prose
+# bucket top8 at cap 120,000 (pseudo-page sim 93/110 = 84.5%); "v2" = the
+# original contract-v2 buckets fin8/cf3/notes4/audit2/op8, no prose bucket,
+# cap 52,000 (48.6%). Explicit select_pages kwargs override the named config.
+SELECTOR_CONFIGS = {
+    "wide": {"fin_top": 20, "cf_top": 8, "notes_top": 12, "audit_top": 6,
+             "op_top": 20, "prose_top": 8, "max_chars": MAX_CHUNK_CHARS},
+    "v2": {"fin_top": 8, "cf_top": 3, "notes_top": 4, "audit_top": 2,
+           "op_top": 8, "prose_top": 0, "max_chars": MAX_CHUNK_CHARS_V2},
+}
+DEFAULT_SELECTOR_CONFIG = "wide"
 MAX_ROWS_PER_DOC = 120
 NEW_MEASURE_RE = re.compile(r"^NEW:[a-z0-9][a-z0-9_ ]{2,60}$")
 
@@ -248,6 +273,27 @@ OP_PATTERNS = (
     ("solvency ratio", 4), ("combined ratio", 4), ("aum", 3),
     ("assets under management", 3),
 )
+# Dedicated prose bucket (T-313 r2; check 1 item 3): directors'/MD&A/
+# highlights/dividend pages carry gold facts at low financial scores, so
+# they get their own bucket instead of competing with statement pages.
+# Heading phrases weigh most; profit/dividend phrases rank pages within
+# the bucket.
+PROSE_PATTERNS = (
+    ("directors' report", 6), ("directors report", 6),
+    ("report of the directors", 6), ("board of directors report", 5),
+    ("management discussion and analysis", 6),
+    ("management discussion & analysis", 6), ("management discussion", 5),
+    ("financial highlights", 5), ("highlights of the year", 5),
+    ("highlights", 2),
+    # Narrative signals of the directors'/MD&A sections. Generic financial
+    # phrases (profit after tax, EPS, ...) are deliberately NOT here: every
+    # statement page saturates them, which would fill the prose bucket with
+    # pages the financial bucket already selected (measured on gold, T-313
+    # r2: PAT-weighted prose patterns rescued nothing).
+    ("your directors", 4), ("directors", 2), ("the board", 1),
+    ("your company", 2), ("during the year under review", 3),
+    ("dividend", 3),
+)
 
 SYSTEM_PROMPT = (
     "You extract printed values from annual-report pages. You copy values "
@@ -294,6 +340,7 @@ def _fingerprint_text() -> str:
     return (f"{effective_model_id()}\n{NOTEBOOK_VERSION}\n{PROMPT_VERSION}\n"
             f"enable_thinking={ENABLE_THINKING}\nreasoning_effort={REASONING_EFFORT}\n"
             f"max_chunk_chars={MAX_CHUNK_CHARS}\nmax_model_len={MAX_MODEL_LEN}\n"
+            f"selector={DEFAULT_SELECTOR_CONFIG}:{SELECTOR_CONFIGS[DEFAULT_SELECTOR_CONFIG]}\n"
             f"{SYSTEM_PROMPT}\n{USER_TEMPLATE_HEAD}\n{','.join(ALL_MEASURES)}")
 
 
@@ -320,29 +367,51 @@ def _phrase_score(text_lower: str, patterns) -> int:
     return score
 
 
-def score_pages(pages: dict[int, str]) -> dict[int, tuple[int, int, int, int, int]]:
-    """Per-page (financial, cash_flow, notes, audit, operating) scores."""
-    out: dict[int, tuple[int, int, int, int, int]] = {}
+def score_pages(pages: dict[int, str]) -> dict[int, tuple[int, int, int, int, int, int]]:
+    """Per-page (financial, cash_flow, notes, audit, operating, prose)
+    scores. The prose bucket (index 5, T-313 r2) scores directors'/MD&A/
+    highlights/dividend pages so they do not compete with statement pages
+    in the financial bucket."""
+    out: dict[int, tuple[int, int, int, int, int, int]] = {}
     for page, text in pages.items():
         low = text.lower()
         out[int(page)] = (_phrase_score(low, FIN_PATTERNS),
                           _phrase_score(low, CF_PATTERNS),
                           _phrase_score(low, NOTES_PATTERNS),
                           _phrase_score(low, AUDIT_PATTERNS),
-                          _phrase_score(low, OP_PATTERNS))
+                          _phrase_score(low, OP_PATTERNS),
+                          _phrase_score(low, PROSE_PATTERNS))
     return out
 
 
-def select_pages(pages: dict[int, str], *, fin_top: int = 8, cf_top: int = 3,
-                 notes_top: int = 4, audit_top: int = 2, op_top: int = 8,
-                 max_chars: int = MAX_CHUNK_CHARS) -> list[int]:
-    """Top financial + operating pages, plus neighbours of the top 3 in each
-    list (headings/unit lines often sit on the facing page), character-capped
-    by dropping the lowest-scored pages first. Sorted by page number."""
+def select_pages(pages: dict[int, str], *, fin_top: int | None = None,
+                 cf_top: int | None = None, notes_top: int | None = None,
+                 audit_top: int | None = None, op_top: int | None = None,
+                 prose_top: int | None = None, max_chars: int | None = None,
+                 selector: str | None = None) -> list[int]:
+    """Top pages per keyword bucket, plus neighbours of each bucket's top 2
+    (headings/unit lines often sit on the facing page), character-capped by
+    dropping the lowest-scored pages first. Sorted by page number.
+
+    Bucket tops and cap come from the named selector config
+    (``SELECTOR_CONFIGS``, default ``"wide"``; ``"v2"`` is the original
+    contract-v2 config). Explicit keyword arguments override the config.
+    Unknown selector names raise ``ValueError``."""
     if not pages:
         return []
+    name = selector or DEFAULT_SELECTOR_CONFIG
+    if name not in SELECTOR_CONFIGS:
+        raise ValueError(f"unknown selector config {name!r}; choices: {sorted(SELECTOR_CONFIGS)}")
+    cfg = SELECTOR_CONFIGS[name]
+    fin_top = cfg["fin_top"] if fin_top is None else fin_top
+    cf_top = cfg["cf_top"] if cf_top is None else cf_top
+    notes_top = cfg["notes_top"] if notes_top is None else notes_top
+    audit_top = cfg["audit_top"] if audit_top is None else audit_top
+    op_top = cfg["op_top"] if op_top is None else op_top
+    prose_top = cfg["prose_top"] if prose_top is None else prose_top
+    max_chars = cfg["max_chars"] if max_chars is None else max_chars
     scores = score_pages(pages)
-    ranked_by_bucket = [sorted((p for p in pages if scores[p][i] > 0), key=lambda p: (-scores[p][i], p))[:t] for i, t in ((0, fin_top), (1, cf_top), (2, notes_top), (3, audit_top), (4, op_top))]
+    ranked_by_bucket = [sorted((p for p in pages if scores[p][i] > 0), key=lambda p: (-scores[p][i], p))[:t] for i, t in ((0, fin_top), (1, cf_top), (2, notes_top), (3, audit_top), (4, op_top), (5, prose_top))]
     fin_ranked = ranked_by_bucket[0]
     op_ranked = ranked_by_bucket[4]
     chosen: set[int] = set()
@@ -373,7 +442,7 @@ def _window(text: str, max_chars: int = MAX_PAGE_CHARS) -> str:
         return text
     low = text.lower()
     best: int | None = None
-    for phrase, _w in FIN_PATTERNS + CF_PATTERNS + NOTES_PATTERNS + AUDIT_PATTERNS + OP_PATTERNS:
+    for phrase, _w in FIN_PATTERNS + CF_PATTERNS + NOTES_PATTERNS + AUDIT_PATTERNS + OP_PATTERNS + PROSE_PATTERNS:
         i = low.find(phrase)
         if i >= 0 and (best is None or i < best):
             best = i
@@ -533,12 +602,21 @@ def apply_restated_flags(rows: list[dict], prior_rows: Iterable[dict]) -> int:
 
 
 def validate_rows(raw_rows: list, doc: dict, *, model_version: str,
-                  extract_run_id: str, extracted_at: str) -> tuple[list[dict], dict[str, int]]:
+                  extract_run_id: str, extracted_at: str,
+                  reader: str = READER, read_gateway: str = READ_GATEWAY,
+                  read_harness: str = READ_HARNESS,
+                  model_name: str | None = None) -> tuple[list[dict], dict[str, int]]:
     """The deterministic gate layer. A row survives only when its snippet is
     verbatim on the cited page, its value text sits inside the snippet, the
     measure is on the closed list, basis is standalone/consolidated, and a
     unit is printed (name-only major_raw_material excepted). Dropped counts
-    by reason are returned for the manifest."""
+    by reason are returned for the manifest.
+
+    Provenance is parameterised (T-313 r2) so the free Muse Ember runner
+    (``ar_extract_ember.py``) stamps its own reader/gateway/harness/model
+    on the same gates; defaults keep the Colab vLLM provenance unchanged.
+    ``model_name`` is the short model id (no gateway prefix): read_model
+    is ``<gateway>/<model_name>``."""
     pages: dict[int, str] = {int(k): v for k, v in (doc.get("pages") or {}).items()}
     methods: dict[int, str] = {int(k): v for k, v in (doc.get("page_methods") or {}).items()}
     norm_pages = {p: norm_text(t) for p, t in pages.items()}
@@ -671,15 +749,17 @@ def validate_rows(raw_rows: list, doc: dict, *, model_version: str,
             "known_at": known_at,
             "text_source": methods.get(page) or "text_layer",
             "status": "unverified",
-            "status_reason": "colab_vllm_read_unverified",
+            "status_reason": ("colab_vllm_read_unverified"
+                              if read_gateway == READ_GATEWAY
+                              else f"{read_gateway.replace('-', '_')}_read_unverified"),
             "check_flags": "",
-            "reader": READER,
-            "read_model": f"{READ_GATEWAY}/{effective_model_id()}",
-            "read_gateway": READ_GATEWAY,
-            "read_harness": READ_HARNESS,
+            "reader": reader,
+            "read_model": f"{read_gateway}/{model_name or effective_model_id()}",
+            "read_gateway": read_gateway,
+            "read_harness": read_harness,
             "prompt_fp": prompt_fp(),
             "prompt_version": PROMPT_VERSION,
-            "model_name": effective_model_id(),
+            "model_name": model_name or effective_model_id(),
             "model_version": model_version,
             "extracted_at": extracted_at,
             "read_at": extracted_at,
@@ -773,6 +853,7 @@ def extract_documents(docs: Iterable[dict], chat_batch: Callable,
                       *, extract_run_id: str, model_version: str,
                       batch_size: int = 16, done_ids: set | None = None,
                       clock: Callable[[], str] = _utc_now_iso,
+                      selector: str | None = None,
                       ) -> tuple[list[dict], list[dict]]:
     """Run extraction over ``docs`` (each with ``pages``/``page_methods``).
 
@@ -851,7 +932,7 @@ def extract_documents(docs: Iterable[dict], chat_batch: Callable,
 
     for doc in todo:
         pages = {int(k): str(v) for k, v in (doc.get("pages") or {}).items()}
-        selected = select_pages(pages)
+        selected = select_pages(pages, selector=selector)
         if not selected:
             manifest.append(manifest_row(doc, "no_candidate_pages"))
             continue
@@ -1764,7 +1845,7 @@ def build_extract_store(out: str | Path, shard_paths: Iterable[Path],
                 continue
             seen.add(key)
             reason = str(r.get("status_reason") or "")
-            if not reason.startswith("colab_vllm_read_unverified"):
+            if "_read_unverified" not in reason:
                 reason = ("colab_vllm_read_unverified;loader_forced_unverified"
                           + (f";{reason}" if reason else ""))
             values = []
