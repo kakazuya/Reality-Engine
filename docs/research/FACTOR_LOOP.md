@@ -70,7 +70,7 @@ chosen by the caller, and is excluded from the hash.
 | `stop_rule` | Optional `{"pct": ...}` and/or `{"atr_mult": ...}` trailing stop (reuses `_compute_trailing_stop_dist`) |
 | `phase` | `learn`, `check`, or `prove` (one 2021-2025 path, sliced for the verdict); `live` needs `lock_id` |
 | `index_gate`, `breadth_gate`, `dd_brake_daily`, `vol_target`, `sector_cap`, `tax_aware_hold` | Engine v2 daily risk rules, all default off; see "Engine v2" below. `index_gate` takes an optional `reentry_sma_days` (int, `< sma_days`) for an asymmetric re-entry; absent/`None` is off and byte-identical. Its `index` may also be a list of 2–5 names (composite gate, see below); a single string (the default form) is unchanged |
-| `sleeves` | Engine v4 (T-292), default off (`None`): tuple of `{score, filters, vetoes, n_stocks, weight[, weighting, rank_buffer]}` dicts, weights summing to 1; when set, top-level `score` must be `()` and `n_stocks` must be `None` (top-level filters/vetoes must also be empty); see "Engine v4" below |
+| `sleeves` | Engine v4 (T-292), default off (`None`): tuple of `{score, filters, vetoes, n_stocks, weight[, weighting, rank_buffer]}` dicts, weights summing to 1; when set, top-level `score` must be `()` and `n_stocks` must be `None` (top-level filters/vetoes must also be empty); see "Engine v4" below. A sleeve may instead be an event-triggered sleeve `{event, weight}` (P9c, default off); see "event-triggered sleeves" below |
 | `corr_skip` | W3/W5 v2 engine option, default off (`None`, dropped from `spec_hash()`/`locked_signature()`): `{lookback, max_mean_corr, min_obs}` (missing keys default to 60 / 0.5 / 40); correlation-aware selection inside `_select` (and per sleeve), see "corr_skip" below |
 
 ## Money, universe and sizing
@@ -617,6 +617,165 @@ improve both CAGR and drawdown; against the single sleeves, prove CAGR
 sits between insider-only (+30.3%) and forecaster-only (+39.9%) and
 drawdown between theirs (−14.4% / −18.1%) — diversification is partial,
 not a free lunch.
+
+## Engine v4 event-triggered sleeves (P9c option)
+
+Optional and **default off**: a sleeve dict with `"event"` instead of
+`"score"` selects nothing at month-end; instead it enters and exits
+positions on daily event triggers. An absent/`None` event sleeve (plain
+and score-sleeve specs) is unchanged: locked v1 keeps `spec_hash`
+`a4f7ee96ceb7`, `engine_signature` `e451befc97e3ff85`, checker
+`spec_sha256` `bf2d6a91c77da1d0800904316124497bed6ea5cfe6cb7b5e2ff82280ccd91759`
+and byte-identical NAVs (`strategy_check verify D:/RealityEngine/w3/locks/v1.json`
+PASS). `strategy_check` does **not** support event sleeves: `parse_spec`
+refuses any spec whose sleeves carry `event` with a clear
+"checker refuses event sleeves" error (score sleeves are already refused
+there as an unknown key).
+
+Spec shape (pre-registered in Plan 9, `docs/research/TRIAL_SYNTHESIS.md`):
+
+```json
+{"event": {"file": "D:/RealityEngine/w3/features/r3_surprise_events_20261210.parquet",
+           "value_col": "surprise", "top_pct": 0.2, "lookback_days": 92,
+           "hold_sessions": 63, "max_positions": 10},
+ "weight": 0.5}
+```
+
+`_norm_event_cfg` canonicalises it: `file` (required, non-empty events
+parquet path) and `value_col` (default `"surprise"`) are strings;
+`top_pct` (default 0.2) must satisfy `0 < top_pct <= 1`; `lookback_days`
+(default 92), `hold_sessions` (default 63) are ints `>= 1`;
+`max_positions` (default 10) is an int in 1..30; bools, fractional ints
+and unknown keys are refused. An event sleeve must set exactly one of
+`score`/`event` (both, or a score sleeve without `score`, is refused),
+must not set `n_stocks`/`filters`/`vetoes`/`weighting`/`rank_buffer`
+(their empty defaults are accepted, for round-tripping), and needs
+`weight`; sleeve weights still sum to 1. The normalised sleeve stores
+`score=()`, `filters=()`, `vetoes=()`, `n_stocks=None`,
+`weighting=None`, `rank_buffer=0` plus the `event` dict, so
+`to_dict`/`from_dict`, `spec_hash()` and `locked_signature()` round-trip
+(JSON) and the event config is part of both hashes. The events parquet
+needs columns `entity_id`, `known_at`, `value_col`; rows with a missing
+date/value/entity are dropped. The engine does not PIT-join the events
+file into the panel: it is read by the trigger rules below only, and
+`value_col` is not passed through the future-outcome score blocklist
+(the value is the realised surprise known at `known_at`, which is the
+point-in-time trigger itself).
+
+Exact trigger rules (fixed for P9c; no other reading):
+
+1. **Entry session.** `known_at` is taken at DATE precision (its
+   calendar-date part; stored midnights). An event fires on the first
+   trading session **strictly after** its `known_at` date — the session
+   after the results date. An event with no later trading session never
+   fires.
+2. **Threshold (point in time).** The event qualifies iff its value is
+   `>=` the `(1 - top_pct)` quantile — the 80th percentile for
+   `top_pct=0.2`, numpy linear-interpolation percentile — of **all**
+   event values in the file whose `known_at` date falls in the trailing
+   `lookback_days` calendar days up to and including its own date, i.e.
+   the inclusive window `[known_at - (lookback_days - 1), known_at]`
+   (92 calendar dates for the default). Only events known by then enter
+   the pool; later events never move an earlier threshold
+   (`_qualify_event_records`, monotone two-pointer over date groups).
+3. **Hold and exit.** Entry is at the entry session's open through the
+   normal staged execution (rule 5). The position is held for
+   `hold_sessions` trading sessions counting the entry session as the
+   first, then exits at the open of the session after the last held
+   session (`entry_index + hold_sessions`). No re-entry for the same
+   event. A later event for the same company can re-trigger after the
+   exit; while still held it is skipped as already-held and the hold is
+   **not** extended. On a session with both an exit and entries, exits
+   are processed first (the freed slot can be reused that same open).
+   Entries on one session are processed value-descending, then
+   entity ascending, then `known_at` ascending (the order in which
+   `max_positions` slots are consumed).
+4. **Sizing and rebalancing.** The sleeve's capital (`weight × NAV`) is
+   split equally among its open positions, at most `max_positions` at
+   once; a qualifying event when `max_positions` positions are open is
+   skipped and counted; unused sleeve capital stays in cash. Equal
+   weight is recomputed **only on sessions where the event position set
+   changes** (an entry or an exit at that open, after that session's
+   exits and entries are processed): every open position's stored weight
+   becomes `sleeve_weight / n_open`, capped at `0.10 × entry-ADV / NAV`
+   at that open. Between those sessions the stored weights persist;
+   trades on other days (monthly rebalances, daily gate trades) apply
+   the stored weights to that morning's NAV, they do not re-equalise.
+   A qualifying event when `max_positions` are open is skipped and
+   counted (rule 7). A trailing stop, when configured, overrides the
+   event hold for the whole merged holding (existing stop path).
+5. **Eligibility, costs, tax, staged execution, gate.** Eligibility is
+   the monthly-selection test taken at the panel row of the latest
+   month-end (latest panel date) strictly before the entry session (the
+   entry trades at the open, so a month-end that is itself the entry
+   session is not yet closed; changed from "on or before" at merge, 10 Dec
+   2026, after the independent check found 7 of 3,532 entries flip
+   eligibility on same-day close data): the
+   company must have a panel row at that date, ADV20 there (≥ 15 valid
+   sessions) at least Rs 50 lakh, and raw price there at least Rs 10
+   (`_event_eligibility`); that ADV is also the position's 10% ADV cap.
+   Cost (0.15% a side), FIFO/FY tax and, when `execution` is set, staged
+   2% execution are the normal paths (`_trade_to` with
+   `origin="event"` on event-only days; the hold clock runs from the
+   entry session whether or not staged fills have completed). The daily
+   rules scale the sleeve like the rest of the book: the gate scale for
+   an entry session is the combined daily scale set at the previous
+   close (the `pending_scale` traded at that open — `index_gate` alone
+   in P9c, plus any breadth/brake/vol scales when those are also set;
+   1.0 when no daily rule is on), folded with the monthly cash-rule
+   scale on a monthly day for the TARGETS. Targets are `weight × NAV ×
+   scale`. The skip test uses the daily combined scale only (not the
+   monthly cash-rule scale): an event firing while that daily scale is
+   exactly 0 is skipped and counted (gate);
+   an open position scaled to 0 by the gate is sold to cash like the
+   core but stays conceptually open until its exit session, so it is
+   re-bought if the gate scale recovers inside the hold.
+6. **Month-end sleeves and overlap.** Score sleeves are unchanged and
+   select at month-end as before; when any event sleeve is present the
+   merged 15-name floor (`_select_sleeves` under-15 fill) is suspended
+   for the score sleeves, so a P9c 10-name monthly sleeve stays 10 names
+   (the >30 merged trim still applies to the score sleeves). A name held
+   by both a score sleeve and an event sleeve is held as **separate
+   sub-positions summed into one holding**: the combined daily target is
+   the sum of the sleeve targets, lots are merged (FIFO lots are not
+   tagged by sleeve, so a sale consumes the oldest lots of the merged
+   holding), and v4 attribution splits the holding pro-rata to the
+   sleeve target contributions. `tax_aware_hold`, when set, can defer a
+   sell on a monthly day exactly as for score sleeves (it never applies
+   on event-only days, daily gate trades, or stops).
+7. **Reporting.** Each run's result carries `result["event_sleeves"]`
+   (list, empty when off) and `result["event_sleeve"]` (first entry or
+   `None`); each entry has `index`/`sleeve_index`, `weight`, `config`
+   (alias `event`), `events_seen`, `qualified`, `entered`,
+   `skipped_max_positions`, `skipped_gate`, `skipped_ineligible`,
+   `skipped_already_held` (also nested under `skipped` as
+   `max_positions`/`gate`/`ineligible`/`already_held`),
+   `average_holding_count` (aliases `average_holdings`, `avg_holdings`;
+   mean over book days of conceptually open event positions),
+   `rebalance_log` (`{date, open_positions, weights}` per
+   position-change session) and `placebo`. `events_seen` counts events
+   in the file whose entry session falls inside the book window;
+   `qualified` is the subset passing rule 2. Skip precedence for a
+   qualified event: already held → gate fully off → ineligible →
+   max_positions. The v4 per-sleeve entry mirrors `event` config and
+   `n_stocks=None`; the post-mortem `## Engine v4 sleeves` section gains
+   one event line per event sleeve. No new ledger columns.
+8. **Placebo.** The fast cost-only placebo path **holds the event sleeve
+   as observed**: `_fast_placebo_nav` replays the observed rebalance
+   weight snapshots (`rebalance_log`) unchanged in every draw — on the
+   observed entry/exit sessions, at the observed gate/exec scales —
+   while only the score sleeves' same-date scores are shuffled.
+   `compute_placebos` records this as
+   `event_sleeve_placebo=held_as_observed` (present only when an event
+   sleeve is set). It is the same cost-only, pre-tax fast approximation
+   as the rest of the placebo basis, not a re-simulation of event entry.
+   Known limitation (independent check, 10 Dec 2026, accepted): event
+   weights are added only on the snapshot days, so on intervening monthly
+   rebalance days the null sells event names that the real book still
+   holds; the placebo p-value of an event-sleeve book is therefore
+   approximate and is reported, never used for a verdict. Fix if needed:
+   carry the last event-weight snapshot forward onto every monthly day in
+   `_fast_placebo_nav`.
 
 ## corr_skip: correlation-aware selection (W3/W5 v2 engine option)
 

@@ -341,6 +341,19 @@ def parse_spec(raw: Any) -> CheckedSpec:
         raise ValueError(
             f"spec must be a single JSON object (TrialSpec format), got {type(raw).__name__}; "
             "extract the one spec from a list file first")
+    _sleeves_raw = raw.get("sleeves")
+    if _sleeves_raw:
+        _has_event = False
+        try:
+            _has_event = any(isinstance(_s, Mapping) and _s.get("event") is not None
+                              for _s in _sleeves_raw)
+        except TypeError:
+            _has_event = False
+        if _has_event:
+            raise ValueError(
+                "unsupported spec: event-triggered sleeve (sleeves[].event); "
+                "the checker refuses event sleeves — it recomputes only the "
+                "locked single-score subset, never event-triggered entries")
     unknown = set(raw) - _SPEC_KEYS
     if unknown:
         raise ValueError(

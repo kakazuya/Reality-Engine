@@ -7,7 +7,7 @@ History `docs/state_history/` (previous: `STATE_2026-12-06_1554.md`); method `do
 - T-260 v3 store `D:/RealityEngine/t260_v3/`. T-261 v4 store `D:/RealityEngine/t260_v4/`: `value_mom_rank` IC `+0.106`, in-sample (features picked on Prove). Runner still reads v3. Detail `docs/research/T-260_forward_store.md`.
 - Results gates: laptop r3h; fix loop `docs/FIX_LOOP.md`. 5 Dec: results, fund_raise PASS; AR r7 merged.
 - Readers (T-234 r3): Kilo revoked (401); OpenRouter `:free` 50/day (`OPS_PAUSED.txt`); OpenCode Go one key works (8 Dec). read_gate: transcript BLOCKED; deck/AR/results pass.
-- T-275 `factor_loop.py` (`FACTOR_LOOP.md`): T-289/291/292/293/295/304+clean-room merged; 206 trials. v1 LOCKED on `truth_2026-12-11` (`w3/locks/v1.json`, prove +29.9%/-14.2% 5/5); blind 2026 W3-0206 -9.9%, 0/5: FAILED; v2 from 2021-25 only (gate re-entry, `corr_skip`, composite gate merged).
+- T-275 `factor_loop.py` (`FACTOR_LOOP.md`): T-289/291/292/293/295/304+clean-room merged; 206 trials. v1 LOCKED on `truth_2026-12-11` (`w3/locks/v1.json`, prove +29.9%/-14.2% 5/5); blind 2026 W3-0206 -9.9%, 0/5: FAILED; v2 from 2021-25 only (gate re-entry, `corr_skip`, composite gate, event sleeve merged).
 
 ## Next action
 1. T-242 swapped 6 Dec: `obs_results_fy27.db` <- r4, `obs_ar_fy27.db` <- r8 (0 broken); backups `*_before_r4/r8_2026-12-06.db`; reload 636/636 ok.

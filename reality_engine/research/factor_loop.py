@@ -467,7 +467,62 @@ def _norm_v3_fields(spec: Any) -> None:
 # Engine v4 spec normaliser (T-292): sleeves (default off)
 # --------------------------------------------------------------------------- #
 V4_SPEC_FIELDS: Tuple[str, ...] = ("sleeves",)
-_SLEEVE_KEYS = {"score", "filters", "vetoes", "n_stocks", "weight", "weighting", "rank_buffer"}
+_SLEEVE_KEYS = {"score", "filters", "vetoes", "n_stocks", "weight", "weighting", "rank_buffer", "event"}
+_EVENT_CFG_KEYS = {"file", "value_col", "top_pct", "lookback_days", "hold_sessions", "max_positions"}
+EVENT_CFG_DEFAULTS: Dict[str, Any] = {
+    "value_col": "surprise", "top_pct": 0.2, "lookback_days": 92,
+    "hold_sessions": 63, "max_positions": 10,
+}
+
+
+def _is_event_sleeve(sleeve: Any) -> bool:
+    return isinstance(sleeve, Mapping) and sleeve.get("event") is not None
+
+
+def _event_cfg_int(v: Any, key: str, where: str) -> int:
+    if isinstance(v, bool):
+        raise ValueError(f"{where} {key} must be an int, got {v!r}")
+    if isinstance(v, int):
+        return int(v)
+    if isinstance(v, float) and math.isfinite(v) and float(v).is_integer():
+        return int(v)
+    raise ValueError(f"{where} {key} must be an int, got {v!r}")
+
+
+def _norm_event_cfg(v: Any, where: str) -> Dict[str, Any]:
+    """Canonicalise one event-sleeve config (P9c); see FACTOR_LOOP.md."""
+    if not isinstance(v, Mapping):
+        raise ValueError(f"{where} must be a dict, got {v!r}")
+    bad = set(v) - _EVENT_CFG_KEYS
+    if bad:
+        raise ValueError(f"{where} keys must be {sorted(_EVENT_CFG_KEYS)}, got {sorted(bad)}")
+    if not str(v.get("file") or "").strip():
+        raise ValueError(f"{where} needs file (events parquet path)")
+    value_col = str(v.get("value_col", EVENT_CFG_DEFAULTS["value_col"]) or "").strip()
+    if not value_col:
+        raise ValueError(f"{where} value_col must be a non-empty column name")
+    top_raw = v.get("top_pct", EVENT_CFG_DEFAULTS["top_pct"])
+    if isinstance(top_raw, bool) or not isinstance(top_raw, (int, float)):
+        raise ValueError(f"{where} top_pct must be a float, got {top_raw!r}")
+    top_pct = float(top_raw)
+    if not (math.isfinite(top_pct) and 0.0 < top_pct <= 1.0):
+        raise ValueError(f"{where} top_pct must satisfy 0 < top_pct <= 1, got {top_pct!r}")
+    lookback = _event_cfg_int(v.get("lookback_days", EVENT_CFG_DEFAULTS["lookback_days"]),
+                              "lookback_days", where)
+    hold = _event_cfg_int(v.get("hold_sessions", EVENT_CFG_DEFAULTS["hold_sessions"]),
+                          "hold_sessions", where)
+    max_pos = _event_cfg_int(v.get("max_positions", EVENT_CFG_DEFAULTS["max_positions"]),
+                             "max_positions", where)
+    if lookback < 1:
+        raise ValueError(f"{where} lookback_days must be >= 1, got {lookback}")
+    if hold < 1:
+        raise ValueError(f"{where} hold_sessions must be >= 1, got {hold}")
+    if not (1 <= max_pos <= 30):
+        raise ValueError(f"{where} max_positions must be 1..30, got {max_pos}")
+    return {
+        "file": str(v["file"]).strip(), "value_col": value_col, "top_pct": top_pct,
+        "lookback_days": lookback, "hold_sessions": hold, "max_positions": max_pos,
+    }
 
 
 def _norm_rule_tuple(rules: Any, where: str) -> Tuple[Dict[str, Any], ...]:
@@ -516,6 +571,40 @@ def _norm_sleeves(v: Any) -> Optional[Tuple[Dict[str, Any], ...]]:
         bad = set(s) - _SLEEVE_KEYS
         if bad:
             raise ValueError(f"sleeves[{i}] keys must be {sorted(_SLEEVE_KEYS)}, got {sorted(bad)}")
+        if _is_event_sleeve(s):
+            if s.get("score"):
+                raise ValueError(
+                    f"sleeves[{i}] must set exactly one of score/event, got both")
+            if s.get("n_stocks") is not None:
+                raise ValueError(
+                    f"sleeves[{i}] event sleeve must not set n_stocks (use event.max_positions)")
+            if s.get("filters") or s.get("vetoes"):
+                raise ValueError(f"sleeves[{i}] event sleeve must not set filters/vetoes")
+            if s.get("weighting") is not None:
+                raise ValueError(f"sleeves[{i}] event sleeve must not set weighting")
+            _rb_ev = s.get("rank_buffer", 0)
+            if _rb_ev is None:
+                _rb_ev = 0
+            if int(_rb_ev) != 0:
+                raise ValueError(f"sleeves[{i}] event sleeve must not set rank_buffer")
+            if "weight" not in s:
+                raise ValueError(f"sleeves[{i}] needs weight (sleeve capital weight)")
+            wt_raw_ev = s["weight"]
+            if isinstance(wt_raw_ev, bool) or not math.isfinite(float(wt_raw_ev)) or float(wt_raw_ev) <= 0.0:
+                raise ValueError(f"sleeves[{i}] weight must be positive, got {wt_raw_ev!r}")
+            wt_ev = float(wt_raw_ev)
+            total += wt_ev
+            out.append({
+                "score": (),
+                "filters": (),
+                "vetoes": (),
+                "n_stocks": None,
+                "weight": wt_ev,
+                "weighting": None,
+                "rank_buffer": 0,
+                "event": _norm_event_cfg(s["event"], f"sleeves[{i}] event"),
+            })
+            continue
         if "score" not in s:
             raise ValueError(f"sleeves[{i}] needs score")
         if "n_stocks" not in s:
@@ -560,11 +649,131 @@ def _norm_v4_fields(spec: Any) -> None:
     if sleeves is not None:
         top_rb = int(getattr(spec, "rank_buffer", 0) or 0)
         for i, s in enumerate(sleeves):
+            if _is_event_sleeve(s):
+                continue
             eff = int(s.get("rank_buffer", 0)) or top_rb
             if eff != 0 and eff < int(s["n_stocks"]):
                 raise ValueError(
                     f"sleeves[{i}] effective rank_buffer must be 0 or >= its n_stocks "
                     f"({s['n_stocks']}), got {eff}")
+
+
+# --------------------------------------------------------------------------- #
+# Event-triggered sleeves (P9c): events file loading + PIT threshold
+# --------------------------------------------------------------------------- #
+def _qualify_event_records(
+    frame: pd.DataFrame, value_col: str, top_pct: float, lookback_days: int,
+) -> List[Dict[str, Any]]:
+    """Qualify event rows point-in-time (fixed P9c rules 1-2, threshold half).
+
+    Rows need ``entity_id``, ``known_at`` and ``value_col``. ``known_at`` is
+    taken at DATE precision (its calendar-date part). An event qualifies when
+    its value is >= the ``(1 - top_pct)`` quantile (numpy linear percentile)
+    of all values in the file whose ``known_at`` date lies in the trailing
+    ``lookback_days`` calendar days up to and including its own date, i.e.
+    ``[known - (lookback_days - 1), known]``. Only rows known by then enter
+    the pool, so later events can never change an earlier threshold.
+    Returns records sorted by (known_at, entity_id) with keys entity_id,
+    known_at (``YYYY-MM-DD``), value, threshold, qualified.
+    """
+    cols_needed = {"entity_id", "known_at", str(value_col)}
+    missing = sorted(cols_needed - set(frame.columns))
+    if missing:
+        raise ValueError(f"events frame lacks column(s) {missing}; has {sorted(frame.columns)}")
+    work = pd.DataFrame({
+        "entity_id": frame["entity_id"].astype(str),
+        "known_at": pd.to_datetime(frame["known_at"], errors="coerce"),
+        "value": pd.to_numeric(frame[str(value_col)], errors="coerce"),
+    })
+    work = work[work["known_at"].notna() & np.isfinite(work["value"])]
+    work = work[work["entity_id"].str.strip().ne("")]
+    # DATE precision: drop any time-of-day component.
+    work["known_day"] = work["known_at"].dt.normalize()
+    work = work.sort_values(["known_day", "entity_id"], kind="mergesort").reset_index(drop=True)
+    pct = (1.0 - float(top_pct)) * 100.0
+    lookback = int(lookback_days)
+    out: List[Dict[str, Any]] = []
+    window: List[Tuple[pd.Timestamp, float]] = []  # (known_day, value), date order
+    head = 0
+    i = 0
+    n = len(work)
+    while i < n:
+        day = work["known_day"].iloc[i]
+        j = i
+        while j < n and work["known_day"].iloc[j] == day:
+            j += 1
+        start = day - pd.Timedelta(days=lookback - 1)
+        while head < len(window) and window[head][0] < start:
+            head += 1
+        for k in range(i, j):
+            window.append((day, float(work["value"].iloc[k])))
+        pool = np.asarray([v for _, v in window[head:]], dtype=np.float64)
+        threshold = float(np.percentile(pool, pct)) if pool.size else float("nan")
+        for k in range(i, j):
+            val = float(work["value"].iloc[k])
+            out.append({
+                "entity_id": str(work["entity_id"].iloc[k]),
+                "known_at": str(day)[:10],
+                "value": val,
+                "threshold": threshold,
+                "qualified": bool(math.isfinite(threshold) and val >= threshold),
+            })
+        i = j
+    return out
+
+
+def _load_event_schedule(cfg: Mapping[str, Any], all_days: Sequence[str]) -> Dict[str, List[Dict[str, Any]]]:
+    """Entry-session schedule for one event sleeve.
+
+    Entry session = first trading session strictly after ``known_at`` (rule
+    1). Events with no later trading session in ``all_days`` have no entry
+    and are absent. Within a session, events are ordered value desc, then
+    entity asc, then known_at asc (the order max_positions is consumed).
+    """
+    path = Path(str(cfg["file"]))
+    if not path.exists():
+        raise FileNotFoundError(f"event sleeve file not found: {path}")
+    frame = pd.read_parquet(path)
+    records = _qualify_event_records(
+        frame, str(cfg["value_col"]), float(cfg["top_pct"]), int(cfg["lookback_days"]))
+    days_list = [str(d)[:10] for d in all_days]
+    by_day: Dict[str, List[Dict[str, Any]]] = {}
+    for rec in records:
+        pos = bisect.bisect_right(days_list, rec["known_at"])
+        if pos >= len(days_list):
+            continue
+        entry = days_list[pos]
+        by_day.setdefault(entry, []).append({**rec, "entry_day": entry})
+    for entry in by_day:
+        by_day[entry].sort(key=lambda r: (-float(r["value"]), r["entity_id"], r["known_at"]))
+    return by_day
+
+
+def _event_eligibility(
+    data: "EngineData", panel_dates: Sequence[str], ent: str, entry_day: str,
+) -> Tuple[bool, Optional[float], Optional[str]]:
+    """Monthly-selection eligibility for an event entry (rule 5).
+
+    Uses the panel row of the latest month-end (latest panel date) strictly
+    BEFORE the entry session (entry trades at the open, so a month-end that
+    is the entry session itself is not yet closed): the name must have a
+    panel row there, ADV20 at that date >= Rs 50 lakh backed by >= 15
+    sessions, and raw price at that date >= Rs 10. Returns (eligible,
+    adv_at_that_date, that_date).
+    """
+    pos = bisect.bisect_left([str(d)[:10] for d in panel_dates], str(entry_day)[:10]) - 1
+    if pos < 0:
+        return False, None, None
+    s_date = str(panel_dates[pos])[:10]
+    if (s_date, str(ent)) not in getattr(data, "panel_meta", {}):
+        return False, None, s_date
+    adv = _adv_at(data, str(ent), s_date)
+    if adv is None or adv < ADV_MIN_INR:
+        return False, adv, s_date
+    raw = _raw_at_signal(data, str(ent), s_date)
+    if raw is None or raw < PENNY_PRICE_INR:
+        return False, adv, s_date
+    return True, float(adv), s_date
 
 
 # --------------------------------------------------------------------------- #
@@ -939,9 +1148,11 @@ class TrialSpec:
             ser: List[Dict[str, Any]] = []
             for s in self.sleeves:
                 sd = dict(s)
-                sd["score"] = [list(t) for t in s["score"]]
-                sd["filters"] = [dict(r) for r in s["filters"]]
-                sd["vetoes"] = [dict(r) for r in s["vetoes"]]
+                sd["score"] = [list(t) for t in s.get("score") or ()]
+                sd["filters"] = [dict(r) for r in s.get("filters") or ()]
+                sd["vetoes"] = [dict(r) for r in s.get("vetoes") or ()]
+                if sd.get("event") is not None:
+                    sd["event"] = dict(sd["event"])
                 ser.append(sd)
             d["sleeves"] = ser
         return d
@@ -2004,9 +2215,9 @@ def _sleeve_within_weights(
     still sums to 1 (its capital spreads over the enlarged membership).
     """
     n = len(membership)
-    top = int(sleeve["n_stocks"])
     if n == 0:
         return {}
+    top = int(sleeve["n_stocks"])
     weighting = sleeve.get("weighting") or spec.weighting
     if weighting == "inv_vol":
         ws = fb._compute_inv_vol_weights([c[2] for c in membership], 1.0, top)
@@ -2058,10 +2269,17 @@ def _select_sleeves(
                             "sessions_needed": [], "selected": []}
     corr_cfg = getattr(spec, "corr_skip", None)
     corr_ret_mat = _corr_returns_matrix(data) if corr_cfg else None
+    has_event_sleeve = any(_is_event_sleeve(s) for s in sleeves)
     eligible_lists: List[List[Tuple[str, float, float]]] = []
     memberships: List[List[Tuple[str, float, float]]] = []
     adv_by_ent: Dict[str, float] = {}
     for i, sleeve in enumerate(sleeves):
+        if _is_event_sleeve(sleeve):
+            # Event sleeves select nothing at month-end (daily entries only);
+            # their membership/within-weights stay empty here.
+            eligible_lists.append([])
+            memberships.append([])
+            continue
         ranked_i = list(ranked_per_sleeve[i]) if i < len(ranked_per_sleeve) else []
         veto_i = frozenset(veto_per_sleeve[i]) if i < len(veto_per_sleeve) else frozenset()
         elig = _sleeve_eligible_stream(spec, data, s_date, sleeve, ranked_i, veto_i,
@@ -2114,7 +2332,10 @@ def _select_sleeves(
     unique = _unique(memberships)
     fill_names: List[str] = []
     filler_idx: Optional[int] = None
-    if sleeves and len(unique) < 15:
+    # With an event sleeve the score sleeves keep their own n_stocks (P9c:
+    # a 10-name monthly sleeve must not be filled to 15); the 15-name floor
+    # below applies only to score-only sleeve books, exactly as before.
+    if sleeves and not has_event_sleeve and len(unique) < 15:
         filler_idx = 0
         for i in range(1, len(sleeves)):
             if float(sleeves[i]["weight"]) > float(sleeves[filler_idx]["weight"]):
@@ -2205,7 +2426,8 @@ def _select_sleeves(
         "per_sleeve": [
             {
                 "index": i, "weight": float(sleeves[i]["weight"]),
-                "n_stocks": int(sleeves[i]["n_stocks"]),
+                "n_stocks": (int(sleeves[i]["n_stocks"])
+                             if sleeves[i].get("n_stocks") is not None else None),
                 "names": [c[0] for c in memberships[i]],
                 "raw_contrib": dict(contribs[i]),
                 "target_contrib_inr": {e: open_nav * float(v) * float(gross_scale)
@@ -2278,6 +2500,11 @@ def _prepare_signals(
         veto_list: List[Dict[str, frozenset]] = []
         scores_list: List[pd.Series] = []
         for s in spec.sleeves:
+            if _is_event_sleeve(s):
+                ranked_list.append({})
+                veto_list.append({})
+                scores_list.append(pd.Series(dtype=float))
+                continue
             r, v, sc = _ranked_for_signal(data.panel, s["score"], s["filters"], s["vetoes"], spec)
             ranked_list.append(r)
             veto_list.append(v)
@@ -2507,6 +2734,31 @@ def _run_book(
     sleeve_daily_values: List[List[float]] = [[] for _ in range(_n_sleeves)]
     sleeve_rebalances: List[Dict[str, Any]] = []
     sleeve_names_ever: List[set] = [set() for _ in range(_n_sleeves)]
+
+    # --- Event-triggered sleeves (P9c): inactive unless a sleeve has "event".
+    # event_states is keyed by sleeve index. Positions are conceptual (open
+    # from entry session until the exit session's open, gate sales aside);
+    # lots stay merged with the score sleeves (separate sub-positions summed
+    # into one holding, FIFO across the merged lots).
+    event_states: Dict[int, Dict[str, Any]] = {}
+    if sleeve_mode:
+        _panel_dates_ev = (
+            sorted({str(d)[:10] for d in data.panel["date"]}) if len(data.panel) else []
+        )
+        for _si_ev, _sl_ev in enumerate(spec.sleeves or []):
+            if _is_event_sleeve(_sl_ev):
+                event_states[_si_ev] = {
+                    "cfg": dict(_sl_ev["event"]),
+                    "schedule": _load_event_schedule(_sl_ev["event"], ctx.all_days),
+                    "positions": {},
+                    "events_seen": 0, "qualified": 0, "entered": 0,
+                    "skipped_max_positions": 0, "skipped_gate": 0,
+                    "skipped_ineligible": 0, "skipped_already_held": 0,
+                    "daily_counts": [], "rebalance_log": [],
+                }
+    event_active = bool(event_states)
+    _event_ctx: Dict[str, Any] = {"changed": False, "stopped": set()}
+    last_monthly_weights: Dict[str, float] = {}
 
     def _exec_px(ent: str, day: str) -> Optional[float]:
         _, op, cl = _ctx_quote(data, ent, day)
@@ -2792,6 +3044,192 @@ def _run_book(
             ops += 1
         return ops
 
+    def _open_nav_at(day: str) -> float:
+        total = cash_at
+        for _ent, _trs in lots.items():
+            _px = _exec_px(_ent, day) or stale.get(_ent, _trs[0]["buy_price"])
+            total += sum(t["qty"] for t in _trs) * _px
+        return float(total)
+
+    def _event_desired(day: str, open_nav: float, scale: float,
+                       excluded: frozenset = frozenset()) -> Tuple[Dict[str, float], Dict[int, Dict[str, float]]]:
+        """Event sub-position targets (Rs) at ``day`` open: stored weights x NAV x scale.
+
+        Each open position's target is its stored (unscaled-by-gate) weight
+        times open NAV times ``scale``, capped at 10% of its entry-date ADV.
+        Returns (combined, per-sleeve) dicts.
+        """
+        combined: Dict[str, float] = {}
+        per_si: Dict[int, Dict[str, float]] = {}
+        if not event_active or open_nav <= 0.0 or float(scale) <= 0.0:
+            return combined, per_si
+        for _si, _st in sorted(event_states.items()):
+            for _ent, _pos in _st["positions"].items():
+                if _ent in excluded:
+                    continue
+                _tgt = float(_pos["weight"]) * float(open_nav) * float(scale)
+                _adv = _pos.get("adv")
+                if _adv is not None:
+                    _tgt = min(_tgt, ADV_CAP_FRACTION * float(_adv))
+                if _tgt > 0.0:
+                    combined[_ent] = combined.get(_ent, 0.0) + float(_tgt)
+                    per_si.setdefault(int(_si), {})[_ent] = float(_tgt)
+        return combined, per_si
+
+    def _merge_event_shares(combined: Mapping[str, float],
+                            per_si: Mapping[int, Mapping[str, float]]) -> None:
+        """Fold event-sleeve shares into the v4 attribution share maps."""
+        if not sleeve_mode or not per_si:
+            return
+        _event_tot: Dict[str, float] = {}
+        for _mp in per_si.values():
+            for _ent, _v in _mp.items():
+                _event_tot[_ent] = _event_tot.get(_ent, 0.0) + float(_v)
+        for _ent, _etot in _event_tot.items():
+            _tot = float(combined.get(_ent, 0.0))
+            if _tot <= 0.0:
+                continue
+            _cur = dict(sleeve_current_shares.get(_ent) or {})
+            _score = {_si2: float(_v) for _si2, _v in _cur.items()
+                      if _si2 not in event_states}
+            _score_sum = sum(_score.values())
+            _new: Dict[int, float] = {}
+            if _score_sum > 0.0:
+                _frac = max(0.0, (_tot - _etot) / _tot)
+                for _si2, _v in _score.items():
+                    _new[_si2] = float(_v) * _frac / _score_sum if _score_sum > 0 else 0.0
+                # _score shares already summed to 1 in the monthly path; the
+                # division above is a no-op there and renormalises otherwise.
+            for _si2, _mp in per_si.items():
+                _v = float(_mp.get(_ent, 0.0))
+                if _v > 0.0:
+                    _new[int(_si2)] = _v / _tot
+            if _new:
+                sleeve_current_shares[_ent] = dict(_new)
+                sleeve_last_shares[_ent] = dict(_new)
+        # Prune stale event shares (current map only; last shares stay for
+        # realised-P&L attribution) for names no longer event-held.
+        for _ent in list(sleeve_current_shares.keys()):
+            if _ent in _event_tot:
+                continue
+            _cur2 = sleeve_current_shares[_ent]
+            if not any(_si2 in event_states for _si2 in _cur2):
+                continue
+            _keep = {_si2: float(_v) for _si2, _v in _cur2.items()
+                     if _si2 not in event_states}
+            _ksum = sum(_keep.values())
+            if _ksum > 0.0:
+                sleeve_current_shares[_ent] = {
+                    _si2: float(_v) / _ksum for _si2, _v in _keep.items()}
+            else:
+                sleeve_current_shares.pop(_ent, None)
+
+    def _process_event_day(day: str, gate_scale: float) -> bool:
+        """Apply today's event exits then entries; rebalance weights if changed.
+
+        Exits first (a slot freed at today's open can be reused today).
+        Entries in value-desc/entity-asc order. Skip precedence for a
+        qualified event: already held, then gate fully off, then ineligible,
+        then max_positions reached. Returns True when positions changed.
+        """
+        if not event_active:
+            return False
+        _day_i = ctx.all_idx.get(day)
+        if _day_i is None:
+            return False
+        _any_changed = False
+        _open_nav = _open_nav_at(day)
+        for _si, _st in sorted(event_states.items()):
+            _cfg = _st["cfg"]
+            _positions = _st["positions"]
+            _changed = False
+            for _ent in [e for e, p in _positions.items() if p.get("exit_day") == day]:
+                del _positions[_ent]
+                _changed = True
+            _evs = _st["schedule"].get(day) or []
+            for _ev in _evs:
+                _st["events_seen"] += 1
+                if not _ev["qualified"]:
+                    continue
+                _st["qualified"] += 1
+                _ent = str(_ev["entity_id"])
+                if _ent in _positions:
+                    _st["skipped_already_held"] += 1
+                    continue
+                if float(gate_scale) <= 0.0:
+                    _st["skipped_gate"] += 1
+                    continue
+                _ok, _adv, _s_date = _event_eligibility(data, _panel_dates_ev, _ent, day)
+                if not _ok:
+                    _st["skipped_ineligible"] += 1
+                    continue
+                if len(_positions) >= int(_cfg["max_positions"]):
+                    _st["skipped_max_positions"] += 1
+                    continue
+                _exit_i = int(_day_i) + int(_cfg["hold_sessions"])
+                _exit_day = ctx.all_days[_exit_i] if _exit_i < len(ctx.all_days) else None
+                _positions[_ent] = {
+                    "entry_day": day, "exit_day": _exit_day, "exit_index": _exit_i,
+                    "adv": float(_adv) if _adv is not None else None,
+                    "signal_date": _s_date, "known_at": _ev["known_at"],
+                    "value": float(_ev["value"]), "threshold": float(_ev["threshold"]),
+                    "weight": 0.0,
+                }
+                _st["entered"] += 1
+                _changed = True
+                if sleeve_mode and int(_si) < len(sleeve_names_ever):
+                    sleeve_names_ever[int(_si)].add(_ent)
+            if _changed:
+                _any_changed = True
+                _n_open = len(_positions)
+                if _n_open > 0:
+                    _base_w = float(spec.sleeves[_si]["weight"]) / float(_n_open)
+                    for _ent, _pos in _positions.items():
+                        _w = _base_w
+                        if _pos.get("adv") is not None and _open_nav > 0.0:
+                            _w = min(_w, ADV_CAP_FRACTION * float(_pos["adv"]) / float(_open_nav))
+                        _pos["weight"] = float(_w)
+                _st["rebalance_log"].append({
+                    "date": day,
+                    "open_positions": sorted(_positions.keys()),
+                    "weights": {e: float(p["weight"]) for e, p in sorted(_positions.items())},
+                })
+        return _any_changed
+
+    def _event_only_open(day: str) -> None:
+        """Combined open trade on an event-change day with no daily/monthly trade."""
+        _scale = float(pending_scale) if pending_scale is not None else 1.0
+        _open_nav = _open_nav_at(day)
+        if _open_nav <= 0.0:
+            return
+        _desired: Dict[str, float] = {}
+        if last_monthly_weights:
+            _day_pos = ctx.all_idx.get(day, 0)
+            _prev_day = ctx.all_days[_day_pos - 1] if _day_pos > 0 else day
+            for _ent, _w in last_monthly_weights.items():
+                if _ent in _event_ctx["stopped"]:
+                    continue
+                _adv = _adv_at(data, _ent, _prev_day)
+                if _adv is None or _adv < ADV_MIN_INR:
+                    continue
+                _raw = _raw_at_signal(data, _ent, _prev_day)
+                if _raw is None or _raw < PENNY_PRICE_INR:
+                    continue
+                _tgt = min(_open_nav * float(_w) * _scale, ADV_CAP_FRACTION * float(_adv))
+                if _tgt > 0.0:
+                    _desired[_ent] = float(_tgt)
+        _ev_combined, _per_si = _event_desired(
+            day, _open_nav, _scale, excluded=frozenset(_event_ctx["stopped"]))
+        for _ent, _v in _ev_combined.items():
+            _desired[_ent] = _desired.get(_ent, 0.0) + float(_v)
+        if not _desired and not lots:
+            return
+        _ops = _trade_to(_desired, day, tax_defer=None, meta_date=last_signal_date, origin="event")
+        if _ops:
+            _merge_event_shares(_desired, _per_si)
+            daily_log.append({"date": day, "scale": _scale, "changed": ["event_sleeve"],
+                              "ops": int(_ops), "via": "event"})
+
     def _run_daily_open(day: str) -> None:
         """Next-open trade for yesterday's close-evaluated v2 scale."""
         nonlocal pending_scale, pending_changed
@@ -2799,7 +3237,11 @@ def _run_book(
         changed = list(pending_changed)
         pending_scale = None
         pending_changed = []
-        if not changed or (not last_target_weights and not lots):
+        _ev_changed = bool(_event_ctx.get("changed"))
+        if not _ev_changed and (not changed or (not last_target_weights and not lots)):
+            return
+        if _ev_changed and not changed and not last_target_weights and not lots \
+                and not any(_st["positions"] for _st in event_states.values()):
             return
         day_pos = ctx.all_idx.get(day, 0)
         prev_day = ctx.all_days[day_pos - 1] if day_pos > 0 else day
@@ -2822,8 +3264,17 @@ def _run_book(
             tgt = min(open_nav * float(w) * scale, ADV_CAP_FRACTION * float(adv))
             if tgt > 0.0:
                 desired[ent] = tgt
+        _ev_per_si: Dict[int, Dict[str, float]] = {}
+        if event_active:
+            _ev_combined, _ev_per_si = _event_desired(
+                day, open_nav, scale,
+                excluded=frozenset(set(pending_stops) | set(_event_ctx.get("stopped") or set())))
+            for _ent, _v in _ev_combined.items():
+                desired[_ent] = desired.get(_ent, 0.0) + float(_v)
         ops = _trade_to(desired, day, tax_defer=None, meta_date=last_signal_date, origin="daily")
         if ops:
+            if event_active:
+                _merge_event_shares(desired, _ev_per_si)
             for r in changed:
                 if r in v2_rule_stats:
                     v2_rule_stats[r]["trades"] += int(ops)
@@ -2860,8 +3311,15 @@ def _run_book(
                         stopped_out += 1
                         stopped_today.add(ent)
                 pending_stops.discard(ent)
+        _event_ctx["stopped"] = set(stopped_today)
+        _event_ctx["changed"] = False
+        if event_active:
+            _gate_scale_today = float(pending_scale) if pending_scale is not None else 1.0
+            _event_ctx["changed"] = bool(_process_event_day(day, _gate_scale_today))
         if pending_scale is not None and day not in exec_by_day:
             _run_daily_open(day)
+        elif event_active and _event_ctx["changed"] and day not in exec_by_day:
+            _event_only_open(day)
         if day in exec_by_day:
             s_date = exec_by_day[day]
             open_nav = cash_at
@@ -2913,9 +3371,20 @@ def _run_book(
             if v2_daily_on and open_nav > 0.0:
                 last_target_weights = {e: float(v) / float(open_nav) for e, v in desired.items()}
                 last_signal_date = s_date
+            if event_active and open_nav > 0.0:
+                # Score-sleeve weights (pre-fold) for event-only combined trades.
+                last_monthly_weights = {e: float(v) / float(open_nav) for e, v in desired.items()}
+                last_signal_date = s_date
             if folded_scale is not None:
                 desired = {e: float(v) * float(folded_scale)
                            for e, v in desired.items() if float(v) * float(folded_scale) > 0.0}
+            _ev_per_si_monthly: Dict[int, Dict[str, float]] = {}
+            if event_active:
+                _ev_scale_m = float(scale) * (float(folded_scale) if folded_scale is not None else 1.0)
+                _ev_combined_m, _ev_per_si_monthly = _event_desired(
+                    day, open_nav, _ev_scale_m, excluded=frozenset(stopped_today))
+                for _ent_ev, _v_ev in _ev_combined_m.items():
+                    desired[_ent_ev] = desired.get(_ent_ev, 0.0) + float(_v_ev)
 
             def _tax_defer(ent: str, px: float, _day: str, _s_date: str = s_date) -> bool:
                 nonlocal deferred_sells
@@ -2980,6 +3449,13 @@ def _run_book(
                                          for _ps in (sleeve_info.get("per_sleeve") or [])],
                     "combined_weights": dict(_combined),
                 })
+                if event_active:
+                    _merge_event_shares(desired, _ev_per_si_monthly)
+                    for _si_ev in event_states:
+                        sleeve_rebalances[-1]["per_sleeve_names"][_si_ev] = sorted(
+                            event_states[_si_ev]["positions"].keys())
+            elif event_active:
+                _merge_event_shares(desired, _ev_per_si_monthly)
             if folded_changed and _ops:
                 for _r in folded_changed:
                     if _r in v2_rule_stats:
@@ -3012,6 +3488,9 @@ def _run_book(
                     _vals[_si] += _qty * float(_px) * float(_sh)
             for _si in range(_n_sleeves):
                 sleeve_daily_values[_si].append(float(_vals[_si]))
+        if event_active:
+            for _st_ev in event_states.values():
+                _st_ev["daily_counts"].append(int(len(_st_ev["positions"])))
         peak_nav = max(peak_nav, nav_at)
         dd_now = (peak_nav - nav_at) / peak_nav if peak_nav > 0 else 0.0
         dd_by_day[day] = dd_now
@@ -3139,6 +3618,36 @@ def _run_book(
         (len(r["overlap_names"]) / float(r["unique_count"])) if r["unique_count"] else 0.0
         for r in sleeve_rebalances
     ]
+    event_sleeves_out: List[Dict[str, Any]] = []
+    for _si_ev in sorted(event_states):
+        _st_ev = event_states[_si_ev]
+        _avg_hold = (float(np.mean(_st_ev["daily_counts"]))
+                     if _st_ev["daily_counts"] else 0.0)
+        event_sleeves_out.append({
+            "index": int(_si_ev),
+            "sleeve_index": int(_si_ev),
+            "weight": float(spec.sleeves[_si_ev]["weight"]),
+            "config": dict(_st_ev["cfg"]),
+            "event": dict(_st_ev["cfg"]),
+            "events_seen": int(_st_ev["events_seen"]),
+            "qualified": int(_st_ev["qualified"]),
+            "entered": int(_st_ev["entered"]),
+            "skipped_max_positions": int(_st_ev["skipped_max_positions"]),
+            "skipped_gate": int(_st_ev["skipped_gate"]),
+            "skipped_ineligible": int(_st_ev["skipped_ineligible"]),
+            "skipped_already_held": int(_st_ev["skipped_already_held"]),
+            "skipped": {
+                "max_positions": int(_st_ev["skipped_max_positions"]),
+                "gate": int(_st_ev["skipped_gate"]),
+                "ineligible": int(_st_ev["skipped_ineligible"]),
+                "already_held": int(_st_ev["skipped_already_held"]),
+            },
+            "average_holding_count": float(_avg_hold),
+            "average_holdings": float(_avg_hold),
+            "avg_holdings": float(_avg_hold),
+            "rebalance_log": list(_st_ev["rebalance_log"]),
+            "placebo": "held_as_observed",
+        })
     v4_stats: Dict[str, Any] = {
         "enabled": bool(sleeve_mode),
         "method": (
@@ -3153,7 +3662,10 @@ def _run_book(
             {
                 "index": _si,
                 "weight": float(spec.sleeves[_si]["weight"]) if sleeve_mode else 0.0,
-                "n_stocks": int(spec.sleeves[_si]["n_stocks"]) if sleeve_mode else 0,
+                "n_stocks": (int(spec.sleeves[_si]["n_stocks"])
+                             if sleeve_mode and spec.sleeves[_si].get("n_stocks") is not None else None),
+                "event": (dict(spec.sleeves[_si]["event"])
+                          if sleeve_mode and _is_event_sleeve(spec.sleeves[_si]) else None),
                 "score": [list(t) for t in spec.sleeves[_si]["score"]] if sleeve_mode else [],
                 "names_ever": sorted(sleeve_names_ever[_si]),
                 "n_names_ever": int(len(sleeve_names_ever[_si])),
@@ -3211,6 +3723,8 @@ def _run_book(
         },
         "v3": v3_stats,
         "v4": v4_stats,
+        "event_sleeves": event_sleeves_out,
+        "event_sleeve": event_sleeves_out[0] if event_sleeves_out else None,
     }
 
 
@@ -3225,6 +3739,9 @@ def _fast_placebo_nav(
     ranked_by_date: Any,
     veto_by_date: Any,
     exec_scales: Mapping[str, float],
+    *,
+    event_weights_by_day: Optional[Mapping[str, Mapping[str, float]]] = None,
+    daily_scale_by_day: Optional[Mapping[str, float]] = None,
 ) -> List[float]:
     _sleeve_mode = bool(getattr(spec, "sleeves", None))
     lo, hi = run_window(spec)
@@ -3245,7 +3762,44 @@ def _fast_placebo_nav(
         _, op, cl = _ctx_quote(data, ent, day)
         return (op or cl) if open_first else (cl or op)
 
-    for day in days:
+    def _fast_apply(day: str, desired: Mapping[str, float]) -> None:
+        nonlocal cash
+        for ent in list(qty.keys()):
+            px = _px(ent, day, True)
+            if px is None or px <= 0.0:
+                continue
+            cur_val = qty[ent] * px
+            tgt = desired.get(ent, 0.0)
+            if tgt <= 0.0:
+                cash += cur_val * (1.0 - HALF_COST)
+                qty.pop(ent, None)
+            elif cur_val > tgt + 1.0:
+                sell_val = cur_val - tgt
+                cash += sell_val * (1.0 - HALF_COST)
+                qty[ent] -= sell_val / px
+        needs = {}
+        for ent, tgt in desired.items():
+            px = _px(ent, day, True)
+            if px is None or px <= 0.0:
+                continue
+            need = tgt - qty.get(ent, 0.0) * px
+            if need > 1.0:
+                needs[ent] = (need, px)
+        total_need = sum(v for v, _ in needs.values()) * (1.0 + HALF_COST)
+        buy_scale = min(1.0, cash / total_need) if total_need > 0.0 else 0.0
+        for ent, (need_val, px) in needs.items():
+            principal = need_val * buy_scale
+            fee = principal * HALF_COST
+            if principal <= 1.0 or cash < principal + fee - 1e-6:
+                continue
+            cash -= principal + fee
+            qty[ent] = qty.get(ent, 0.0) + principal / px
+
+    _event_w: Mapping[str, Mapping[str, float]] = event_weights_by_day or {}
+    _daily_scale: Mapping[str, float] = daily_scale_by_day or {}
+    _last_fast_base: Dict[str, float] = {}
+
+    for _day_i, day in enumerate(days):
         if day in exec_by_day:
             s_date = exec_by_day[day]
             open_nav = cash + sum(q * (_px(e, day, True) or stale.get(e, 0.0)) for e, q in qty.items())
@@ -3262,36 +3816,31 @@ def _fast_placebo_nav(
                     veto_by_date.get(s_date, frozenset()), frozenset(qty),
                     open_nav, float(exec_scales.get(day, 1.0)),
                 )
-            for ent in list(qty.keys()):
-                px = _px(ent, day, True)
-                if px is None or px <= 0.0:
-                    continue
-                cur_val = qty[ent] * px
-                tgt = desired.get(ent, 0.0)
-                if tgt <= 0.0:
-                    cash += cur_val * (1.0 - HALF_COST)
-                    qty.pop(ent, None)
-                elif cur_val > tgt + 1.0:
-                    sell_val = cur_val - tgt
-                    cash += sell_val * (1.0 - HALF_COST)
-                    qty[ent] -= sell_val / px
-            needs = {}
-            for ent, tgt in desired.items():
-                px = _px(ent, day, True)
-                if px is None or px <= 0.0:
-                    continue
-                need = tgt - qty.get(ent, 0.0) * px
-                if need > 1.0:
-                    needs[ent] = (need, px)
-            total_need = sum(v for v, _ in needs.values()) * (1.0 + HALF_COST)
-            buy_scale = min(1.0, cash / total_need) if total_need > 0.0 else 0.0
-            for ent, (need_val, px) in needs.items():
-                principal = need_val * buy_scale
-                fee = principal * HALF_COST
-                if principal <= 1.0 or cash < principal + fee - 1e-6:
-                    continue
-                cash -= principal + fee
-                qty[ent] = qty.get(ent, 0.0) + principal / px
+            _exec_scale_day = float(exec_scales.get(day, 1.0))
+            if _event_w and _exec_scale_day > 0.0 and open_nav > 0.0:
+                _last_fast_base = {
+                    e: float(v) / _exec_scale_day / float(open_nav)
+                    for e, v in desired.items() if float(v) > 0.0
+                }
+            if _event_w and day in _event_w:
+                # Event sleeve held as observed: observed weights replayed.
+                for _ent_ev, _w_ev in _event_w[day].items():
+                    desired[_ent_ev] = desired.get(_ent_ev, 0.0) + float(_w_ev) * open_nav * _exec_scale_day
+            _fast_apply(day, desired)
+        elif _event_w and day in _event_w:
+            _scale_prev = float(_daily_scale.get(days[_day_i - 1], 1.0)) if _day_i > 0 else 1.0
+            _open_nav_ev = cash + sum(
+                q * (_px(e, day, True) or stale.get(e, 0.0)) for e, q in qty.items())
+            if _open_nav_ev > 0.0:
+                _desired_ev: Dict[str, float] = {
+                    e: float(w) * _open_nav_ev * _scale_prev
+                    for e, w in _last_fast_base.items() if float(w) > 0.0
+                }
+                for _ent_ev, _w_ev in _event_w[day].items():
+                    _desired_ev[_ent_ev] = (
+                        _desired_ev.get(_ent_ev, 0.0)
+                        + float(_w_ev) * _open_nav_ev * _scale_prev)
+                _fast_apply(day, _desired_ev)
         val = cash
         for ent, q in qty.items():
             _, _, cl = _ctx_quote(data, ent, day)
@@ -3332,6 +3881,17 @@ def compute_placebos(
     obs_stats = _slice_stats(dates, nav_pt)
     obs_excess = float(obs_stats["cagr"] - strongest_prove_cagr) if math.isfinite(obs_stats["cagr"]) else float("nan")
     null_excess: List[float] = []
+    # Event sleeves are held as observed in the placebo: the observed
+    # rebalance weight snapshots replay unchanged in every draw (only the
+    # score sleeves are shuffled). See docs/research/FACTOR_LOOP.md.
+    _event_weights_by_day: Dict[str, Dict[str, float]] = {}
+    _has_event_sleeve = bool(result.get("event_sleeves"))
+    for _ev_out in result.get("event_sleeves") or []:
+        for _rb in _ev_out.get("rebalance_log") or []:
+            _day_w = _event_weights_by_day.setdefault(str(_rb["date"]), {})
+            for _ent_w, _w_w in (_rb.get("weights") or {}).items():
+                _day_w[str(_ent_w)] = _day_w.get(str(_ent_w), 0.0) + float(_w_w)
+
     def _shuffle_ranked(ranked_map: Mapping[str, List[Tuple[str, float]]]) -> Dict[str, List[Tuple[str, float]]]:
         out_sh: Dict[str, List[Tuple[str, float]]] = {}
         for s_date, rows in ranked_map.items():
@@ -3351,7 +3911,11 @@ def compute_placebos(
             shuffled_any: Any = [_shuffle_ranked(rd) for rd in ranked_by_date]
         else:
             shuffled_any = _shuffle_ranked(ranked_by_date)
-        navs = _fast_placebo_nav(spec, data, shuffled_any, veto_by_date, result.get("exec_scales", {}))
+        navs = _fast_placebo_nav(
+            spec, data, shuffled_any, veto_by_date, result.get("exec_scales", {}),
+            event_weights_by_day=_event_weights_by_day,
+            daily_scale_by_day=(result.get("v2") or {}).get("daily_scale") or {},
+        )
         st = _slice_stats(dates, navs)
         if math.isfinite(st["cagr"]):
             null_excess.append(float(st["cagr"] - strongest_prove_cagr))
@@ -3381,7 +3945,7 @@ def compute_placebos(
         (1.0 + sum(1 for v in null_dd if v >= obs_dd)) / (1.0 + len(null_dd))
         if null_dd and math.isfinite(obs_dd) else 1.0
     )
-    return {
+    _placebo_out: Dict[str, Any] = {
         "placebo_basis": PLACEBO_BASIS,
         "observed_excess_cagr_pretax": obs_excess,
         "placebo_excess_cagrs": null_excess,
@@ -3391,6 +3955,9 @@ def compute_placebos(
         "shuffled_month_maxdds": null_dd,
         "n_months": len(mrets),
     }
+    if _has_event_sleeve:
+        _placebo_out["event_sleeve_placebo"] = "held_as_observed"
+    return _placebo_out
 
 
 # --------------------------------------------------------------------------- #
@@ -3949,6 +4516,20 @@ def _write_postmortem_file(
             f"{float(_ps.get('pnl_inr', 0.0)):,.0f} | {_pct(_ps.get('dd_contribution'))} |"
         )
     lines.append(f"Unattributed P&L (Rs): {float(_v4.get('unattributed_pnl_inr', 0.0)):,.0f}.")
+    for _ev_out in result.get("event_sleeves") or []:
+        lines.append(
+            f"Event sleeve {_ev_out.get('index')} (weight {_ev_out.get('weight')}, "
+            f"config {_ev_out.get('config')}): events seen {_ev_out.get('events_seen')}, "
+            f"qualified {_ev_out.get('qualified')}, entered {_ev_out.get('entered')}, "
+            f"skipped max_positions {_ev_out.get('skipped_max_positions')}, "
+            f"gate {_ev_out.get('skipped_gate')}, ineligible {_ev_out.get('skipped_ineligible')}, "
+            f"already held {_ev_out.get('skipped_already_held')}; "
+            f"average holding count {_num(_ev_out.get('average_holding_count'), 2)}.")
+    if result.get("event_sleeves"):
+        lines.append(
+            "Event-sleeve placebo: held as observed (observed rebalance weights replay "
+            "unchanged in every shuffle draw; only score sleeves are shuffled; "
+            "`event_sleeve_placebo=held_as_observed`).")
     lines.append(
         f"Drawdown window: peak {_v4.get('dd_peak_day')}, trough {_v4.get('dd_trough_day')} "
         "(contributions are attributed holdings value lost from the worst-drawdown episode peak day to its trough day, as a share of the NAV on that peak day).")
