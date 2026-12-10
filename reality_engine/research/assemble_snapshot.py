@@ -143,15 +143,15 @@ REASONS = {
     "share_counts_clean": "NEW (F19): cleaned share counts (pu/fv, last-verified fallback bounded 400d)",
     "identity_quarantine": "NEW (F17/B_check): filings whose ISIN could not be resolved, never fiat-True",
     "quarantine_log": "NEW (F09): unit-scale quarantined values audit log", "value_accept_log": "NEW (F09): accepted-after-quarantine values audit log",
-    "company_industry": "F04/F25: decision-8 labels (own segment first, BSE separate), effective dates, PIT flags; 2,055 -> 3,987 rows",
-    "unlabelled_entities": "NEW (F04): equity ISINs with no label, reason per row",
+    "company_industry": "F04/F25: decision-8 labels (own segment first, BSE separate), effective dates, PIT flags; 2,055 -> 3,987 rows; T-307: +F40 segment entities from their own ISINs",
+    "unlabelled_entities": "NEW (F04): equity ISINs with no label, reason per row (T-307: segment entities with no own-ISIN label carry reason f40_segment_unlabelled)",
     "isin_entity": "segment-aware merge: Silo A assignments win for priced ISINs (F40 relisting segments; 11 ISINs reused after delisting keep both segment rows with disjoint px windows), Silo C full map keeps the rest, filtered at assembly to F15 equity ISINs ('01', plus '13' lines of an issuer with a '01' row; dummy/synthetic/non-equity out)",
     "index_tri": "official rows where held, else --index-history parquet rows (2010+; kind/proxy kept, source column distinguishes); overlap >0.01% disagreement refuses assembly",
     "insider_trades_v2": "NEW canonical PIT insider (F05 renames, F06 scale quarantine, F10 dedup+revision supersession)",
     "insider_unresolved": "NEW (F05/R3): insider rows in no symbol window, reason per row",
     "shp_index_clean": "NEW (F13): quarterly-only shareholding, ISIN resolved, scale quarantined (old shp_index also carried)",
     "shp_index_events": "NEW (F13): mid-quarter/quarantined/unresolved shareholding filings",
-    "reg30_entity_map": "NEW (F16): every priced entity -> announcement source (BSE scrip or NSE feed)",
+    "reg30_entity_map": "NEW (F16): every priced entity -> announcement source (BSE scrip or NSE feed); T-307: +F40 segment entities from their own ISINs' codes in window",
     "reg30_announcements": "NEW (F16/R6): fetched NSE announcements (151 symbols) classified, veto tags",
     "symbol_isin_history": "rebuilt windows incl. BSE history extension (F21); n_days dropped, run_id/src_row added",
     "corporate_action_known_at": "NEW (F21/C3_check_3): served known_at = ex-date fallback for every action; tier-1 candidates informational only",
@@ -798,6 +798,272 @@ def _build_merged_isin_entity(con) -> None:
     _stamp_isin_entity_windows(con)
 
 
+SEGMENT_LABEL_TABLES = ("reg30_entity_map", "company_industry", "unlabelled_entities")
+
+
+def _main_cols(con, table: str) -> list[str]:
+    """Columns of a main-database table ([] when absent)."""
+    if table not in _main_tables(con):
+        return []
+    return [r[0] for r in con.execute(f'DESCRIBE "{table}"').fetchall()]
+
+
+def _to_date(v):
+    from datetime import date, datetime
+    if v is None:
+        return None
+    if isinstance(v, datetime):
+        return v.date()
+    if isinstance(v, date):
+        return v
+    s = str(v).strip()
+    if not s:
+        return None
+    try:
+        return date.fromisoformat(s[:10])
+    except ValueError:
+        return None
+
+
+def _seg_isins_and_windows(con, entity_id: str) -> tuple[list[str], dict]:
+    """Segment ISINs (merged isin_entity, else px_daily) + per-ISIN px windows for one entity."""
+    isins: list[str] = []
+    if {"isin", "entity_id"} <= set(_main_cols(con, "isin_entity")):
+        isins = [r[0] for r in con.execute(
+            'SELECT DISTINCT isin FROM "isin_entity" WHERE entity_id = ? AND isin IS NOT NULL ORDER BY isin',
+            [entity_id]).fetchall()]
+    windows: dict[str, tuple] = {}
+    if {"entity_id", "isin", "date"} <= set(_main_cols(con, "px_daily")):
+        for isin, lo, hi in con.execute(
+            'SELECT isin, min(CAST(date AS DATE)), max(CAST(date AS DATE)) FROM "px_daily" '
+            'WHERE entity_id = ? AND isin IS NOT NULL GROUP BY isin', [entity_id]).fetchall():
+            windows[isin] = (_to_date(lo), _to_date(hi))
+        if not isins:
+            isins = sorted(windows)
+    for isin in isins:
+        windows.setdefault(isin, (None, None))
+    return isins, windows
+
+
+def _pick_segment_code(con, entity_id: str, isins: list[str], windows: dict, kind: str):
+    """(code, src_detail) for one segment from its OWN ISINs only (never a prefix sibling's code).
+
+    kind 'symbol' sources: nse_symbol_isin, symbol_isin_history(NSE), px_daily.symbol, security_master.
+    kind 'scrip' sources: bse_code_isin, symbol_isin_history(BSE), security_master.
+    Rows valid in the segment's px window win; otherwise the latest row for the ISIN (same ISIN,
+    so still this company's own code -- held master windows are observation windows).
+    """
+    if not isins:
+        return None, ""
+    ph = ", ".join("?" * len(isins))
+
+    def best(rows):
+        def key(r):
+            code, isin, first, last, _sr = r
+            lo, hi = windows.get(isin, (None, None))
+            f, l = _to_date(first), _to_date(last)
+            overlap = 1 if (hi is None or f is None or f <= hi) and (lo is None or l is None or l >= lo) else 0
+            return (overlap, f or lo or _to_date("1900-01-01"), l or hi or _to_date("1900-01-01"), str(code))
+        if not rows:
+            return None, ""
+        code, isin, first, last, sr = max(rows, key=key)
+        return str(code), (sr or f"{isin}:{code}:{first}")
+
+    if kind == "symbol":
+        srcs = [("nse_symbol_isin", "symbol", f"SELECT symbol, isin, first_date, last_date, src_row "
+                  f'FROM "nse_symbol_isin" WHERE isin IN ({ph})'),
+                ("symbol_isin_history", "symbol", f"SELECT symbol, isin, first_date, last_date, src_row "
+                  f"FROM \"symbol_isin_history\" WHERE exchange='NSE' AND isin IN ({ph})")]
+    else:
+        srcs = [("bse_code_isin", "sc_code", f"SELECT sc_code, isin, first_date, last_date, src_row "
+                  f'FROM "bse_code_isin" WHERE isin IN ({ph})'),
+                ("symbol_isin_history", "symbol", f"SELECT symbol, isin, first_date, last_date, src_row "
+                  f"FROM \"symbol_isin_history\" WHERE exchange='BSE' AND isin IN ({ph})")]
+    for table, code_col, sql in srcs:
+        cols = set(_main_cols(con, table))
+        need = {code_col, "isin"} | ({"exchange"} if table == "symbol_isin_history" else set())
+        if not need <= cols:
+            continue
+        full = ", ".join([code_col, "isin",
+                          "first_date" if "first_date" in cols else "NULL",
+                          "last_date" if "last_date" in cols else "NULL",
+                          "src_row" if "src_row" in cols else "NULL"])
+        q = sql.replace(f"SELECT {code_col}, isin, first_date, last_date, src_row", f"SELECT {full}")
+        rows = con.execute(q, isins).fetchall()
+        rows = [r for r in rows if r[0] is not None and str(r[0]).strip() != ""]
+        got = best(rows)
+        if got[0]:
+            return got
+    if kind == "symbol" and {"entity_id", "symbol"} <= set(_main_cols(con, "px_daily")):
+        r = con.execute(
+            'SELECT CAST(symbol AS VARCHAR), count(*) c FROM "px_daily" WHERE entity_id = ? '
+            "AND symbol IS NOT NULL AND trim(CAST(symbol AS VARCHAR)) <> '' "
+            "GROUP BY 1 ORDER BY c DESC, 1 LIMIT 1", [entity_id]).fetchone()
+        if r:
+            return str(r[0]), f"px_daily:{entity_id}:{r[0]}"
+    sm_cols = set(_main_cols(con, "security_master"))
+    sm_col = "nse_symbol" if kind == "symbol" else "bse_code"
+    if {"isin", sm_col} <= sm_cols:
+        r = con.execute(
+            f'SELECT CAST("{sm_col}" AS VARCHAR) FROM "security_master" WHERE isin IN ({ph}) '
+            f"AND \"{sm_col}\" IS NOT NULL LIMIT 1", isins).fetchone()
+        if r and str(r[0]).strip():
+            return str(r[0]), f"security_master:{isins[0]}:{r[0]}"
+    return None, ""
+
+
+def _segment_code_sources_exist(con) -> bool:
+    """True when at least one derivation source table has its usable columns (real silos do; stubs skip)."""
+    for table, cols in (("nse_symbol_isin", {"symbol", "isin"}), ("bse_code_isin", {"sc_code", "isin"}),
+                        ("symbol_isin_history", {"symbol", "isin", "exchange"}),
+                        ("px_daily", {"entity_id", "symbol"})):
+        if cols <= set(_main_cols(con, table)):
+            return True
+    return False
+
+
+def _segment_reg30_rows(con, run_id: str) -> list[dict]:
+    """reg30 rows for priced entities Silo C never wrote (F40 segment entities, T-307)."""
+    px_entities = sorted({r[0] for r in con.execute(
+        'SELECT DISTINCT entity_id FROM "px_daily" WHERE entity_id IS NOT NULL').fetchall()})
+    have = {r[0] for r in con.execute('SELECT entity_id FROM "reg30_entity_map"').fetchall()}
+    ann_ents: set = set()
+    if "entity_id" in _main_cols(con, "reg30_announcements"):
+        ann_ents = {r[0] for r in con.execute(
+            'SELECT DISTINCT entity_id FROM "reg30_announcements"').fetchall()}
+    rows = []
+    for ent in px_entities:
+        if ent in have:
+            continue
+        isins, windows = _seg_isins_and_windows(con, ent)
+        symbol, sym_src = _pick_segment_code(con, ent, isins, windows, "symbol")
+        scrip, scrip_src = _pick_segment_code(con, ent, isins, windows, "scrip")
+        if scrip:
+            source = "bse_ann"
+        elif ent in ann_ents:
+            source = "nse_announcements"
+        elif symbol:
+            source = "nse_missing"
+        else:
+            source = "none_in_window"
+        detail = "|".join(x for x in (sym_src, scrip_src) if x) or "no_code_for_segment_isins"
+        rows.append({
+            "entity_id": ent, "isins": isins, "nse_symbol": symbol, "bse_scrip_cd": scrip,
+            "has_bse_mapping": bool(scrip), "announcement_source": source,
+            "src_row": f"reg30_entity_map_segment:{ent}|{detail}", "run_id": run_id})
+    return rows
+
+
+def _segment_sector_rows(con, run_id: str) -> tuple[list[dict], list[dict]]:
+    """(label copies, unlabelled rows) for priced entities in neither sector table (T-307).
+
+    A label copy keeps the segment ISIN's OWN company_industry row (same ISIN, entity corrected
+    to the segment) -- never a same-prefix different-ISIN label, except a type-'13' DVR line whose
+    ordinary same-issuer '01' line supplies the label (row carries the '01' ISIN).
+    """
+    px_entities = sorted({r[0] for r in con.execute(
+        'SELECT DISTINCT entity_id FROM "px_daily" WHERE entity_id IS NOT NULL').fetchall()})
+    labelled = {r[0] for r in con.execute('SELECT DISTINCT entity_id FROM "company_industry"').fetchall()}
+    unlab = {r[0] for r in con.execute('SELECT DISTINCT entity_id FROM "unlabelled_entities"').fetchall()}
+    ci_cols = _main_cols(con, "company_industry")
+    px_end: dict = {}
+    if {"isin", "date"} <= set(_main_cols(con, "px_daily")):
+        px_end = {r[0]: _to_date(r[1]) for r in con.execute(
+            'SELECT isin, max(CAST(date AS DATE)) FROM "px_daily" WHERE isin IS NOT NULL GROUP BY isin').fetchall()}
+    labels_out, unlab_out = [], []
+    for ent in px_entities:
+        if ent in labelled or ent in unlab:
+            continue
+        isins, windows = _seg_isins_and_windows(con, ent)
+        if not isins:
+            continue
+        own01 = [i for i in isins if str(i)[7:9] == "01"]
+        cand = []
+        if own01:
+            qph = ", ".join("?" * len(own01))
+            cur = con.execute(
+                f'SELECT {", ".join(chr(34) + c + chr(34) for c in ci_cols)} FROM "company_industry" '
+                f"WHERE isin IN ({qph})", own01)
+            cand = [dict(zip(ci_cols, r)) for r in cur.fetchall()]
+            cand.sort(key=lambda d: (px_end.get(d["isin"]) or _to_date("1900-01-01"),
+                                     int(d.get("label_pit") or 0), str(d["isin"])), reverse=True)
+        dvr_from = None
+        if not cand and own01 == [] and isins and all(str(i)[7:9] == "13" for i in isins):
+            prefix = str(isins[0])[:7]
+            cur = con.execute(
+                f'SELECT {", ".join(chr(34) + c + chr(34) for c in ci_cols)} FROM "company_industry" '
+                "WHERE substr(isin, 1, 7) = ? AND substr(isin, 8, 2) = '01'", [prefix])
+            pref = [dict(zip(ci_cols, r)) for r in cur.fetchall()]
+
+            def _conc(d):
+                lo, hi = windows.get(isins[0], (None, None))
+                pe = px_end.get(d["isin"])
+                return 1 if (pe is None or lo is None or pe >= lo) and (hi is None or pe is None or pe <= hi) else 0
+            pref.sort(key=lambda d: (_conc(d), px_end.get(d["isin"]) or _to_date("1900-01-01"),
+                                     int(d.get("label_pit") or 0), str(d["isin"])), reverse=True)
+            cand = pref[:1]
+            dvr_from = str(isins[0]) if cand else None
+        if cand:
+            row = dict(cand[0])
+            orig_src = row.get("src_row") or f"company_industry:{row.get('isin')}"
+            row["entity_id"] = ent
+            row["run_id"] = run_id
+            row["src_row"] = (f"company_industry_segment:{ent}|from:{orig_src}"
+                              + (f"|dvr_same_issuer:{dvr_from}" if dvr_from else ""))
+            labels_out.append(row)
+        else:
+            for isin in isins:
+                unlab_out.append({
+                    "entity_id": ent, "isin": isin, "reason": "f40_segment_unlabelled",
+                    "src_row": f"unlabelled_segment:{ent}:{isin}", "run_id": run_id})
+    return labels_out, unlab_out
+
+
+def _insert_rows(con, table: str, rows: list[dict]) -> None:
+    if not rows:
+        return
+    cols = [c for c in _main_cols(con, table) if any(c in r for r in rows)]
+    if not cols:
+        return
+    ph = ", ".join("?" * len(cols))
+    con.executemany(
+        f'INSERT INTO "{table}" ({", ".join(chr(34) + c + chr(34) for c in cols)}) VALUES ({ph})',
+        [tuple(r.get(c) for c in cols) for r in rows])
+
+
+def _apply_segment_label_step(con, run_id: str, log=print) -> dict:
+    """T-307 (F40): after the segment-aware isin_entity merge, cover every priced entity in
+    reg30_entity_map and in the sector tables (labelled by its own ISIN, else unlabelled).
+
+    Returns {table: rows_added} when the step ran, {} when skipped (stub/minimal schemas).
+    Codes and labels come from the segment's own ISINs only, so a relisting segment (new
+    company, same issuer prefix) never inherits the predecessor's codes or label.
+    """
+    main = _main_tables(con)
+    need = {"isin_entity", "px_daily", "reg30_entity_map", "company_industry", "unlabelled_entities"}
+    if not need <= main:
+        log("  segment-label step: skipped (a required table is absent)")
+        return {}
+    if not ({"isin", "entity_id"} <= set(_main_cols(con, "isin_entity"))
+            and {"entity_id", "isin"} <= set(_main_cols(con, "px_daily"))
+            and "entity_id" in _main_cols(con, "reg30_entity_map")
+            and {"isin", "entity_id"} <= set(_main_cols(con, "company_industry"))
+            and {"entity_id", "isin"} <= set(_main_cols(con, "unlabelled_entities"))
+            and _segment_code_sources_exist(con)):
+        log("  segment-label step: skipped (derivation columns absent -- stub schema)")
+        return {}
+    reg_rows = _segment_reg30_rows(con, run_id)
+    _insert_rows(con, "reg30_entity_map", reg_rows)
+    lab_rows, unlab_rows = _segment_sector_rows(con, run_id)
+    _insert_rows(con, "company_industry", lab_rows)
+    _insert_rows(con, "unlabelled_entities", unlab_rows)
+    counts = {"reg30_entity_map": len(reg_rows), "company_industry": len(lab_rows),
+              "unlabelled_entities": len(unlab_rows)}
+    log(f"  segment-label step (T-307/F40): reg30 +{counts['reg30_entity_map']}, "
+        f"labelled +{counts['company_industry']}, unlabelled +{counts['unlabelled_entities']}")
+    return counts
+
+
 INDEX_TRI_COLS = ["index_name", "date", "tri", "price", "source", "method", "fetched_at", "run_id", "src_row"]
 
 
@@ -1046,6 +1312,18 @@ def build(silo_paths: dict[str, Path], old_snapshot: Path, out: Path, plan: list
                     _copy_duck_table(con, f"silo_{e['source'].lower()}", table, cols)
             seconds[table] = round(time.time() - t0, 1)
             log(f"  {table}: {_fmt_n(con.execute(f'SELECT count(*) FROM \"{table}\"').fetchone()[0])} rows ({seconds[table]}s)")
+        # T-307 (F40): segment entities (Silo A relisting/DVR splits) are absent from Silo C's
+        # prefix-keyed reg30_entity_map / company_industry; cover every priced entity from its
+        # own ISINs now that the merged isin_entity and copied tables are in place.
+        seg_counts = _apply_segment_label_step(con, run.run_id, log)
+        if seg_counts:
+            for e in plan:
+                if e["table"] in SEGMENT_LABEL_TABLES:
+                    e["new_n"] = con.execute(f'SELECT count(*) FROM "{e["table"]}"').fetchone()[0]
+                    e["_segment_step"] = True
+                    e["warnings"] = list(e["warnings"]) + [
+                        f"T-307 segment-label step added {seg_counts.get(e['table'], 0)} rows "
+                        "(F40 segment entities covered from their own ISINs)"]
         # build_run: union of silo rows (standard 14 cols; A's extra src_row is dropped -- derivable as build_run:<run_id>)
         for silo, f in silo_files.items():
             if "build_run" in duck_tables(f):
@@ -1114,7 +1392,7 @@ def _write_meta(con, plan, seconds, run, began, old_snapshot: Path, out: Path, l
         t = e["table"]
         n = con.execute(f'SELECT count(*) FROM "{t}"').fetchone()[0]
         if e["source"] in ("A", "B", "C") and e["silo_file"]:
-            planned = e["new_n"] if t == "isin_entity" else duck_count(Path(e["silo_file"]), t)
+            planned = e["new_n"] if t == "isin_entity" or e.get("_segment_step") else duck_count(Path(e["silo_file"]), t)
         else:
             planned = e["new_n"]
         with_src, bad, lo, hi = _pit_stats(con, t)
