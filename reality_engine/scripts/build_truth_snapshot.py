@@ -65,7 +65,7 @@ EQUITY_ISIN_SQL = ("regexp_matches(isin, '^INE[A-Z0-9]{4}01[A-Z0-9]{2}[0-9]$') "
 NSE_OLD_FORMAT_LAST = "2021-10-26"   # mkt_nse_eq_daily up to here, mkt_nse_full_daily after
 # Live-DB tables the price layer reads (copied first when DuckDB's sqlite extension cannot load).
 PRICE_TABLES = ("mkt_nse_eq_daily", "daily_price_delivery", "mkt_bse_eq_daily", "mkt_nse_full_daily",
-                "mkt_bse_delivery_daily", "corporate_actions")
+                "mkt_bse_delivery_daily", "corporate_actions", "symbol_isin_history")
 CLEAN_RATIOS = [1 / 2, 1 / 3, 1 / 4, 1 / 5, 1 / 6, 1 / 8, 1 / 10, 1 / 15, 2 / 3, 2 / 5, 3 / 4, 4 / 5,
                 2, 3, 4, 5, 6, 8, 10, 15, 20, 3 / 2, 5 / 2, 5 / 4]
 # Which price line stands for a company on a day (WF-01, 8 Dec 2026). A rights entitlement (ISIN security type 20) is
@@ -414,7 +414,8 @@ def build(out_path: Path, native: bool | None = None, symbols=None, date_from=No
             # and corporate_actions keep all dates: windows/ASOF mapping and factor windows need
             # pre-slice history (HDFC's type-'01' rows end 2021; date-filtering them empties its
             # symbol window). The post-build date DELETE below still bounds px output.
-            if table not in ("corporate_actions", "mkt_nse_eq_daily", "daily_price_delivery"):
+            if table not in ("corporate_actions", "mkt_nse_eq_daily", "daily_price_delivery",
+                             "symbol_isin_history"):
                 if date_from:
                     parts.append("substr(CAST(date AS TEXT), 1, 10) >= ?"); params.append(date_from)
                 if date_to:
@@ -467,6 +468,23 @@ def build(out_path: Path, native: bool | None = None, symbols=None, date_from=No
      WHERE regexp_matches(m.isin, '^INE[A-Z0-9]{{4}}01[A-Z0-9]{{2}}[0-9]$') AND m.isin <> 'INE111111111'
        AND NOT EXISTS (SELECT 1 FROM obs o WHERE o.symbol = m.symbol AND o.isin = m.isin)
     """)
+    # F40: union the EI symbol/ISIN windows (re.symbol_isin_history, copied with the price
+    # tables) into the NSE windows. The observed windows above lag serial ISIN changes on
+    # splits the corp-action feeds missed (their last_date freezes months behind), which left
+    # px_nse carrying the old ISIN after the ex-date; the EI windows carry the exact change
+    # dates (KMEW/JSLL/GNRL/KSHITIJPOL-class splits), so px ISINs turn over on the ex-date.
+    if sq("SELECT 1 FROM information_schema.columns WHERE table_catalog = 're' "
+          "AND table_name = 'symbol_isin_history'").fetchone():
+        sq("""
+        INSERT INTO nse_symbol_isin
+        SELECT symbol, isin, CAST(first_date AS DATE), CAST(last_date AS DATE), 'ei_symbol_isin_history'
+          FROM re.symbol_isin_history
+         WHERE upper(coalesce(exchange, '')) LIKE '%NSE%'
+           AND regexp_matches(isin, '^INE[A-Z0-9]{4}01[A-Z0-9]{2}[0-9]$') AND isin <> 'INE111111111'
+           AND NOT EXISTS (SELECT 1 FROM nse_symbol_isin w
+                            WHERE w.symbol = symbol_isin_history.symbol AND w.isin = symbol_isin_history.isin
+                              AND w.first_date = CAST(symbol_isin_history.first_date AS DATE))
+        """)
     sq("""
     CREATE OR REPLACE TABLE bse_code_isin AS
     SELECT sc_code, isin, min(CAST(date AS DATE)) first_date, max(CAST(date AS DATE)) last_date, 'observed' src
@@ -654,6 +672,187 @@ def _add_audit_trail(con, run_id: str):
         sq(f"UPDATE {tbl} SET src_row = {expr} WHERE src_row IS NULL")
 
 
+# ----------------------------------------------------------------------------
+# F40 (T-307, 10 Dec 2026): never join a delisted series to a later listing.
+# ----------------------------------------------------------------------------
+F40_GAP_SESSIONS = 180          # trading sessions (distinct px dates) that make a resumption a new listing
+F40_MIN_RUN_SESSIONS = 1        # far-side run length for a break (a 2-session snapshot-end listing still breaks: INE365C)
+F40_TRACK_MIN_SESSIONS = 5      # run length for a run to track the segment end (phantom stubs of 1-4 days never do)
+F40_EXTINGUISHED_ZERO = {       # prefix -> (old ISIN, last trade date, terminal reason); realised value 0
+    # DHFL: equity extinguished under the IBC resolution plan, erstwhile shareholders received nil.
+    # Held evidence: BSE master status Delisted for INE202B01012 (scrip 511072); PIRAMALFIN
+    # (INE202B01038, BSE 544597) listed 2025-11-07 is a separate listing (BSE listing notice).
+    "INE202B": ("INE202B01012", "2021-06-11",
+                "DHFL equity extinguished under the IBC resolution plan; erstwhile shareholders "
+                "received nil (BSE master Delisted for INE202B01012, scrip 511072; successor "
+                "PIRAMALFIN INE202B01038/BSE 544597 listed 2025-11-07 is a separate listing)"),
+}
+
+
+def _apply_f40_segmentation(con):
+    """Split prefix entities at relisting joins and concurrent DVR lines (F40).
+
+    Works on px_nse/px_bse (entity_id = issuer prefix at this point) and corp_action_raw.
+    Returns {"breaks": [...], "dvr_secondary": [...]} for truth_report.
+
+    Break rule: per (prefix, ISIN) PRIMARY trading runs (one ISIN per day, picked as
+    px_primary_raw picks; BSE legacy rows mapped to a sibling ISIN overlap the real line
+    for years and must not be treated as runs) split at gaps > 180 sessions (distinct
+    primary dates). A new segment starts at a run that follows the previous run after
+    > 180 sessions under a different ISIN, with no linking split/bonus/consolidation/
+    restructure action in corp_action_raw between the runs. ISIN changes on
+    splits/face-value changes ARE linked
+    by such an action (or have no >180-session gap) and stay continuations (AGENTS rule 1).
+    The far segment's entity_id is its first ISIN (full 12 chars); the first segment keeps
+    the prefix. Concurrent DVR lines (majority of rows' symbol/name contains 'DVR' while
+    the issuer has a non-DVR line) are segmented the same way by their full ISIN: two
+    securities of one issuer must never take turns as one entity's price (INE224E).
+    Idempotent: re-running recomputes the same segments from ISINs/dates and reassigns.
+    """
+    sq = con.execute
+    have = lambda t: sq(f"SELECT 1 FROM information_schema.tables WHERE table_name = '{t}'").fetchone()  # noqa: E731
+    if not (have("px_nse") and have("px_bse")):
+        return {"breaks": [], "dvr_secondary": []}
+    if not sq("SELECT 1 FROM information_schema.columns WHERE table_name = 'px_nse' AND column_name = 'entity_id'").fetchone():
+        return {"breaks": [], "dvr_secondary": []}
+    uni = """
+    SELECT substr(isin, 1, 7) AS prefix, isin, CAST(date AS DATE) AS d,
+           CASE WHEN upper(coalesce(symbol, '')) LIKE '%DVR%' THEN 1 ELSE 0 END AS is_dvr
+      FROM px_nse WHERE entity_id IS NOT NULL AND isin IS NOT NULL
+    UNION ALL
+    SELECT substr(isin, 1, 7), isin, CAST(date AS DATE),
+           CASE WHEN upper(coalesce(symbol, '') || ' ' || coalesce(name, '')) LIKE '%DVR%' THEN 1 ELSE 0 END
+      FROM px_bse WHERE entity_id IS NOT NULL AND isin IS NOT NULL
+    """
+    dvr = sq(f"""
+    WITH u AS ({uni})
+    SELECT prefix, isin, avg(is_dvr) AS dvr_share, count(*) AS n_rows FROM u GROUP BY 1, 2
+    """).df()
+    secondary: dict[str, set] = {}
+    if not dvr.empty:
+        by_prefix: dict[str, list] = {}
+        for r in dvr.itertuples():
+            by_prefix.setdefault(r.prefix, []).append(r)
+        for prefix, rows in by_prefix.items():
+            if any(r.dvr_share < 0.5 for r in rows):
+                secs = {r.isin for r in rows if r.dvr_share >= 0.5}
+                if secs:
+                    secondary[prefix] = secs
+    sec_isins = {s for v in secondary.values() for s in v}
+    # Primary-series runs: one ISIN per (prefix, date), picked exactly as px_primary_raw
+    # picks (the per-exchange PICK_ORDER line; NSE wins the day over BSE). Union runs cannot
+    # be used: BSE legacy rows mapped to a sibling/latest ISIN overlap the real line for
+    # years (phantom runs ending on the real run's last day poison any "segment's last ISIN"
+    # tracking: INE866K/INE989C in attempt 1, INE526G the other way). Primary runs are
+    # disjoint by date, so the run before a >180-session gap is unambiguous.
+    con.register("_f40_sec0", pd.DataFrame({"isin": sorted(sec_isins)}))
+    _best = {t: f"SELECT substr(isin, 1, 7) AS prefix, CAST(date AS DATE) AS d, isin, close FROM {t} "
+               f"WHERE entity_id IS NOT NULL AND isin IS NOT NULL AND {NOT_ENTITLEMENT} "
+               f"QUALIFY row_number() OVER (PARTITION BY substr(isin, 1, 7), CAST(date AS DATE) "
+               f"ORDER BY {PICK_ORDER.format(venue=v)}) = 1" for t, v in VENUE.items()}
+    runs = sq(f"""
+    WITH prim AS (
+        SELECT coalesce(n.prefix, b.prefix) AS prefix, coalesce(n.d, b.d) AS d,
+               CASE WHEN n.close IS NOT NULL THEN n.isin ELSE b.isin END AS isin
+          FROM ({_best['px_nse']}) n FULL OUTER JOIN ({_best['px_bse']}) b
+            ON n.prefix = b.prefix AND n.d = b.d
+    ), u AS (
+        SELECT DISTINCT prefix, isin, d FROM prim
+         WHERE isin IS NOT NULL AND NOT EXISTS (SELECT 1 FROM _f40_sec0 s WHERE s.isin = prim.isin)
+    ), cal AS (SELECT d, row_number() OVER (ORDER BY d) - 1 AS idx
+                 FROM (SELECT DISTINCT d FROM u)),
+         s AS (SELECT u.prefix, u.isin, u.d, c.idx,
+                      lag(c.idx) OVER (PARTITION BY u.prefix, u.isin ORDER BY u.d) AS pidx
+                 FROM u JOIN cal c ON c.d = u.d),
+         r AS (SELECT *, sum(CASE WHEN pidx IS NULL OR idx - pidx > {F40_GAP_SESSIONS} THEN 1 ELSE 0 END)
+                      OVER (PARTITION BY prefix, isin ORDER BY d) AS run_no FROM s)
+    SELECT prefix, isin, run_no, min(d) AS first_d, max(d) AS last_d, count(*) AS n_dates,
+           min(idx) AS first_idx, max(idx) AS last_idx FROM r GROUP BY 1, 2, 3 ORDER BY 1, 2, 3
+    """).df()
+    con.unregister("_f40_sec0")
+    if runs.empty:
+        return {"breaks": [], "dvr_secondary": []}
+    link_dates: dict[str, list] = {}
+    if have("corp_action_raw"):
+        links = sq("SELECT substr(isin, 1, 7) AS prefix, CAST(ex_date AS DATE) AS ex_date FROM corp_action_raw "
+                   "WHERE kind IN ('split', 'bonus', 'consolidation', 'restructure') AND isin IS NOT NULL").df()
+        for r in links.itertuples():
+            link_dates.setdefault(r.prefix, []).append(str(r.ex_date)[:10])
+    breaks: list[dict] = []
+    seg_windows: list[tuple] = []   # (prefix, seg_start_exclusive_lower_or_None, seg_start, entity_id)
+    for prefix, grp in runs.groupby("prefix"):
+        grp = grp.sort_values(["first_d", "isin"])
+        seg_entity = prefix
+        seg_start = None          # first segment covers all dates before the first break
+        # seg_end_run: the substantive (>=F40_TRACK_MIN_SESSIONS sessions) run ending the segment so far.
+        # Interleaved phantom stubs (1-10 primary days when the BSE-mapped sibling ISIN wins
+        # a day inside the real run) must neither trigger nor mask a break: INE866K/INE989C
+        # phantom stubs sit between the real run and the resumption run, INE235C's stub
+        # fakes a 387-session gap where the real gap is 166.
+        seg_end_run = None
+        windows = []              # (start_str_or_None, entity_id)
+        for r in grp.itertuples():
+            first_s = str(r.first_d)[:10]
+            if seg_end_run is not None and int(r.first_idx) > int(seg_end_run.last_idx):
+                gap = int(r.first_idx) - int(seg_end_run.last_idx)
+                linked = any(str(seg_end_run.last_d)[:10] < d <= first_s
+                             for d in link_dates.get(prefix, []))
+                if (gap > F40_GAP_SESSIONS and r.isin != seg_end_run.isin and not linked
+                        and int(r.n_dates) >= F40_MIN_RUN_SESSIONS):
+                    windows.append((seg_start, seg_entity))
+                    breaks.append({"prefix": prefix, "prev_entity": seg_entity, "new_entity": r.isin,
+                                   "prev_isin": seg_end_run.isin, "new_isin": r.isin,
+                                   "prev_last_date": str(seg_end_run.last_d)[:10], "break_date": first_s,
+                                   "gap_sessions": int(gap)})
+                    seg_entity, seg_start = r.isin, first_s
+                    seg_end_run = None
+            if int(r.n_dates) >= F40_TRACK_MIN_SESSIONS and (
+                    seg_end_run is None or int(r.last_idx) > int(seg_end_run.last_idx)):
+                seg_end_run = r
+        windows.append((seg_start, seg_entity))
+        for i, (start_s, ent) in enumerate(windows):
+            if ent == prefix:
+                continue        # first segment already carries the prefix entity_id
+            end_s = windows[i + 1][0] if i + 1 < len(windows) else None
+            seg_windows.append((prefix, start_s, end_s, ent, tuple(sorted(secondary.get(prefix, ())))))
+    # apply: secondary (DVR) lines first, then break segments (single UPDATE .. FROM each)
+    if sec_isins:
+        sec_df = pd.DataFrame(sorted(sec_isins), columns=["isin"])
+        sec_df["entity_id"] = sec_df["isin"]
+        prefix_of = {s: s[:7] for s in sec_isins}
+        sec_df["prefix"] = [prefix_of[s] for s in sec_df["isin"]]
+        con.register("_f40_sec", sec_df)
+        for t in ("px_nse", "px_bse"):
+            sq(f"UPDATE {t} t SET entity_id = s.entity_id FROM _f40_sec s "
+               "WHERE t.entity_id IS NOT NULL AND t.isin = s.isin AND substr(t.isin, 1, 7) = s.prefix")
+        if have("corp_action_raw"):
+            sq("UPDATE corp_action_raw t SET entity_id = s.entity_id FROM _f40_sec s "
+               "WHERE t.isin = s.isin AND substr(t.isin, 1, 7) = s.prefix")
+        con.unregister("_f40_sec")
+    if seg_windows:
+        win_df = pd.DataFrame(seg_windows, columns=["prefix", "seg_start", "seg_end", "entity_id", "sec_csv"])
+        win_df["seg_start"] = win_df["seg_start"].fillna("1900-01-01")
+        win_df["seg_end"] = win_df["seg_end"].replace({None: "2999-12-31"}).fillna("2999-12-31")
+        win_df["sec_csv"] = win_df["sec_csv"].map(lambda v: "|".join(v))
+        con.register("_f40_win", win_df)
+        # sec_csv is per-prefix: secondary-line rows are excluded from segment windows.
+        for t in ("px_nse", "px_bse"):
+            sq(f"""UPDATE {t} t SET entity_id = s.entity_id FROM _f40_win s
+                   WHERE t.entity_id IS NOT NULL AND substr(t.isin, 1, 7) = s.prefix
+                     AND CAST(t.date AS DATE) >= CAST(s.seg_start AS DATE)
+                     AND CAST(t.date AS DATE) < CAST(s.seg_end AS DATE)
+                     AND (s.sec_csv = '' OR NOT (',' || s.sec_csv || ',' LIKE '%,' || t.isin || ',%'))""")
+        if have("corp_action_raw"):
+            sq("""UPDATE corp_action_raw t SET entity_id = s.entity_id FROM _f40_win s
+                   WHERE t.isin IS NOT NULL AND substr(t.isin, 1, 7) = s.prefix
+                     AND CAST(t.ex_date AS DATE) >= CAST(s.seg_start AS DATE)
+                     AND CAST(t.ex_date AS DATE) < CAST(s.seg_end AS DATE)
+                     AND (s.sec_csv = '' OR NOT (',' || s.sec_csv || ',' LIKE '%,' || t.isin || ',%'))""")
+        con.unregister("_f40_win")
+    return {"breaks": breaks,
+            "dvr_secondary": sorted({"prefix": p, "isin": s} for p, v in secondary.items() for s in v)}
+
+
 def derive_prices(con, sources=None):
     """Steps after px_nse, px_bse and corp_action_raw: primary series, action factors, adjusted prices, report.
     Also re-run alone on a built snapshot when only these rules change (it rewrites a fraction of a full build)."""
@@ -675,8 +874,11 @@ def derive_prices(con, sources=None):
                "delivery_pct = CASE WHEN delivery_pct < 0 OR delivery_pct > 100 "
                "OR deliverable_qty > volume THEN NULL ELSE delivery_pct END "
                "WHERE delivery_pct < 0 OR delivery_pct > 100 OR deliverable_qty > volume")
+    # F40 (T-307): segment relisting joins and concurrent DVR lines before any factor work
+    # (see _apply_f40_segmentation). Runs before px_primary_raw so every later step is per segment.
+    f40_summary = _apply_f40_segmentation(con)
     # primary daily close per entity (NSE first), used for factor computation and jump checks
-    best = {t: f"SELECT entity_id, date, close, open, volume, value_inr FROM {t} WHERE entity_id IS NOT NULL AND {NOT_ENTITLEMENT} "
+    best = {t: f"SELECT entity_id, date, close, open, volume, value_inr, isin, symbol FROM {t} WHERE entity_id IS NOT NULL AND {NOT_ENTITLEMENT} "
                f"QUALIFY row_number() OVER (PARTITION BY entity_id, date ORDER BY {PICK_ORDER.format(venue=v)}) = 1"
             for t, v in VENUE.items()}
     sq(f"""
@@ -686,6 +888,7 @@ def derive_prices(con, sources=None):
     SELECT coalesce(n.entity_id, b.entity_id) entity_id, coalesce(n.date, b.date) date,
            coalesce(n.close, b.close) AS "close", coalesce(n.open, b.open) AS "open",
            coalesce(n.volume, b.volume) AS volume, coalesce(n.value_inr, b.value_inr) AS value_inr,
+           coalesce(n.isin, b.isin) AS isin, coalesce(n.symbol, b.symbol) AS symbol,
            CASE WHEN n.close IS NOT NULL THEN 'NSE' ELSE 'BSE' END exch
       FROM n FULL OUTER JOIN b ON n.entity_id = b.entity_id AND n.date = b.date
     """)
@@ -704,15 +907,55 @@ def derive_prices(con, sources=None):
       LEFT JOIN px_primary_raw p ON p.entity_id = c.entity_id AND p.date = c.ex_date
      ORDER BY c.entity_id, c.ex_date, c.kind
     """).df()
+    # F40: actions whose ex-date has no trade (suspended for a consolidation/rights/demerger)
+    # get surrounding trades instead: last close before the ex-date and first open on/after it,
+    # when the surrounding trades are at most 180 days apart. Without this a BSE consolidation
+    # during suspension (INE413X, INE799C, INE621I, INE483S, INE550F) or a rights issue on a
+    # no-trade ex-date (INE763M) gets no factor and books a fake 2-10x jump at resumption.
+    cap["f40_surrounding"] = False
+    _miss = cap["prev_close"].isna() | (cap["ex_open"].isna() & cap["ex_close"].isna())
+    if _miss.any():
+        _ents = sorted({e for e in cap.loc[_miss, "entity_id"].astype(str) if e and e != "nan"})
+        if _ents:
+            _ph = ",".join("?" * len(_ents))
+            _prim = sq(f"SELECT entity_id, CAST(date AS DATE) AS date, open, close FROM px_primary_raw "
+                       f"WHERE entity_id IN ({_ph}) ORDER BY entity_id, date", _ents).df()
+            _by_ent: dict[str, pd.DataFrame] = {}
+            for _e, _g in _prim.groupby("entity_id"):
+                _by_ent[str(_e)] = _g
+            for _i in cap.index[_miss]:
+                _g = _by_ent.get(str(cap.at[_i, "entity_id"]))
+                if _g is None or _g.empty:
+                    continue
+                _exd = pd.Timestamp(cap.at[_i, "ex_date"])
+                _dates = pd.to_datetime(_g["date"])
+                _pre = _g[_dates < _exd]
+                _post = _g[_dates >= _exd]
+                if _pre.empty or _post.empty:
+                    continue
+                _pd = _pre.iloc[-1]
+                _nd = _post.iloc[0]
+                if (pd.Timestamp(_nd["date"]) - pd.Timestamp(_pd["date"])).days > 180:
+                    continue
+                if pd.isna(cap.at[_i, "prev_close"]):
+                    cap.at[_i, "prev_close"] = _pd["close"]
+                if pd.isna(cap.at[_i, "ex_open"]) and pd.isna(cap.at[_i, "ex_close"]):
+                    cap.at[_i, "ex_open"] = _nd["open"]
+                    cap.at[_i, "ex_close"] = _nd["close"]
+                cap.at[_i, "f40_surrounding"] = True
 
     def price_factor(r):
         k, p = r["kind"], json.loads(r["params"])
         P = r["prev_close"]
         obs = (r["ex_open"] or r["ex_close"]) / P if P and (r["ex_open"] or r["ex_close"]) else None
         if k in ("split", "bonus"):
-            return r["factor"], obs, "parsed" if r["factor"] else "missing_ratio"
+            # F40: a missing JSON factor reads as NaN, which is truthy - test with pd.notna
+            # (this bug also sent every ratio-less BSE consolidation down the 'parsed' path
+            # with a NaN factor, so none of them ever reached the inferred branch).
+            f = r["factor"] if pd.notna(r["factor"]) else None
+            return f, obs, "parsed" if f else "missing_ratio"
         if k == "consolidation":
-            if r["factor"]:
+            if pd.notna(r["factor"]) and r["factor"]:
                 return r["factor"], obs, "parsed"
             c = nearest_clean_ratio(obs, 0.15) if obs else None
             return (c, obs, "inferred_from_price") if c and c > 1 else (None, obs, "missing_ratio")
@@ -783,17 +1026,22 @@ def derive_prices(con, sources=None):
     WITH j AS (
       SELECT * FROM (
         SELECT p.*, coalesce(p.open, p.close) / p.prev_close r,
+               lag(p.isin) OVER (PARTITION BY p.entity_id ORDER BY p.date) AS prev_isin,
+               lead(p.close) OVER (PARTITION BY p.entity_id ORDER BY p.date) AS lead_close,
+               lead(p.volume) OVER (PARTITION BY p.entity_id ORDER BY p.date) AS lead_volume,
                avg(p.volume) OVER (PARTITION BY p.entity_id ORDER BY p.date
-                                   ROWS BETWEEN 20 PRECEDING AND 1 PRECEDING) avg_vol20
+                                   ROWS BETWEEN 20 PRECEDING AND 1 PRECEDING) avg_vol20,
+               avg(p.value_inr) OVER (PARTITION BY p.entity_id ORDER BY p.date
+                                   ROWS BETWEEN 20 PRECEDING AND 1 PRECEDING) avg_value20
           FROM px_primary_raw p
       )
        WHERE prev_close > 0 AND coalesce(open, close) > 0
          AND date_diff('day', prev_date, date) <= 10
     )
-    SELECT entity_id, date, prev_date, prev_close, open, close, exch, r
+    SELECT entity_id, date, prev_date, prev_close, open, close, exch, r, isin, prev_isin,
+           lead_close, lead_volume, volume, avg_vol20, value_inr, avg_value20
       FROM j
      WHERE (r < 0.6 OR r > 1.7)
-       AND (avg_vol20 IS NULL OR volume IS NULL OR volume <= 5.0 * avg_vol20)
        AND NOT EXISTS (SELECT 1 FROM corp_action c
                         WHERE c.entity_id = j.entity_id AND c.kind IN ('split','bonus','consolidation','rights','restructure')
                           AND c.ex_date BETWEEN j.prev_date AND j.date + INTERVAL 3 DAY)
@@ -802,8 +1050,61 @@ def derive_prices(con, sources=None):
     jumps["clean_ratio"] = jumps.apply(
         lambda r: nearest_clean_ratio(r["r"], 0.10)
         or (nearest_clean_ratio(r["close"] / r["prev_close"], 0.10) if r["close"] and r["prev_close"] else None), axis=1)
+    # F40 eligibility for an inferred factor:
+    #   same ISIN as the previous trade: the F02 rule (no volume spike);
+    #   serial ISIN change (old ISIN ends, new ISIN starts that day): a split/face-value
+    #   change the corp-action feeds missed (INE0138, INE0CJD, INE0J58, INE207H). Volume
+    #   spikes are expected there (share count changed), so volume is waived, but the new
+    #   price level must persist the next session and the old ISIN must not reappear
+    #   within 45 days (a reappearing old ISIN is a concurrent second line flipping, not
+    #   a serial change: INE224E-style dual-line jumps never infer).
+    jumps["f40_eligible"] = False
+    if not jumps.empty:
+        _vol_ok = jumps["avg_vol20"].isna() | jumps["volume"].isna() | (jumps["volume"] <= 5.0 * jumps["avg_vol20"])
+        _clean = jumps["clean_ratio"].notna()
+        _same = (jumps["isin"].fillna("") == jumps["prev_isin"].fillna("")) & _vol_ok
+        jumps.loc[_clean & _same, "f40_eligible"] = True
+        _serial_idx = jumps.index[_clean & (jumps["isin"].fillna("") != jumps["prev_isin"].fillna(""))
+                                  & jumps["isin"].notna() & jumps["prev_isin"].notna()]
+        if len(_serial_idx):
+            _ents = sorted({str(e) for e in jumps.loc[_serial_idx, "entity_id"]})
+            _ph = ",".join("?" * len(_ents))
+            _lines = sq(f"SELECT entity_id, isin, CAST(date AS DATE) AS date FROM px_primary_raw "
+                        f"WHERE entity_id IN ({_ph})", _ents).df()
+            _vc = jumps["lead_close"] / jumps["close"].where(jumps["close"] > 0)
+            for _i in _serial_idx:
+                _r = jumps.loc[_i]
+                if pd.isna(_r["lead_close"]) or not (0.7 <= _vc.loc[_i] <= 1.3):
+                    continue
+                _d0, _d1 = pd.Timestamp(_r["date"]), pd.Timestamp(_r["date"]) + pd.Timedelta(days=45)
+                _re = _lines[(_lines["entity_id"].astype(str) == str(_r["entity_id"]))
+                             & (_lines["isin"] == _r["prev_isin"])
+                             & (pd.to_datetime(_lines["date"]) > _d0)
+                             & (pd.to_datetime(_lines["date"]) <= _d1)]
+                if _re.empty:
+                    jumps.at[_i, "f40_eligible"] = True
+        # F40 split signature (same ISIN): a split whose ISIN change is not visible in the
+        # price windows at all (INE0138: Silo A windows already carried the new ISIN months
+        # before the ex-date). A genuine crash rarely lands within 6% of a clean ratio with
+        # share volume multiplying while rupee turnover stays in its prior range and the next
+        # session's volume stays elevated (share count really changed):
+        #   open ratio within 6% (log) of a clean ratio <= 0.5, price level persists,
+        #   jump-day shares >= 2.5x trailing-20 mean, next-session shares >= 2x,
+        #   jump-day turnover <= 3x trailing-20 mean turnover.
+        _persist = jumps["lead_close"] / jumps["close"].where(jumps["close"] > 0)
+        _near_clean = (jumps["r"] / jumps["clean_ratio"]).map(
+            lambda x: abs(math.log(x)) if pd.notna(x) and x > 0 else 9.0) < 0.06
+        _sig = (_clean & (jumps["r"] < 1) & (jumps["clean_ratio"] <= 0.5) & _near_clean
+                & (jumps["isin"].fillna("") == jumps["prev_isin"].fillna(""))
+                & (_persist >= 0.7) & (_persist <= 1.3)
+                & jumps["avg_vol20"].notna() & (jumps["avg_vol20"] > 0)
+                & (jumps["volume"] >= 2.5 * jumps["avg_vol20"])
+                & (jumps["lead_volume"] >= 2.0 * jumps["avg_vol20"])
+                & jumps["avg_value20"].notna() & (jumps["avg_value20"] > 0)
+                & (jumps["value_inr"] <= 3.0 * jumps["avg_value20"]))
+        jumps.loc[_sig.fillna(False), "f40_eligible"] = True
     sq("CREATE OR REPLACE TABLE unexplained_jumps AS SELECT * FROM jumps")
-    inferred = jumps[jumps["clean_ratio"].notna()].copy()
+    inferred = jumps[jumps["f40_eligible"]].copy() if not jumps.empty else jumps.copy()
     inferred = pd.DataFrame({"entity_id": inferred["entity_id"], "ex_date": inferred["date"],
                              "kind": "inferred", "price_factor": inferred["clean_ratio"]})
 
@@ -960,8 +1261,25 @@ def derive_prices(con, sources=None):
            END AS terminal_reason,
            'px_daily:' || e.entity_id || ':' || CAST(e.last_trade_date AS VARCHAR) AS src_row
       FROM evid e
-      LEFT JOIN st s ON s.eid = e.entity_id
+      LEFT JOIN st s ON s.eid = substr(e.entity_id, 1, 7)
     """)
+    # F40: relisting-break predecessors end at the break, not at the successor listing.
+    # Their realised value per old share is not the suspended last close (the plan restructured
+    # the capital), so terminal prices are NULL (never guessed) unless the old equity was
+    # extinguished for nil (F40_EXTINGUISHED_ZERO: DHFL, terminal 0).
+    for _b in f40_summary.get("breaks", []):
+        _reason = (f"relisting join break (F40): series ends { _b['prev_last_date']} under "
+                   f"{_b['prev_isin']}; successor listing {_b['new_isin']} from {_b['break_date']} "
+                   f"after {_b['gap_sessions']} sessions is a separate entity "
+                   f"({_b['new_entity']}); realised value per old share under the restructuring "
+                   "is not in held corp-action data and is not invented")
+        sq("UPDATE delisting_events SET exit_kind = 'relisting_break', terminal_price = NULL, "
+           "terminal_tr_close = NULL, terminal_reason = ? WHERE entity_id = ?",
+           [_reason, _b["prev_entity"]])
+    for _pfx, (_oisin, _ldate, _reason) in F40_EXTINGUISHED_ZERO.items():
+        sq("UPDATE delisting_events SET exit_kind = 'extinguished', terminal_price = 0, "
+           "terminal_tr_close = 0, terminal_reason = ? WHERE entity_id = ? AND isin = ? "
+           "AND CAST(last_trade_date AS VARCHAR) = ?", [_reason, _pfx, _oisin, _ldate])
     sq("CREATE OR REPLACE TABLE trading_calendar AS "
        "SELECT exch, date FROM px_daily GROUP BY 1, 2")
     if not sq("SELECT 1 FROM information_schema.tables WHERE table_name = 'isin_entity'").fetchone():
@@ -989,6 +1307,8 @@ def derive_prices(con, sources=None):
         SELECT count(*) FROM d WHERE r < 0.6 OR r > 1.7""").fetchone()[0]
     rep["entities"] = sq("SELECT count(*), sum(CASE WHEN on_nse THEN 1 ELSE 0 END) FROM entity").fetchone()
     rep["rows_delisting_events"] = sq("SELECT count(*) FROM delisting_events").fetchone()[0]
+    rep["f40_segment_breaks"] = f40_summary.get("breaks", [])
+    rep["f40_dvr_secondary"] = f40_summary.get("dvr_secondary", [])
     rep["rows_corp_action_exceptions"] = sq("SELECT count(*) FROM corp_action_exceptions").fetchone()[0]
     rep["delisting_by_kind"] = sq("SELECT exit_kind, count(*) FROM delisting_events GROUP BY 1 ORDER BY 1").fetchall()
     rep["rows_quality_flagged"] = sq("SELECT count(*) FROM px_daily WHERE quality_flag <> ''").fetchone()[0]
