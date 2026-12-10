@@ -241,6 +241,35 @@ def _canon_index_name(name: Any) -> str:
     return _INDEX_CANON[key]
 
 
+def _norm_gate_index(v: Any) -> Any:
+    """Canonical gate index: one name (str) or a list of 2..5 names.
+
+    A list keeps the caller's order (order is part of the spec and is never
+    sorted); entries are canonicalised like a single name and must be
+    distinct after canonicalisation. A str keeps today's path exactly.
+    """
+    if isinstance(v, str):
+        return _canon_index_name(v)
+    if isinstance(v, (list, tuple)):
+        if not (2 <= len(v) <= 5):
+            raise ValueError(
+                f"index_gate index list must have 2..5 distinct non-empty "
+                f"index names, got {len(v)}: {list(v)!r}")
+        out: List[str] = []
+        for name in v:
+            if not isinstance(name, str) or not str(name).strip():
+                raise ValueError(
+                    "index_gate index list entries must be non-empty strings, "
+                    f"got {name!r}")
+            out.append(_canon_index_name(name))
+        if len(set(out)) != len(out):
+            raise ValueError(
+                f"index_gate index list entries must be distinct, got {out!r}")
+        return out
+    raise ValueError(
+        f"index_gate index must be a string or a list of 2..5 index names, got {v!r}")
+
+
 def _norm_index_gate(v: Any) -> Optional[Dict[str, Any]]:
     if v is None:
         return None
@@ -281,7 +310,7 @@ def _norm_index_gate(v: Any) -> Optional[Dict[str, Any]]:
             raise ValueError(
                 f"index_gate reentry_sma_days must satisfy 1 <= reentry_sma_days < sma_days "
                 f"({sma}), got {reentry}")
-    out: Dict[str, Any] = {"index": _canon_index_name(v["index"]), "sma_days": sma,
+    out: Dict[str, Any] = {"index": _norm_gate_index(v["index"]), "sma_days": sma,
                             "mode": mode, "confirm_days": confirm}
     if reentry is not None:
         out["reentry_sma_days"] = reentry
@@ -796,7 +825,7 @@ class TrialSpec:
     dd_brake_min_scale: float = 0.10
     dd_brake_power: float = 1.5
     # Engine v2 (T-289), all default off (None); see docs "Engine v2".
-    index_gate: Optional[Dict[str, Any]] = None  # {index, sma_days, mode, confirm_days[, reentry_sma_days]}
+    index_gate: Optional[Dict[str, Any]] = None  # {index (str or list of 2..5 strs), sma_days, mode, confirm_days[, reentry_sma_days]}
     breadth_gate: Optional[Dict[str, Any]] = None  # {sma_days, off_below, on_above, mode}
     dd_brake_daily: Optional[Dict[str, Any]] = None  # {start, full, min_scale, power, recover_frac, cooldown_days}
     vol_target: Optional[Any] = None  # annual vol float or {target_vol, lookback}
@@ -2273,6 +2302,65 @@ def _index_series_for(data: EngineData, canon_name: str) -> List[Tuple[str, floa
     return []
 
 
+def _series_by_date(
+    series: Sequence[Tuple[Any, Any]],
+) -> Dict[str, float]:
+    """Finite positive levels by date (last wins, as in alignment)."""
+    by_date: Dict[str, float] = {}
+    for d, v in series or []:
+        fv = _finite(v)
+        if fv is not None and fv > 0.0:
+            by_date[str(d)[:10]] = fv
+    return by_date
+
+
+def _composite_index_series(
+    member_series: Sequence[Sequence[Tuple[Any, Any]]],
+) -> List[Tuple[str, float]]:
+    """Equal-weight daily-rebalanced composite of member TRI series.
+
+    Only dates where every member has a value enter the composite, in
+    date order. The level is 1.0 on the first such date; each later kept
+    date multiplies by ``1 + mean(member returns since the previous kept
+    date)``. A date dropped because a member is missing contributes no
+    return that day — the next kept date's return spans the gap for every
+    member, never an average over the members present.
+    """
+    dicts = [_series_by_date(s) for s in (member_series or [])]
+    if not dicts:
+        return []
+    common = sorted(set(dicts[0]).intersection(*(set(d) for d in dicts[1:])))
+    if not common:
+        return []
+    level = 1.0
+    out: List[Tuple[str, float]] = [(common[0], level)]
+    prev = common[0]
+    for day in common[1:]:
+        rets = [float(d[day]) / float(d[prev]) - 1.0 for d in dicts]
+        level *= 1.0 + sum(rets) / len(rets)
+        out.append((day, level))
+        prev = day
+    return out
+
+
+def _index_gate_values(
+    data: EngineData, index_value: Any, all_days: Sequence[str],
+) -> np.ndarray:
+    """Gate input levels on ``all_days`` for a string or list gate index.
+
+    A string keeps today's path exactly (the member series aligned to the
+    trading days). A list first builds the composite series (see
+    ``_composite_index_series``) from every member via
+    ``_index_series_for``, then aligns that composite the same way, so
+    timing/warm-up handling downstream is unchanged and causal.
+    """
+    if isinstance(index_value, (list, tuple)):
+        members = [_index_series_for(data, str(n)) for n in index_value]
+        return align_index_to_days(_composite_index_series(members), all_days)
+    return align_index_to_days(
+        _index_series_for(data, str(index_value)), all_days)
+
+
 def _run_book(
     spec: TrialSpec,
     data: EngineData,
@@ -2351,8 +2439,7 @@ def _run_book(
     v2_daily_on = bool(spec.index_gate or spec.breadth_gate or spec.dd_brake_daily or spec.vol_target)
     index_on_by_day: Dict[str, bool] = {}
     if spec.index_gate:
-        _vals = align_index_to_days(
-            _index_series_for(data, str(spec.index_gate["index"])), ctx.all_days)
+        _vals = _index_gate_values(data, spec.index_gate["index"], ctx.all_days)
         _reentry = spec.index_gate.get("reentry_sma_days")
         if extended_warmup:
             _states = _index_gate_states(

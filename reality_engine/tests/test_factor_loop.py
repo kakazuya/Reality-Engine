@@ -428,7 +428,8 @@ def test_future_outcome_blocklist_is_case_insensitive():
 # Engine v2 daily risk rules (T-289)
 # --------------------------------------------------------------------------- #
 def _v2_data(*, end="2021-03-31", price_fn=None, index_fn=None, sectors=None,
-             extra_signals=(), start="2020-12-01", value_fn=None):
+             extra_signals=(), start="2020-12-01", value_fn=None,
+             index_series=None):
     days = [d.strftime("%Y-%m-%d") for d in pd.bdate_range(start, end)]
     mkt: List[Dict[str, Any]] = []
     for i, d in enumerate(days):
@@ -462,6 +463,8 @@ def _v2_data(*, end="2021-03-31", price_fn=None, index_fn=None, sectors=None,
     }
     idx["NIFTY 500"] = [(d, float(index_fn(d, i)) if index_fn else 100.0)
                         for i, d in enumerate(days)]
+    for _name, _series in (index_series or {}).items():
+        idx[str(_name)] = [(str(d)[:10], float(v)) for d, v in _series]
     return fl.build_engine_data_from_frames(pd.DataFrame(sig), pd.DataFrame(mkt), idx)
 
 
@@ -726,6 +729,233 @@ def test_reentry_absent_keeps_v1_hashes_and_identical_nav():
         assert out["status"] == "ok", out["error"]
         navs.append(out["result"]["nav_after_tax"])
     assert navs[0] == navs[1]
+
+
+def _composite_member_pair():
+    """16-session members: SMALL drops at s5 and recovers at s10, MID drops
+    at s7 and recovers at s12 (levels 100 outside the drop)."""
+    days = [d.strftime("%Y-%m-%d") for d in pd.bdate_range("2020-12-01", "2021-03-31")]
+    pos = days.index("2021-01-08")  # session s5 in the abstract sequence
+    small = [(d, 70.0 if pos <= i < pos + 5 else 100.0) for i, d in enumerate(days)]
+    mid = [(d, 85.0 if pos + 2 <= i < pos + 7 else 100.0) for i, d in enumerate(days)]
+    return days, pos, small, mid
+
+
+def test_composite_series_exact_values_and_gate_turn_days():
+    # Abstract 16 sessions, sma5/confirm2. Hand composite: s5 avg(-30%,0%)
+    # -> 0.85; s7 avg(0,-15%) -> 0.78625; s10 avg(+3/7,0) -> x17/14;
+    # s12 avg(0,+3/17) -> x37/34. Gate turns off at s6, on at s11.
+    small_v = [100.0] * 5 + [70.0] * 5 + [100.0] * 6
+    mid_v = [100.0] * 7 + [85.0] * 5 + [100.0] * 4
+    dates = [f"2021-01-{i + 1:02d}" for i in range(16)]
+    small = list(zip(dates, small_v))
+    mid = list(zip(dates, mid_v))
+    comp = fl._composite_index_series([small, mid])
+    lvl10 = 0.78625 * 17 / 14
+    lvl12 = lvl10 * 37 / 34
+    expected = [1.0] * 5 + [0.85, 0.85, 0.78625, 0.78625, 0.78625,
+                            lvl10, lvl10, lvl12, lvl12, lvl12, lvl12]
+    assert [d for d, _ in comp] == dates
+    assert [v for _, v in comp] == pytest.approx(expected, rel=1e-12)
+    states = fl._index_gate_states([v for _, v in comp], 5, 2)
+    assert states[5] is True and states[6] is False   # off at s6
+    assert states[10] is False and states[11] is True  # on at s11
+    # Each single member turns on different days: SMALL at s10, MID off at s8/on s13.
+    assert fl._index_gate_states(small_v, 5, 2)[10] is True
+    assert fl._index_gate_states(mid_v, 5, 2)[6] is True
+    assert fl._index_gate_states(mid_v, 5, 2)[8] is False
+
+
+def test_composite_gate_integration_exact_trade_days():
+    days, pos, small, mid = _composite_member_pair()
+    data = _v2_data(price_fn=lambda e, d, i: 100.0,
+                    index_series={"NIFTY SMALLCAP 250": small,
+                                  "NIFTY MIDCAP 150": mid})
+    gate = {"index": ["NIFTY SMALLCAP 250", "NIFTY MIDCAP 150"],
+            "sma_days": 5, "mode": "all_cash", "confirm_days": 2}
+    vals = fl._index_gate_values(data, gate["index"], data.ctx.all_days)
+    assert vals[pos] == pytest.approx(0.85, rel=1e-12)          # 2021-01-08
+    assert vals[pos + 2] == pytest.approx(0.78625, rel=1e-12)   # 2021-01-13
+    assert vals[pos + 5] == pytest.approx(0.78625 * 17 / 14, rel=1e-12)
+    out = fl.run_trial(_spec(index_gate=gate), data,
+                       write_ledger=False, write_postmortem=False)
+    assert out["status"] == "ok", out["error"]
+    res = out["result"]
+    # Constant prices: one sell + one re-buy, as in the re-entry hand case.
+    assert res["nav_after_tax"][-1] == pytest.approx(
+        1e7 * (0.9985 ** 2) / (1.0015 ** 2), rel=1e-9)
+    assert res["v2"]["index_gate"]["trades"] == 30
+    assert sorted({e["date"] for e in res["v2"]["trade_log"]}) == [
+        "2021-01-12", "2021-01-19"]
+    scale = res["v2"]["daily_scale"]
+    assert scale["2021-01-08"] == 1.0   # first close below SMA5: still on
+    assert scale["2021-01-11"] == 0.0   # second below: off (sells Jan 12)
+    assert scale["2021-01-15"] == 0.0   # first close back above: still off
+    assert scale["2021-01-18"] == 1.0   # second above: on (buys Jan 19)
+
+
+def test_composite_missing_date_dropped_and_gap_return():
+    d = ["2021-01-01", "2021-01-02", "2021-01-03", "2021-01-04"]
+    a = [(d[0], 100.0), (d[1], 100.0), (d[2], 200.0), (d[3], 200.0)]
+    b = [(d[0], 100.0), (d[1], 150.0), (d[3], 150.0)]  # missing d[2]
+    comp = fl._composite_index_series([a, b])
+    # d[2] dropped entirely; d[3] return spans d[1]->d[3] for BOTH members:
+    # avg(A +100%, B 0%) = +50% on 1.25 -> 1.875 (never an A-only average).
+    assert comp == [(d[0], 1.0), (d[1], 1.25), (d[3], 1.875)]
+    # First kept date starts at 1.0 even when a member starts later.
+    a2 = [(d[1], 100.0), (d[3], 200.0)]
+    assert fl._composite_index_series([a2, b]) == [(d[1], 1.0), (d[3], 1.5)]
+    # No common date / no members -> empty composite (gate stays on via NaNs).
+    assert fl._composite_index_series([a, []]) == []
+    assert fl._composite_index_series([]) == []
+    # Aligned onto trading days, a dropped date carries the last composite
+    # level (the single-index alignment), and the composite has no such date.
+    days, _pos, small, mid = _composite_member_pair()
+    data = _v2_data(price_fn=lambda e, d2, i: 100.0,
+                    index_series={"NIFTY SMALLCAP 250": small,
+                                  "NIFTY MIDCAP 150": mid})
+    data.index_closes["NIFTY MIDCAP 150"] = [
+        (dd, v) for dd, v in mid if dd != "2021-01-13"]
+    comp_dates = [dd for dd, _ in fl._composite_index_series(
+        [small, [(dd, v) for dd, v in mid if dd != "2021-01-13"]])]
+    assert "2021-01-13" not in comp_dates
+    vals = fl._index_gate_values(
+        data, ["NIFTY SMALLCAP 250", "NIFTY MIDCAP 150"], data.ctx.all_days)
+    j = list(data.ctx.all_days).index("2021-01-13")
+    assert vals[j] == vals[j - 1]
+
+
+def test_composite_no_lookahead_from_later_member_closes():
+    days, pos, small, mid = _composite_member_pair()
+    # Unit prefix: crashing MID after 2021-01-15 changes no earlier level.
+    mid_b = [(dd, 1.0 if dd > "2021-01-15" else v) for dd, v in mid]
+    ca = fl._composite_index_series([small, mid])
+    cb = fl._composite_index_series([small, mid_b])
+    ka = [i for i, (dd, _) in enumerate(ca) if dd <= "2021-01-15"]
+    assert [ca[i] for i in ka] == [cb[i] for i in ka]
+    sa = fl._index_gate_states([v for _, v in ca], 5, 2)
+    sb = fl._index_gate_states([v for _, v in cb], 5, 2)
+    assert sa[:ka[-1] + 1] == sb[:ka[-1] + 1]
+    # Integration: SMALL crashes instead of recovering after Jan 15; every
+    # NAV and daily scale up to Jan 15 is identical, the Jan 11 off stands.
+    small_b = [(dd, 1.0 if i >= pos + 5 else v)
+               for i, (dd, v) in enumerate(small)]
+    gate = {"index": ["NIFTY SMALLCAP 250", "NIFTY MIDCAP 150"],
+            "sma_days": 5, "mode": "all_cash", "confirm_days": 2}
+    outs = []
+    for sm in (small, small_b):
+        data = _v2_data(price_fn=lambda e, dd, i: 100.0,
+                        index_series={"NIFTY SMALLCAP 250": sm,
+                                      "NIFTY MIDCAP 150": mid})
+        out = fl.run_trial(_spec(index_gate=gate), data,
+                           write_ledger=False, write_postmortem=False)
+        assert out["status"] == "ok", out["error"]
+        outs.append(out["result"])
+    pa = {dd: v for dd, v in zip(outs[0]["dates"], outs[0]["nav_after_tax"])
+          if dd <= "2021-01-15"}
+    pb = {dd: v for dd, v in zip(outs[1]["dates"], outs[1]["nav_after_tax"])
+          if dd <= "2021-01-15"}
+    assert pa == pb
+    for dd in pa:
+        assert outs[0]["v2"]["daily_scale"][dd] == outs[1]["v2"]["daily_scale"][dd]
+    assert outs[0]["v2"]["daily_scale"]["2021-01-11"] == 0.0
+    assert outs[1]["v2"]["daily_scale"]["2021-01-11"] == 0.0
+    # The later crash bites later only: re-entry moves Jan 19 -> Jan 25.
+    assert sorted({e["date"] for e in outs[0]["v2"]["trade_log"]}) == [
+        "2021-01-12", "2021-01-19"]
+    assert sorted({e["date"] for e in outs[1]["v2"]["trade_log"]}) == [
+        "2021-01-12", "2021-01-25"]
+    assert outs[0]["v2"]["daily_scale"]["2021-01-18"] == 1.0
+    assert outs[1]["v2"]["daily_scale"]["2021-01-18"] == 0.0
+
+
+def test_composite_string_index_keeps_v1_hashes_and_nav():
+    v1_path = Path("D:/RealityEngine/w3/specs/v1_final_20261211_single.json")
+    if v1_path.exists():
+        raw = json.loads(v1_path.read_text(encoding="utf-8"))
+        item = raw[0] if isinstance(raw, list) else (
+            raw["specs"][0] if isinstance(raw, dict) and "specs" in raw else raw)
+        spec = fl.TrialSpec.from_dict(dict(item))
+        assert isinstance(spec.index_gate["index"], str)
+        assert spec.index_gate["index"] == "NIFTY 500"
+        assert spec.spec_hash() == "a4f7ee96ceb7"
+        assert fl.locked_signature(spec) == "e451befc97e3ff85"
+        from reality_engine.research import strategy_check as sc
+        assert sc.spec_sha256(sc.parse_spec(item)) == (
+            "bf2d6a91c77da1d0800904316124497bed6ea5cfe6cb7b5e2ff82280ccd91759")
+    # String path values are exactly the pre-composite alignment.
+    data = _v2_data(price_fn=lambda e, dd, i: 100.0, index_fn=_reentry_index_fn)
+    days = list(data.ctx.all_days)
+    got = fl._index_gate_values(data, "NIFTY 500", days)
+    want = fl.align_index_to_days(fl._index_series_for(data, "NIFTY 500"), days)
+    assert list(got) == list(want)
+    # Hand NAV for the plain string gate (the pre-change expected values).
+    gate = {"index": "NIFTY 500", "sma_days": 20, "mode": "all_cash",
+            "confirm_days": 2}
+    out = fl.run_trial(_spec(index_gate=gate), data,
+                       write_ledger=False, write_postmortem=False)
+    assert out["status"] == "ok", out["error"]
+    res = out["result"]
+    assert res["nav_after_tax"][-1] == pytest.approx(
+        1e7 * (0.9985 ** 2) / (1.0015 ** 2), rel=1e-9)
+    assert sorted({e["date"] for e in res["v2"]["trade_log"]}) == [
+        "2021-01-12", "2021-01-20"]
+    assert res["v2"]["daily_scale"]["2021-01-15"] == 0.0
+    # The checker mirrors the list form without touching the string form.
+    from reality_engine.research import strategy_check as sc
+    cs = sc.parse_spec({"score": [["sig", 1, 1.0]], "index_gate": {
+        "index": ["nifty smallcap 250", "NIFTY MIDCAP 150"]}})
+    assert cs.index_gate["index"] == ["NIFTY SMALLCAP 250", "NIFTY MIDCAP 150"]
+    assert sc.spec_sha256(cs) == sc.spec_sha256(
+        sc.parse_spec(json.loads(json.dumps(cs.to_dict()))))
+    with pytest.raises(ValueError, match="distinct"):
+        sc.parse_spec({"score": [["sig", 1, 1.0]], "index_gate": {
+            "index": ["NIFTY 500", "nifty 500"]}})
+
+
+def test_composite_index_validation_and_serialisation():
+    gate5 = {"index": "NIFTY 500", "sma_days": 200, "mode": "all_cash",
+             "confirm_days": 1}
+    fwd = _spec(index_gate=dict(gate5, index=["nifty smallcap 250",
+                                              "NIFTY MIDCAP 150"]))
+    assert fwd.index_gate["index"] == ["NIFTY SMALLCAP 250", "NIFTY MIDCAP 150"]
+    assert fwd.to_dict()["index_gate"]["index"] == [
+        "NIFTY SMALLCAP 250", "NIFTY MIDCAP 150"]
+    # Tuple input is stored as a list, order as given (never sorted).
+    tup = _spec(index_gate=dict(gate5, index=("NIFTY MIDCAP 150",
+                                              "nifty smallcap 250")))
+    assert tup.index_gate["index"] == ["NIFTY MIDCAP 150", "NIFTY SMALLCAP 250"]
+    assert tup.spec_hash() != fwd.spec_hash()  # order is part of the spec
+    assert fl.locked_signature(tup) != fl.locked_signature(fwd)
+    assert fwd.spec_hash() != _spec(index_gate=dict(gate5)).spec_hash()
+    five = _spec(index_gate=dict(gate5, index=[
+        "NIFTY 500", "NIFTY SMALLCAP 250", "NIFTY MIDCAP 150",
+        "BSE Sensex", "BSE IPO"]))
+    assert len(five.index_gate["index"]) == 5
+    for s in (fwd, tup, five):
+        rt = fl.TrialSpec.from_dict(json.loads(json.dumps(s.to_dict())))
+        assert rt.index_gate == s.index_gate
+        assert rt.spec_hash() == s.spec_hash()
+        assert fl.locked_signature(rt) == fl.locked_signature(s)
+    bad_cases = [
+        ([], "2..5"),
+        (["NIFTY 500"], "2..5"),
+        (["NIFTY 500", "NIFTY SMALLCAP 250", "NIFTY MIDCAP 150",
+          "BSE Sensex", "BSE 250 SmallCap", "BSE IPO"], "2..5"),
+        (["NIFTY 500", "NIFTY 500"], "distinct"),
+        (["NIFTY 500", " nifty 500 "], "distinct"),
+        (["NIFTY 500", ""], "non-empty"),
+        (["NIFTY 500", "  "], "non-empty"),
+        (["NIFTY 500", 123], "non-empty strings"),
+        (["NIFTY 500", None], "non-empty strings"),
+        (["NIFTY 500", "NOPE"], "unknown index"),
+        (123, "must be a string or a list"),
+        (None, "must be a string or a list"),
+        ({"x": 1}, "must be a string or a list"),
+    ]
+    for bad_index, pattern in bad_cases:
+        with pytest.raises(ValueError, match=pattern):
+            _spec(index_gate=dict(gate5, index=bad_index))
 
 
 def test_breadth_gate_turns_off_after_fall():
