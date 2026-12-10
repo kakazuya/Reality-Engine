@@ -14,8 +14,9 @@ and anything under 15%. OpenCode Go is not used.
 
 Makers (ticket workers), Shivam 9 Dec: until ``MUSE_FREE_UNTIL`` (end of 15 Dec IST) a worker runs on free Muse Ember 1.1
 through OpenCode (``MUSE_FREE``) whenever OpenCode is enabled and installed; verifiers keep ``pick``. The JSON key
-``task_chain`` orders the Ember lanes for workers (Meta through Muse Code, then OpenCode Zen, then OpenCode Go) and
-``ember_chain`` for every other Ember use (Zen, Go, Meta); ``maker`` and ``maker_alt`` are the first two task lanes.
+``task_chain`` orders the Ember lanes for workers (Meta through Muse Code, then OpenCode Go, then OpenCode Zen) and
+``ember_chain`` for every other Ember use (Go, Zen, Meta); ``maker`` and ``maker_alt`` are the first two task lanes.
+The constants ``TASK_CHAIN`` / ``EMBER_CHAIN`` below are the one home for lane order (T-316): docs link here.
 Muse Ember always runs at max effort; no Kilo, no DeepSeek that week.
 
 Orchestrators (Shivam 10 Dec): ``orchestrator`` picks among the paid lanes only (Claude Sonnet high, Antigravity SV
@@ -96,8 +97,8 @@ def _lane_on(caches: Path, instance: str) -> bool:
 
 def choose(caches: Path, now: dt.datetime, claude_first_until: dt.datetime | None = CLAUDE_FIRST_UNTIL,
            muse_free_until: dt.datetime | None = MUSE_FREE_UNTIL) -> dict[str, Any]:
-    """Verifier ``pick``; while Muse Ember is free, ``task_chain`` (workers: Meta, Zen, Go) and ``ember_chain``
-    (other Ember use: Zen, Go, Meta), each holding only lanes whose provider is on. Try them in order and move to the
+    """Verifier ``pick``; while Muse Ember is free, ``task_chain`` (workers: Meta, Go, Zen) and ``ember_chain``
+    (other Ember use: Go, Zen, Meta), each holding only lanes whose provider is on. Try them in order and move to the
     next when one is unavailable. ``maker`` / ``maker_alt`` are the first two of ``task_chain``."""
     out = _choose(caches, now, claude_first_until)
     out["maker"] = out["pick"]

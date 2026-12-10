@@ -7,4 +7,4 @@ description: Test, benchmark, and judge free models across ANY gateway (Kilo Gat
 
 The one live copy is `.claude/skills/free-model-bakeoff/SKILL.md` in this repo. Read and follow that file; this copy is a pointer only (audit 10 Dec 2026: the mirrors had drifted).
 
-Free week (Shivam, 9-10 Dec 2026): until 15 Dec the pick is free Muse Ember 1.1 at max effort for all coding, reading, grading and vision work — do not bake off or pick another model without asking Shivam. The canonical skill applies again from 16 Dec.
+Current model pick: `tasks/RULINGS.md` (Models and keys). Do not bake off or pick another model without asking Shivam while RULINGS says the pick is already made.

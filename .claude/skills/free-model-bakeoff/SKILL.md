@@ -7,7 +7,7 @@ description: Test, benchmark, and judge free models across ANY gateway (Kilo Gat
 
 Goal: pick the best **free** model (and runner-up fallback) for a job (page reading, OCR of slide images, text extraction, grading, or coding) by **measured quality first, then speed and rate-limit headroom**, with **zero paid spend**.
 
-**Free week override (Shivam, 9-10 Dec 2026): until 15 Dec the pick is already made — free Muse Ember 1.1 (`opencode-go/muse-ember-1.1-free` first, then `opencode/muse-ember-1.1-free`, Meta lane per `harness_quota` `task_chain`), max effort, for coding, reading, grading and vision work too. Do not run a bake-off to pick MiMo, Gemini, Gemma, LongCat, muse-spark, DeepSeek or any other free model, and never a paid Go model, without asking Shivam. This skill applies again from 16 Dec.**
+**Current model pick: `tasks/RULINGS.md` (Models and keys); lane order: `reality_engine/scripts/harness_quota.py`. Do not run a bake-off to another model without asking Shivam while RULINGS says the pick is already made; this skill applies again when RULINGS says so.**
 
 Inputs: target gateway(s) + key env var(s), job type (`image` | `text`), N items/pages (default `>= 15` across `>= 8` companies, or the frozen `reader_bakeoff` golden + 60-page text set), and candidate list.
 

@@ -198,3 +198,25 @@ Rule: W7 economy ontology's purpose is fast event spotting: when a policy change
 ## 2026-12-10 | Models and keys
 Rule: Until 15 Dec all worker, reader, grader and vision work runs on free Muse Ember 1.1; no other model without asking. The ladder resumes 16 Dec.
 > We are using Muse Ember 1.1 free till 15th ... I think the documents are not updated.
+
+## 2026-12-10 | How we work
+Rule: One home per fact (10 Dec): each rule, model pick, design and plan lives in one file; others link, never copy.
+> Proposal (agreed design, brief T-316): One home per fact: each rule, model pick, design or plan lives in one file; others link, never copy.
+
+## 2026-12-10 | How we work
+Rule: Retiring a rule (10 Dec): row in `docs/rulings/RETIRED.md` (wording/date/reason/replaced-by/scope); `doc_gate` refuses retired wording stated as current in live docs.
+> attach a date and reason as well so we know the context
+
+## 2026-12-10 | How we work
+Rule: Code model choice (10 Dec): scripts take worker/reader models from `harness_quota` chains, not own defaults.
+> Proposal (agreed design, brief T-316): Code takes its model choice from one place (`harness_quota` chains), not its own defaults.
+
+## 2026-12-10 | How we work
+Rule: Weekly Ember clean-up (10 Dec): `stale_sweep.py` proposes closing moot tickets/archiving stale plans/designs; Shivam approves ('ok'); it changes nothing.
+> Proposal: Weekly Ember clean-up proposes closing finished/moot tickets and archiving stale plans and designs; Shivam approves the list ("ok").
+> ok
+
+## 2026-12-10 | How we work
+Rule: Caps stay (10 Dec): RULINGS 8,000, STATE 4,000 chars; shorten by moving history out, never dropping who/what a line covers.
+> Proposal: Caps stay (RULINGS 8,000, STATE 4,000); shorten a line by moving history out, never by dropping who or what it covers ("ok").
+> ok

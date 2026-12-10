@@ -68,14 +68,14 @@ Research may start now on `truth_2026-12-08` / `t260_v5`. **No acceptance result
 
 ## 4. Models and checking (Q11, 9 Dec)
 
-- Workers, readers and graders run on free Muse Ember 1.1 at max effort until 15 Dec (Shivam, 10 Dec: no other free or paid model without asking, vision/deck re-reads included). Running tasks use Meta (Muse Code) first, then OpenCode Go, then OpenCode Zen (`harness_quota.py` `task_chain`, 10 Dec order).
+- Model pick: `tasks/RULINGS.md` (Models and keys). Lane order: `harness_quota.py` (`task_chain` / `ember_chain`) — read it from the code, do not restate it here.
 - Checking chain:
   1. another Muse Ember session checks the work;
   2. if that check fails, or is too lenient (passes without recomputing the numbers from source), it goes to Sonnet 5.5 high;
   3. if Sonnet's usage is low, Antigravity SV Gemini 4 Hydrogen high, then Antigravity Neo Hydrogen high;
   4. then Opus 5.5 medium;
   5. then Gemini 4 Neon high.
-- Orchestrators: Hydrogen high or Sonnet 5.5 high; no Opus or Neon orchestrating until 15 Dec.
+- Orchestrators: `tasks/RULINGS.md` (Models and keys).
 
 ## 5. What waits for Shivam, and nothing else (Q8)
 

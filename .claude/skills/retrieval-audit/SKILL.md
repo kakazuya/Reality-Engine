@@ -5,7 +5,7 @@ description: Fresh-question, non-author audit of the reality-data lookup tools (
 
 # Retrieval audit
 
-Run by a read-only worker that did not write the fix, started with T3 `delegate_task`. **Until 15 Dec 2026 (Shivam 9-10 Dec) the auditor/grader is free Muse Ember 1.1 at max effort** (`harness_quota` `task_chain`); no DeepSeek, Hydrogen or Sonnet without asking Shivam. From 16 Dec: DeepSeek through `opencode` off-peak, Hydrogen through `antigravity` or Sonnet in peak. In-process, no MCP server, no model calls besides the grader.
+Run by a read-only worker that did not write the fix, started with T3 `delegate_task`. **Current auditor/grader pick: `tasks/RULINGS.md` (Models and keys)** (`harness_quota` `task_chain`); no other grader model without asking Shivam. When RULINGS resumes the ladder: DeepSeek through `opencode` off-peak, Hydrogen through `antigravity` or Sonnet in peak. In-process, no MCP server, no model calls besides the grader.
 
 ## 1. Pick fresh companies
 Eligible universe stores (deck >= 20 and transcript >= 1 obs rows, from `C:/RealityEngine/t242/load_universe.log`), EXCLUDING every company used in earlier audits (list them in the brief), `random.Random(<new seed>).sample(..., 8)`.

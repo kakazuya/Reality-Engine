@@ -163,3 +163,51 @@ def test_gate_rules_are_named_for_the_ledger():
 
     assert gate_rule(f"merge of {BRANCH} without a worker review row in {REVIEWS}") == "worker_review"
     assert gate_rule("merge adds code without a test: reality_engine/x.py") == "merge_tests"
+    assert gate_rule("retired rule wording stated as current: x") == "retired_rules"
+
+
+# -- Retired wording (T-316): a live doc must not state retired wording as current ------------
+
+RETIRED_TEXT = (
+    "| Retired wording | Date retired | Reason | Replaced by | Scope |\n"
+    "|---|---|---|---|---|\n"
+    "| `most work on free Muse Ember` | 2026-12-10 | lost scope | `tasks/RULINGS.md` | * |\n"
+    "| `Zen, then Go` | 2026-12-10 | Go first since 10 Dec | `harness_quota.py` | docs/*.md |\n"
+)
+
+
+def retired_reader(texts):
+    return lambda name: texts.get(name, "")
+
+
+def test_retired_wording_in_a_live_doc_is_refused():
+    texts = {"docs/rulings/RETIRED.md": RETIRED_TEXT,
+             "docs/guide.md": "Most work on free Muse Ember 1.1 this week."}
+    refused = check(["docs/guide.md"], branch="main", merging=False, read=retired_reader(texts))
+    assert refused and "retired rule wording" in refused and "docs/guide.md" in refused
+    # the gate applies on worker branches too (it is checked again at merge time as well)
+    refused = check(["docs/guide.md"], branch="dsh/x", merging=False, read=retired_reader(texts))
+    assert refused and "retired rule wording" in refused
+
+
+def test_marked_history_is_allowed():
+    texts = {"docs/rulings/RETIRED.md": RETIRED_TEXT,
+             "docs/guide.md": "Most work on free Muse Ember (retired 2026-12-10: see RETIRED.md)."}
+    assert check(["docs/guide.md"], branch="main", merging=False, read=retired_reader(texts)) is None
+
+
+def test_archive_and_dated_paths_are_ignored():
+    body = "Most work on free Muse Ember 1.1 this week."
+    for path in ("tasks/archive/old.md", "docs/ledgers/RULINGS_LEDGER.md",
+                 "docs/state_history/STATE_2026-12-06.md", "docs/report_2026-12-01.md"):
+        texts = {"docs/rulings/RETIRED.md": RETIRED_TEXT, path: body}
+        assert check([path], branch="main", merging=False, read=retired_reader(texts)) is None, path
+
+
+def test_retired_scope_limits_where_a_row_applies():
+    texts = {"docs/rulings/RETIRED.md": RETIRED_TEXT,
+             "tasks/note.md": "Order: Zen, then Go.",
+             "docs/note.md": "Order: Zen, then Go."}
+    assert check(["tasks/note.md"], branch="main", merging=False, read=retired_reader(texts)) is None
+    refused = check(["docs/note.md"], branch="main", merging=False, read=retired_reader(texts))
+    assert refused and "retired rule wording" in refused

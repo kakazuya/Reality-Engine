@@ -14,6 +14,7 @@ gate result.  Install with ``python <this file> --install``.
 
 from __future__ import annotations
 
+import fnmatch
 import json
 import re
 import subprocess
@@ -33,6 +34,14 @@ REVIEWS = "tasks/efficiency/worker_reviews.jsonl"
 DSH_BRANCH = "dsh/"
 #: briefs say what to do, not what is true, so they do not count as documentation
 NOT_DOCS = ("tasks/dsh_tasks/", "tasks/archive/")
+#: Retired-rule list (T-316, Shivam 10 Dec): a live doc must not state retired wording as current.
+RETIRED_MD = "docs/rulings/RETIRED.md"
+RETIRED_HISTORY_PREFIXES = ("tasks/archive/", "docs/ledgers/", "docs/state_history/", ".tmp/")
+RETIRED_HISTORY_EXACT = {RETIRED_MD, "docs/rulings/RULINGS_VERBATIM.md", "docs/rulings/RULINGS_FULL.md"}
+#: a line carrying this marker is history, not current guidance, and is allowed
+HISTORY_MARKER = re.compile(r"\(retired \d{4}-\d{2}-\d{2}: see RETIRED\.md\)")
+#: dated historical findings (a date in the file name) are history, not live guidance
+DATED_FINDING = re.compile(r"(?:19|20)\d\d-\d\d-\d\d|_(?:19|20)\d\d")
 TICKET = re.compile(r"\bT-\d+\b")
 NO_TICKET = re.compile(r"(?im)^\s*No-ticket:\s*\S")
 #: a worker worktree may predate this file, so the hook only calls it on main
@@ -133,6 +142,75 @@ def merge_tests_problem(staged: list[str], added: str | None) -> str | None:
             + " (a pure fix that adds no top-level `def` needs none)")
 
 
+def is_live_doc(name: str) -> bool:
+    """A staged ``*.md`` the retired-wording gate applies to (T-316): history and ledgers are out."""
+    name = name.replace("\\", "/")
+    return (name.endswith(".md") and name not in RETIRED_HISTORY_EXACT
+            and not name.startswith(RETIRED_HISTORY_PREFIXES + NOT_DOCS)
+            and not DATED_FINDING.search(Path(name).name))
+
+
+def load_retired(text: str) -> list[tuple[re.Pattern[str], str, str]]:
+    """Parse ``docs/rulings/RETIRED.md``: (pattern, scope, wording) per table row.
+
+    The wording cell is a regex in backticks; `\\|` in the table is a literal pipe alternative.
+    An invalid regex is treated as a literal phrase, never raised.
+    """
+    rows: list[tuple[re.Pattern[str], str, str]] = []
+    for line in text.splitlines():
+        if not line.lstrip().startswith("|"):
+            continue
+        cells = [c.strip() for c in re.split(r"(?<!\\)\|", line)]
+        cells = cells[1:-1] if len(cells) >= 2 and cells[0] == "" and cells[-1] == "" else cells
+        if len(cells) < 5 or cells[0].lower().startswith("retired wording") or set(cells[0]) <= {"-", ":"}:
+            continue
+        wording = cells[0].strip("`").replace("\\|", "|")
+        if not wording:
+            continue
+        try:
+            pattern = re.compile(wording, re.IGNORECASE)
+        except re.error:
+            pattern = re.compile(re.escape(wording), re.IGNORECASE)
+        rows.append((pattern, cells[4], wording))
+    return rows
+
+
+def _scope_matches(scope: str, name: str) -> bool:
+    """True when any `;`-separated scope token (`*` or a glob) matches the doc path."""
+    for token in (t.strip() for t in scope.split(";") if t.strip()):
+        if token == "*" or fnmatch.fnmatch(name.replace("\\", "/"), token):
+            return True
+    return False
+
+
+def retired_hits(name: str, text: str, rows: list[tuple[re.Pattern[str], str, str]]) -> list[str]:
+    """Live-doc lines stating retired wording as current; history-marker lines are allowed (T-316)."""
+    if not rows or not is_live_doc(name):
+        return []
+    hits: list[str] = []
+    for lineno, line in enumerate(text.splitlines(), 1):
+        if HISTORY_MARKER.search(line):
+            continue
+        for pattern, scope, wording in rows:
+            if _scope_matches(scope, name) and pattern.search(line):
+                hits.append(f"{name}:{lineno}: retired wording ({wording}): {line.strip()[:120]}")
+                break
+    return hits
+
+
+def retired_problem(staged: list[str], read) -> str | None:
+    """The retired-wording refusal for this commit, or None (T-316)."""
+    rows = load_retired(read(RETIRED_MD))
+    hits: list[str] = []
+    for name in staged:
+        if is_live_doc(name):
+            hits += retired_hits(name, read(name), rows)
+    if not hits:
+        return None
+    return ("retired rule wording stated as current (see docs/rulings/RETIRED.md; mark history with "
+            "'(retired <date>: see RETIRED.md)'): " + "; ".join(hits[:15]))
+
+
 def check(staged: list[str], *, branch: str, merging: bool, read=lambda name: "",
           root: Path | None = None, merge_branch: str | None = None,
           added: str | None = None) -> str | None:
@@ -142,7 +220,11 @@ def check(staged: list[str], *, branch: str, merging: bool, read=lambda name: ""
     changed by the same commit, and tasks/STATE.md alone does not count on a merge.
     T-127: a merge of a ``dsh/<job_id>`` branch needs that job's worker review row, and a merge
     that adds code with a new top-level ``def`` needs a staged test.
+    T-316: a staged live doc stating retired wording as current is refused on every branch.
     """
+    problem = retired_problem(staged, read)
+    if problem:
+        return problem
     if branch != "main":
         return None
     for name, limit in LINE_LIMITS.items():
@@ -210,6 +292,8 @@ def gate_rule(problem: str | None) -> str:
             return "worker_review"
         if problem.startswith("merge adds code without a test"):
             return "merge_tests"
+        if problem.startswith("retired rule wording"):
+            return "retired_rules"
     return "doc_gate"
 
 
@@ -266,9 +350,16 @@ def sweep(root: Path) -> int:
     print("\n".join("  " + m for m in missing))
     print(f"doc references to files that do not exist: {len(broken)}")
     print("\n".join("  " + b for b in sorted(broken)[:60]))
-    if not missing and not broken:
+    retired_path = root / RETIRED_MD
+    retired_rows = load_retired(retired_path.read_text(encoding="utf-8", errors="ignore")) if retired_path.exists() else []
+    retired: list[str] = []
+    for name, body in text.items():
+        retired += retired_hits(name, body, retired_rows)
+    print(f"live docs stating retired wording as current: {len(retired)}")
+    print("\n".join("  " + r for r in sorted(retired)[:60]))
+    if not missing and not broken and not retired:
         marker.write_text(head + "\n", encoding="utf-8")
-    return 1 if missing or broken else 0
+    return 1 if missing or broken or retired else 0
 
 
 def main(argv: list[str]) -> int:
