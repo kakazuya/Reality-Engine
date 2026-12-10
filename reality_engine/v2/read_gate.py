@@ -44,6 +44,9 @@ def _now() -> str:
 
 def fingerprint(doc_type: str) -> str:
     """The reader's identity for ``doc_type``: its prompt template and reader id (12 hex chars)."""
+    if doc_type == "ar_vllm_extract":            # T-312: Colab vLLM AR reader; identity = model id + prompt template
+        from reality_engine.ingestion.ar_extract_vllm import prompt_fingerprint
+        return prompt_fingerprint()
     from reality_engine.v2 import observations as obs
 
     template = obs.template_for(doc_type)
