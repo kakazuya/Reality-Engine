@@ -366,6 +366,8 @@ quick tunnel to `localhost:22`, and publish the tunnel host to
 ssh -o ProxyCommand="cloudflared access ssh --hostname %h" <user>@<tunnel-host>
 ```
 
+Implemented as a queue job (10 Dec 2026, Shivam: "let's try this"): `colab/ssh_tunnel.py` (submit with `--gpu none --max-hours 60 --env "PUBKEY=<public key>"`; the laptop's key is `~/.ssh/colab_ed25519`). It prints `SSH_HOST=<name>.trycloudflare.com` in the job log (and writes `jobs/ssh.json` when `REALITY_COLAB_DIR` is set). Connect: `ssh -i ~/.ssh/colab_ed25519 -o ProxyCommand="cloudflared access ssh --hostname %h" root@<host>` (cloudflared on the client: `winget install Cloudflare.cloudflared`). Stop it with `colab_jobs stop <job_id>`; never run it after the units expire on 13 Dec 2026.
+
 Colab's FAQ allows SSH/remote control only while the account has a
 positive compute-unit balance. The Neo account's units expire
 **13 Dec 2026**; after that this path is not allowed. It is not enabled
