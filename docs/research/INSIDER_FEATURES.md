@@ -75,7 +75,24 @@ After dedupe: 368,013 events.
   `nse_insider` rises by the same 523; total events unchanged at
   368,013); for BSE-only rows the
   shard time cannot be verified against any publication time in the
-  snapshot and remains a residual point-in-time risk.
+  snapshot and remains a residual point-in-time risk. Checked 10 Dec on
+  truth_2026-12-10: with the trade date parsed correctly, every BSE trade
+  date lies inside its shard month (0 after the shard end), so at the
+  monthly signal date the shard month-end is never earlier than W1's
+  depository-date + 5 business days bound (`silo_holdings.py`).
+- **BSE trade-date formats** (`parse_bse_acq_date`, 10 Dec): the
+  credit/debit date is `M/D/YYYY h:mm:ss AM` on 152,947 rows and
+  `DD-MM-YYYY HH:MM:SS` (day first) on 26,732 (2018-19 shards, 2021-04,
+  2021-07, 2022-06). The earlier bare dateutil parse read the dashed form
+  month first and swapped 9,284 rows, which kept 128 BSE duplicates of
+  NSE trades apart in the dedupe key (events 368,013 -> 367,885 after the
+  fix; on truth_2026-12-10, 221 rows change in at least one feature column,
+  mainly `pledge_create_6m_to_mcap` (99 rows), `insider_net_6m_to_mcap`
+  (88) and `n_market_events_6m` (58); `buy_to_prior_holding_3m` changes
+  only by float rounding (28 rows, at most 2.8e-14), so v1's monthly top
+  20 is identical in all 60 months of 2021-2025). Check:
+  `D:/RealityEngine/w3/checks/insider_bse_date_check_1.md` (PASS). Each format is now parsed
+  explicitly (test `test_bse_acq_date_formats_day_first_dash_and_us_slash`).
 - **Dedupe**: same trade in several sources merges on (entity, person,
   qty, acq_from, txn_class). Rows with a real published time rank before
   shard-fallback rows, then earliest published time wins — so among
