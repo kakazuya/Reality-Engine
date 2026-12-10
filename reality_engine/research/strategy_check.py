@@ -2238,13 +2238,17 @@ def run_check_windowed(spec_raw: Mapping[str, Any], snapshot: Path, panel_path: 
 def run_live_check(spec_raw: Mapping[str, Any], snapshot: Path, panel_path: Path,
                    extra_paths: Sequence[Path] = (), *,
                    lock_path: Path,
-                   live_looks_path: Path = DEFAULT_LIVE_LOOKS) -> Dict[str, Any]:
+                   live_looks_path: Path = DEFAULT_LIVE_LOOKS,
+                   index_history_path: Optional[Path] = None) -> Dict[str, Any]:
     """The guarded live path — the only caller allowed to set
     ``live_authorized``: verify the lock, bind the files actually loaded
-    to it, require exactly one logged engine look, then recompute 2026."""
+    to it, require exactly one logged engine look, then recompute 2026.
+    ``index_history_path`` (``--index-history``, default off) binds the
+    override parquet to the lock (see :func:`check_live_lock`)."""
     check_live_lock(spec_raw, Path(lock_path), Path(live_looks_path),
                     snapshot_path=Path(snapshot), panel_path=Path(panel_path),
-                    extra_paths=[Path(p) for p in extra_paths or ()])
+                    extra_paths=[Path(p) for p in extra_paths or ()],
+                    index_history_path=Path(index_history_path) if index_history_path else None)
     return run_check_windowed(
         spec_raw, Path(snapshot), Path(panel_path), list(extra_paths or ()),
         window=(LIVE_START, None), window_label="live", live_authorized=True)
@@ -2762,14 +2766,22 @@ def check_live_lock(spec_raw: Mapping[str, Any], lock_path: Path,
                     live_looks_path: Path = DEFAULT_LIVE_LOOKS,
                     snapshot_path: Optional[Path] = None,
                     panel_path: Optional[Path] = None,
-                    extra_paths: Optional[Sequence[Path]] = None) -> Dict[str, Any]:
+                    extra_paths: Optional[Sequence[Path]] = None,
+                    index_history_path: Optional[Path] = None) -> Dict[str, Any]:
     """Refuse (ValueError) unless the lock verifies, carries an
     ``engine_signature`` sealed by a matching ``record_sha256``, matches
     ``spec_raw``, the files actually loaded (``snapshot_path``,
     ``panel_path``, ``extra_paths`` — when given) hash to the locked
     hashes with exactly the locked extra-feature set, and exactly one
-    engine look is already logged for its ``lock_id``. Returns the lock
-    record. This tool never writes a look; it only recomputes after one."""
+    engine look is already logged for its ``lock_id``.
+
+    Index-history binding (``--index-history``, default off): when the lock
+    record carries an ``index_history`` file entry,
+    ``index_history_path`` must be given and its sha256 must equal the
+    locked sha256 (a same-hash copy at another path passes; a missing,
+    different, or absent file refuses). A lock made without the override
+    refuses a run that passes one. Returns the lock record. This tool
+    never writes a look; it only recomputes after one."""
     lock_path = Path(lock_path)
     if not lock_path.exists():
         raise ValueError(f"--window live needs a readable --lock-file: {lock_path} does not exist")
@@ -2851,6 +2863,25 @@ def check_live_lock(spec_raw: Mapping[str, Any], lock_path: Path,
                 "extra-feature files passed on the command line do not match the lock "
                 f"record set (sha256 {actual_hashes} vs locked {want_hashes}); "
                 "refusing substituted input")
+    # Bind the index-history file (when the lock was made with the
+    # override) the same way: the file handed to this run must hash to
+    # the locked sha256; a lock made without the override refuses one.
+    locked_ih = record.get("index_history")
+    locked_ih_sha = locked_ih.get("sha256") if isinstance(locked_ih, Mapping) else None
+    if locked_ih_sha:
+        if index_history_path is None:
+            raise ValueError(
+                f"lock record {lock_path} was made with --index-history (sha256 {locked_ih_sha}); "
+                "pass --index-history <parquet> for the live recomputation")
+        actual = _loaded_file_sha256(Path(index_history_path), locked_ih, "index-history")
+        if actual != locked_ih_sha:
+            raise ValueError(
+                f"index-history file passed on the command line ({index_history_path}, sha256 {actual}) "
+                f"does not match the lock record ({locked_ih_sha}); refusing substituted input")
+    elif index_history_path is not None:
+        raise ValueError(
+            f"lock record {lock_path} was made without --index-history; refusing "
+            f"--index-history {index_history_path}")
     n_looks = _count_live_looks(lock_id, Path(live_looks_path))
     if n_looks != 1:
         raise ValueError(
@@ -2929,6 +2960,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                          help="verified lock record required by --window live")
     p_check.add_argument("--live-looks", default=str(DEFAULT_LIVE_LOOKS),
                          help="live-look log checked by --window live (default: %(default)s)")
+    p_check.add_argument("--index-history", default=None,
+                         help="index-history parquet bound to the lock (only with --window live; "
+                              "must hash to the lock's index_history sha256)")
 
     p_lock = sub.add_parser("lock", help="write a lock record (hashes + checker numbers)")
     p_lock.add_argument("spec")
@@ -2952,6 +2986,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if args.cmd == "check":
             spec_raw = _load_json(Path(args.spec))
             extras = list(args.extra_feature or ())
+            if args.index_history and args.window != "live":
+                raise ValueError(
+                    "--index-history binds the index-history parquet to the lock and is "
+                    "honoured only with --window live; a non-live check reads snapshot indices")
             if args.window == "live":
                 if args.window_start or args.window_end:
                     raise ValueError("--window live cannot be combined with --window-start/--window-end")
@@ -2967,7 +3005,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 result = run_live_check(
                     spec_raw, Path(args.snapshot), Path(args.panel), extras,
                     lock_path=Path(args.lock_file),
-                    live_looks_path=Path(args.live_looks))
+                    live_looks_path=Path(args.live_looks),
+                    index_history_path=Path(args.index_history) if args.index_history else None)
             elif args.window_start or args.window_end:
                 if not (args.window_start and args.window_end):
                     raise ValueError("--window-start and --window-end must be given together")
@@ -2992,6 +3031,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             if args.window == "live":
                 result["inputs"]["lock_file"] = str(Path(args.lock_file))
                 result["inputs"]["live_looks"] = str(Path(args.live_looks))
+                if args.index_history:
+                    result["inputs"]["index_history"] = str(Path(args.index_history))
             if args.window == "live" or args.window_start or args.window_end:
                 result["inputs"]["first_signal"] = args.first_signal
             expect_result = None

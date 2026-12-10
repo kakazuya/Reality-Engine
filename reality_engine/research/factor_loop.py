@@ -2049,7 +2049,18 @@ def _index_covers_window(data: EngineData, name: str, lo: str, hi: str) -> bool:
     pairs = sorted(_series_by_date(_index_series_for(data, name)).items())
     if not pairs or pairs[0][0] > lo or pairs[-1][0] < hi:
         return False
+    # Seed with the last date on/before the window start so a gap
+    # straddling `lo` is measured, not skipped. No such date means the
+    # series does not cover the window start (already excluded above,
+    # kept explicit fail-closed).
     prev = None
+    for d, _ in pairs:
+        if d <= lo:
+            prev = d
+        else:
+            break
+    if prev is None:
+        return False
     for d, _ in pairs:
         if lo <= d <= hi:
             if prev is not None:
@@ -2178,8 +2189,10 @@ def build_engine_data(
     extended warm-up (stress phase): ADV20 and close-based SMAs are then
     valid well before 2019-07-01, subject to each index's own history.
 
-    ``index_history_path`` (optional, default off = byte-identical legacy
-    build): read every index series from that parquet instead of the
+    ``index_history_path`` (optional, default off = legacy snapshot build;
+    with it off, spec hashes, the trial fingerprint, ledger rows/schema,
+    locks and NAVs are unchanged): read every index series from that
+    parquet instead of the
     snapshot's ``index_tri``, after asserting exact equality with the
     snapshot on the common overlap dates (2019-01-01..2026-12-04). The
     full parquet history is loaded (the legacy warm-up slices still apply
@@ -5199,7 +5212,8 @@ def _live_looks_for(lock_id: str, live_looks: Path) -> int:
 
 
 def check_live_guard(spec: TrialSpec, locks_dir: Path = DEFAULT_LOCK_DIR,
-                     live_looks: Path = DEFAULT_LIVE_LOOKS) -> None:
+                     live_looks: Path = DEFAULT_LIVE_LOOKS,
+                     index_history_path: Optional[Path] = None) -> None:
     """Refuse any window touching 2026 unless a matching lock record allows ONE look.
 
     Rules (Shivam: 2026 is looked at once per locked version): the lock record
@@ -5207,6 +5221,14 @@ def check_live_guard(spec: TrialSpec, locks_dir: Path = DEFAULT_LOCK_DIR,
     :func:`locked_signature` (a record without one never authorises a run);
     and no live look may be logged for that lock id yet (a second look needs
     a new locked version).
+
+    Index-history binding (``--index-history``, default off): when the lock
+    record carries an ``index_history`` file entry, the run must pass that
+    file (``index_history_path``) and its sha256 must equal the locked
+    sha256 — a missing file, a different file, or no file refuses (a
+    same-hash copy at another path passes). A lock made without the
+    override refuses a run that passes one. Locks without the entry plus
+    runs without it are unchanged.
     """
     lo, hi = run_window(spec)
     if hi < "2026-01-01" and spec.phase != "live":
@@ -5227,6 +5249,27 @@ def check_live_guard(spec: TrialSpec, locks_dir: Path = DEFAULT_LOCK_DIR,
             if sig != locked_signature(spec):
                 raise LiveGuardError(
                     f"live spec differs from the locked strategy (signature {locked_signature(spec)} vs {sig})")
+            locked_ih = rec.get("index_history")
+            locked_ih_sha = locked_ih.get("sha256") if isinstance(locked_ih, Mapping) else None
+            if locked_ih_sha:
+                if index_history_path is None:
+                    raise LiveGuardError(
+                        f"lock {lock_id!r} was made with --index-history (sha256 {locked_ih_sha}); "
+                        "pass that file (--index-history) for the live run")
+                ih_path = Path(index_history_path)
+                if not ih_path.exists():
+                    raise LiveGuardError(
+                        f"index-history file passed for the live run does not exist: {ih_path}")
+                actual_ih_sha = _sha256_file(ih_path)
+                if actual_ih_sha != locked_ih_sha:
+                    raise LiveGuardError(
+                        f"index-history file {ih_path} (sha256 {actual_ih_sha}) does not match "
+                        f"the lock record's index-history sha256 ({locked_ih_sha}); "
+                        "refusing substituted input")
+            elif index_history_path is not None:
+                raise LiveGuardError(
+                    f"lock {lock_id!r} was made without --index-history; refusing a live run "
+                    f"that passes one ({index_history_path})")
             if _live_looks_for(lock_id, Path(live_looks)) > 0:
                 raise LiveGuardError(
                     f"lock {lock_id!r} already had its one 2026 look (see {live_looks}); a second look needs a new locked version")
@@ -5290,14 +5333,22 @@ def run_trial(
 
     ``index_history_path`` (default off) is forwarded to ``build_engine_data``
     when data is built here; with pre-built ``data`` it raises, so the
-    override can never be silently ignored.
+    override can never be silently ignored. The live guard binds the
+    override file to the lock (see :func:`check_live_guard`): the effective
+    path is the parameter, or the pre-built data's recorded path.
     """
-    check_live_guard(spec, Path(locks_dir), Path(live_looks))
-    t0 = time.perf_counter()
     if data is not None and index_history_path is not None:
         raise ValueError(
             "run_trial got both data and index_history_path; build the data "
             "with build_engine_data(..., index_history_path=...) instead")
+    effective_ih_path: Optional[Path] = index_history_path
+    if effective_ih_path is None and data is not None:
+        _ih_meta = getattr(data, "index_history_meta", None) or {}
+        if _ih_meta.get("path"):
+            effective_ih_path = Path(str(_ih_meta["path"]))
+    check_live_guard(spec, Path(locks_dir), Path(live_looks),
+                     index_history_path=Path(effective_ih_path) if effective_ih_path else None)
+    t0 = time.perf_counter()
     if data is None:
         if snapshot is None or panel_path is None:
             raise ValueError("run_trial needs data or both snapshot and panel_path")

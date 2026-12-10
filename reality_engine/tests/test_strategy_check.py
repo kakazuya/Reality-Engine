@@ -852,6 +852,51 @@ def test_live_refuses_substituted_panel_and_extra(tmp_path, capsys):
     assert "extra-feature" in capsys.readouterr().err
 
 
+def test_live_binds_index_history_file(tmp_path, capsys):
+    # D1: --index-history binds the override parquet to the lock. A lock
+    # made with the override refuses no file / absent file / different
+    # file and allows a same-hash copy at another path; a lock made
+    # without it refuses a run that passes one.
+    spec_path, snap, panel_path, _, lockfile, looks = _make_live_lock(tmp_path, stem="ih_")
+    ih = tmp_path / "ih_index_history.parquet"
+    ih.write_bytes(b"index-history-bytes")
+    rc = sc.main(_live_cli(spec_path, snap, panel_path, lockfile, looks)
+                 + ["--index-history", str(ih)])
+    assert rc == 2
+    assert "was made without --index-history" in capsys.readouterr().err
+    # --index-history without --window live refuses outright.
+    rc = sc.main(["check", str(spec_path), "--snapshot", str(snap), "--panel", str(panel_path),
+                  "--index-history", str(ih)])
+    assert rc == 2
+    assert "honoured only with --window live" in capsys.readouterr().err
+    capsys.readouterr()
+    # Sealed lock carrying the index_history entry (the factor_loop lock
+    # shape): verify also checks that file's hash/size.
+    record = json.loads(lockfile.read_text(encoding="utf-8"))
+    record["index_history"] = {"path": str(ih), "name": ih.name,
+                               "size_bytes": ih.stat().st_size,
+                               "sha256": sc.sha256_file(ih)}
+    lockfile.write_text(json.dumps(record, indent=1, sort_keys=True), encoding="utf-8")
+    sc.seal_lock(lockfile)
+    assert sc.verify_lock(lockfile)["overall"] == "PASS"
+    base = _live_cli(spec_path, snap, panel_path, lockfile, looks)
+    rc = sc.main(base)  # no file passed
+    assert rc == 2
+    assert "was made with --index-history" in capsys.readouterr().err
+    rc = sc.main(base + ["--index-history", str(tmp_path / "missing.parquet")])
+    assert rc == 2
+    assert "does not exist" in capsys.readouterr().err
+    other = tmp_path / "ih_other.parquet"
+    other.write_bytes(b"different-bytes")
+    rc = sc.main(base + ["--index-history", str(other)])
+    assert rc == 2
+    assert "does not match the lock record" in capsys.readouterr().err
+    copy = tmp_path / "ih_copy.parquet"
+    copy.write_bytes(ih.read_bytes())
+    rc = sc.main(base + ["--index-history", str(copy)])
+    assert rc == 0, capsys.readouterr().err
+
+
 def test_verify_lock_id_stem_record_and_seal(tmp_path, capsys):
     _, _, _, _, lockfile, _ = _make_live_lock(tmp_path, stem="id_")
     record = json.loads(lockfile.read_text(encoding="utf-8"))

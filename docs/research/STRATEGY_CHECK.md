@@ -253,7 +253,7 @@ python -m reality_engine.research.strategy_check check SPEC.json `
   --snapshot SNAP.duckdb --panel PANEL.parquet `
   [--extra-feature EXTRA.parquet ...] `
   --window live --lock-file LOCK.json [--live-looks LOOKS.jsonl] `
-  [--expect EXPECT.json] [--out RESULT.json]
+  [--index-history INDEX_HISTORY.parquet] [--expect EXPECT.json] [--out RESULT.json]
 python -m reality_engine.research.strategy_check check SPEC.json `
   --snapshot SNAP.duckdb --panel PANEL.parquet `
   [--extra-feature EXTRA.parquet ...] `
@@ -291,7 +291,12 @@ on the command line matches the locked spec; the files actually loaded
 (`--snapshot`, `--panel`, each `--extra-feature`, hashed at read time)
 match the lock record's hashes and the extra-feature set matches
 exactly, so a substituted input file refuses even when the locked paths
-are untouched; and the live-look log
+are untouched; a lock carrying an `index_history` entry (made with
+`factor_loop lock --index-history`) also binds `--index-history`: the
+run must pass that parquet and it must hash to the locked sha256 (a
+same-hash copy at another path passes; no file, an absent file, or a
+different file refuses), and a lock made without the override refuses
+`--index-history`; and the live-look log
 (`D:/RealityEngine/objective/live_looks.jsonl`, overridable with
 `--live-looks` for tests) already contains **exactly one** entry for the
 lock's `lock_id` (compared exactly, no stripping). This tool never
@@ -316,7 +321,9 @@ record's `engine_signature`, and only one look per lock is allowed.
 fresh-cash research window with no lock (labelled `custom`). A window
 touching 2026 without `--window live` is refused, as are `--window live`
 combined with `--window-start/--window-end`, a lone start or end date,
-and `--first-signal in_window` with `--window live`.
+`--first-signal in_window` with `--window live`, and `--index-history`
+without `--window live` (the flag only binds the parquet to the lock;
+a non-live check reads snapshot indices).
 
 Validation on a past window (no 2026 data touched), staged W3-0077 spec
 (first entry of `phase07_h.json` plus `execution {"participation": 0.02,

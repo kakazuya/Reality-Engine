@@ -313,6 +313,43 @@ def test_live_guard_refuses_without_lock(synth_data, tmp_path):
         fl.check_live_guard(spec, locks, looks)
 
 
+def test_live_guard_binds_index_history_file(tmp_path):
+    # D1: a lock made with --index-history refuses a live run with no
+    # file, an absent file, or a different file; a same-hash copy at
+    # another path passes. A lock made without the override refuses a
+    # run that passes one; no-override lock + run is unchanged.
+    spec = _spec(phase="live", lock_id="L-IH-1")
+    sig = fl.locked_signature(spec)
+    locks = tmp_path / "locks"
+    locks.mkdir()
+    looks = tmp_path / "looks.jsonl"
+    ih = tmp_path / "ih.parquet"
+    ih.write_bytes(b"index-history-bytes")
+    (locks / "L-IH-1.json").write_text(json.dumps({
+        "lock_id": "L-IH-1", "engine_signature": sig,
+        "index_history": {"path": str(ih), "name": ih.name,
+                          "size_bytes": ih.stat().st_size,
+                          "sha256": fl._sha256_file(ih)}}), encoding="utf-8")
+    with pytest.raises(fl.LiveGuardError, match="was made with --index-history"):
+        fl.check_live_guard(spec, locks, looks)
+    with pytest.raises(fl.LiveGuardError, match="does not exist"):
+        fl.check_live_guard(spec, locks, looks,
+                            index_history_path=tmp_path / "missing.parquet")
+    other = tmp_path / "other.parquet"
+    other.write_bytes(b"different-bytes")
+    with pytest.raises(fl.LiveGuardError, match="does not match"):
+        fl.check_live_guard(spec, locks, looks, index_history_path=other)
+    copy = tmp_path / "copy.parquet"
+    copy.write_bytes(ih.read_bytes())
+    fl.check_live_guard(spec, locks, looks, index_history_path=copy)  # same hash, other path
+    fl.check_live_guard(spec, locks, looks, index_history_path=ih)  # the locked file itself
+    (locks / "L-IH-1.json").write_text(json.dumps(
+        {"lock_id": "L-IH-1", "engine_signature": sig}), encoding="utf-8")
+    with pytest.raises(fl.LiveGuardError, match="was made without --index-history"):
+        fl.check_live_guard(spec, locks, looks, index_history_path=ih)
+    fl.check_live_guard(spec, locks, looks)  # no-override lock + run: unchanged
+
+
 def test_ledger_append_atomic_and_counted(synth_data, tmp_path):
     led = tmp_path / "ledger"
     pm = tmp_path / "postmortems"
@@ -1484,6 +1521,29 @@ def test_lock_strategy_binds_index_history_hash(tmp_path, monkeypatch):
     # (and record_sha256) is unchanged.
     assert "index_history_sha256" not in sc._record_payload(
         {"lock_id": "v1", "spec_sha256": "x"})
+
+
+def test_index_covers_window_gap_at_window_start():
+    # D2: a gap straddling the window start counts. Last pre-window date
+    # 2016-07-20, next 2016-09-05 (47 days) across lo=2016-07-29; seeding
+    # prev=None missed this and wrongly reported coverage.
+    lo, hi = "2016-07-29", "2020-12-31"
+
+    def _data(series):
+        return _v2_data(start="2015-06-01", end="2021-03-31",
+                        price_fn=lambda e, d, i: 100.0,
+                        index_series={"NIFTY 500": series})
+
+    gapped = [("2016-07-20", 100.0)] + [
+        (d.strftime("%Y-%m-%d"), 100.0)
+        for d in pd.bdate_range("2016-09-05", "2021-01-31")]
+    assert fl._index_covers_window(_data(gapped), "NIFTY 500", lo, hi) is False
+    dense = [(d.strftime("%Y-%m-%d"), 100.0)
+             for d in pd.bdate_range("2016-07-01", "2021-01-31")]
+    assert fl._index_covers_window(_data(dense), "NIFTY 500", lo, hi) is True
+    late = [(d.strftime("%Y-%m-%d"), 100.0)
+            for d in pd.bdate_range("2016-08-01", "2021-01-31")]
+    assert fl._index_covers_window(_data(late), "NIFTY 500", lo, hi) is False
 
 
 def test_extended_warmup_legacy_truncation_reproduces_old_gate():

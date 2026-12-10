@@ -18,7 +18,8 @@ python -m reality_engine.research.factor_loop run specs.json `
   --index-history D:/RealityEngine/w3/indices/index_history_2010_2026.parquet   # optional
 ```
 
-`--index-history` is **default off** and byte-identical when absent (see
+`--index-history` is **default off**; with it off, spec hashes, the engine
+fingerprint, ledger rows/schema, locks and NAVs are unchanged (see
 "Index-history override" under the multi-regime protocol below).
 
 `specs.json` is a list of trial objects (or `{"specs": [...]}`). In Python:
@@ -189,9 +190,10 @@ Overlap is asserted at build time and fails loudly: on dates both sources
 cover in 2019-01-01..2026-12-04 the parquet must equal `index_tri` exactly
 (no tolerance; the parquet may fill snapshot gaps, e.g. the NIFTY
 2026-10-16..11-11 gap). Non-TRI rows, unknown/duplicate/missing series
-also raise. Default off is byte-identical: spec hashes (locked v1 keeps
-`a4f7ee96ceb7` / `e451befc97e3ff85`), ledger rows/schema and the locks
-`v1.json`/`v2a.json`/`v2b.json` are unchanged.
+also raise. With the override off, spec hashes (locked v1 keeps
+`a4f7ee96ceb7` / `e451befc97e3ff85`), the engine fingerprint, ledger
+rows/schema, the locks `v1.json`/`v2a.json`/`v2b.json` and NAVs are
+unchanged.
 
 **Holdout verdict (5 indices when covered).** For `phase="holdout"` the
 verdict counts all five indices when every one has data for the whole
@@ -218,7 +220,14 @@ the trial fingerprint parts (hence the ledger fingerprint and the
 post-mortem, and — for `factor_loop lock --index-history <parquet>` — as an
 `index_history` file record sealed into the lock's `record_sha256`
 (`strategy_check verify` then also checks that file's hash/size; legacy
-locks without the field keep their exact sealed payload). Passing
+locks without the field keep their exact sealed payload). At a live run
+the guard binds the file the same way — `check_live_guard(...,
+index_history_path=...)` in the engine and `strategy_check check
+--window live --index-history <parquet>` in the checker: a lock made
+with the override refuses a run with no file, an absent file, or a
+different-hash file (a same-hash copy at another path passes), and a
+lock made without the override refuses a run that passes one; legacy
+locks plus no-override runs are unchanged. Passing
 `index_history_path` together with pre-built `data` raises instead of
 being silently ignored.
 
@@ -1325,6 +1334,7 @@ trials still get a row. Live stores under `reality_engine/data/*.db`
 are not touched; the snapshot is read-only.
 
 ## Fix log
+- 10 Dec 2026 (No-ticket, W3/W5 multi-regime fix round, D1-D3): `factor_loop --index-history` lock guard — `check_live_guard` and `strategy_check.check_live_lock` bind the override parquet's sha256 to the lock at live runs (`strategy_check check --index-history`, honoured only with `--window live`): a lock made with the override refuses no file / absent file / different hash (same-hash copy at another path passes), a lock made without it refuses a run that passes one; `_index_covers_window` seeds its gap check from the last index date on/before the window start, so a gap at the window start no longer passes as covered; the default-off identity claim is scoped to spec hashes, the engine fingerprint, ledger rows/schema, locks and NAVs. Locked v1/v2a/v2b still verify PASS, unchanged.
 - 10 Dec 2026 (No-ticket, W3/W5 v2 lock): independent checker (`strategy_check`) score-sleeve support (equal-weight sleeves only; summed `sleeve_weight x within` contributions, under-15 fill from the largest sleeve, over-30 trim/rescale, one ADV cap, then its own gate/staged/cost/tax book; event/`inv_vol`/`rank_buffer`/`corr_skip` sleeves refused, as before for plain specs). Checker `spec_hash`/`locked_signature` mirror equals the engine's for sleeve and plain specs, and sleeves serialise exactly as `TrialSpec.to_dict()`, so `factor_loop lock` + checker `verify` work for sleeve specs (the v2 lock). Locked v1 byte-identical (`verify --recompute` PASS, `numbers_sha256` `a9502e95…ec7dd8` before and after). P10b/W3-0230 and W3-0191 recomputed to the engine's displayed rounding in every compared window (see "Independent check of sleeve books"). See `docs/research/STRATEGY_CHECK.md`.
 - 10 Dec 2026 (No-ticket, W3/W5 v2 engine option): optional event-sleeve `"mode": "season_batch"` for pre-registered trial P10a — ranked results-season batches (`season_days` by quarter-end month, defaults 60/45/45/45), one ranked name per company, eligibility strictly before the batch entry session, previous batch exited at the next batch entry, hold-expiry vs replacement exits counted, gate-off batch skipped; absent `mode` is the P9c first-come mode byte-identical (locked v1 hashes unchanged). See "`season_batch` mode (P10a option)" above.
 - 10 Dec 2026 (No-ticket, W3/W5 v2 engine option): `index_gate.index` may be a list of 2–5 distinct names for a daily-rebalanced equal-weight composite gate (dates with any member missing dropped, returns spanning the gap, same SMA/mode/confirm/re-entry logic and next-open timing; order stored as given). A string index is byte-identical, so locked v1 `spec_hash`/`engine_signature`/checker `spec_sha256` and NAVs are unchanged (see the composite note under Engine v2).
@@ -1346,7 +1356,7 @@ The clean-room reimplementation (`strategy_cleanroom.py`, written from the rules
 `reality_engine/research/placebo_batch.py` runs N same-date-shuffle replications per spec from `colab/placebo_books.json` (W3-0115, W3-0169/0170/0171, W3-0180, W3-0184) and writes one parquet per book plus `placebo_summary.json`. Each replication is one `compute_placebos(draws=1, seed=...)` call on this engine's fast cost-only path (observed exec scales reused, `placebo_basis=pre_tax_cost_only`, staged execution not re-simulated in the null — same basis/caveats as the ledger placebo above), so batch p-values are the ledger placebo test with more draws. Parallel via joblib (fork shares EngineData; loky fallback), resumable per wave (existing reps skipped), no ledger or post-mortem writes, `phase="live"` and any window ending in 2026 refused. EngineData comes from a duckdb snapshot (`--snapshot`, laptop) or exported frames (`--frames-dir`: px cache + index closes + tax rules, built by `placebo_batch.export_frames`) for Colab, where the snapshot is not uploaded. Runbook: `docs/COLAB.md`.
 
 ## Locking a strategy and the one 2026 look (T-275, 10 Dec 2026)
-`python -m reality_engine.research.factor_loop lock SPEC.json --version v1 --snapshot ... --panel ... [--extra-feature ...]` runs the independent checker's lock command (`strategy_check lock`: spec hash, input file hashes, recomputed learn/check/prove numbers) and adds `engine_signature`, a hash of the spec's economic fields (text, phase, lock id and trial id are excluded), to the record `D:/RealityEngine/w3/locks/<version>.json`. The 2026 guard (`check_live_guard`) refuses a live run unless that record exists, carries an `engine_signature` equal to the live spec's, and no live look has been logged for the lock id in `D:/RealityEngine/objective/live_looks.jsonl`; a second look at 2026 needs a new locked version. `phase="live"` runs also write the usual ledger row. Score-sleeve specs
+`python -m reality_engine.research.factor_loop lock SPEC.json --version v1 --snapshot ... --panel ... [--extra-feature ...]` runs the independent checker's lock command (`strategy_check lock`: spec hash, input file hashes, recomputed learn/check/prove numbers) and adds `engine_signature`, a hash of the spec's economic fields (text, phase, lock id and trial id are excluded), to the record `D:/RealityEngine/w3/locks/<version>.json`. The 2026 guard (`check_live_guard`) refuses a live run unless that record exists, carries an `engine_signature` equal to the live spec's, no live look has been logged for the lock id in `D:/RealityEngine/objective/live_looks.jsonl`, and — for a lock made with `--index-history` — the run passes that parquet with its sha256 equal to the locked `index_history` sha256 (a lock made without the override refuses a run that passes one); a second look at 2026 needs a new locked version. `phase="live"` runs also write the usual ledger row. Score-sleeve specs
 lock the same way (the v2 candidate P10b/W3-0230): the checker
 recomputes the sleeve book (`spec_sha256` over its canonical spec,
 sleeves serialised exactly as in `TrialSpec.to_dict()`), and its
