@@ -195,8 +195,8 @@ def test_plan_sources_counts_and_schema_diff(w):
     assert (px["source"], px["kind"], px["old_n"], px["new_n"]) == ("A", "replace", 3, 2)
     assert "run_id" in px["cols_added"] and "close" in " ".join(px["type_changes"])
     iso = p["isin_entity"]
-    assert iso["source"] == "C" and iso["new_n"] == 2
-    assert any("priced subset" in x for x in iso["warnings"])
+    assert iso["source"] == "assembly" and iso["new_n"] == 2
+    assert any("segment-aware merge" in x for x in iso["warnings"])
     assert (p["board_meetings"]["source"], p["board_meetings"]["kind"]) == ("old", "carry")
     assert p["board_meetings"]["cols_added"] == ["run_id", "src_row"]
     cc = p["cc_items"]
@@ -311,3 +311,162 @@ def test_build_filters_isin_entity_to_equity_only(tmp_path):
     finally:
         con.close()
     assert isins == {"INE000101001", "INE000201001", "INE000901001", "INE000913001"}
+
+
+def test_isin_entity_segment_aware_a_wins_over_c_prefix(tmp_path):
+    """F40/DHFL-like: same issuer prefix, two ISINs, two segment entities.
+
+    Silo C maps both ISINs to the prefix entity; Silo A assigns the far ISIN to its own
+    segment entity. Assembly must keep A's assignment (fundamentals of the old company
+    stay on the old entity, the relisted segment gets its own).
+    """
+    w2 = world(tmp_path)
+    a_file = asm.resolve_silo_file(w2["A"], "A")
+    con = duckdb.connect(str(a_file))
+    try:
+        con.executemany("INSERT INTO isin_entity VALUES (?, ?, ?, ?)", [
+            ("INE000501012", "INE0005", "run-a", "isin:INE000501012"),
+            ("INE000501038", "INE000501038", "run-a", "isin:INE000501038"),
+        ])
+        con.execute("INSERT INTO px_daily VALUES ('INE000501038', '2025-11-07', 'INE000501038', 10.0, 'run-a', 'px:9')")
+    finally:
+        con.close()
+    con = duckdb.connect(str(w2["C"]))
+    try:
+        con.executemany("INSERT INTO isin_entity VALUES (?, ?, ?, ?)", [
+            ("INE000501012", "INE0005", "run-c", "isin_entity:INE000501012"),
+            ("INE000501038", "INE0005", "run-c", "isin_entity:INE000501038"),  # prefix collapse
+        ])
+    finally:
+        con.close()
+    out = tmp_path / "truth_2026-12-10.duckdb"
+    assert _cli(w2, out) == 0
+    con = duckdb.connect(str(out), read_only=True)
+    try:
+        m = dict(con.execute("SELECT isin, entity_id FROM isin_entity WHERE isin LIKE 'INE0005%'").fetchall())
+        px_entities = {r[0] for r in con.execute("SELECT DISTINCT entity_id FROM px_daily").fetchall()}
+        map_entities = {r[0] for r in con.execute("SELECT DISTINCT entity_id FROM isin_entity").fetchall()}
+    finally:
+        con.close()
+    assert m == {"INE000501012": "INE0005", "INE000501038": "INE000501038"}
+    assert px_entities <= map_entities  # every px_daily entity has >= 1 isin_entity row
+
+
+def _add_old_index_tri(w2):
+    con = duckdb.connect(str(w2["old"]))
+    try:
+        con.execute("CREATE TABLE index_tri (index_name VARCHAR, date VARCHAR, tri DOUBLE, price DOUBLE, "
+                    "source VARCHAR, method VARCHAR, fetched_at VARCHAR, run_id VARCHAR, src_row VARCHAR)")
+        con.executemany("INSERT INTO index_tri VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", [
+            ("NIFTY 500", "2019-01-02", 100.0, 90.0, "niftyindices.com official TRI", "official",
+             "2026-01-01", "run-old", "index_tri:NIFTY 500:2019-01-02"),
+            ("BSE Sensex", "2019-01-02", 5000.0, 4900.0, "bseindia.com price + div_yield", "derived",
+             "2026-01-01", "run-old", "index_tri:BSE Sensex:2019-01-02"),
+        ])
+    finally:
+        con.close()
+
+
+def _write_index_parquet(path: Path, rows) -> None:
+    con = duckdb.connect()
+    try:
+        con.execute("CREATE TABLE t (index_name VARCHAR, date DATE, value DOUBLE, kind VARCHAR, "
+                    "source VARCHAR, proxy VARCHAR)")
+        con.executemany("INSERT INTO t VALUES (?, ?, ?, ?, ?, ?)", rows)
+        con.execute(f"COPY t TO '{path.as_posix()}' (FORMAT PARQUET)")
+    finally:
+        con.close()
+
+
+def test_index_history_merges_official_else_parquet(tmp_path):
+    w2 = world(tmp_path)
+    _add_old_index_tri(w2)
+    pq = tmp_path / "index_history.parquet"
+    _write_index_parquet(pq, [
+        ("NIFTY 500", "2019-01-02", 100.0, "tri", "niftyindices.com official TRI", None),  # exact overlap
+        ("NIFTY 500", "2010-01-04", 50.0, "tri", "niftyindices.com official TRI", None),   # new
+        ("BSE 250 SmallCap", "2010-01-04", 968.0, "tri", "proxy: NIFTY SMALLCAP 250 TRI", "NIFTY SMALLCAP 250"),
+    ])
+    out = tmp_path / "truth_2026-12-10.duckdb"
+    assert _cli(w2, out, "--index-history", str(pq)) == 0
+    con = duckdb.connect(str(out), read_only=True)
+    try:
+        rows = {(r[0], r[1]): r for r in con.execute(
+            "SELECT index_name, date, tri, price, source, kind, proxy FROM index_tri").fetchall()}
+    finally:
+        con.close()
+    assert len(rows) == 4  # 2 official + 2 parquet-only
+    held = rows[("NIFTY 500", "2019-01-02")]
+    assert held[2] == 100.0 and held[3] == 90.0 and held[5] == "tri"  # official row kept whole
+    added = rows[("NIFTY 500", "2010-01-04")]
+    assert added[2] == 50.0 and added[3] is None and added[4] == "niftyindices.com official TRI"
+    proxied = rows[("BSE 250 SmallCap", "2010-01-04")]
+    assert proxied[5] == "tri" and proxied[6] == "NIFTY SMALLCAP 250"
+
+
+def test_index_history_overlap_disagreement_refused(tmp_path):
+    w2 = world(tmp_path)
+    _add_old_index_tri(w2)
+    pq = tmp_path / "index_history.parquet"
+    _write_index_parquet(pq, [
+        ("NIFTY 500", "2019-01-02", 200.0, "tri", "niftyindices.com official TRI", None),  # 2x off
+    ])
+    out = tmp_path / "truth_2026-12-10.duckdb"
+    assert _cli(w2, out, "--index-history", str(pq), "--dry-run") == 2
+    assert not out.exists()
+
+
+def _history_dbs(tmp_path: Path):
+    res = tmp_path / "results_2010_2020.db"
+    _sqlite(res, {
+        "quarterly_results": (["isin TEXT", "symbol TEXT", "published_at TEXT", "published_date TEXT",
+                               "run_id TEXT", "src_row TEXT"], [
+            ("INE000101001", "AAA", "2019-02-01T10:00:00", "2019-02-01", "run-h1", "101"),
+            ("INE0001A01001", "AAA", "2026-12-01T10:00:00", "2026-12-01", "run-h1", "102"),
+            ("INE999901001", "ZZZ", "2018-05-01T10:00:00", "2018-05-01", "run-h1", "103"),
+            ("INE000101001", "AAA", None, "2018-03-05", "run-h1", "104"),
+        ]),
+        "build_run": _d_build_run_tables("run-h1")["build_run"],
+    })
+    shp = tmp_path / "shp_2015_2020.db"
+    _sqlite(shp, {
+        "shp_history": (["record_id TEXT", "isin TEXT", "broadcast_at TEXT", "published_date TEXT",
+                         "run_id TEXT", "src_row TEXT"], [
+            ("105026", "INE000101001", "2016-01-19T17:15:02", "2016-01-19", "run-h2", "105026"),
+            ("106885", None, "2016-01-22T17:15:01", "2016-01-22", "run-h2", "106885"),
+        ]),
+        "build_run": _d_build_run_tables("run-h2")["build_run"],
+    })
+    return res, shp
+
+
+def test_history_stores_copied_segment_aware_with_known_at(tmp_path):
+    w2 = world(tmp_path)
+    res, shp = _history_dbs(tmp_path)
+    counts = asm.history_store_counts([res, shp], asm.resolve_silo_file(w2["A"], "A"))
+    assert counts["hist_results_2010_2020"] == {"db": "results_2010_2020.db", "src_table": "quarterly_results",
+                                                "rows": 4, "distinct_isins": 3, "no_silo_a_price": 2,
+                                                "last_price_before_2021": 0}
+    assert counts["hist_shp_2015_2020"]["rows"] == 2 and counts["hist_shp_2015_2020"]["distinct_isins"] == 1
+    out = tmp_path / "truth_2026-12-10.duckdb"
+    assert _cli(w2, out, "--history-stores", str(res), str(shp)) == 0
+    con = duckdb.connect(str(out), read_only=True)
+    try:
+        qr = {r[0]: r for r in con.execute(
+            "SELECT src_row, entity_id, CAST(known_at_utc AS VARCHAR), known_at_rule, src_run_id, run_id "
+            "FROM hist_results_2010_2020").fetchall()}
+        shp_rows = con.execute(
+            "SELECT entity_id, CAST(known_at_utc AS VARCHAR), known_at_rule FROM hist_shp_2015_2020 "
+            "ORDER BY record_id").fetchall()
+    finally:
+        con.close()
+    assert len(qr) == 4  # nothing dropped, not even the unmapped ISIN
+    assert qr["quarterly_results:101"][1] == "INE0001"  # via C rest-map
+    assert qr["quarterly_results:102"][1] == "INE0001"  # via Silo A px window
+    assert qr["quarterly_results:103"][1] == "isin:INE999901001"  # never dropped
+    assert qr["quarterly_results:101"][2] == "2019-02-01 04:30:00"  # 10:00 IST -> UTC
+    fb = qr["quarterly_results:104"]
+    assert fb[2] == "2018-03-04 18:30:00" and fb[3] == "published_date_fallback"  # midnight IST, marked
+    assert all(r[4] == "run-h1" and r[5] and r[5] != "run-h1" for r in qr.values())
+    assert shp_rows[0][0] == "INE0001" and shp_rows[0][2] == "broadcast_at"
+    assert shp_rows[1][0] is None  # blank ISIN row kept, entity unknown -- never invented

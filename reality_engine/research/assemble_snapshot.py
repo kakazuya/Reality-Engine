@@ -10,8 +10,10 @@ One new build_run row records the assembly; the silos' own build_run rows are un
 Silo ownership (probed from the built files, 10 Dec 2026):
   A prices (build_truth_snapshot --silo prices): px_*, corp_action*, factors, entity,
     nse/bse masters + symbol/code maps, truth_report, delisting_events, trading_calendar,
-    missing_nse_sessions, unexplained_jumps. A's isin_entity is the priced subset only --
-    assembly takes C's full map instead (REBUILD Silo A note).
+    missing_nse_sessions, unexplained_jumps. A's isin_entity is the priced subset only;
+    assembly merges it OVER C's full map: every ISIN Silo A assigns to a (segment) entity
+    maps to that entity, C keeps the rest (F40 segment relisting joins -- C's issuer-prefix
+    map would collapse e.g. Piramal Finance back onto delisted DHFL's entity).
   B fundamentals: results_*, ar_docs/ar_facts, deck_*, share_counts_clean, freshness
     (partial: B tables only -- assembly recomputes it over every known_at_utc table, F20),
     identity_quarantine, quarantine_log, value_accept_log.
@@ -29,6 +31,16 @@ Assembly-owned: build_run (union of silo rows + assembly row), assembly_provenan
 events (rebuilt by snapshot_research_tables.add_events from the assembled tables incl. C's
 symbol_isin_history -- REBUILD Silo C note; copied from old only if a source table is missing),
 freshness (recomputed), pit_report + snapshot_meta (rewritten for the assembled file).
+
+Optional 2010+ history (T-307 assembly prep, 10 Dec 2026):
+  --index-history <parquet>: index_tri = official old-snapshot rows where held, else the
+    parquet rows (six FRAMEWORK indices 2010+, kind/proxy/source kept); assembly refuses
+    when overlap rows disagree by >0.01%.
+  --history-stores <db>...: 2010-2020 history stores (results_2010_2020.db,
+    shp_2015_2020.db) copied as hist_<store> tables with entity_id via the segment-aware
+    map ('isin:'||isin when unmapped, never dropped; no survivor filter), known_at_utc
+    from the filing time (fallback rule marked per row), run_id, src_row.
+    TODO: ar_2010_2020.db (AR 2010-2020) is not copied -- its extraction was not ready.
 
 Forward panel: REBUILD step 3 is "one assembly into truth_<date>.duckdb plus panel". The panel
 is forward_fundamentals_store.build(snapshot, out_dir) (assemble() inside it). Pass
@@ -85,7 +97,7 @@ SILO_D_STANDALONE = {"pilot3_clean.db": ["company", "kpi_series", "transcript_st
                      "results_notes_clean.db": ["docs", "notes"]}
 # Tables with more than one claimant, resolved before planning (REBUILD notes).
 MULTI_OWNER = {  # table -> (winning silo, why)
-    "isin_entity": ("C", "A holds the priced subset only; assembly replaces it with C's full map (REBUILD Silo A)"),
+    "isin_entity": ("assembly", "A wins for priced ISINs (segment-aware F40 assignments); C's full map keeps the rest, equity-filtered (F15)"),
     "freshness": ("assembly", "B's freshness covers B tables only; assembly recomputes over all known_at_utc tables (F20)"),
     "build_run": ("assembly", "union of every silo build_run row plus one assembly row"),
     "events": ("assembly", "rebuilt by add_events from assembled tables incl. C's symbol_isin_history (REBUILD Silo C)"),
@@ -132,7 +144,8 @@ REASONS = {
     "quarantine_log": "NEW (F09): unit-scale quarantined values audit log", "value_accept_log": "NEW (F09): accepted-after-quarantine values audit log",
     "company_industry": "F04/F25: decision-8 labels (own segment first, BSE separate), effective dates, PIT flags; 2,055 -> 3,987 rows",
     "unlabelled_entities": "NEW (F04): equity ISINs with no label, reason per row",
-    "isin_entity": "C full ISIN->entity map replaces A's priced subset and old map, filtered at assembly to F15 equity ISINs ('01', plus '13' lines of an issuer with a '01' row; dummy/synthetic/non-equity out)",
+    "isin_entity": "segment-aware merge: Silo A assignments win for priced ISINs (F40 relisting segments; 11 ISINs reused after delisting keep both segment rows with disjoint px windows), Silo C full map keeps the rest, filtered at assembly to F15 equity ISINs ('01', plus '13' lines of an issuer with a '01' row; dummy/synthetic/non-equity out)",
+    "index_tri": "official rows where held, else --index-history parquet rows (2010+; kind/proxy kept, source column distinguishes); overlap >0.01% disagreement refuses assembly",
     "insider_trades_v2": "NEW canonical PIT insider (F05 renames, F06 scale quarantine, F10 dedup+revision supersession)",
     "insider_unresolved": "NEW (F05/R3): insider rows in no symbol window, reason per row",
     "shp_index_clean": "NEW (F13): quarterly-only shareholding, ISIN resolved, scale quarantined (old shp_index also carried)",
@@ -244,6 +257,147 @@ def duck_isin_entity_equity_count(path: Path) -> int | None:
         con.close()
 
 
+def duck_merged_isin_entity(a_path: Path, c_path: Path) -> dict:
+    """Merged isin_entity size + provenance counts (read-only; Silo A wins for priced ISINs).
+
+    Priced side = Silo A ``isin_entity`` rows (== its px_daily distinct (isin, entity_id)
+    pairs, F40). Rest = Silo C equity-filtered rows whose ISIN A does not assign. An ISIN
+    Silo A assigns to two segment entities (reused after delisting, disjoint px windows)
+    keeps both rows, so the count is pair-based, not ISIN-based.
+    """
+    con = duckdb.connect()
+    try:
+        con.execute(f"ATTACH '{a_path.as_posix()}' AS sa (READ_ONLY)")
+        con.execute(f"ATTACH '{c_path.as_posix()}' AS sc (READ_ONLY)")
+        a_pairs = set(con.execute('SELECT isin, entity_id FROM sa."isin_entity"').fetchall())
+        a_isins = {i for i, _ in a_pairs}
+        c_pairs = set(con.execute(
+            'SELECT isin, entity_id FROM sc."isin_entity" WHERE '
+            + equity_isin_where('sc."isin_entity"')).fetchall())
+        c_map = dict(con.execute('SELECT isin, entity_id FROM sc."isin_entity"').fetchall())
+        rest = {(i, e) for i, e in c_pairs if i not in a_isins}
+        a_by_isin: dict[str, set] = {}
+        for i, e in a_pairs:
+            a_by_isin.setdefault(i, set()).add(e)
+        conflicts = sorted(i for i in a_isins if i in c_map and c_map[i] not in a_by_isin[i])
+        return {"rows": len(a_pairs | rest), "a_pairs": len(a_pairs), "a_isins": len(a_isins),
+                "c_rest": len(rest), "conflicts": len(conflicts), "conflict_isins": conflicts}
+    finally:
+        con.close()
+
+
+INDEX_HISTORY_TOL = 0.0001  # overlap disagreement above 0.01% refuses assembly
+
+
+def index_history_overlap(old_snapshot: Path, parquet: Path) -> dict:
+    """Parquet vs official index_tri overlap (read-only): counts + worst relative diff."""
+    pq = f"read_parquet('{parquet.as_posix().replace(chr(39), chr(39) * 2)}')"
+    con = duckdb.connect()
+    try:
+        if "index_tri" not in duck_tables(old_snapshot):
+            n_new = con.execute(f"SELECT count(*) FROM {pq}").fetchone()[0]
+            return {"n_overlap": 0, "n_new": int(n_new), "max_rel_diff": 0.0, "n_bad": 0,
+                    "new_total": int(n_new)}
+        con.execute(f"ATTACH '{old_snapshot.as_posix()}' AS old_snap (READ_ONLY)")
+        n_ov, max_rel, n_bad = con.execute(
+            f"SELECT count(*), max(abs(p.value - o.tri) / abs(o.tri)), "
+            f"sum(CASE WHEN o.tri = 0 OR abs(p.value - o.tri) / abs(o.tri) > {INDEX_HISTORY_TOL} "
+            f"THEN 1 ELSE 0 END) FROM {pq} p JOIN old_snap.\"index_tri\" o "
+            f"ON o.index_name = p.index_name AND o.date = CAST(p.date AS VARCHAR) "
+            f"WHERE p.value IS NOT NULL AND o.tri IS NOT NULL").fetchone()
+        n_new = con.execute(
+            f"SELECT count(*) FROM {pq} p WHERE NOT EXISTS (SELECT 1 FROM old_snap.\"index_tri\" o "
+            f"WHERE o.index_name = p.index_name AND o.date = CAST(p.date AS VARCHAR))").fetchone()[0]
+        n_old = con.execute('SELECT count(*) FROM old_snap."index_tri"').fetchone()[0]
+        return {"n_overlap": int(n_ov or 0), "n_new": int(n_new),
+                "max_rel_diff": float(max_rel or 0.0), "n_bad": int(n_bad or 0),
+                "new_total": int(n_old + n_new)}
+    finally:
+        con.close()
+
+
+# --history-stores: 2010-2020 stores copied as hist_<store> snapshot tables.
+HIST_PRIMARY_TABLES = {"quarterly_results", "shp_history"}
+HIST_SKIP_TABLES = {"build_run", "w4_build_meta"}
+# TODO(T-307): ar_2010_2020.db (annual reports 2010-2020) is NOT copied -- not ready.
+
+
+def resolve_history_stores(paths) -> list[Path]:
+    """--history-stores args (files, or a folder of them) -> .db files; ar_* skipped (TODO above)."""
+    out: list[Path] = []
+    for p in paths or []:
+        p = Path(p)
+        if p.is_dir():
+            for f in sorted(p.glob("*.db")):
+                if f.name.startswith("ar_"):
+                    print(f"warning: skipping {f.name} (AR 2010-2020 store not ready; see TODO in assemble_snapshot.py)")
+                    continue
+                out.append(f)
+        elif p.is_file():
+            out.append(p)
+        else:
+            raise FileNotFoundError(f"history store not found: {p}")
+    return out
+
+
+def history_snapshot_tables(db_path: Path) -> list[tuple[str, str]]:
+    """[(snapshot_table, source_table)] for one history store (primary table keeps the short name)."""
+    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        tables = [r[0] for r in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' "
+            "ORDER BY name").fetchall()]
+    finally:
+        con.close()
+    return [(f"hist_{db_path.stem}" if t in HIST_PRIMARY_TABLES else f"hist_{db_path.stem}_{t}", t)
+            for t in tables if t not in HIST_SKIP_TABLES]
+
+
+def _history_isins(con: sqlite3.Connection, table: str, cols: list[str]) -> set:
+    """Distinct non-empty ISINs of one history table (``isin`` col, else first of ``isins_json``)."""
+    if "isin" in cols:
+        return {r[0] for r in con.execute(
+            f'SELECT DISTINCT isin FROM "{table}" WHERE isin IS NOT NULL AND isin <> \'\'').fetchall()}
+    if "isins_json" in cols:
+        out = set()
+        for (raw,) in con.execute(f'SELECT DISTINCT isins_json FROM "{table}"').fetchall():
+            try:
+                vals = json.loads(raw) if raw else []
+            except (TypeError, ValueError):
+                continue
+            if isinstance(vals, list) and vals and vals[0]:
+                out.add(str(vals[0]))
+        return out
+    return set()
+
+
+def history_store_counts(history_dbs, silo_a: Path) -> dict[str, dict]:
+    """Per hist table: rows, distinct ISINs, ISINs with no Silo A price, ISINs last priced before 2021."""
+    con = duckdb.connect(str(silo_a), read_only=True)
+    try:
+        last = {i: d for i, d in con.execute(
+            "SELECT isin, max(date) FROM px_daily WHERE isin IS NOT NULL GROUP BY isin").fetchall()}
+    finally:
+        con.close()
+    from datetime import date as _date
+    cutoff = _date(2021, 1, 1)
+    out: dict[str, dict] = {}
+    for db in history_dbs:
+        src = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+        try:
+            for snap_name, table in history_snapshot_tables(db):
+                cols = [r[1] for r in src.execute(f"PRAGMA table_info('{table}')").fetchall()]
+                isins = _history_isins(src, table, cols)
+                out[snap_name] = {
+                    "db": db.name, "src_table": table,
+                    "rows": sqlite_count(db, table), "distinct_isins": len(isins),
+                    "no_silo_a_price": sum(1 for i in isins if i not in last),
+                    "last_price_before_2021": sum(1 for i in isins if i in last and last[i] < cutoff)}
+        finally:
+            src.close()
+    return out
+
+
 def duck_counts(path: Path, tables) -> dict[str, int]:
     """Row counts for many tables over one read-only connection."""
     con = duckdb.connect(str(path), read_only=True)
@@ -303,7 +457,8 @@ def _cols_diff(old_cols: list[tuple[str, str]], new_cols: list[tuple[str, str]])
     return added, dropped, sorted(changed)
 
 
-def build_plan(silo_paths: dict[str, Path], old_snapshot: Path) -> list[dict]:
+def build_plan(silo_paths: dict[str, Path], old_snapshot: Path, *,
+               index_history: Path | None = None, history_stores: list[Path] | None = None) -> list[dict]:
     """Read-only plan: one entry per output table (plus unlisted/standalone notices). Counts included."""
     old_tables = duck_tables(old_snapshot)
     old_counts = duck_counts(old_snapshot, old_tables)
@@ -340,11 +495,16 @@ def build_plan(silo_paths: dict[str, Path], old_snapshot: Path) -> list[dict]:
     for table in sorted(owned):
         silo, f, cols = owned[table]
         if table == "isin_entity":
-            a_n = silo_counts["A"].get("isin_entity")
-            c_file = silo_tables["C"]["duck"]  # owned[] holds A (first claimant); C wins per MULTI_OWNER
-            plan.append(_entry(table, "C", "replace", silo_file=str(c_file), old_n=old_counts.get(table),
-                               new_n=duck_isin_entity_equity_count(c_file) if cols else None,
-                               warnings=[f"A also holds isin_entity ({a_n} rows, priced subset) -- superseded by C full map (F15 equity-filtered at assembly)"]))
+            a_file = silo_tables["A"]["duck"]
+            c_file = silo_tables["C"]["duck"]
+            merged = duck_merged_isin_entity(a_file, c_file) if cols else None
+            plan.append(_entry(table, "assembly", "replace",
+                               silo_file=f"{a_file};{c_file}", old_n=old_counts.get(table),
+                               new_n=merged["rows"] if merged else None,
+                               warnings=[f"segment-aware merge (F40): A wins for {merged['a_isins']} priced ISINs "
+                                         f"({merged['a_pairs']} pairs; {merged['conflicts']} ISINs where C's prefix "
+                                         f"map disagreed), C equity map keeps {merged['c_rest']} unpriced rows"
+                                         ] if merged else ["isin_entity missing in silo A -- assembly merge impossible"]))
             continue
         if not cols:
             plan.append(_entry(table, silo, "replace", silo_file=str(f), old_n=old_counts.get(table),
@@ -371,7 +531,31 @@ def build_plan(silo_paths: dict[str, Path], old_snapshot: Path) -> list[dict]:
             e["new_n"] = sqlite_count(f, table)
         plan.append(e)
 
+    if index_history is not None:
+        ov = index_history_overlap(old_snapshot, index_history)
+        old_cols = [c for c, _ in old_tables.get("index_tri", [])]
+        added = [c for c in ("kind", "proxy") if c not in old_cols]
+        e = _entry("index_tri", "assembly", "replace", silo_file=str(index_history),
+                   old_n=old_counts.get("index_tri"), new_n=ov["new_total"], added=added,
+                   warnings=[f"--index-history: {ov['n_overlap']} overlap rows vs official index_tri, "
+                             f"max rel diff {ov['max_rel_diff']:.2e}, {ov['n_new']} parquet rows added "
+                             f"(official rows kept where held)"])
+        if ov["n_bad"]:
+            e["clashes"] = [f"index-history overlap disagrees on {ov['n_bad']} rows by >0.01% -- assembly refused"]
+        plan.append(e)
+    for db in history_stores or []:
+        for snap_name, src_table in history_snapshot_tables(db):
+            e = _entry(snap_name, "history", "add", silo_file=str(db), old_n=None,
+                       new_n=sqlite_count(db, src_table),
+                       reason=f"2010-2020 history store {db.name} table {src_table} copied at assembly: "
+                              f"entity_id via segment-aware map ('isin:'||isin if unmapped, never dropped, "
+                              f"no survivor filter), known_at_utc = filing time (fallback rule marked per row)")
+            e["src_table"] = src_table
+            plan.append(e)
+
     handled = set(owned) | {"build_run", "freshness", "events", "pit_report", "snapshot_meta"}
+    if index_history is not None:
+        handled.add("index_tri")
     for table in sorted(set(old_tables) - handled):
         added = [c for c in ("run_id", "src_row") if c not in dict(old_tables[table])]
         plan.append(_entry(table, "old", "carry", silo_file=str(old_snapshot), old_n=old_counts[table],
@@ -448,7 +632,8 @@ def print_plan(plan: list[dict], old_snapshot: Path, out: Path, log=print) -> in
     return errors
 
 
-def reconcile_markdown(plan: list[dict], old_snapshot: Path, out: Path, *, actual: bool) -> str:
+def reconcile_markdown(plan: list[dict], old_snapshot: Path, out: Path, *, actual: bool,
+                       history_counts: dict | None = None) -> str:
     """Old vs new counts per table with the finding behind each difference (T-307 deliverable 2)."""
     mode = "ACTUAL (built file)" if actual else "PLANNED (dry-run; real build not run yet)"
     lines = [f"# Assembly reconcile: truth_2026-12-08 -> {out.name} ({mode})", "",
@@ -472,8 +657,17 @@ def reconcile_markdown(plan: list[dict], old_snapshot: Path, out: Path, *, actua
         lines += ["", "## Clashes", ""]
         for e in clash:
             lines.append(f"- `{e['table']}`: " + "; ".join(e["clashes"]))
+    if history_counts:
+        lines += ["", "## History stores 2010-2020 (no survivor filter)", "",
+                  "| snapshot table | source db.table | rows | distinct ISINs | ISINs with no Silo A price | ISINs last priced before 2021 |",
+                  "|---|---|---:|---:|---:|---:|"]
+        for name in sorted(history_counts):
+            h = history_counts[name]
+            lines.append(f"| {name} | {h['db']}.{h['src_table']} | {h['rows']:,} | {h['distinct_isins']:,} "
+                         f"| {h['no_silo_a_price']:,} | {h['last_price_before_2021']:,} |")
+        lines.append("")
     changed = [e for e in plan if e["old_n"] is not None and e["new_n"] is not None and e["new_n"] != e["old_n"]
-               and e["kind"] in ("replace", "add", "carry")]
+              and e["kind"] in ("replace", "add", "carry")]
     lines += ["", f"Tables with a count change: {len(changed)} "
               f"(of {len([e for e in plan if e['kind'] in ('replace', 'add', 'carry')])} replaced/added/carried). "
               "Schema changes (columns added/dropped) are in the dry-run report; "
@@ -481,7 +675,8 @@ def reconcile_markdown(plan: list[dict], old_snapshot: Path, out: Path, *, actua
     return "\n".join(lines)
 
 
-def check_guards(silo_paths: dict[str, Path], old_snapshot: Path, out: Path, *, dry_run: bool) -> list[str]:
+def check_guards(silo_paths: dict[str, Path], old_snapshot: Path, out: Path, *, dry_run: bool,
+                 extra_inputs=()) -> list[str]:
     """Refusals that protect the old snapshot and the silos. Empty list = safe to proceed."""
     problems = []
     if not old_snapshot.exists():
@@ -506,6 +701,9 @@ def check_guards(silo_paths: dict[str, Path], old_snapshot: Path, out: Path, *, 
             pass
     if len(seen) != len(silo_files):
         problems.append("refusing: A/B/C must be three distinct silo files")
+    for f in extra_inputs:
+        if out_r == Path(f).resolve():
+            problems.append(f"refusing: --out is an input file: {f}")
     if out.exists() and not dry_run:
         problems.append(f"refusing: --out already exists ({out}); the assembly writes one new file -- delete or rename it first")
     if out.exists() and dry_run:
@@ -542,6 +740,183 @@ def _copy_duck_isin_entity(con, alias: str, cols: list[str]) -> None:
     ref = f'{alias}."isin_entity"'
     where = equity_isin_where(ref) if "isin" in cols else "TRUE"
     con.execute(f'CREATE TABLE "isin_entity" AS SELECT * FROM {ref} WHERE {where} ORDER BY {sort_key(cols)}')
+
+
+def _build_merged_isin_entity(con) -> None:
+    """Segment-aware isin_entity (F40): Silo A assignments win for priced ISINs, C keeps the rest.
+
+    Both sides F15 equity-filtered. Reused ISINs (Silo A assigns two segment entities,
+    disjoint px windows) keep both pairs; exact (isin, entity_id) duplicates collapse.
+    Column universe = Silo C's; a priced row missing a column gets NULL there.
+    """
+    silo_tables_seen = {r[0] for r in con.execute(
+        "SELECT table_name FROM information_schema.tables WHERE table_schema='main' "
+        "AND table_catalog='silo_a'").fetchall()}
+    if "isin_entity" not in silo_tables_seen:
+        cols = [r[0] for r in con.execute('DESCRIBE silo_c."isin_entity"').fetchall()]
+        _copy_duck_isin_entity(con, "silo_c", cols)
+        return
+    c_cols = [r[0] for r in con.execute('DESCRIBE silo_c."isin_entity"').fetchall()]
+    a_cols = {r[0] for r in con.execute('DESCRIBE silo_a."isin_entity"').fetchall()}
+    sel_a = ", ".join(f'"{c}"' if c in a_cols else f'NULL AS "{c}"' for c in c_cols)
+    sel_c = ", ".join(f'"{c}"' for c in c_cols)
+    aw = equity_isin_where('silo_a."isin_entity"') if "isin" in a_cols else "TRUE"
+    cw = equity_isin_where('silo_c."isin_entity"') if "isin" in c_cols else "TRUE"
+    con.execute(
+        f'CREATE TABLE "isin_entity" AS SELECT {", ".join(c_cols)} FROM ('
+        f'SELECT *, row_number() OVER (PARTITION BY isin, entity_id ORDER BY isin) AS _rn FROM ('
+        f'SELECT {sel_a} FROM silo_a."isin_entity" WHERE {aw} '
+        f'UNION ALL SELECT {sel_c} FROM silo_c."isin_entity" WHERE {cw} '
+        f'AND isin NOT IN (SELECT isin FROM silo_a."isin_entity"))) '
+        f'WHERE _rn = 1 ORDER BY {sort_key(c_cols)}')
+
+
+INDEX_TRI_COLS = ["index_name", "date", "tri", "price", "source", "method", "fetched_at", "run_id", "src_row"]
+
+
+def _copy_merged_index_tri(con, old_snapshot: Path, parquet: Path, run_id: str) -> None:
+    """index_tri = official rows where held, else --index-history parquet rows (kind/proxy kept)."""
+    pq = f"read_parquet('{parquet.as_posix().replace(chr(39), chr(39) * 2)}')"
+    old_cols = {c for c, _ in duck_tables(old_snapshot).get("index_tri", [])}
+    if old_cols:
+        sel_old = ", ".join(
+            (f'CAST(o."{c}" AS VARCHAR) AS "{c}"' if c == "date" else
+             f'CAST(o."{c}" AS DOUBLE) AS "{c}"' if c in ("tri", "price") else f'o."{c}" AS "{c}"')
+            if c in old_cols else f"NULL AS \"{c}\"" for c in INDEX_TRI_COLS)
+        official = (f'SELECT {sel_old}, k.kind AS kind, NULL AS proxy, o.run_id AS _rk FROM old_snap."index_tri" o '
+                    f'LEFT JOIN (SELECT index_name, any_value(kind) AS kind FROM {pq} GROUP BY index_name) k '
+                    f'ON k.index_name = o.index_name')
+        exists = ('EXISTS (SELECT 1 FROM old_snap."index_tri" o WHERE o.index_name = p.index_name '
+                  'AND o.date = CAST(p.date AS VARCHAR))')
+    else:
+        official = None
+        exists = "FALSE"
+    parquet_rows = (
+        f"SELECT p.index_name, CAST(p.date AS VARCHAR) AS date, p.value AS tri, NULL::DOUBLE AS price, "
+        f"p.source, 'index_history_parquet' AS method, NULL::VARCHAR AS fetched_at, "
+        f"'{run_id}' AS run_id, 'index_history:' || p.index_name || ':' || CAST(p.date AS VARCHAR) AS src_row, "
+        f"p.kind, p.proxy, NULL AS _rk FROM {pq} p WHERE NOT {exists}")
+    if official:
+        con.execute(f'CREATE TABLE "index_tri" AS SELECT {", ".join(INDEX_TRI_COLS + ["kind", "proxy"])} '
+                    f'FROM ({official} UNION ALL {parquet_rows}) ORDER BY index_name, date')
+    else:
+        con.execute(f'CREATE TABLE "index_tri" AS SELECT {", ".join(INDEX_TRI_COLS + ["kind", "proxy"])} '
+                    f'FROM ({parquet_rows}) ORDER BY index_name, date')
+
+
+def _history_entity_maps(con):
+    """Segment-aware ISIN -> entity maps for history rows, from the attached silos.
+
+    A side: px_daily (isin, entity_id) windows (reused ISINs keep both segment windows).
+    C side: equity-filtered isin_entity (unpriced ISINs). A wins where it assigns.
+    """
+    a_windows: dict[str, list[tuple]] = {}
+    for isin, entity, first, last in con.execute(
+            'SELECT isin, entity_id, min(date), max(date) FROM silo_a."px_daily" '
+            'WHERE isin IS NOT NULL GROUP BY isin, entity_id').fetchall():
+        a_windows.setdefault(isin, []).append((entity, first, last))
+    c_map = dict(con.execute(
+        'SELECT isin, entity_id FROM silo_c."isin_entity" WHERE '
+        + equity_isin_where('silo_c."isin_entity"')).fetchall())
+    return a_windows, c_map
+
+
+def _hist_entity_for(isin, known_date, a_windows, c_map):
+    if not isin:
+        return None
+    cands = a_windows.get(isin)
+    if cands:
+        if len(cands) == 1:
+            return cands[0][0]
+        if known_date is not None:
+            for entity, first, last in cands:
+                if first <= known_date <= last:
+                    return entity
+            past = [c for c in cands if c[2] <= known_date]
+            if past:
+                return max(past, key=lambda c: c[2])[0]
+        return max(cands, key=lambda c: c[2])[0]
+    if isin in c_map:
+        return c_map[isin]
+    return f"isin:{isin}"
+
+
+def _hist_known_at(row_getter, cols):
+    """(known_at_utc_naive, known_at_src, rule, ist_date) from a history row's filing-time columns.
+
+    Rule: published_at (results/dated) or broadcast_at (shp) is the filing time; if a row
+    has none, published_date then submission_date at 00:00 IST, marked '<col>_fallback';
+    if none of them either, known_at stays NULL, marked 'missing_no_filing_time'.
+    """
+    from datetime import datetime, timedelta
+    primary = "published_at" if "published_at" in cols else "broadcast_at" if "broadcast_at" in cols else None
+    chain = ([primary] if primary else []) + [c for c in ("published_date", "submission_date") if c in cols]
+    for col in chain:
+        raw = row_getter(col)
+        if raw is None or (isinstance(raw, float) and raw != raw) or str(raw).strip() in ("", "NaT", "None"):
+            continue
+        text = str(raw).strip()
+        try:
+            dt = datetime.fromisoformat(text.replace("Z", "").replace(" ", "T"))
+        except ValueError:
+            continue
+        if len(text) <= 10:  # date-only fallback: midnight IST
+            ist_date = dt.date()
+        else:
+            ist_date = dt.date()
+        rule = col if col == primary else f"{col}_fallback"
+        return dt - timedelta(hours=5, minutes=30), text, rule, ist_date
+    return None, None, "missing_no_filing_time", None
+
+
+def _copy_history_table(con, db_path: Path, src_table: str, snap_name: str, run_id: str, hist_maps) -> None:
+    """Copy one history-store table: entity_id (segment map), known_at_utc + rule, assembly run_id, src_row."""
+    import pandas as pd
+    a_windows, c_map = hist_maps
+    src = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        df = pd.read_sql_query(f'SELECT * FROM "{src_table}"', src)
+    finally:
+        src.close()
+    if "run_id" in df.columns:
+        df = df.rename(columns={"run_id": "src_run_id"})
+    cols = list(df.columns)
+    entity_ids, knowns, known_srcs, rules = [], [], [], []
+    for i in range(len(df)):
+        row = df.iloc[i]
+        getter = lambda c, row=row: row[c] if c in row.index else None  # noqa: E731
+        if "isin" in cols:
+            isin = row["isin"]
+            isin = None if isin is None or (isinstance(isin, float) and isin != isin) or str(isin).strip() == "" else str(isin)
+        elif "isins_json" in cols:
+            try:
+                vals = json.loads(row["isins_json"]) if pd.notna(row["isins_json"]) else []
+            except (TypeError, ValueError):
+                vals = []
+            isin = str(vals[0]) if isinstance(vals, list) and vals and vals[0] else None
+        else:
+            isin = None
+        known_utc, known_src, rule, ist_date = _hist_known_at(getter, cols)
+        entity_ids.append(_hist_entity_for(isin, ist_date, a_windows, c_map))
+        knowns.append(known_utc)
+        known_srcs.append(known_src)
+        rules.append(rule)
+    df["entity_id"] = entity_ids
+    df["known_at_utc"] = pd.to_datetime(pd.Series(knowns, dtype=object))
+    df["known_at_src"] = known_srcs
+    df["known_at_rule"] = rules
+    df["run_id"] = run_id
+    if "src_row" in df.columns:
+        df["src_row"] = [f"{src_table}:{r}" if pd.notna(r) and str(r) != "" else f"{src_table}:{i}"
+                         for i, r in enumerate(df["src_row"])]
+    else:
+        df["src_row"] = [f"{src_table}:{i}" for i in range(len(df))]
+    out_cols = list(df.columns)
+    con.register("_hist_stage", df)
+    try:
+        con.execute(f'CREATE TABLE "{snap_name}" AS SELECT * FROM _hist_stage ORDER BY {sort_key(out_cols)}')
+    finally:
+        con.unregister("_hist_stage")
 
 
 def _copy_sqlite_table(con, path: Path, table: str) -> None:
@@ -582,7 +957,8 @@ def _stamp_events(con, run_id: str) -> None:
 
 
 def build(silo_paths: dict[str, Path], old_snapshot: Path, out: Path, plan: list[dict], *,
-          skip_events_rebuild: bool = False, log=print) -> str:
+          skip_events_rebuild: bool = False, index_history: Path | None = None,
+          history_stores: list[Path] | None = None, log=print) -> str:
     """Assemble the new snapshot into ``out`` (via out.building + rename). Returns the assembly run_id."""
     from reality_engine.scripts.snapshot_research_tables import MACROS
     problems = [p for p in check_guards(silo_paths, old_snapshot, out, dry_run=False) if p.startswith("refusing")]
@@ -593,6 +969,9 @@ def build(silo_paths: dict[str, Path], old_snapshot: Path, out: Path, plan: list
     d_root = silo_paths["D"]
     d_files = {p.name: p for p in ([d_root] if d_root.is_file() else sorted(d_root.glob("*.db")))}
     inputs = [old_snapshot] + list(silo_files.values()) + list(d_files.values())
+    if index_history is not None:
+        inputs.append(index_history)
+    inputs += list(history_stores or [])
     run = BuildRun.start(method="assemble_snapshot (W1 assembly, T-307)", script=__file__,
                          reason="one-time assembly of truth_2026-12-10 from silos A/B/C/D + carry-over from truth_2026-12-08",
                          input_files=[str(p) for p in inputs])
@@ -614,6 +993,8 @@ def build(silo_paths: dict[str, Path], old_snapshot: Path, out: Path, plan: list
         for silo, f in silo_files.items():
             con.execute(f"ATTACH '{f.as_posix()}' AS silo_{silo.lower()} (READ_ONLY)")
         run.write(con)
+        hist_maps = (_history_entity_maps(con)
+                     if any(e["source"] == "history" for e in plan) else None)
         for e in plan:
             if e["kind"] not in ("replace", "add", "carry"):
                 continue
@@ -626,10 +1007,17 @@ def build(silo_paths: dict[str, Path], old_snapshot: Path, out: Path, plan: list
                 _copy_sqlite_table(con, Path(e["silo_file"]), table)
                 if table in ("cc_docs", "cc_items"):
                     _ensure_pit_columns(con, table)
+            elif table == "isin_entity" and e["source"] == "assembly":
+                _build_merged_isin_entity(con)
+            elif table == "index_tri" and e["source"] == "assembly":
+                _copy_merged_index_tri(con, old_snapshot, Path(e["silo_file"]), run.run_id)
+            elif e["source"] == "history":
+                _copy_history_table(con, Path(e["silo_file"]), e.get("src_table", table), table,
+                                    run.run_id, hist_maps)
             else:
                 cols = [c for c, _ in duck_tables(Path(e["silo_file"]))[table]]
                 if table == "isin_entity":
-                    _copy_duck_isin_entity(con, f"silo_{e['source'].lower()}", cols)
+                    _build_merged_isin_entity(con)
                 else:
                     _copy_duck_table(con, f"silo_{e['source'].lower()}", table, cols)
             seconds[table] = round(time.time() - t0, 1)
@@ -702,8 +1090,7 @@ def _write_meta(con, plan, seconds, run, began, old_snapshot: Path, out: Path, l
         t = e["table"]
         n = con.execute(f'SELECT count(*) FROM "{t}"').fetchone()[0]
         if e["source"] in ("A", "B", "C") and e["silo_file"]:
-            planned = duck_isin_entity_equity_count(Path(e["silo_file"])) if t == "isin_entity" \
-                else duck_count(Path(e["silo_file"]), t)
+            planned = e["new_n"] if t == "isin_entity" else duck_count(Path(e["silo_file"]), t)
         else:
             planned = e["new_n"]
         with_src, bad, lo, hi = _pit_stats(con, t)
@@ -771,19 +1158,45 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--panel-start", default=None, help="panel start date (default: store PANEL_START)")
     ap.add_argument("--panel-end", default=None, help="panel end date (default: store PANEL_END)")
     ap.add_argument("--panel-workers", type=int, default=1)
+    ap.add_argument("--index-history", type=Path, default=None,
+                    help="2010+ index parquet: index_tri = official rows where held, else parquet rows "
+                         "(kind/proxy/source kept); refused if overlap disagrees by >0.01%%")
+    ap.add_argument("--history-stores", type=Path, nargs="+", default=None,
+                    help="2010-2020 history .db files (or a folder of them; ar_* skipped, not ready): "
+                         "copied as hist_<store> tables, no survivor filter")
     args = ap.parse_args(argv)
     silo_paths = {"A": args.silo_a, "B": args.silo_b, "C": args.silo_c, "D": args.silo_d}
-    problems = check_guards(silo_paths, args.old_snapshot, args.out, dry_run=args.dry_run)
+    try:
+        history_stores = resolve_history_stores(args.history_stores)
+    except FileNotFoundError as ex:
+        print(f"plan failed: {ex}")
+        return 2
+    extra_inputs = ([args.index_history] if args.index_history else []) + history_stores
+    if args.index_history is not None and not args.index_history.is_file():
+        print(f"plan failed: --index-history not found: {args.index_history}")
+        return 2
+    problems = check_guards(silo_paths, args.old_snapshot, args.out, dry_run=args.dry_run,
+                            extra_inputs=extra_inputs)
     for p in problems:
         print(p)
     if any(p.startswith("refusing") for p in problems):
         return 2
     try:
-        plan = build_plan(silo_paths, args.old_snapshot)
+        plan = build_plan(silo_paths, args.old_snapshot, index_history=args.index_history,
+                          history_stores=history_stores)
     except (FileNotFoundError, duckdb.Error) as ex:
         print(f"plan failed: {ex}")
         return 2
     errors = print_plan(plan, args.old_snapshot, args.out)
+    hist_counts = None
+    if history_stores:
+        hist_counts = history_store_counts(history_stores, resolve_silo_file(silo_paths["A"], "A"))
+        print("history stores 2010-2020 (no survivor filter):")
+        for name in sorted(hist_counts):
+            h = hist_counts[name]
+            print(f"  {name}: rows={h['rows']:,} distinct_isins={h['distinct_isins']:,} "
+                  f"no_silo_a_price={h['no_silo_a_price']:,} last_price_before_2021={h['last_price_before_2021']:,} "
+                  f"({h['db']}.{h['src_table']})")
     if args.dry_run:
         if args.reconcile:
             path = Path(args.reconcile)
@@ -794,14 +1207,16 @@ def main(argv: list[str] | None = None) -> int:
                 for e in plan:
                     if e["table"] in built and e["kind"] in ("replace", "add", "carry", "assembly"):
                         e["new_n"] = duck_count(args.out, e["table"])
-            path.write_text(reconcile_markdown(plan, args.old_snapshot, args.out, actual=actual), encoding="utf-8")
+            path.write_text(reconcile_markdown(plan, args.old_snapshot, args.out, actual=actual,
+                                              history_counts=hist_counts), encoding="utf-8")
             print(f"reconcile written: {path} ({'actual' if actual else 'planned'})")
         print("dry-run: nothing written" + ("" if args.panel_out else "; panel step: later (forward_fundamentals_store on the assembled snapshot, or --panel-out)"))
         return 2 if errors else 0
     if errors:
         print("refusing to build with plan clashes (see CLASH lines above); fix the silo or the ownership map first")
         return 2
-    run_id = build(silo_paths, args.old_snapshot, args.out, plan)
+    run_id = build(silo_paths, args.old_snapshot, args.out, plan, index_history=args.index_history,
+                   history_stores=history_stores)
     print(f"assembled: {args.out} (run_id {run_id})")
     if args.reconcile:
         path = Path(args.reconcile)
@@ -811,7 +1226,8 @@ def main(argv: list[str] | None = None) -> int:
                 cols = duck_tables(args.out)
                 if e["table"] in cols:
                     e["new_n"] = duck_count(args.out, e["table"])
-        path.write_text(reconcile_markdown(plan, args.old_snapshot, args.out, actual=True), encoding="utf-8")
+        path.write_text(reconcile_markdown(plan, args.old_snapshot, args.out, actual=True,
+                                          history_counts=hist_counts), encoding="utf-8")
         print(f"reconcile written: {path} (actual)")
     if args.panel_out:
         from reality_engine.research import forward_fundamentals_store as ffs

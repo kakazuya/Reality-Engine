@@ -2218,6 +2218,19 @@ def adv_20d(con, entities: list) -> pd.DataFrame:
     return out
 
 
+def _px_close_query() -> str:
+    """Daily closes keyed by px_daily's own entity_id (segment-aware since F40).
+
+    Never substr(isin,1,7): the issuer prefix collapses a relisted segment (e.g. Piramal
+    Finance, listed 2025) onto the delisted predecessor entity (DHFL), mixing two
+    companies' prices into one share-sanitise lookup. The panel entity list itself comes
+    from px_daily DISTINCT entity_id (load_price_panel), and fundamentals map through the
+    snapshot isin_entity table, which assembly builds the same segment-aware way.
+    """
+    return ("SELECT entity_id, CAST(date AS TIMESTAMP) AS date, close "
+            "FROM px_daily WHERE close > 0")
+
+
 def load_price_panel(con, start: str, end: str, batch: int = 400) -> pd.DataFrame:
     entities = [
         r[0]
@@ -2424,9 +2437,7 @@ def assemble(con, start: str, end: str, workers: int = 1) -> tuple[pd.DataFrame,
     # F19: an implausible filed count (shares x PIT close outside the plausible
     # mcap band) is fixed only by same-filing PAT/BasicEPS evidence, else blanked
     # here -- before clean_share_counts can confirm it via GLITCH_CONFIRM.
-    px_daily = con.execute(
-        "SELECT substr(isin,1,7) AS entity_id, CAST(date AS TIMESTAMP) AS date, close "
-        "FROM px_daily WHERE close > 0").df()
+    px_daily = con.execute(_px_close_query()).df()
     filed, meta["share_sanitise"] = sanitise_filed_shares(filed, px_daily)
     shares, meta["share_counts"] = clean_share_counts(filed[["entity_id", "period_end", "known", "shares"]], events)
     quarters = quarter_series(last, shares, sessions)
