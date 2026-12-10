@@ -9,9 +9,13 @@ Output is a "Rules:" block with two sections:
   2. Matched rules - top --max live rows matched by tags (explicit, else
      inferred from --task keywords) and role (row role == --role or "all").
 
-The default store is docs/rulings/rules.jsonl; while that curated store does
-not exist yet, docs/rulings/rules_draft.jsonl is used and the first output
-line warns "DRAFT rules (not yet curated)".
+Rows with status "merged" or "retired" are never emitted. Rows Neon proposed
+for retirement keep status "live" (retire_proposed: true) and are still
+emitted until Shivam approves a retirement.
+
+The default store is docs/rulings/rules.jsonl; only while that curated store
+does not exist is docs/rulings/rules_draft.jsonl used, with the first output
+line warning "DRAFT rules (not yet curated)".
 """
 from __future__ import annotations
 
@@ -85,9 +89,16 @@ def role_ok(row: dict, role: str | None) -> bool:
     return row.get("role") in (role, "all")
 
 
+def emittable(row: dict) -> bool:
+    """Only live rows are emitted: merged/retired are skipped, while
+    retire_proposed rows stay live and are therefore still emitted."""
+    return row.get("status") not in ("merged", "retired") and row.get("status") == "live"
+
+
 def select_rows(rows: list[dict], tags: set[str], role: str | None, max_rows: int):
-    """(core_rows, matched_rows). Core rows are live core:true, always in."""
-    live = [r for r in rows if r.get("status") == "live"]
+    """(core_rows, matched_rows). Core rows are live core:true, always in,
+    regardless of tags and role; merged/retired rows are never emitted."""
+    live = [r for r in rows if emittable(r)]
     core = [r for r in live if r.get("core") is True]
     core_ids = {r["id"] for r in core}
     candidates = [r for r in live if r["id"] not in core_ids and role_ok(r, role)]
