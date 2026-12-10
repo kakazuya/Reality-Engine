@@ -226,6 +226,30 @@ def test_p1_does_not_yield_to_p0(tmp_path):
     assert run_until(runner, lambda: (status_of(colab, "primary-p0") or {}).get("state") == "done")
 
 
+# --- OCR worker colab-dir resolution (queue-uploaded copy) ----------------------
+
+def test_ocr_worker_resolve_colab_dir(tmp_path):
+    pytest.importorskip("numpy")
+    pytest.importorskip("pyarrow")
+    import importlib.util
+    worker_path = Path(__file__).resolve().parents[2] / "colab/ar_ocr_worker.py"
+    spec = importlib.util.spec_from_file_location("ar_ocr_worker_t322", worker_path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.resolve_colab_dir("/explicit/path") == Path("/explicit/path")
+    assert mod.resolve_colab_dir(environ={"REALITY_COLAB_DIR": "/env/path"}) \
+        == Path("/env/path")
+    shortcut = tmp_path / "shortcut"
+    shortcut.mkdir()
+    (shortcut / "inputs").mkdir()
+    decoy = tmp_path / "decoy"
+    decoy.mkdir()  # exists but empty
+    assert mod.resolve_colab_dir(environ={}, candidates=[shortcut, decoy]) == shortcut
+    assert mod.resolve_colab_dir(environ={}, candidates=[decoy, shortcut]) == shortcut
+    with pytest.raises(FileNotFoundError):
+        mod.resolve_colab_dir(environ={}, candidates=[tmp_path / "missing"])
+
+
 # --- blind guard ---------------------------------------------------------------
 
 FORBIDDEN = ["2010-01-01", "2015-12-31", "2026-01-01", "2026-06-15",

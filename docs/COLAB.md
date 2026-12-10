@@ -378,7 +378,10 @@ work since its last flush — the OCR worker
 (`colab/ar_ocr_worker.py`, the intended filler) flushes shards every
 `--docs-per-shard` documents and resumes from shards/manifests, which
 is its checkpoint. P0/P1 jobs never yield, and `light`/`none` jobs
-never force a yield (they run alongside anyway).
+never force a yield (they run alongside anyway). A queue-uploaded
+OCR worker may omit `--colab-dir` (it auto-detects the shared folder
+and falls back to the copy of `ar_2010_2020_ocr.ipynb` on Drive for
+its helpers).
 
 **Re-run needed:** priority ordering and yielding live in the runner
 process already running in Colab, so they take effect only after

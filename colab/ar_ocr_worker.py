@@ -17,6 +17,7 @@ same columns as the notebook, method = ocr_doctr. The laptop loader globs shard_
 import argparse
 import hashlib
 import json
+import os
 import sys
 import time
 import zlib
@@ -63,19 +64,56 @@ def load_helpers(colab_dir=None):
     return ns
 
 
+COLAB_DIR_CANDIDATES = (
+    "/content/drive/.shortcut-targets-by-id/17bo9HqA30jsgPkdFkNNU6_X_FAEFmDeB/colab",
+    "/content/drive/MyDrive/InfoDiffusion_archive/colab",
+)
+
+
+def resolve_colab_dir(colab_dir=None, environ=None, candidates=None):
+    """Resolve the shared Colab folder for a queue-uploaded copy.
+
+    Explicit --colab-dir wins, then REALITY_COLAB_DIR, then the T-312
+    auto-detect candidates (first populated, else first existing) --
+    the same mount styles the notebooks resolve. A queue job cannot
+    know which mount its session got, so the path must not be baked
+    into the submitted args.
+    """
+    if colab_dir:
+        return Path(colab_dir)
+    env = environ if environ is not None else os.environ
+    if env.get("REALITY_COLAB_DIR"):
+        return Path(env["REALITY_COLAB_DIR"])
+    cands = [Path(c) for c in candidates] if candidates is not None \
+        else [Path(c) for c in COLAB_DIR_CANDIDATES]
+    for cand in cands:
+        try:
+            if cand.exists() and any(cand.iterdir()):
+                return cand
+        except OSError:
+            continue
+    for cand in cands:
+        if cand.exists():
+            return cand
+    raise FileNotFoundError(
+        "shared Colab folder not found; tried: " + ", ".join(str(c) for c in cands)
+        + ". Pass --colab-dir explicitly.")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--worker", type=int, required=True)
     ap.add_argument("--workers", type=int, required=True)
-    ap.add_argument("--colab-dir", required=True)
+    ap.add_argument("--colab-dir", default=None,
+                    help="shared colab folder (default: auto-detect, T-322)")
     ap.add_argument("--prefix", default="L")
     ap.add_argument("--batch", type=int, default=16)
     ap.add_argument("--dpi", type=int, default=200)
     ap.add_argument("--docs-per-shard", type=int, default=2)
     args = ap.parse_args()
 
-    h = load_helpers(args.colab_dir)
-    colab = Path(args.colab_dir)
+    colab = resolve_colab_dir(args.colab_dir)
+    h = load_helpers(colab)
     queue_dir, out_dir = colab / "outputs" / "ar_ocr_queue", colab / "outputs" / "ar_ocr"
     out_dir.mkdir(parents=True, exist_ok=True)
     if (out_dir / "BLOCKED.txt").exists():
