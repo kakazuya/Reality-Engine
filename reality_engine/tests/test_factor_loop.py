@@ -313,6 +313,57 @@ def test_live_guard_refuses_without_lock(synth_data, tmp_path):
         fl.check_live_guard(spec, locks, looks)
 
 
+def test_live_guard_binds_index_history_file(tmp_path):
+    # D1: a lock made with --index-history refuses a live run with no
+    # file, an absent file, or a different file; a same-hash copy at
+    # another path passes. A lock made without the override refuses a
+    # run that passes one; no-override lock + run is unchanged.
+    spec = _spec(phase="live", lock_id="L-IH-1")
+    sig = fl.locked_signature(spec)
+    locks = tmp_path / "locks"
+    locks.mkdir()
+    looks = tmp_path / "looks.jsonl"
+    ih = tmp_path / "ih.parquet"
+    ih.write_bytes(b"index-history-bytes")
+    (locks / "L-IH-1.json").write_text(json.dumps({
+        "lock_id": "L-IH-1", "engine_signature": sig,
+        "index_history": {"path": str(ih), "name": ih.name,
+                          "size_bytes": ih.stat().st_size,
+                          "sha256": fl._sha256_file(ih)}}), encoding="utf-8")
+    with pytest.raises(fl.LiveGuardError, match="was made with --index-history"):
+        fl.check_live_guard(spec, locks, looks)
+    with pytest.raises(fl.LiveGuardError, match="does not exist"):
+        fl.check_live_guard(spec, locks, looks,
+                            index_history_path=tmp_path / "missing.parquet")
+    other = tmp_path / "other.parquet"
+    other.write_bytes(b"different-bytes")
+    with pytest.raises(fl.LiveGuardError, match="does not match"):
+        fl.check_live_guard(spec, locks, looks, index_history_path=other)
+    copy = tmp_path / "copy.parquet"
+    copy.write_bytes(ih.read_bytes())
+    fl.check_live_guard(spec, locks, looks, index_history_path=copy)  # same hash, other path
+    fl.check_live_guard(spec, locks, looks, index_history_path=ih)  # the locked file itself
+    (locks / "L-IH-1.json").write_text(json.dumps(
+        {"lock_id": "L-IH-1", "engine_signature": sig}), encoding="utf-8")
+    with pytest.raises(fl.LiveGuardError, match="was made without --index-history"):
+        fl.check_live_guard(spec, locks, looks, index_history_path=ih)
+    fl.check_live_guard(spec, locks, looks)  # no-override lock + run: unchanged
+    # Merge-review fixes: an index_history entry without a sha256 is a
+    # broken seal (refused even with no file); a directory is refused as a
+    # guard error, not a PermissionError traceback.
+    (locks / "L-IH-1.json").write_text(json.dumps({
+        "lock_id": "L-IH-1", "engine_signature": sig,
+        "index_history": {"path": str(ih)}}), encoding="utf-8")
+    with pytest.raises(fl.LiveGuardError, match="without a sha256"):
+        fl.check_live_guard(spec, locks, looks)
+    (locks / "L-IH-1.json").write_text(json.dumps({
+        "lock_id": "L-IH-1", "engine_signature": sig,
+        "index_history": {"path": str(ih), "sha256": fl._sha256_file(ih)}}),
+        encoding="utf-8")
+    with pytest.raises(fl.LiveGuardError, match="not a file"):
+        fl.check_live_guard(spec, locks, looks, index_history_path=tmp_path)
+
+
 def test_ledger_append_atomic_and_counted(synth_data, tmp_path):
     led = tmp_path / "ledger"
     pm = tmp_path / "postmortems"
@@ -429,7 +480,7 @@ def test_future_outcome_blocklist_is_case_insensitive():
 # --------------------------------------------------------------------------- #
 def _v2_data(*, end="2021-03-31", price_fn=None, index_fn=None, sectors=None,
              extra_signals=(), start="2020-12-01", value_fn=None,
-             index_series=None):
+             index_series=None, index_history_meta=None, index_proxies=None):
     days = [d.strftime("%Y-%m-%d") for d in pd.bdate_range(start, end)]
     mkt: List[Dict[str, Any]] = []
     for i, d in enumerate(days):
@@ -465,7 +516,9 @@ def _v2_data(*, end="2021-03-31", price_fn=None, index_fn=None, sectors=None,
                         for i, d in enumerate(days)]
     for _name, _series in (index_series or {}).items():
         idx[str(_name)] = [(str(d)[:10], float(v)) for d, v in _series]
-    return fl.build_engine_data_from_frames(pd.DataFrame(sig), pd.DataFrame(mkt), idx)
+    return fl.build_engine_data_from_frames(
+        pd.DataFrame(sig), pd.DataFrame(mkt), idx,
+        index_history_meta=index_history_meta, index_proxies=index_proxies)
 
 
 def _gate_spec(**kw):
@@ -1245,9 +1298,11 @@ def test_stress_window_dates_and_verdict():
 
 
 def test_holdout_window_dates_and_verdict():
-    # T-304: holdout window 2016-07-29..2020-12-31, verdict restricted to
-    # BSE Sensex / BSE IPO (the indices existing for the whole window);
-    # BSE 250 SmallCap is information only.
+    # T-304 + multi-regime coverage rule: holdout window
+    # 2016-07-29..2020-12-31. This synthetic data spans the whole window
+    # for all five indices (from 2015-06-01), so all five count; with
+    # legacy snapshot coverage (NIFTY from 2019) only BSE SENSEX / BSE IPO
+    # count — see test_holdout_fallback_two_indices_when_coverage_incomplete.
     data = _v2_data(start="2015-06-01", end="2021-03-31",
                     price_fn=lambda e, d, i: 100.0,
                     extra_signals=[("2016-06-30", lambda e, k: 100.0 - k),
@@ -1263,10 +1318,11 @@ def test_holdout_window_dates_and_verdict():
     assert res["dates"][-1] <= "2020-12-31"
     verdict = out["verdict"]
     assert verdict["windows"] == ["holdout"]
-    assert set(verdict["indices"]) == {"BSE SENSEX", "BSE IPO"}
-    assert verdict["n_indices"] == 2
-    assert "BSE 250 SMALLCAP" in verdict["info_indices"]
-    assert verdict["passes_all_five"] is False  # only 2 indices assessed
+    assert set(verdict["indices"]) == set(fl.INDEX_NAMES)
+    assert verdict["n_indices"] == 5
+    assert verdict["holdout_all_five"] is True
+    assert "BSE 250 SMALLCAP" not in verdict["info_indices"]
+    assert verdict["passes_all_five"] is False  # flat prices tie every index
     # Legacy-built data (starts after the holdout window) is refused loudly.
     try:
         fl._run_book(spec, _v2_data(), *fl._prepare_signals(spec, _v2_data())[:2])
@@ -1274,6 +1330,240 @@ def test_holdout_window_dates_and_verdict():
     except ValueError as exc:
         raised = str(exc)
     assert raised is not None and "HOLDOUT_MARKET_START" in raised
+
+
+def _index_history_frame(extra_bad_name=None):
+    days = [d.strftime("%Y-%m-%d") for d in pd.bdate_range("2016-07-01", "2021-01-31")]
+    names = ["NIFTY 500", "NIFTY MIDCAP 150", "NIFTY SMALLCAP 250",
+             "BSE Sensex", "BSE 250 SmallCap", "BSE IPO"]
+    rows = []
+    for j, nm in enumerate(names):
+        for i, d in enumerate(days):
+            proxy = ("NIFTY SMALLCAP 250"
+                     if nm == "BSE 250 SmallCap" and d < "2017-12-01" else None)
+            rows.append({"index_name": nm, "date": d, "value": 100.0 + j + i * 0.01,
+                         "kind": "tri", "source": "test", "proxy": proxy})
+    if extra_bad_name:
+        rows.append({"index_name": extra_bad_name, "date": days[0], "value": 1.0,
+                     "kind": "tri", "source": "test", "proxy": None})
+    return pd.DataFrame(rows)
+
+
+def test_index_history_parquet_loader_and_proxies(tmp_path):
+    import hashlib
+    path = tmp_path / "index_history.parquet"
+    _index_history_frame().to_parquet(path, index=False)
+    closes, meta = fl.load_index_history_parquet(path)
+    assert set(closes) == set(fl.INDEX_HISTORY_NAMES)
+    assert closes["NIFTY 500"][0][0] == "2016-07-01"
+    assert closes["BSE SENSEX"][0][0] == "2016-07-01"
+    assert closes["BSE 250 SMALLCAP"][-1][0] == "2021-01-29"  # last business day
+    assert meta["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert meta["size_bytes"] == path.stat().st_size
+    assert meta["series"]["NIFTY 500"]["first_date"] == "2016-07-01"
+    prox = meta["proxies"]["BSE 250 SMALLCAP"]
+    assert prox["proxy"] == "NIFTY SMALLCAP 250"
+    assert prox["last_date"] < "2017-12-01" and prox["n_rows"] > 0
+    assert set(meta["proxies"]) == {"BSE 250 SMALLCAP"}
+    bad = tmp_path / "bad.parquet"
+    _index_history_frame(extra_bad_name="NOPE 999").to_parquet(bad, index=False)
+    with pytest.raises(ValueError, match="unknown index"):
+        fl.load_index_history_parquet(bad)
+
+
+def test_index_history_overlap_assertion_exact_and_loud():
+    days = [d.strftime("%Y-%m-%d") for d in pd.bdate_range("2019-01-01", "2020-12-31")]
+    snap = {nm: [(d, 100.0 + i * 0.01) for i, d in enumerate(days)]
+            for nm in fl.INDEX_HISTORY_NAMES}
+    hist = {nm: list(s) for nm, s in snap.items()}
+    # Extra parquet-only date before the overlap window is fine.
+    hist["NIFTY 500"] = [("2018-12-31", 99.0)] + hist["NIFTY 500"]
+    counts = fl.assert_index_history_overlap(snap, hist)
+    assert counts["NIFTY 500"] == len(days)
+    bad_day = days[len(days) // 2]
+    hist["BSE IPO"] = [(d, v + 1.0 if d == bad_day else v) for d, v in hist["BSE IPO"]]
+    with pytest.raises(ValueError, match="does not match snapshot index_tri") as ei:
+        fl.assert_index_history_overlap(snap, hist)
+    assert "BSE IPO" in str(ei.value) and bad_day in str(ei.value)
+
+
+def test_holdout_fallback_two_indices_when_coverage_incomplete():
+    def _series(lo):
+        return [(d.strftime("%Y-%m-%d"), 100.0)
+                for d in pd.bdate_range(lo, "2021-03-31")]
+    data = _v2_data(start="2015-06-01", end="2021-03-31",
+                    price_fn=lambda e, d, i: 100.0,
+                    extra_signals=[("2016-07-29", lambda e, k: 100.0 - k)],
+                    index_series={
+                        "NIFTY SMALLCAP 250": _series("2019-01-01"),
+                        "NIFTY MIDCAP 150": _series("2019-01-01"),
+                        "BSE 250 SMALLCAP": _series("2017-12-01"),
+                    })
+    out = fl.run_trial(_spec(phase="holdout"), data,
+                       write_ledger=False, write_postmortem=False)
+    assert out["status"] == "ok", out["error"]
+    verdict = out["verdict"]
+    assert set(verdict["indices"]) == {"BSE SENSEX", "BSE IPO"}
+    assert verdict["n_indices"] == 2
+    assert verdict["holdout_all_five"] is False
+    assert "BSE 250 SMALLCAP" in verdict["info_indices"]
+    assert verdict["passes_all_five"] is False
+    assert set(verdict["sub_periods"]) == {
+        "2018-01-01..2019-08-31", "2020-01-01..2020-12-31"}
+
+
+def test_holdout_five_indices_proxies_and_subperiods(tmp_path):
+    import math
+    meta = {"path": "synthetic.parquet", "sha256": "abc123", "size_bytes": 3}
+    proxies = {"BSE 250 SMALLCAP": {
+        "proxy": "NIFTY SMALLCAP 250", "first_date": "2015-06-01",
+        "last_date": "2017-11-30", "n_rows": 630}}
+    data = _v2_data(start="2015-06-01", end="2021-03-31",
+                    price_fn=lambda e, d, i: 100.0,
+                    extra_signals=[("2016-07-29", lambda e, k: 100.0 - k)],
+                    index_history_meta=meta, index_proxies=proxies)
+    spec = _spec(phase="holdout", trial_id="W3-9997")
+    out = fl.run_trial(spec, data, write_ledger=False, write_postmortem=True,
+                       postmortem_dir=tmp_path)
+    assert out["status"] == "ok", out["error"]
+    verdict = out["verdict"]
+    assert verdict["n_indices"] == 5
+    assert verdict["holdout_all_five"] is True
+    assert set(verdict["indices"]) == set(fl.INDEX_NAMES)
+    assert verdict["index_proxies"] == proxies
+    assert verdict["index_history_sha256"] == "abc123"
+    assert out["index_history_sha256"] == "abc123"
+    subs = verdict["sub_periods"]
+    assert list(subs) == ["2018-01-01..2019-08-31", "2020-01-01..2020-12-31"]
+    for cell in subs.values():
+        assert math.isfinite(cell["strategy"]["return"])
+        assert cell["strategy"]["worst_fall"] == cell["strategy"]["max_dd"]
+        assert set(cell["indices"]) == set(fl.INDEX_NAMES)
+        for icell in cell["indices"].values():
+            assert icell["return"] == pytest.approx(0.0)  # flat synthetic index
+            assert icell["worst_fall"] == pytest.approx(0.0)
+    text = Path(out["postmortem"]).read_text(encoding="utf-8")
+    assert "Holdout sub-periods (information only, not pass bars)" in text
+    assert "2018-01-01..2019-08-31" in text and "2020-01-01..2020-12-31" in text
+    assert "BSE 250 SMALLCAP: NIFTY SMALLCAP 250 proxy rows" in text
+    assert "sha256 `abc123`" in text
+    row = fl._ledger_row(spec, data, out["result"], verdict, out["placebos"],
+                         fingerprint="fp", run_id="r",
+                         ran_at="2026-01-01T00:00:00Z", seconds=0.1)
+    assert row["index_history_sha256"] == "abc123"
+    assert row["index_history_path"] == "synthetic.parquet"
+    assert data.fingerprint_parts["index_history_sha256"] == "abc123"
+
+
+def test_index_history_default_off_hashes_and_ledger_schema(synth_data):
+    # Byte-identical default: v1 economics keep their locked hashes and a
+    # default run carries no index-history columns anywhere.
+    body = dict(
+        hypothesis="v1 body", expected="v1 body",
+        score=(("buy_to_prior_holding_3m", 1, 1.0),), n_stocks=20,
+        weighting="equal", phase="prove", cash_rule="none",
+        index_gate={"index": "NIFTY 500", "sma_days": 200, "mode": "all_cash",
+                    "confirm_days": 1},
+        execution={"participation": 0.02, "max_sessions": 10},
+    )
+    assert fl.locked_signature(fl.TrialSpec(**body)) == "e451befc97e3ff85"
+    v1_path = Path("D:/RealityEngine/w3/specs/v1_final_20261211_single.json")
+    if v1_path.exists():
+        raw = json.loads(v1_path.read_text(encoding="utf-8"))
+        item = raw[0] if isinstance(raw, list) else raw
+        spec_v1 = fl.TrialSpec.from_dict(dict(item))
+        assert spec_v1.spec_hash() == "a4f7ee96ceb7"
+        assert fl.locked_signature(spec_v1) == "e451befc97e3ff85"
+    assert synth_data.index_history_meta is None
+    assert synth_data.index_proxies == {}
+    spec = _spec(trial_id="W3-9998")
+    out = fl.run_trial(spec, synth_data, write_ledger=False, write_postmortem=False)
+    assert out["status"] == "ok", out["error"]
+    assert out["index_history_sha256"] is None
+    assert out["verdict"]["index_history_sha256"] is None
+    row = fl._ledger_row(spec, synth_data, out["result"], out["verdict"],
+                         out["placebos"], fingerprint="fp", run_id="r",
+                         ran_at="2026-01-01T00:00:00Z", seconds=0.1)
+    assert "index_history_sha256" not in row
+    assert "index_history_path" not in row
+    assert "index_history_sha256" not in synth_data.fingerprint_parts
+    with pytest.raises(ValueError, match="index_history_path"):
+        fl.run_trial(_spec(), synth_data, index_history_path=Path("x.parquet"),
+                     write_ledger=False, write_postmortem=False)
+
+
+def test_lock_strategy_binds_index_history_hash(tmp_path, monkeypatch):
+    import hashlib
+    import subprocess
+    from reality_engine.research import strategy_check as sc
+    spec = _spec()
+    spec_json = tmp_path / "spec.json"
+    spec_json.write_text(json.dumps([spec.to_dict()]), encoding="utf-8")
+    locks = tmp_path / "locks"
+    ih = tmp_path / "idx.parquet"
+    ih.write_bytes(b"fake-parquet-bytes")
+
+    class _Res:
+        returncode = 0
+        stdout = "{}\n"
+        stderr = ""
+
+    def fake_run(cmd, capture_output=True, text=True):
+        if cmd[3] == "lock":
+            locks.mkdir(parents=True, exist_ok=True)
+            (locks / "vtest9.json").write_text(
+                json.dumps({"lock_version": "vtest9", "spec_sha256": "x"}),
+                encoding="utf-8")
+        else:
+            rec_p = locks / "vtest9.json"
+            rec = json.loads(rec_p.read_text(encoding="utf-8"))
+            rec["record_sha256"] = sc._record_sha256(rec)
+            rec_p.write_text(json.dumps(rec), encoding="utf-8")
+        return _Res()
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    rc = fl.lock_strategy(spec_json, "vtest9", tmp_path / "snap.duckdb",
+                          tmp_path / "panel.parquet", [], locks,
+                          index_history_path=ih)
+    assert rc == 0
+    rec = json.loads((locks / "vtest9.json").read_text(encoding="utf-8"))
+    want = hashlib.sha256(b"fake-parquet-bytes").hexdigest()
+    assert rec["index_history"]["sha256"] == want
+    assert sc._record_payload(rec)["index_history_sha256"] == want
+    assert rec["record_sha256"] == sc._record_sha256(rec)
+    # Legacy records carry no index-history key, so their sealed payload
+    # (and record_sha256) is unchanged.
+    assert "index_history_sha256" not in sc._record_payload(
+        {"lock_id": "v1", "spec_sha256": "x"})
+
+
+def test_index_covers_window_gap_at_window_start():
+    # D2: a gap straddling the window start counts. Last pre-window date
+    # 2016-07-20, next 2016-09-05 (47 days) across lo=2016-07-29; seeding
+    # prev=None missed this and wrongly reported coverage.
+    lo, hi = "2016-07-29", "2020-12-31"
+
+    def _data(series):
+        return _v2_data(start="2015-06-01", end="2021-03-31",
+                        price_fn=lambda e, d, i: 100.0,
+                        index_series={"NIFTY 500": series})
+
+    gapped = [("2016-07-20", 100.0)] + [
+        (d.strftime("%Y-%m-%d"), 100.0)
+        for d in pd.bdate_range("2016-09-05", "2021-01-31")]
+    assert fl._index_covers_window(_data(gapped), "NIFTY 500", lo, hi) is False
+    dense = [(d.strftime("%Y-%m-%d"), 100.0)
+             for d in pd.bdate_range("2016-07-01", "2021-01-31")]
+    assert fl._index_covers_window(_data(dense), "NIFTY 500", lo, hi) is True
+    late = [(d.strftime("%Y-%m-%d"), 100.0)
+            for d in pd.bdate_range("2016-08-01", "2021-01-31")]
+    assert fl._index_covers_window(_data(late), "NIFTY 500", lo, hi) is False
+    # A gap straddling the window end counts too: last in-window date 40
+    # days before `hi`, next date 3 days after it.
+    end_gap = [(d.strftime("%Y-%m-%d"), 100.0)
+               for d in pd.bdate_range("2016-07-01", "2020-11-20")] + [
+        ("2021-01-04", 100.0), ("2021-01-05", 100.0)]
+    assert fl._index_covers_window(_data(end_gap), "NIFTY 500", lo, hi) is False
 
 
 def test_extended_warmup_legacy_truncation_reproduces_old_gate():

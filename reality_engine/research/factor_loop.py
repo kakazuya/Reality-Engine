@@ -93,6 +93,23 @@ HOLDOUT_MARKET_START = "2014-01-01"
 HOLDOUT_INDEX_START = "2014-01-01"
 HOLDOUT_INDICES: Tuple[str, ...] = ("BSE SENSEX", "BSE IPO")
 HOLDOUT_INFO_INDICES: Tuple[str, ...] = ("BSE 250 SMALLCAP",)
+# Optional --index-history override (multi-regime protocol): index TRI
+# series read from a parquet instead of the snapshot's ``index_tri``.
+# Default off: spec hashes, engine fingerprint, ledger rows/schema, locks
+# and NAVs of stored trials are unchanged (not a byte claim). On dates both
+# sources cover (2019-01-01..2026-12-04, INDEX_HISTORY.md) the parquet must
+# match the snapshot exactly or the build fails loudly.
+INDEX_HISTORY_NAMES: Tuple[str, ...] = (*INDEX_NAMES, REGIME_INDEX)
+INDEX_OVERLAP_START = "2019-01-01"
+INDEX_OVERLAP_END = "2026-12-04"
+# Holdout sub-periods (information only, never pass bars): the 2018
+# small-cap fall and the 2020 crash/recovery.
+HOLDOUT_SUBPERIODS: Tuple[Tuple[str, str], ...] = (
+    ("2018-01-01", "2019-08-31"),
+    ("2020-01-01", "2020-12-31"),
+)
+# A verdict index "covers" the holdout window only with no gap over this.
+INDEX_COVERAGE_MAX_GAP_DAYS = 31
 DATA_END = "2026-12-31"
 WINDOWS: Dict[str, Tuple[str, str]] = {
     "learn": ("2021-01-01", "2023-12-31"),
@@ -1754,6 +1771,12 @@ class EngineData:
     # corr_skip selection and reused after. None until then (default off
     # paths never build it).
     corr_ret_mat: Optional[np.ndarray] = None
+    # --index-history override provenance (None/empty when off, so default
+    # builds and fingerprints are unchanged): meta from
+    # load_index_history_parquet (path + sha256 + series spans) and the
+    # per-index proxy rows found in that file, keyed by canonical name.
+    index_history_meta: Optional[Dict[str, Any]] = None
+    index_proxies: Dict[str, Any] = dataclasses.field(default_factory=dict)
 
     @property
     def all_days(self) -> List[str]:
@@ -1857,6 +1880,202 @@ def _value_matrix(daily_market: pd.DataFrame, ctx: Any) -> Optional[np.ndarray]:
     return mat
 
 
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(8 * 1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def load_index_history_parquet(
+    path: Path,
+    *,
+    start: Optional[str] = None,
+    end: Optional[str] = None,
+) -> Tuple[Dict[str, List[Tuple[str, float]]], Dict[str, Any]]:
+    """Load index TRI series from an index-history parquet (``--index-history``).
+
+    Expected columns ``index_name, date, value, kind, source, proxy`` with
+    names ``NIFTY 500``, ``NIFTY MIDCAP 150``, ``NIFTY SMALLCAP 250``,
+    ``BSE Sensex``, ``BSE 250 SmallCap``, ``BSE IPO`` (any case). Returns
+    ``(closes, meta)`` where ``closes`` is keyed by the canonical snapshot
+    names (the five ``INDEX_NAMES`` plus ``NIFTY 500``) exactly like
+    ``forward_backtest.load_index_closes_from_duckdb``, and ``meta`` carries
+    the file path/sha256/size, per-series spans and the proxy rows found
+    (e.g. BSE 250 SmallCap before 2017-12-01 = NIFTY SMALLCAP 250 proxy).
+    Non-TRI rows, unknown names, duplicate (index, date) rows and missing
+    series raise ``ValueError`` — the override must never silently degrade.
+    """
+    path = Path(path)
+    if not path.exists():
+        raise FileNotFoundError(f"index-history parquet not found: {path}")
+    df = pd.read_parquet(path)
+    required = {"index_name", "date", "value", "kind", "source", "proxy"}
+    missing_cols = sorted(required - set(df.columns))
+    if missing_cols:
+        raise ValueError(
+            f"index-history parquet {path} lacks columns {missing_cols}; "
+            f"need {sorted(required)}")
+    aliases = {name.upper(): name for name in INDEX_HISTORY_NAMES}
+    dates_all = pd.to_datetime(df["date"]).dt.strftime("%Y-%m-%d")
+    lo = str(start)[:10] if start else None
+    hi = str(end)[:10] if end else None
+    closes: Dict[str, List[Tuple[str, float]]] = {name: [] for name in INDEX_HISTORY_NAMES}
+    seen: Dict[str, set] = {name: set() for name in INDEX_HISTORY_NAMES}
+    kinds: Dict[str, set] = {name: set() for name in INDEX_HISTORY_NAMES}
+    sources: Dict[str, set] = {name: set() for name in INDEX_HISTORY_NAMES}
+    proxy_rows: Dict[str, List[Tuple[str, str]]] = {name: [] for name in INDEX_HISTORY_NAMES}
+    for raw_name, d, v, kind, source, proxy in zip(
+            df["index_name"], dates_all, df["value"], df["kind"], df["source"], df["proxy"]):
+        key = str(raw_name).strip().upper()
+        if key not in aliases:
+            raise ValueError(
+                f"index-history parquet {path} has unknown index {raw_name!r}; "
+                f"expected names from {sorted(set(INDEX_HISTORY_NAMES))}")
+        if str(kind).strip().lower() != "tri":
+            raise ValueError(
+                f"index-history parquet {path}: {raw_name!r} on {d} has "
+                f"kind {kind!r}, expected 'tri'")
+        fv = _finite(v)
+        if fv is None or fv <= 0.0:
+            raise ValueError(
+                f"index-history parquet {path}: {raw_name!r} on {d} has "
+                f"invalid value {v!r}")
+        canon = aliases[key]
+        if d in seen[canon]:
+            raise ValueError(
+                f"index-history parquet {path}: duplicate row for {canon} on {d}")
+        seen[canon].add(d)
+        kinds[canon].add(str(kind))
+        if source is not None and not (isinstance(source, float) and math.isnan(source)):
+            sources[canon].add(str(source))
+        if proxy is not None and not (isinstance(proxy, float) and math.isnan(proxy)) \
+                and str(proxy).strip() not in ("", "None", "nan"):
+            proxy_rows[canon].append((d, str(proxy).strip()))
+        if lo is not None and d < lo:
+            continue
+        if hi is not None and d > hi:
+            continue
+        closes[canon].append((d, float(fv)))
+    for name in INDEX_HISTORY_NAMES:
+        if not closes[name]:
+            raise ValueError(
+                f"index-history parquet {path} has no {'rows in range ' + str(lo) + '..' + str(hi) if lo or hi else 'rows'} "
+                f"for {name}; the override must supply every index the engine loads")
+        closes[name] = sorted(closes[name])
+    proxies: Dict[str, Any] = {}
+    for name, rows in proxy_rows.items():
+        if rows:
+            rows_sorted = sorted(rows)
+            proxies[name] = {
+                "proxy": ";".join(sorted({p for _, p in rows})),
+                "first_date": rows_sorted[0][0],
+                "last_date": rows_sorted[-1][0],
+                "n_rows": len(rows),
+            }
+    meta: Dict[str, Any] = {
+        "path": str(path),
+        "sha256": _sha256_file(path),
+        "size_bytes": path.stat().st_size,
+        "n_rows": int(sum(len(v) for v in closes.values())),
+        "series": {
+            name: {
+                "first_date": closes[name][0][0],
+                "last_date": closes[name][-1][0],
+                "n_rows": len(closes[name]),
+                "kinds": sorted(kinds[name]),
+                "sources": sorted(sources[name]),
+            }
+            for name in INDEX_HISTORY_NAMES
+        },
+        "proxies": proxies,
+    }
+    return closes, meta
+
+
+def assert_index_history_overlap(
+    snapshot_closes: Mapping[str, Sequence[Tuple[Any, Any]]],
+    history_closes: Mapping[str, Sequence[Tuple[Any, Any]]],
+    *,
+    start: str = INDEX_OVERLAP_START,
+    end: str = INDEX_OVERLAP_END,
+) -> Dict[str, int]:
+    """Fail loudly unless the parquet equals ``index_tri`` on common dates.
+
+    Only dates both sources cover inside ``start..end`` are compared (the
+    parquet may fill snapshot gaps); on those dates values must be exactly
+    equal (INDEX_HISTORY.md: relative difference 0.0). Returns the number
+    of common dates compared per index.
+    """
+    def _by_date(series: Sequence[Tuple[Any, Any]]) -> Dict[str, float]:
+        out: Dict[str, float] = {}
+        for d, v in series or []:
+            ds = str(d)[:10]
+            fv = _finite(v)
+            if fv is not None and start <= ds <= end:
+                out[ds] = float(fv)
+        return out
+
+    counts: Dict[str, int] = {}
+    problems: List[str] = []
+    for name in INDEX_HISTORY_NAMES:
+        snap = _by_date((snapshot_closes or {}).get(name, []))
+        hist = _by_date((history_closes or {}).get(name, []))
+        common = sorted(set(snap) & set(hist))
+        if not common:
+            problems.append(f"{name}: no common dates in {start}..{end}")
+            continue
+        counts[name] = len(common)
+        bad = [(d, snap[d], hist[d]) for d in common if snap[d] != hist[d]]
+        if bad:
+            d0, s0, h0 = bad[0]
+            problems.append(
+                f"{name}: {len(bad)} mismatching common dates in {start}..{end} "
+                f"(first {d0}: snapshot {s0!r} != index-history {h0!r})")
+    if problems:
+        raise ValueError(
+            "index-history parquet does not match snapshot index_tri on the "
+            "overlap (" + INDEX_OVERLAP_START + ".." + INDEX_OVERLAP_END + "): "
+            + "; ".join(problems))
+    return counts
+
+
+def _index_covers_window(data: EngineData, name: str, lo: str, hi: str) -> bool:
+    """True when ``name`` has data spanning the whole ``lo..hi`` window.
+
+    Spanning means the series starts on/before ``lo``, ends on/after
+    ``hi``, and has no in-window gap over ``INDEX_COVERAGE_MAX_GAP_DAYS``.
+    """
+    pairs = sorted(_series_by_date(_index_series_for(data, name)).items())
+    if not pairs or pairs[0][0] > lo or pairs[-1][0] < hi:
+        return False
+    # Seed with the last date on/before the window start so a gap
+    # straddling `lo` is measured, not skipped. No such date means the
+    # series does not cover the window start (already excluded above,
+    # kept explicit fail-closed).
+    prev = None
+    for d, _ in pairs:
+        if d <= lo:
+            prev = d
+        else:
+            break
+    if prev is None:
+        return False
+    for d, _ in pairs:
+        if d <= lo:
+            continue
+        # The first date after `hi` closes the window, so a gap straddling
+        # `hi` is measured too.
+        gap = (datetime.date.fromisoformat(d) - datetime.date.fromisoformat(prev)).days
+        if gap > INDEX_COVERAGE_MAX_GAP_DAYS:
+            return False
+        prev = d
+        if d >= hi:
+            break
+    return True
+
+
 def build_engine_data_from_frames(
     panel: pd.DataFrame,
     daily_market: pd.DataFrame,
@@ -1865,8 +2084,15 @@ def build_engine_data_from_frames(
     snapshot_name: str = "synthetic",
     tax_rules: Optional[Sequence[Dict[str, Any]]] = None,
     need_atr: bool = False,
+    index_history_meta: Optional[Mapping[str, Any]] = None,
+    index_proxies: Optional[Mapping[str, Any]] = None,
 ) -> EngineData:
-    """Build engine data from in-memory frames (synthetic tests, demos)."""
+    """Build engine data from in-memory frames (synthetic tests, demos).
+
+    ``index_history_meta``/``index_proxies`` (both default off) attach
+    ``--index-history`` provenance to synthetic frames so verdict, ledger
+    and fingerprint paths see the same fields as a parquet build.
+    """
     prep = _normalize_panel(panel)
     idx: Dict[str, List[Tuple[str, float]]] = {}
     for name, pairs in (index_closes or {}).items():
@@ -1876,15 +2102,23 @@ def build_engine_data_from_frames(
         daily_market, idx, signals_df=None, need_atr=need_atr,
         need_regime_bench=True, phases=("prove",),
     )
+    parts: Dict[str, Any] = {"snapshot_name": snapshot_name, "source": "frames"}
+    ih_meta = dict(index_history_meta) if index_history_meta else None
+    if ih_meta:
+        parts["index_history"] = ih_meta.get("path")
+        parts["index_history_sha256"] = ih_meta.get("sha256")
     return EngineData(
         panel=prep, ctx=ctx, index_closes=idx,
         tax_rules=list(tax_rules) if tax_rules else None,
         snapshot_name=snapshot_name,
-        fingerprint_parts={"snapshot_name": snapshot_name, "source": "frames"},
+        fingerprint_parts=parts,
         isin_to_entity=_isin_entity_map(prep),
         panel_meta=_panel_meta(prep),
         adv_sessions_mat=_adv_sessions_matrix(daily_market, ctx),
         value_mat=_value_matrix(daily_market, ctx),
+        index_history_meta=ih_meta,
+        index_proxies={str(k): dict(v) if isinstance(v, Mapping) else v
+                       for k, v in (index_proxies or {}).items()},
     )
 
 
@@ -1951,6 +2185,7 @@ def build_engine_data(
     need_atr: bool = False,
     market_start: str = MARKET_START,
     index_start: str = INDEX_START,
+    index_history_path: Optional[Path] = None,
 ) -> EngineData:
     """Load snapshot + panel read-only, join extras PIT, build cached matrices.
 
@@ -1958,6 +2193,16 @@ def build_engine_data(
     2019-01-01). Pass ``EARLY_MARKET_START`` / ``EARLY_INDEX_START`` for
     extended warm-up (stress phase): ADV20 and close-based SMAs are then
     valid well before 2019-07-01, subject to each index's own history.
+
+    ``index_history_path`` (optional, default off = legacy snapshot build;
+    with it off, spec hashes, the trial fingerprint, ledger rows/schema,
+    locks and NAVs are unchanged): read every index series from that
+    parquet instead of the
+    snapshot's ``index_tri``, after asserting exact equality with the
+    snapshot on the common overlap dates (2019-01-01..2026-12-04). The
+    full parquet history is loaded (the legacy warm-up slices still apply
+    downstream for non-extended specs); its path/sha256 go into
+    ``fingerprint_parts`` so the trial fingerprint and ledger bind it.
     """
     snapshot = Path(snapshot)
     panel_path = Path(panel_path)
@@ -1975,6 +2220,17 @@ def build_engine_data(
         tax_rules = load_tax_rules(con)
     finally:
         con.close()
+    ih_meta: Optional[Dict[str, Any]] = None
+    ih_proxies: Dict[str, Any] = {}
+    if index_history_path is not None:
+        hist_closes, ih_meta = load_index_history_parquet(
+            Path(index_history_path), end=DATA_END)
+        overlap_counts = assert_index_history_overlap(index_closes, hist_closes)
+        ih_meta["overlap_start"] = INDEX_OVERLAP_START
+        ih_meta["overlap_end"] = INDEX_OVERLAP_END
+        ih_meta["overlap_n_common"] = overlap_counts
+        ih_proxies = dict(ih_meta.get("proxies") or {})
+        index_closes = hist_closes
     isin_map = _isin_entity_map(prep)
     for xp in extra_feature_paths or ():
         extra = pd.read_parquet(Path(xp))
@@ -1993,12 +2249,18 @@ def build_engine_data(
         "cache": str(_cache_path(Path(cache_dir), snapshot, str(market_start)[:10])),
         "market_start": str(market_start)[:10], "index_start": str(index_start)[:10],
     }
+    if ih_meta is not None:
+        parts["index_history"] = ih_meta.get("path")
+        parts["index_history_sha256"] = ih_meta.get("sha256")
+        parts["index_history_mtime"] = _mtime(Path(index_history_path)) if index_history_path else None
     return EngineData(
         panel=prep, ctx=ctx, index_closes=index_closes, tax_rules=tax_rules,
         snapshot_name=snapshot.name, fingerprint_parts=parts,
         isin_to_entity=isin_map, panel_meta=_panel_meta(prep),
         adv_sessions_mat=_adv_sessions_matrix(daily, ctx),
         value_mat=_value_matrix(daily, ctx),
+        index_history_meta=ih_meta,
+        index_proxies=ih_proxies,
     )
 
 
@@ -4246,12 +4508,18 @@ def _index_stats_between(
 def compute_verdict(spec: TrialSpec, data: EngineData, result: Mapping[str, Any]) -> Dict[str, Any]:
     """BEATEN only if CAGR >, Sharpe > and DD no deeper in every window.
 
-    Holdout (T-304) assesses only ``HOLDOUT_INDICES`` (the indices that
-    exist for the whole 2016-07-29..2020-12-31 window); the other indices
-    are reported under ``info_indices`` without counting toward
-    ``n_beaten``. ``passes_all_five`` keeps its literal meaning (all five
-    FRAMEWORK indices beaten), so a holdout book can at most beat 2.
+    Holdout (T-304, multi-regime protocol): when every one of the five
+    indices has data for the whole 2016-07-29..2020-12-31 window (e.g. via
+    ``--index-history``), all five count toward ``n_beaten``/``n_indices``
+    and any proxy rows are recorded under ``index_proxies``. Otherwise the
+    legacy behaviour is kept: only ``HOLDOUT_INDICES`` (BSE SENSEX, BSE IPO)
+    count, the rest are information only, and ``n_indices`` says so.
+    ``passes_all_five`` keeps its literal meaning (all five beaten), so a
+    legacy-coverage holdout book can at most beat 2. Holdout also reports
+    ``sub_periods`` (2018 small-cap fall, 2020 crash/recovery: book vs each
+    index return and worst fall) as information, never as pass bars.
     """
+    holdout_all_five = False
     if spec.phase == "live":
         windows = ("live",)
         verdict_indices = INDEX_NAMES
@@ -4260,7 +4528,12 @@ def compute_verdict(spec: TrialSpec, data: EngineData, result: Mapping[str, Any]
         verdict_indices = INDEX_NAMES
     elif spec.phase == "holdout":
         windows = ("holdout",)
-        verdict_indices = HOLDOUT_INDICES
+        _hlo, _hhi = WINDOWS["holdout"]
+        if all(_index_covers_window(data, _nm, _hlo, _hhi) for _nm in INDEX_NAMES):
+            verdict_indices = INDEX_NAMES
+            holdout_all_five = True
+        else:
+            verdict_indices = HOLDOUT_INDICES
     else:
         windows = ("learn", "check", "prove")
         verdict_indices = INDEX_NAMES
@@ -4294,9 +4567,10 @@ def compute_verdict(spec: TrialSpec, data: EngineData, result: Mapping[str, Any]
         if beaten_all:
             n_beaten += 1
     # Information-only indices for holdout (T-304): stats over the part of
-    # the window where the index exists; never counted in n_beaten.
+    # the window where the index exists; never counted in n_beaten. Only
+    # when all five do not cover the window (legacy coverage).
     info_indices: Dict[str, Dict[str, Any]] = {}
-    if spec.phase == "holdout":
+    if spec.phase == "holdout" and not holdout_all_five:
         for _nm in HOLDOUT_INFO_INDICES:
             _ist = _index_window_stats(data, _nm, "holdout")
             info_indices[_nm] = {
@@ -4304,6 +4578,38 @@ def compute_verdict(spec: TrialSpec, data: EngineData, result: Mapping[str, Any]
                             "index": _ist, "beaten": False},
                 "note": "information only: index exists from 2017-12-01, "
                         "stats cover 2017-12-01..2020-12-31 within the window",
+            }
+    # Proxy rows (from --index-history): which index rows are a stated
+    # proxy for another index, e.g. BSE 250 SMALLCAP before 2017-12-01.
+    _proxies_all = getattr(data, "index_proxies", {}) or {}
+    index_proxies: Dict[str, Any] = {
+        str(k): (dict(v) if isinstance(v, Mapping) else v)
+        for k, v in _proxies_all.items() if str(k) in INDEX_NAMES
+    }
+    # Holdout sub-periods: book vs each index, return + worst fall.
+    # Information only — never pass bars, never counted in n_beaten.
+    sub_periods: Dict[str, Any] = {}
+    if spec.phase == "holdout":
+        for _lo, _hi in HOLDOUT_SUBPERIODS:
+            _keep = [i for i, d in enumerate(dates) if _lo <= str(d)[:10] <= _hi]
+            _sd = [str(dates[i])[:10] for i in _keep]
+            _sn = nav_at[_keep] if _keep else np.empty(0)
+            _sst = _slice_stats(_sd, _sn)
+            _sret = float(_sn[-1] / _sn[0] - 1.0) if len(_sn) >= 2 and _sn[0] > 0 else float("nan")
+            _idx_sub: Dict[str, Any] = {}
+            for _nm in INDEX_NAMES:
+                _ist2 = _index_stats_between(data, _nm, _lo, _hi)
+                _gm = _ist2.get("gross_multiple")
+                _idx_sub[_nm] = {
+                    "index": _ist2,
+                    "return": float(_gm - 1.0) if _gm is not None and math.isfinite(float(_gm)) else float("nan"),
+                    "worst_fall": _ist2.get("max_dd"),
+                }
+            sub_periods[f"{_lo}..{_hi}"] = {
+                "start": _lo, "end": _hi,
+                "strategy": {**_sst, "return": _sret, "worst_fall": _sst.get("max_dd")},
+                "indices": _idx_sub,
+                "note": "information only; not a pass bar",
             }
     # Strongest assessed index by CAGR in the ledger window.
     ledger_window = spec.phase if spec.phase in ("live", "stress", "holdout") else "prove"
@@ -4325,6 +4631,10 @@ def compute_verdict(spec: TrialSpec, data: EngineData, result: Mapping[str, Any]
         "n_beaten": int(n_beaten),
         "n_indices": int(len(verdict_indices)),
         "info_indices": info_indices,
+        "index_proxies": index_proxies,
+        "holdout_all_five": bool(holdout_all_five),
+        "sub_periods": sub_periods,
+        "index_history_sha256": str((getattr(data, "index_history_meta", None) or {}).get("sha256") or "") or None,
         "passes_all_five": bool(n_beaten == len(INDEX_NAMES)),
         "strongest_index": strongest,
         "strongest_cagr": strongest_cagr,
@@ -4439,6 +4749,12 @@ def _ledger_row(
         "v3_multi_session_share": float("nan"), "v3_dropped_buy_value_inr": float("nan"),
         "v3_dropped_buy_orders": 0, "v3_forced_sell_orders": 0,
     }
+    # --index-history provenance: columns added only when the override was
+    # used, so default-off ledger rows keep their exact legacy schema.
+    _ih = getattr(data, "index_history_meta", None) or {}
+    if _ih.get("sha256"):
+        row["index_history_path"] = _ih.get("path")
+        row["index_history_sha256"] = _ih.get("sha256")
     if error or result is None or verdict is None:
         return row
     dates = list(result["dates"])
@@ -4648,6 +4964,36 @@ def _write_postmortem_file(
         f"Indices beaten in every window: **{verdict['n_beaten']}/{verdict.get('n_indices', 5)}**; passes all five: **{verdict['passes_all_five']}**.",
         f"Strongest index (ledger window): `{verdict['strongest_index']}` CAGR {_pct(verdict['strongest_cagr'])}.",
         "",
+    ]
+    if verdict.get("index_history_sha256"):
+        lines.append(
+            f"Index history (--index-history): sha256 `{verdict['index_history_sha256']}` "
+            f"(from `{(getattr(data, 'index_history_meta', None) or {}).get('path')}`).")
+    _prox = verdict.get("index_proxies") or {}
+    if _prox:
+        lines.append("Index proxy rows (stated proxies, not native history):")
+        for _pn in sorted(_prox):
+            _pi = _prox[_pn] if isinstance(_prox[_pn], Mapping) else {}
+            lines.append(
+                f"- {_pn}: {_pi.get('proxy')} proxy rows {_pi.get('first_date')}..{_pi.get('last_date')} "
+                f"({ _pi.get('n_rows')} rows; e.g. BSE 250 SmallCap before 2017-12-01 = NIFTY SMALLCAP 250 proxy).")
+    if verdict.get("sub_periods"):
+        lines += [
+            "",
+            "## Holdout sub-periods (information only, not pass bars)",
+            "",
+            "| Sub-period | Series | Return | Worst fall |",
+            "|---|---|---|---|",
+        ]
+        for _lab in verdict["sub_periods"]:
+            _sub = verdict["sub_periods"][_lab]
+            _ss = _sub.get("strategy") or {}
+            lines.append(f"| {_lab} | Strategy (after cost and tax) | {_pct(_ss.get('return'))} | {_pct(_ss.get('worst_fall'))} |")
+            for _nm in INDEX_NAMES:
+                _cell = (_sub.get("indices") or {}).get(_nm) or {}
+                lines.append(f"| {_lab} | {_nm} | {_pct(_cell.get('return'))} | {_pct(_cell.get('worst_fall'))} |")
+        lines.append("")
+    lines += [
         "## By calendar year (after-tax strategy vs strongest index, total return)",
         "",
         "| Year | Strategy | Index |",
@@ -4871,7 +5217,8 @@ def _live_looks_for(lock_id: str, live_looks: Path) -> int:
 
 
 def check_live_guard(spec: TrialSpec, locks_dir: Path = DEFAULT_LOCK_DIR,
-                     live_looks: Path = DEFAULT_LIVE_LOOKS) -> None:
+                     live_looks: Path = DEFAULT_LIVE_LOOKS,
+                     index_history_path: Optional[Path] = None) -> None:
     """Refuse any window touching 2026 unless a matching lock record allows ONE look.
 
     Rules (Shivam: 2026 is looked at once per locked version): the lock record
@@ -4879,6 +5226,14 @@ def check_live_guard(spec: TrialSpec, locks_dir: Path = DEFAULT_LOCK_DIR,
     :func:`locked_signature` (a record without one never authorises a run);
     and no live look may be logged for that lock id yet (a second look needs
     a new locked version).
+
+    Index-history binding (``--index-history``, default off): when the lock
+    record carries an ``index_history`` file entry, the run must pass that
+    file (``index_history_path``) and its sha256 must equal the locked
+    sha256 — a missing file, a different file, or no file refuses (a
+    same-hash copy at another path passes). A lock made without the
+    override refuses a run that passes one. Locks without the entry plus
+    runs without it are unchanged.
     """
     lo, hi = run_window(spec)
     if hi < "2026-01-01" and spec.phase != "live":
@@ -4899,6 +5254,31 @@ def check_live_guard(spec: TrialSpec, locks_dir: Path = DEFAULT_LOCK_DIR,
             if sig != locked_signature(spec):
                 raise LiveGuardError(
                     f"live spec differs from the locked strategy (signature {locked_signature(spec)} vs {sig})")
+            locked_ih = rec.get("index_history")
+            locked_ih_sha = locked_ih.get("sha256") if isinstance(locked_ih, Mapping) else None
+            if locked_ih is not None and not locked_ih_sha:
+                raise LiveGuardError(
+                    f"lock record {cand} has an index_history entry without a sha256; "
+                    "re-lock with the engine lock command")
+            if locked_ih_sha:
+                if index_history_path is None:
+                    raise LiveGuardError(
+                        f"lock {lock_id!r} was made with --index-history (sha256 {locked_ih_sha}); "
+                        "pass that file (--index-history) for the live run")
+                ih_path = Path(index_history_path)
+                if not ih_path.is_file():
+                    raise LiveGuardError(
+                        f"index-history file passed for the live run does not exist or is not a file: {ih_path}")
+                actual_ih_sha = _sha256_file(ih_path)
+                if actual_ih_sha != locked_ih_sha:
+                    raise LiveGuardError(
+                        f"index-history file {ih_path} (sha256 {actual_ih_sha}) does not match "
+                        f"the lock record's index-history sha256 ({locked_ih_sha}); "
+                        "refusing substituted input")
+            elif index_history_path is not None:
+                raise LiveGuardError(
+                    f"lock {lock_id!r} was made without --index-history; refusing a live run "
+                    f"that passes one ({index_history_path})")
             if _live_looks_for(lock_id, Path(live_looks)) > 0:
                 raise LiveGuardError(
                     f"lock {lock_id!r} already had its one 2026 look (see {live_looks}); a second look needs a new locked version")
@@ -4956,9 +5336,27 @@ def run_trial(
     write_postmortem: bool = True,
     market_start: Optional[str] = None,
     index_start: Optional[str] = None,
+    index_history_path: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    """Run one trial end to end; errors still get a ledger row and post-mortem."""
-    check_live_guard(spec, Path(locks_dir), Path(live_looks))
+    """Run one trial end to end; errors still get a ledger row and post-mortem.
+
+    ``index_history_path`` (default off) is forwarded to ``build_engine_data``
+    when data is built here; with pre-built ``data`` it raises, so the
+    override can never be silently ignored. The live guard binds the
+    override file to the lock (see :func:`check_live_guard`): the effective
+    path is the parameter, or the pre-built data's recorded path.
+    """
+    if data is not None and index_history_path is not None:
+        raise ValueError(
+            "run_trial got both data and index_history_path; build the data "
+            "with build_engine_data(..., index_history_path=...) instead")
+    effective_ih_path: Optional[Path] = index_history_path
+    if effective_ih_path is None and data is not None:
+        _ih_meta = getattr(data, "index_history_meta", None) or {}
+        if _ih_meta.get("path"):
+            effective_ih_path = Path(str(_ih_meta["path"]))
+    check_live_guard(spec, Path(locks_dir), Path(live_looks),
+                     index_history_path=Path(effective_ih_path) if effective_ih_path else None)
     t0 = time.perf_counter()
     if data is None:
         if snapshot is None or panel_path is None:
@@ -4970,6 +5368,7 @@ def run_trial(
             extra_feature_paths=extra_feature_paths, cache_dir=Path(cache_dir), need_atr=need_atr,
             market_start=market_start or _ms,
             index_start=index_start or _is,
+            index_history_path=Path(index_history_path) if index_history_path else None,
         )
     if spec.phase == "live":
         log_live_look(spec, Path(live_looks))
@@ -5010,6 +5409,7 @@ def run_trial(
         "postmortem": str(pm_path) if pm_path else None,
         "n_beaten": (verdict or {}).get("n_beaten"), "passes_all_five": (verdict or {}).get("passes_all_five"),
         "strongest_index": (verdict or {}).get("strongest_index"),
+        "index_history_sha256": str((getattr(data, "index_history_meta", None) or {}).get("sha256") or "") or None,
         "placebo_p": (placebos or {}).get("placebo_p"),
         "verdict": verdict, "placebos": placebos, "result": result,
     }
@@ -5034,9 +5434,19 @@ def run_trials(
     write_postmortem: bool = True,
     market_start: Optional[str] = None,
     index_start: Optional[str] = None,
+    index_history_path: Optional[Path] = None,
 ) -> List[Dict[str, Any]]:
-    """Batch API: build data once, run every spec (threads when workers > 1)."""
+    """Batch API: build data once, run every spec (threads when workers > 1).
+
+    ``index_history_path`` (default off) builds the shared data with the
+    index-history override (see ``build_engine_data``); with pre-built
+    ``data`` it raises rather than being silently ignored.
+    """
     specs = list(specs)
+    if data is not None and index_history_path is not None:
+        raise ValueError(
+            "run_trials got both data and index_history_path; build the data "
+            "with build_engine_data(..., index_history_path=...) instead")
     if data is None and specs:
         if snapshot is None or panel_path is None:
             raise ValueError("run_trials needs data or both snapshot and panel_path")
@@ -5047,6 +5457,7 @@ def run_trials(
             extra_feature_paths=extra_feature_paths, cache_dir=Path(cache_dir), need_atr=need_atr,
             market_start=market_start or _ms,
             index_start=index_start or _is,
+            index_history_path=Path(index_history_path) if index_history_path else None,
         )
     kw = dict(data=data, cache_dir=Path(cache_dir), ledger_dir=Path(ledger_dir),
               postmortem_dir=Path(postmortem_dir), locks_dir=Path(locks_dir),
@@ -5315,12 +5726,15 @@ def run_grid_expanded(
 
 
 def lock_strategy(spec_path: Path, version: str, snapshot: Path, panel: Path,
-                  extra_features: Sequence[Path], locks_dir: Path) -> int:
+                  extra_features: Sequence[Path], locks_dir: Path,
+                  index_history_path: Optional[Path] = None) -> int:
     """Write the lock record the 2026 guard needs.
 
     The independent checker (`strategy_check lock`) writes the record with the
     recomputed numbers and the input hashes; this adds the engine signature of
-    the spec so that only this exact strategy can run in 2026, once.
+    the spec so that only this exact strategy can run in 2026, once. When
+    ``index_history_path`` is given (default off), its file record is added
+    before sealing, so the seal binds the index-history input hash.
     """
     import subprocess
     import sys
@@ -5349,6 +5763,17 @@ def lock_strategy(spec_path: Path, version: str, snapshot: Path, panel: Path,
     rec["lock_id"] = version
     rec["engine_signature"] = locked_signature(spec)
     rec["engine_signature_fields_excluded"] = sorted(LOCK_SIGNATURE_EXCLUDE)
+    if index_history_path is not None:
+        _ih_path = Path(index_history_path).resolve()
+        if not _ih_path.exists():
+            print(json.dumps({"status": "error",
+                              "error": f"index-history parquet not found: {_ih_path}"}))
+            return 3
+        rec["index_history"] = {
+            "path": str(_ih_path), "name": _ih_path.name,
+            "size_bytes": _ih_path.stat().st_size,
+            "sha256": _sha256_file(_ih_path),
+        }
     rec_path.write_text(json.dumps(rec, indent=1, sort_keys=True), encoding="utf-8")
     seal = subprocess.run([sys.executable, "-m", "reality_engine.research.strategy_check", "seal",
                            str(rec_path)], capture_output=True, text=True)
@@ -5376,6 +5801,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     run_p.add_argument("--locks-dir", type=Path, default=DEFAULT_LOCK_DIR)
     run_p.add_argument("--live-looks", type=Path, default=DEFAULT_LIVE_LOOKS)
     run_p.add_argument("--lock-id", default=None)
+    run_p.add_argument("--index-history", type=Path, default=None,
+                       help="index TRI parquet read instead of snapshot index_tri "
+                            "(overlap asserted exact; default off = legacy snapshot)")
     run_p.add_argument("--workers", type=int, default=1)
     run_p.add_argument("--no-ledger", action="store_true")
     run_p.add_argument("--no-postmortem", action="store_true")
@@ -5386,11 +5814,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     lock_p.add_argument("--snapshot", type=Path, required=True)
     lock_p.add_argument("--panel", type=Path, required=True)
     lock_p.add_argument("--extra-feature", type=Path, action="append", default=[])
+    lock_p.add_argument("--index-history", type=Path, default=None,
+                        help="bind this index-history parquet hash into the sealed lock record")
     lock_p.add_argument("--locks-dir", type=Path, default=DEFAULT_LOCK_DIR)
     args = ap.parse_args(argv)
     if args.cmd == "lock":
         return lock_strategy(args.spec, args.version, args.snapshot, args.panel,
-                             args.extra_feature, args.locks_dir)
+                             args.extra_feature, args.locks_dir,
+                             index_history_path=args.index_history)
     raw = json.loads(Path(args.specs).read_text(encoding="utf-8"))
     items = raw["specs"] if isinstance(raw, dict) else raw
     specs: List[TrialSpec] = []
@@ -5406,6 +5837,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             ledger_dir=args.ledger_dir, postmortem_dir=args.postmortem_dir,
             locks_dir=args.locks_dir, live_looks=args.live_looks,
             write_ledger=not args.no_ledger, write_postmortem=not args.no_postmortem,
+            index_history_path=args.index_history,
         )
     except LiveGuardError as exc:
         print(json.dumps({"status": "refused", "error": str(exc)}))
@@ -5417,6 +5849,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "trial_id": r["trial_id"], "status": r["status"], "error": r["error"],
             "n_beaten": r["n_beaten"], "passes_all_five": r["passes_all_five"],
             "strongest_index": r["strongest_index"], "placebo_p": r["placebo_p"],
+            "index_history_sha256": r.get("index_history_sha256"),
             "seconds": r["seconds"], "postmortem": r["postmortem"],
             "v2_days_in_cash": ((r.get("result") or {}).get("v2") or {}).get("days_in_cash"),
             "v2_daily_trades": ((r.get("result") or {}).get("v2") or {}).get("daily_trades"),
