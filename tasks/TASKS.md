@@ -104,6 +104,7 @@ One row per line, kept in its section.
 - T-298 | OPEN W7 | P1 | W7-propagation: shock propagation engine and 2021-2025 trials (learn 2021-2023, check 2024-2025) predicting W2 forecaster errors and growth/price moves | accept: python -c "import pathlib,sys;sys.exit(0 if pathlib.Path('reality_engine/research/ontology_propagation.py').exists() and pathlib.Path('reality_engine/tests/test_ontology_propagation.py').exists() else 1)" | from: OBJECTIVE W7, Shivam 9 Dec | opened 2026-12-09
 - T-309 | OPEN | P2 | W8 Colab item 1 GPU forecaster xgb-gpu attribution placebo batch | accept: Shivam Run-all on A100 produces forecaster attribution placebo outputs on Drive | from: manual | opened 2026-12-10
 - T-312 | OPEN W2 | P1 | Colab notebooks: drop all-NaN W7 placeholder columns before the stage-0 W7 merge; auto-detect the shared Drive folder | accept: python -c "import json;[json.load(open(p,encoding='utf-8')) for p in ('colab/forecaster_gpu.ipynb','colab/ar_2010_2020_ocr.ipynb','colab/ar_2010_2020_text.ipynb')]" | from: manual | opened 2026-12-10
+- T-314 | OPEN W2 | P1 | W2 annual forecaster variant (4Q/8Q on annual lines) for a 2016-2020 history, survivorship-safe universe | accept: python -m pytest -q reality_engine/tests/test_growth_forecaster.py | from: manual | opened 2026-12-10
 
 ## Machines
 
