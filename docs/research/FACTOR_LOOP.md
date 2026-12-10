@@ -1373,3 +1373,21 @@ sleeves serialised exactly as in `TrialSpec.to_dict()`), and its
 spec, so the `engine_signature` this command adds is the signature a
 checker-only computation would produce (see "Independent check of
 sleeve books").
+
+## Plan 12 feature builder (10 Dec 2026, no trial run)
+
+`reality_engine/research/plan12_features.py` builds the six pre-registered
+Plan 12 signals (`mom_12_1`, `neg_vol_252`, `high52_prox`,
+`deliv_shift_20_120`, `deal_net_63_to_adv`, `sast_net_126`) as one
+extra-feature parquet per snapshot/panel pair, point-in-time as of each
+panel date, with a coverage JSON beside it. Definitions, sources,
+entity mapping, blind-period guard (no holdout rows before 2016-01-01),
+output paths and coverage numbers: `docs/research/PLAN12_FEATURES.md`.
+No `factor_loop run` was made by the builder. Fix rounds (Plan 12
+amendments 1-2): the builder applies the price-hygiene NaN rules
+(single returns beyond +900%/-90%, gaps over 60 days, unexplained
+`cum_price_factor` changes with no `corp_action` ex-date within 3
+sessions, and null-`factor` consolidation/split/bonus corp_action rows
+in the window) to all six
+features, adds `px_hygiene_fail`, and loads prices/delivery from
+2014-01-01; both parquets were rebuilt in place at the same paths.
