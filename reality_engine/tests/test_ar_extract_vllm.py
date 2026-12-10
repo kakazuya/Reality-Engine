@@ -161,7 +161,10 @@ FIXED_TIME = "2026-12-10T00:00:00Z"
 
 def test_page_selection_picks_statement_and_operating_pages():
     doc = make_doc()
-    picked = ext.select_pages(doc["pages"])
+    # v2 selector (named config): statement/operating pages in, contents out.
+    # The wide default adds a prose bucket (T-313 r2), covered in
+    # test_ar_extract_ember.py.
+    picked = ext.select_pages(doc["pages"], selector="v2")
     assert 10 in picked and 11 in picked and 20 in picked
     assert 3 not in picked
     assert picked == sorted(picked)
