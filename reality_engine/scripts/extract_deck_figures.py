@@ -403,7 +403,14 @@ def parse_number(s):
     v = float(tok.replace(",", "").rstrip(".") or "nan")
     # Bracket-negative with a trailing unit: '(17.8)%' and '(463) Bps' are both negative (F20 check 2, 10 Dec 2026).
     t = re.sub(r"(bps|%|cr|mn|lakhs?|crores?)?\s*$", "", s, flags=re.I).rstrip()
-    return -abs(v) if t.startswith("(") and t.endswith(")") else v
+    if t.startswith("(") and t.endswith(")"):
+        return -abs(v)
+    # Bracket closing right after the number, unit/descriptor after it: '(179) Bps YoY', '(9.5)% YoY', '(0.09)x',
+    # '(9.7)pp' (truth_2026-12-12 check 1, 11 Dec 2026). A unit INSIDE the bracket followed by words ('(41.1%) share')
+    # stays positive: those are explanatory brackets (F20 check 2 adjudicated them by eye).
+    if re.match(r"^\(\s*-?\d[\d,]*\.?\d*\s*\)", s):
+        return -abs(v)
+    return v
 
 
 def parse_facts(output):

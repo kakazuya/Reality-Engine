@@ -29,6 +29,8 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--db", default=str(DATA / "deck_figures.db"))
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--how", default="bracket_unit_parse_fix",
+                    help="label logged in facts_sign_fix.how (v2 = descriptor-after-unit rule, 11 Dec 2026)")
     a = ap.parse_args()
     con = sqlite3.connect(a.db, timeout=60)
     t0 = time.time()
@@ -40,7 +42,7 @@ def main():
     with con:
         con.execute(DDL)
         con.executemany("INSERT OR IGNORE INTO facts_sign_fix VALUES (?,?,?,?,?,?)",
-                        [(rid, raw, v, nv, "bracket_unit_parse_fix", now) for rid, raw, v, nv in fix])
+                        [(rid, raw, v, nv, a.how, now) for rid, raw, v, nv in fix])
         con.executemany("UPDATE facts SET value = ? WHERE rowid = ? AND value > 0", [(nv, rid) for rid, _, _, nv in fix])
     print(f"fixed {len(fix):,} rows; logged in facts_sign_fix")
 

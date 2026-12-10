@@ -15,6 +15,10 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(x.parse_number("(463) Bps"), -463.0)   # bracket-negative with trailing unit (F20 check 2)
         self.assertEqual(x.parse_number("(17.8)%"), -17.8)
         self.assertEqual(x.parse_number("(41.1%) share"), 41.1)  # explanatory bracket, not a sign
+        self.assertEqual(x.parse_number("(179) Bps YoY"), -179.0)   # descriptor after the unit (12-12 check 1)
+        self.assertEqual(x.parse_number("(9.5)% YoY"), -9.5)
+        self.assertEqual(x.parse_number("(0.09)x"), -0.09)
+        self.assertEqual(x.parse_number("(9.7)pp"), -9.7)
         self.assertEqual(x.parse_number("₹4.8"), 4.8)
         self.assertEqual(x.parse_number("18.2%"), 18.2)
         self.assertEqual(x.parse_number("9,7"), 9.7)        # decimal comma
