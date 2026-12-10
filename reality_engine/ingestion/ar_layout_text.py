@@ -27,13 +27,22 @@ import urllib.request
 from pathlib import Path
 
 __all__ = [
-    "LAYOUT_METHOD", "words_to_row_lines", "rebuild_page_text",
-    "rebuild_pdf_pages", "render_page_png", "fetch_pdf",
+    "LAYOUT_METHOD", "STORED_TEXT_METHOD", "words_to_row_lines",
+    "rebuild_page_text", "rebuild_pdf_pages", "rebuild_all_pages",
+    "pdf_page_count", "render_page_png", "fetch_pdf",
 ]
 
 # Stamped as page method / text_source for rebuilt pages so every row
 # traces to the layout rebuild (read-provenance: which text was read).
-LAYOUT_METHOD = "text_layer_layout"
+# T-313 r5: the value is now ``pdf_layout`` (was ``text_layer_layout``
+# in r3/r4); pages read from the stored text layer because no PDF was
+# available carry ``stored_text`` so the fallback is never silent.
+LAYOUT_METHOD = "pdf_layout"
+
+# Page method / text_source for pages kept from the stored text layer
+# when the PDF could not be fetched or rebuilt (T-313 r5). Such docs
+# are listed in the runner's ``needs_layout_redo`` file.
+STORED_TEXT_METHOD = "stored_text"
 
 # Same word re-occurring within this x-distance (pt) on the same row is
 # an overprinted copy (REGAL draws each word ~5 times within a few pt),
@@ -113,6 +122,27 @@ def rebuild_pdf_pages(pdf_path: str | Path,
         doc.close()
 
 
+def pdf_page_count(pdf_path: str | Path) -> int:
+    """Number of pages in a PDF (0 for an unreadable/empty file)."""
+    import pymupdf
+
+    path = Path(pdf_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"PDF not found: {path}")
+    doc = pymupdf.open(path)
+    try:
+        return int(len(doc))
+    finally:
+        doc.close()
+
+
+def rebuild_all_pages(pdf_path: str | Path) -> dict[int, str]:
+    """Layout-rebuilt texts for every page of a PDF, 1-based keys.
+    Used when a doc has no stored pages at all (worklist-only docs):
+    the fetched PDF is then the only page source."""
+    return rebuild_pdf_pages(pdf_path, range(1, pdf_page_count(pdf_path) + 1))
+
+
 def render_page_png(pdf_path: str | Path, page_no: int, *,
                     dpi: int = 170) -> bytes:
     """Render one 1-based page to PNG bytes (the image reading path for
@@ -142,10 +172,17 @@ def fetch_pdf(url: str, dest: str | Path, *, timeout_s: int = 120,
     if dest.is_file() and dest.stat().st_size > 10000 and not overwrite:
         return dest
     dest.parent.mkdir(parents=True, exist_ok=True)
-    req = urllib.request.Request(
-        str(url),
-        headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                               "RealityEngine-research"})
+    # Generic browser UA + Referer, matching config.BSE_HEADERS: BSE
+    # returns 403 for non-browser agents (measured T-313 r5, 11 Dec 2026).
+    from urllib.parse import urlparse
+    parsed = urlparse(str(url))
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                             "AppleWebKit/537.36 (KHTML, like Gecko) "
+                             "Chrome/120.0.0.0 Safari/537.36",
+               "Accept": "application/pdf, */*"}
+    if parsed.netloc:
+        headers["Referer"] = f"{parsed.scheme}://{parsed.netloc}/"
+    req = urllib.request.Request(str(url), headers=headers)
     with urllib.request.urlopen(req, timeout=int(timeout_s)) as resp:
         data = resp.read()
     if not data.startswith(b"%PDF-"):

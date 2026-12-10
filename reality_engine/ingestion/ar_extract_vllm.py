@@ -479,6 +479,19 @@ def norm_text(text: Any) -> str:
 _NUM_RE = re.compile(r"^\(?-?[\d,]*\d[\d,]*(\.\d+)?\)?%?$")
 
 
+# Printed dash/nil cells (T-313 check-2 decision, 11 Dec 2026): an atom
+# whose printed value is one of these is a genuinely printed nil, kept
+# with value NULL and value_kind='nil_dash' — never 0, never dropped
+# for being a dash. Graders treat such rows as P (present), not W.
+NIL_DASH_VALUES = frozenset({"-", "--", "–", "—", "−", "nil"})
+
+
+def is_nil_dash_value(value_text: Any) -> bool:
+    """True when the printed value text is a dash/nil cell."""
+    s = norm_text(value_text).strip().rstrip(".").strip().lower()
+    return s in NIL_DASH_VALUES
+
+
 def parse_value(value_text: Any) -> float | None:
     """Printed value -> float in the PRINTED unit (no conversion). Parentheses
     mean negative. A dash/nil or any non-numeric text gives None."""
@@ -713,8 +726,11 @@ def validate_rows(raw_rows: list, doc: dict, *, model_version: str,
             drop("unit_missing")
             continue
         # NEW:<words> facts are kept even with unit "" (labelled, off-list).
-        value = parse_value(value_text)
-        if value is None and _NUM_RE.match(value_text.replace(" ", "")):
+        # Dash/nil decision (check-2): kept with value NULL (never 0)
+        # and value_kind='nil_dash' below, never dropped as unparseable.
+        nil_dash = is_nil_dash_value(value_text)
+        value = None if nil_dash else parse_value(value_text)
+        if value is None and not nil_dash and _NUM_RE.match(value_text.replace(" ", "")):
             drop("value_unparseable")
             continue
         segment = norm_text(item.get("segment"))
@@ -754,7 +770,7 @@ def validate_rows(raw_rows: list, doc: dict, *, model_version: str,
             "entity_scope": entity_scope,
             "segment": segment,
             "is_total": is_total,
-            "value_kind": ("flow" if period_kind in ("current_year", "previous_year") else "stock") if is_new else ("stock" if measure in STOCK_MEASURES else "flow"),
+            "value_kind": "nil_dash" if nil_dash else (("flow" if period_kind in ("current_year", "previous_year") else "stock") if is_new else ("stock" if measure in STOCK_MEASURES else "flow")),
             "statement": statement,
             "period_end_date": period_end_date,
             "period_end_date_reason": norm_text(item.get("period_end_date_reason")),
@@ -1799,7 +1815,9 @@ def build_extract_store(out: str | Path, shard_paths: Iterable[Path],
     ``build_run``) from Colab extraction shards into a NEW file ``out``.
     Rows are sorted by (isin, doc_id, page, measure, basis, period_kind,
     segment), inserted in 50,000-row batches with indexes created after the
-    load. Duplicate extraction keys keep the first row. Every row is loaded
+    load. Duplicate extraction keys keep the first row, except that a
+    ``pdf_layout`` re-read supersedes a ``stored_text`` row for the same
+    key (T-313 r5 redo). Every row is loaded
     as ``unverified`` whatever the shard claimed."""
     out = Path(out)
     _guard_out_path(out)
@@ -1828,6 +1846,28 @@ def build_extract_store(out: str | Path, shard_paths: Iterable[Path],
             _r.setdefault("restated", "")
     stats = {"rows": 0, "duplicates_dropped": 0, "outcomes": 0, "restated": 0}
     stats["restated"] = apply_restated_flags(raw_rows, raw_rows)
+    # Dedupe identical extraction keys (first row kept), except that a
+    # pdf_layout re-read supersedes the stored_text row it replaces for
+    # the same key (T-313 r5 --redo-stored-text; literals are the
+    # ar_layout_text LAYOUT_METHOD/STORED_TEXT_METHOD values, kept
+    # literal so this module stays standalone for the notebook).
+    _best: dict[tuple, dict] = {}
+    _order: list[tuple] = []
+    for _r in raw_rows:
+        _key = (str(_r.get("doc_id") or ""), int(_r.get("page") or 0),
+                str(_r.get("measure") or ""), str(_r.get("basis") or ""),
+                str(_r.get("period_kind") or ""), str(_r.get("segment") or ""),
+                str(_r.get("entity_scope") or ""), str(_r.get("value_text") or ""),
+                str(_r.get("read_model") or ""), str(_r.get("prompt_fp") or ""))
+        if _key not in _best:
+            _best[_key] = _r
+            _order.append(_key)
+        else:
+            stats["duplicates_dropped"] += 1
+            if (str(_best[_key].get("text_source") or "") == "stored_text"
+                    and str(_r.get("text_source") or "") == "pdf_layout"):
+                _best[_key] = _r
+    deduped_rows = [_best[k] for k in _order]
     tmp = Path(str(out) + ".tmp")
     _drop_sidecars(tmp)
     db = sqlite3.connect(str(tmp))
@@ -1842,7 +1882,6 @@ def build_extract_store(out: str | Path, shard_paths: Iterable[Path],
         db.execute(_CREATE_ATOMS)
         db.execute(_CREATE_REVIEW)
         batch: list[tuple] = []
-        seen: set[tuple] = set()
 
         def flush() -> None:
             nonlocal batch
@@ -1852,16 +1891,7 @@ def build_extract_store(out: str | Path, shard_paths: Iterable[Path],
                 stats["rows"] += len(batch)
                 batch = []
 
-        for r in raw_rows:
-            key = (str(r.get("doc_id") or ""), int(r.get("page") or 0),
-                   str(r.get("measure") or ""), str(r.get("basis") or ""),
-                   str(r.get("period_kind") or ""), str(r.get("segment") or ""),
-                   str(r.get("entity_scope") or ""), str(r.get("value_text") or ""),
-                   str(r.get("read_model") or ""), str(r.get("prompt_fp") or ""))
-            if key in seen:
-                stats["duplicates_dropped"] += 1
-                continue
-            seen.add(key)
+        for r in deduped_rows:
             reason = str(r.get("status_reason") or "")
             if "_read_unverified" not in reason:
                 reason = ("colab_vllm_read_unverified;loader_forced_unverified"

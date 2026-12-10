@@ -38,6 +38,22 @@ rotations and per-doc timings are appended to ``ember_run_log.jsonl`` in
 the shards dir (the manifest parquet schema is shared with Colab and
 stays unchanged).
 
+Streaming PDF fetch (T-313 r5): the layout rebuild needs each doc's PDF,
+but fetching all 36,365 up front does not fit the disk. With a
+``StreamingPdfCache`` (CLI ``--pdf-cache-dir``, default
+``D:/RealityEngine/pdf_cache_ar``) one prefetch thread keeps the next
+K docs' PDFs (K = ``--pdf-prefetch-ahead``, default 2x workers) in the
+cache dir, verifies sha256 where the text store knows it
+(``documents.pdf_sha256``), and each PDF is deleted once its doc's
+shard is written. Retained cache bytes are capped
+(``--pdf-cache-max-gb``, default 3 GB; committed PDFs never exceed the
+cap). A doc whose PDF cannot be fetched is still read from stored
+text, but its rows carry ``text_source='stored_text'`` (layout pages
+carry ``'pdf_layout'``) and the doc is listed in
+``needs_layout_redo.jsonl`` in the shards dir for a later redo pass —
+the fallback is never silent. Docs with no stored pages at all (worklist-only
+docs) are rebuilt from every PDF page when their PDF arrives.
+
 Trial mode (rule: test labels on random ARs first): ``pick_trial_docs``
 draws the seeded random sample (seed 23, gold docs excluded) and
 ``prepare_prompts`` writes each doc's full prompt chunk plus a
@@ -48,12 +64,16 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import random
 import re
 import subprocess
 import threading
 import time
+import urllib.error
+import urllib.request
+import uuid
 import zlib
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
@@ -69,6 +89,8 @@ __all__ = [
     "docs_from_text_db", "build_assignment", "write_assignment",
     "load_assignment", "pick_trial_docs", "prepare_prompts",
     "run_ember_extraction", "safe_stem", "main",
+    "StreamingPdfCache", "PdfFetchError", "sha256_file",
+    "default_pdf_fetcher", "layout_rebuilt_doc",
 ]
 
 EMBER_READER = "ar-extract-ember"
@@ -345,6 +367,484 @@ def default_transports(*, reply_dir: str | Path | None = None,
 
 
 # --------------------------------------------------------------------------- #
+# Streaming PDF cache (T-313 r5): bounded-disk prefetch for layout text
+# --------------------------------------------------------------------------- #
+#
+# Sources (measured 11 Dec 2026, see checks/T313_pdf_stream.md): every
+# one of the 36,365 worklist rows carries a BSE ``pdf_url``
+# (www.bseindia.com/bseplus/AnnualReport/<scrip>/<file_key>.pdf) and
+# ``downloadable=1``; the text store holds ``pdf_sha256`` for all
+# 33,758 docs it covers (the other 2,607 worklist docs have no stored
+# pages and no known sha). ``corporate_documents`` local paths point at
+# another host's disk (0 of its AR overlaps exist here); its per-symbol
+# mirror lives on Drive (gdrive:InfoDiffusion_archive/pdfs/<SYMBOL>/).
+# The cache therefore fetches the BSE URL per doc, verifies the sha
+# where known, and deletes the file after the doc's shard is written.
+
+
+class PdfFetchError(RuntimeError):
+    """One PDF fetch attempt failed. ``status`` is the HTTP status when
+    known; ``transient`` false means the cache must not retry (404,
+    non-PDF body, single file larger than the whole cache cap)."""
+
+    def __init__(self, message: str, *, status: int | None = None,
+                 transient: bool = True):
+        super().__init__(message)
+        self.status = status
+        self.transient = bool(transient)
+
+
+def sha256_file(path: str | Path) -> str:
+    """Hex sha256 of a file, read in 1 MiB chunks (bounded memory)."""
+    h = hashlib.sha256()
+    with Path(path).open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+# Generic browser UA (no personal/project-identifying details), matching
+# the project's BSE_HEADERS convention in reality_engine/config.py: BSE
+# returns 403 for non-browser agents (measured 11 Dec 2026 r5 probe:
+# BSE_HEADERS-style headers 200, plain research agent 403).
+PDF_USER_AGENT = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                  "AppleWebKit/537.36 (KHTML, like Gecko) "
+                  "Chrome/120.0.0.0 Safari/537.36")
+
+
+def default_pdf_fetcher(url: str, dest: str | Path, *,
+                        timeout_s: int = 120,
+                        limit_bytes: int | None = None) -> int:
+    """Stream one PDF from ``url`` to ``dest`` (bounded memory); returns
+    bytes written. Raises PdfFetchError on HTTP errors, a non-PDF body,
+    or a body larger than ``limit_bytes`` (the cache cap). The cache
+    supplies a ``.part`` dest, so a failed attempt leaves no committed
+    file behind. User-Agent is generic (no personal details)."""
+    dest = Path(dest)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    from urllib.parse import urlparse
+    parsed = urlparse(str(url))
+    origin = f"{parsed.scheme}://{parsed.netloc}/" if parsed.netloc else ""
+    req = urllib.request.Request(str(url), headers={
+        "User-Agent": PDF_USER_AGENT,
+        "Accept": "application/pdf, */*",
+        "Accept-Language": "en-US,en;q=0.9",
+        **({"Referer": origin} if origin else {}),
+    })
+    try:
+        resp = urllib.request.urlopen(req, timeout=int(timeout_s))
+    except urllib.error.HTTPError as exc:
+        raise PdfFetchError(f"HTTP {exc.code} fetching {url}",
+                            status=int(exc.code),
+                            transient=(int(exc.code) >= 500 or int(exc.code) == 429)) from exc
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise PdfFetchError(f"fetch failed for {url}: {exc}") from exc
+    written = 0
+    with resp:
+        status = int(getattr(resp, "status", 200) or 200)
+        if status >= 400:
+            raise PdfFetchError(f"HTTP {status} fetching {url}", status=status,
+                                transient=(status >= 500 or status == 429))
+        with dest.open("wb") as fh:
+            while True:
+                chunk = resp.read(256 * 1024)
+                if not chunk:
+                    break
+                if written == 0 and not chunk.startswith(b"%PDF-"):
+                    raise PdfFetchError(f"not a PDF from {url} (bad magic)",
+                                        transient=False)
+                written += len(chunk)
+                if limit_bytes is not None and written > int(limit_bytes):
+                    raise PdfFetchError(
+                        f"PDF from {url} exceeds cache cap ({written} > "
+                        f"{int(limit_bytes)} bytes)", transient=False)
+                fh.write(chunk)
+    return written
+
+
+@dataclass
+class _PdfEntry:
+    path: Path
+    size: int
+    seq: int
+    pinned: bool = False
+
+
+class StreamingPdfCache:
+    """Bounded streaming cache of annual-report PDFs for layout text.
+
+    One prefetch thread (``start_prefetch``) fetches docs in runner
+    order but only ``prefetch_ahead`` (K) docs past the highest doc a
+    worker has taken, so the resident set stays near K files. Workers
+    call ``get(doc)`` (pinning the entry); the runner calls
+    ``release(doc_id)`` after the doc's shard is written, which deletes
+    the file. Committed PDFs never exceed ``max_bytes`` retained bytes:
+    committing a file evicts the oldest unpinned entries first, and a
+    file that cannot fit even then is rejected. When the doc carries a
+    known sha (``pdf_sha256``/``sha256_hash``) the fetched bytes must
+    match it or the file is rejected as ``sha_mismatch``. The fetcher
+    is injectable: ``fetcher(url, dest, timeout_s=, limit_bytes=)``.
+    """
+
+    def __init__(self, cache_dir: str | Path, *,
+                 max_bytes: int = 3_000_000_000,
+                 fetcher: Callable | None = None,
+                 retries: int = 3, backoff_s: float = 2.0,
+                 rate_limit_s: float = 0.5, timeout_s: int = 120,
+                 prefetch_ahead: int | None = None,
+                 clock: Callable[[], float] = time.monotonic,
+                 sleeper: Callable[[float], None] = time.sleep):
+        self.cache_dir = Path(cache_dir)
+        data_dir = (Path(__file__).resolve().parents[1] / "data").resolve()
+        resolved = self.cache_dir.resolve()
+        if resolved == data_dir or data_dir in resolved.parents:
+            raise ValueError(
+                f"refusing to use the live data dir as PDF cache: {cache_dir}")
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        self.max_bytes = int(max_bytes)
+        self.fetcher = fetcher or default_pdf_fetcher
+        self.retries = max(1, int(retries))
+        self.backoff_s = float(backoff_s)
+        self.rate_limit_s = float(rate_limit_s)
+        self.timeout_s = int(timeout_s)
+        self.prefetch_ahead = (None if prefetch_ahead is None
+                               else max(1, int(prefetch_ahead)))
+        self._clock = clock
+        self._sleeper = sleeper
+        self._cond = threading.Condition()
+        self._entries: dict[str, _PdfEntry] = {}
+        self._results: dict[str, dict] = {}
+        self._inflight: set[str] = set()
+        self._seq = 0
+        self._order: dict[str, int] = {}
+        self._consumed_upto = 0
+        self._ahead = self.prefetch_ahead
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._rate_lock = threading.Lock()
+        self._last_fetch_start: float | None = None
+        self._fetched = 0
+        self._fetch_failures = 0
+        self._sha_mismatch = 0
+        self._evicted = 0
+        self._deleted_after_shard = 0
+        self._fetch_seconds_total = 0.0
+        self._peak_bytes = 0
+
+    # -- identity / accounting ------------------------------------------- #
+
+    def path_for(self, doc: dict) -> Path:
+        """Cache path for a doc: ``<file_key>.pdf`` (the layout dir
+        convention), falling back to a safe stem of the doc_id."""
+        key = str(doc.get("file_key") or "").strip()
+        stem = safe_stem(key) if key else safe_stem(str(doc.get("doc_id") or "doc"))
+        return self.cache_dir / f"{stem}.pdf"
+
+    @staticmethod
+    def _expected_sha(doc: dict) -> str:
+        return str(doc.get("pdf_sha256") or doc.get("sha256_hash") or "").strip().lower()
+
+    def bytes_used(self) -> int:
+        with self._cond:
+            return sum(e.size for e in self._entries.values())
+
+    def present_doc_ids(self) -> set[str]:
+        with self._cond:
+            return set(self._entries)
+
+    def stats(self) -> dict:
+        with self._cond:
+            used = sum(e.size for e in self._entries.values())
+        return {
+            "cache_dir": str(self.cache_dir),
+            "max_bytes": self.max_bytes,
+            "bytes_used": used,
+            "peak_bytes": self._peak_bytes,
+            "fetched": self._fetched,
+            "fetch_failed": self._fetch_failures,
+            "sha_mismatch": self._sha_mismatch,
+            "evicted": self._evicted,
+            "deleted_after_shard": self._deleted_after_shard,
+            "fetch_seconds_total": round(self._fetch_seconds_total, 3),
+            "seconds_per_fetch": (round(self._fetch_seconds_total / self._fetched, 3)
+                                  if self._fetched else 0),
+            "prefetch_ahead": self._ahead,
+        }
+
+    # -- internals -------------------------------------------------------- #
+
+    def _throttle(self) -> None:
+        if self.rate_limit_s <= 0:
+            return
+        with self._rate_lock:
+            now = self._clock()
+            if self._last_fetch_start is not None:
+                wait = self.rate_limit_s - (now - self._last_fetch_start)
+                if wait > 0:
+                    self._sleeper(wait)
+            self._last_fetch_start = self._clock()
+
+    def _evict_oldest_unpinned_locked(self) -> bool:
+        victim_id = None
+        victim_seq = None
+        for doc_id, entry in self._entries.items():
+            if entry.pinned:
+                continue
+            if victim_seq is None or entry.seq < victim_seq:
+                victim_id, victim_seq = doc_id, entry.seq
+        if victim_id is None:
+            return False
+        entry = self._entries.pop(victim_id)
+        entry.path.unlink(missing_ok=True)
+        self._evicted += 1
+        return True
+
+    def _result(self, doc: dict, status: str, *, path: Path | None = None,
+                nbytes: int = 0, seconds: float = 0.0, actual_sha: str = "",
+                error: str = "") -> dict:
+        return {
+            "doc_id": str(doc.get("doc_id") or ""),
+            "status": status,
+            "path": str(path) if path else "",
+            "bytes": int(nbytes),
+            "seconds": round(float(seconds), 3),
+            "url": str(doc.get("pdf_url") or ""),
+            "expected_sha256": self._expected_sha(doc),
+            "actual_sha256": actual_sha,
+            "error": error,
+        }
+
+    def _ensure_inner(self, doc: dict) -> dict:
+        doc_id = str(doc.get("doc_id") or "")
+        final = self.path_for(doc)
+        expected = self._expected_sha(doc)
+        # Already resident (possibly from a previous run in this dir):
+        # verify the sha when known, else drop and refetch once below.
+        if final.is_file() and final.stat().st_size > 0:
+            actual = sha256_file(final) if expected else ""
+            if not expected or actual == expected:
+                with self._cond:
+                    if doc_id not in self._entries:
+                        self._seq += 1
+                        self._entries[doc_id] = _PdfEntry(
+                            final, final.stat().st_size, self._seq)
+                    entry = self._entries[doc_id]
+                    self._peak_bytes = max(
+                        self._peak_bytes,
+                        sum(e.size for e in self._entries.values()))
+                return self._result(doc, "cached", path=entry.path,
+                                    nbytes=entry.size, actual_sha=actual)
+            final.unlink(missing_ok=True)
+            with self._cond:
+                self._entries.pop(doc_id, None)
+        url = str(doc.get("pdf_url") or "").strip()
+        if not url:
+            self._fetch_failures += 1
+            return self._result(doc, "failed", error="no pdf_url for doc")
+        last_error = ""
+        for attempt in range(1, self.retries + 1):
+            part = self.cache_dir / f".{final.stem}.part-{uuid.uuid4().hex[:8]}"
+            t0 = self._clock()
+            try:
+                self._throttle()
+                self.fetcher(url, part, timeout_s=self.timeout_s,
+                             limit_bytes=self.max_bytes)
+            except PdfFetchError as exc:
+                part.unlink(missing_ok=True)
+                last_error = str(exc)
+                if not exc.transient or attempt >= self.retries:
+                    break
+                self._sleeper(self.backoff_s * (2 ** (attempt - 1)))
+                continue
+            except Exception as exc:  # noqa: BLE001 - injected fetchers
+                part.unlink(missing_ok=True)
+                last_error = str(exc)
+                if attempt >= self.retries:
+                    break
+                self._sleeper(self.backoff_s * (2 ** (attempt - 1)))
+                continue
+            seconds = self._clock() - t0
+            if not part.is_file() or part.stat().st_size <= 0:
+                part.unlink(missing_ok=True)
+                last_error = f"empty fetch from {url}"
+                break
+            actual = sha256_file(part) if expected else ""
+            if expected and actual != expected:
+                part.unlink(missing_ok=True)
+                self._sha_mismatch += 1
+                self._fetch_failures += 1
+                return self._result(
+                    doc, "sha_mismatch", seconds=seconds, actual_sha=actual,
+                    error=f"sha256 mismatch for {doc_id}: got {actual}, "
+                          f"expected {expected}")
+            size = part.stat().st_size
+            if size > self.max_bytes:
+                part.unlink(missing_ok=True)
+                self._fetch_failures += 1
+                return self._result(
+                    doc, "failed", seconds=seconds, actual_sha=actual,
+                    error=f"cache cap {self.max_bytes} bytes cannot fit "
+                          f"a {size}-byte PDF for {doc_id}")
+            with self._cond:
+                while (sum(e.size for e in self._entries.values()) + size
+                       > self.max_bytes):
+                    if not self._evict_oldest_unpinned_locked():
+                        break
+                used = sum(e.size for e in self._entries.values())
+                if used + size > self.max_bytes:
+                    part.unlink(missing_ok=True)
+                    self._fetch_failures += 1
+                    return self._result(
+                        doc, "failed", seconds=seconds, actual_sha=actual,
+                        error=f"cache cap {self.max_bytes} bytes cannot fit "
+                              f"a {size}-byte PDF for {doc_id}")
+                # A same-path file from another doc_id (duplicate
+                # file_key) is replaced atomically below.
+                part.replace(final)
+                self._seq += 1
+                self._entries[doc_id] = _PdfEntry(final, size, self._seq)
+                used_after = sum(e.size for e in self._entries.values())
+                self._peak_bytes = max(self._peak_bytes, used_after)
+            self._fetched += 1
+            self._fetch_seconds_total += seconds
+            return self._result(doc, "downloaded", path=final, nbytes=size,
+                                seconds=seconds, actual_sha=actual)
+        self._fetch_failures += 1
+        return self._result(doc, "failed", error=last_error)
+
+    # -- public API ------------------------------------------------------- #
+
+    def ensure(self, doc: dict) -> dict:
+        """Fetch (or reuse) the doc's PDF; concurrent calls for one doc
+        share a single fetch. Returns a result dict (see ``_result``)."""
+        doc_id = str(doc.get("doc_id") or "")
+        with self._cond:
+            while doc_id in self._inflight:
+                self._cond.wait(timeout=5.0)
+            entry = self._entries.get(doc_id)
+            if entry is not None and entry.path.is_file():
+                return self._result(doc, "cached", path=entry.path,
+                                    nbytes=entry.size)
+            prior = self._results.get(doc_id)
+            if prior is not None and prior.get("status") in (
+                    "failed", "sha_mismatch"):
+                # One fetch outcome per doc per run (prefetch thread and
+                # worker must not fetch twice); a fresh run = a new cache.
+                return dict(prior)
+            self._inflight.add(doc_id)
+        try:
+            result = self._ensure_inner(doc)
+        except Exception as exc:  # noqa: BLE001 - never strand waiters
+            result = self._result(doc, "failed", error=str(exc))
+        with self._cond:
+            self._inflight.discard(doc_id)
+            self._results[doc_id] = result
+            self._cond.notify_all()
+        return result
+
+    def get(self, doc: dict) -> dict:
+        """Worker side: wait for the prefetched result (or fetch now),
+        pin the entry, and advance the prefetch window past this doc."""
+        doc_id = str(doc.get("doc_id") or "")
+        for _ in range(3):
+            with self._cond:
+                idx = self._order.get(doc_id)
+                if idx is not None and idx + 1 > self._consumed_upto:
+                    self._consumed_upto = idx + 1
+                    self._cond.notify_all()
+                if self._thread is not None and idx is not None:
+                    while (doc_id not in self._results
+                           and doc_id not in self._entries
+                           and not self._stop.is_set()):
+                        self._cond.wait(timeout=5.0)
+                result = self._results.get(doc_id)
+                entry = self._entries.get(doc_id)
+                if entry is not None and entry.path.is_file():
+                    entry.pinned = True
+                    return self._result(doc, "cached", path=entry.path,
+                                        nbytes=entry.size)
+                if result is not None and result.get("status") in (
+                        "downloaded", "cached"):
+                    # Prefetched file was evicted before use: refetch.
+                    result = None
+            if result is not None:
+                return result
+            result = self.ensure(doc)
+            with self._cond:
+                entry = self._entries.get(doc_id)
+                if entry is not None:
+                    entry.pinned = True
+            if result.get("status") in ("downloaded", "cached"):
+                return result
+            return result
+        return self._result(doc, "failed", error="prefetch window exhausted")
+
+    def start_prefetch(self, docs: Iterable[dict], *,
+                       ahead: int | None = None) -> None:
+        """Spawn the single prefetch thread over ``docs`` in order. It
+        fetches doc i only once i is within ``ahead`` of the highest
+        doc a worker has taken via ``get`` (default: the constructor's
+        ``prefetch_ahead``, else 2x workers is the caller's job; with
+        neither, the whole list is in window)."""
+        docs_list = [dict(d) for d in docs]
+        resolved = ahead if ahead is not None else self.prefetch_ahead
+        self._ahead = len(docs_list) if resolved is None else max(1, int(resolved))
+        with self._cond:
+            self._order = {str(d.get("doc_id") or ""): i
+                           for i, d in enumerate(docs_list)}
+            self._consumed_upto = 0
+            self._stop.clear()
+        if self._thread is not None and self._thread.is_alive():
+            return
+
+        def run() -> None:
+            for i, doc in enumerate(docs_list):
+                doc_id = str(doc.get("doc_id") or "")
+                with self._cond:
+                    while (i >= self._consumed_upto + self._ahead
+                           and not self._stop.is_set()):
+                        self._cond.wait(timeout=5.0)
+                    if self._stop.is_set():
+                        return
+                self.ensure(doc)
+
+        self._thread = threading.Thread(
+            target=run, name="ar-pdf-prefetch", daemon=True)
+        self._thread.start()
+
+    def release(self, doc_id: str) -> bool:
+        """Delete a doc's cached PDF (called once its shard is written,
+        and for leftovers at run end). True when a file was removed."""
+        with self._cond:
+            entry = self._entries.pop(str(doc_id), None)
+            self._cond.notify_all()
+        if entry is None:
+            return False
+        entry.path.unlink(missing_ok=True)
+        self._deleted_after_shard += 1
+        return True
+
+    def release_all(self) -> int:
+        """Delete every resident PDF (run end: all shards are written,
+        so nothing resident is still needed). Returns the count."""
+        with self._cond:
+            doc_ids = list(self._entries)
+        n = 0
+        for doc_id in doc_ids:
+            n += int(self.release(doc_id))
+        return n
+
+    def close(self) -> None:
+        """Stop the prefetch thread and join it."""
+        self._stop.set()
+        with self._cond:
+            self._cond.notify_all()
+        if self._thread is not None:
+            self._thread.join(timeout=max(30.0, float(self.timeout_s + 30)))
+            self._thread = None
+
+
+# --------------------------------------------------------------------------- #
 # Input docs (real pages) and prepare-for-reading helpers
 # --------------------------------------------------------------------------- #
 
@@ -358,15 +858,19 @@ def docs_from_text_db(text_db: str | Path, doc_ids: Iterable[str]) -> list[dict]
     out: dict[str, dict] = {}
     con = connect_ro(Path(text_db))
     try:
+        doc_cols = {str(r[1]) for r in con.execute("PRAGMA table_info(documents)")}
         con.row_factory = lambda cur, row: dict(zip([d[0] for d in cur.description], row))
+        sha_expr = "pdf_sha256" if "pdf_sha256" in doc_cols else "''"
         for doc_id in wanted:
             meta = con.execute(
                 "SELECT doc_id, scripcode, year, file_key, isin, symbol, "
-                "pdf_url, published_date, published_at FROM documents WHERE doc_id=?",
+                f"pdf_url, published_date, published_at, {sha_expr} AS pdf_sha256 "
+                "FROM documents WHERE doc_id=?",
                 (doc_id,)).fetchone()
             doc = meta or {"doc_id": doc_id, "scripcode": "", "year": "", "file_key": "",
                            "isin": "", "symbol": "", "pdf_url": "",
-                           "published_date": "", "published_at": ""}
+                           "published_date": "", "published_at": "",
+                           "pdf_sha256": ""}
             doc = dict(doc)
             doc["year"] = str(doc.get("year") or "")
             doc["pages"] = {}
@@ -549,6 +1053,33 @@ def _manifest_row(doc: dict, outcome: str, *, extract_run_id: str,
     return base
 
 
+def _stored_text_only_doc_ids(shards_dir: str | Path) -> set[str]:
+    """Doc ids whose shard rows are ALL ``text_source='stored_text'``
+    (read from stored text because no PDF was available, T-313 r5).
+    Reads only the doc_id/text_source columns of the row shards.
+    Docs with no rows (no_rows/no_candidate_pages) are not included:
+    their rows cannot prove stored-text provenance."""
+    import pyarrow.parquet as pq
+
+    from reality_engine.ingestion import ar_layout_text as layout
+
+    row_shards, _mans = ext.discover_shards(shards_dir)
+    sources: dict[str, set[str]] = {}
+    for path in row_shards:
+        names = pq.ParquetFile(path).schema_arrow.names
+        if "doc_id" not in names:
+            continue
+        cols = ["doc_id"] + (["text_source"] if "text_source" in names else [])
+        table = pq.read_table(path, columns=cols)
+        src_values = (table.column("text_source").to_pylist()
+                      if "text_source" in names
+                      else [""] * table.num_rows)
+        for doc_id, src in zip(table.column("doc_id").to_pylist(), src_values):
+            sources.setdefault(str(doc_id or ""), set()).add(str(src or ""))
+    return {doc_id for doc_id, srcs in sources.items()
+            if srcs and srcs <= {layout.STORED_TEXT_METHOD}}
+
+
 def _guard_shards_dir(shards_dir: Path) -> None:
     data_dir = (Path(__file__).resolve().parents[1] / "data").resolve()
     resolved = shards_dir.resolve()
@@ -556,37 +1087,85 @@ def _guard_shards_dir(shards_dir: Path) -> None:
         raise ValueError(f"refusing to write Ember shards into the live data dir: {shards_dir}")
 
 
-def _layout_rebuilt_doc(doc: dict, pdf_dir: str | Path) -> dict:
-    """Swap stored page texts for layout-rebuilt ones (T-313 round 3).
-
-    Finds ``<pdf_dir>/<file_key>.pdf``; when present, rebuilds every
-    page the doc already has by word coordinates (``ar_layout_text``)
-    and stamps those pages ``text_layer_layout`` in ``page_methods``
-    (the row-level ``text_source`` provenance). Pages whose rebuild is
-    empty keep their stored text. Missing/unreadable PDF = stored text
-    unchanged (pre-fix behaviour), never an error."""
+def _fallback_marked_doc(doc: dict, reason: str) -> dict:
+    """Stored-text fallback, marked (T-313 r5): every stored page is
+    stamped ``stored_text`` in ``page_methods`` (so extracted rows carry
+    ``text_source='stored_text'``), the doc carries
+    ``text_source='stored_text'``/``needs_layout_redo=True`` and the
+    reason, and the runner lists it in ``needs_layout_redo.jsonl``."""
     from reality_engine.ingestion import ar_layout_text as layout
 
-    pdf_path = Path(pdf_dir) / f"{doc.get('file_key') or ''}.pdf"
-    if not pdf_path.is_file():
-        return doc
+    out = dict(doc)
     pages = {int(k): str(v) for k, v in (doc.get("pages") or {}).items()}
-    if not pages:
-        return doc
+    out["pages"] = pages
+    out["page_methods"] = {p: layout.STORED_TEXT_METHOD for p in pages}
+    out["text_source"] = layout.STORED_TEXT_METHOD
+    out["needs_layout_redo"] = True
+    out["pdf_layout_error"] = str(reason or "")
+    return out
+
+
+def _layout_from_pdf(doc: dict, pdf_path: str | Path) -> tuple[dict, bool, str]:
+    """Swap stored page texts for layout-rebuilt ones from one PDF.
+
+    Rebuilds every page the doc already has by word coordinates
+    (``ar_layout_text``) and stamps rebuilt pages ``pdf_layout`` in
+    ``page_methods`` (the row-level ``text_source``). A doc with no
+    stored pages (worklist-only) is rebuilt from every PDF page.
+    Pages whose rebuild is empty keep their stored text, stamped
+    ``stored_text``. Returns ``(doc, ok, reason)``: ``ok`` is False
+    (with the doc marked as a stored-text fallback) when the PDF is
+    unreadable or no page could be rebuilt — never raises."""
+    from reality_engine.ingestion import ar_layout_text as layout
+
+    pages = {int(k): str(v) for k, v in (doc.get("pages") or {}).items()}
     try:
-        rebuilt = layout.rebuild_pdf_pages(pdf_path, sorted(pages))
-    except Exception:  # noqa: BLE001 - fallback is the stored text
-        return doc
+        if pages:
+            rebuilt = layout.rebuild_pdf_pages(pdf_path, sorted(pages))
+        else:
+            rebuilt = layout.rebuild_all_pages(pdf_path)
+    except Exception as exc:  # noqa: BLE001 - fallback is stored text
+        reason = f"layout_rebuild_failed: {exc}"
+        return _fallback_marked_doc(doc, reason), False, reason
     out = dict(doc)
     merged = dict(pages)
     methods = {int(k): str(v) for k, v in (doc.get("page_methods") or {}).items()}
+    n_rebuilt = 0
     for page_no, text in rebuilt.items():
         if text.strip():
             merged[page_no] = text
             methods[page_no] = layout.LAYOUT_METHOD
+            n_rebuilt += 1
+        elif pages:
+            methods[page_no] = layout.STORED_TEXT_METHOD
+    if not n_rebuilt:
+        reason = "layout_rebuild_empty"
+        return _fallback_marked_doc(doc, reason), False, reason
     out["pages"] = merged
     out["page_methods"] = methods
+    out["text_source"] = layout.LAYOUT_METHOD
+    out["needs_layout_redo"] = False
+    out["pdf_layout_error"] = ""
+    return out, True, ""
+
+
+def _layout_rebuilt_doc(doc: dict, pdf_dir: str | Path) -> dict:
+    """Swap stored page texts for layout-rebuilt ones (T-313 round 3).
+
+    Finds ``<pdf_dir>/<file_key>.pdf``; when present, rebuilds pages
+    by word coordinates and stamps them ``pdf_layout`` in
+    ``page_methods``. Since r5 a missing/unreadable PDF no longer
+    falls back silently: the doc is returned marked ``stored_text``
+    with ``needs_layout_redo=True`` (pages themselves unchanged)."""
+    pdf_path = Path(pdf_dir) / f"{doc.get('file_key') or ''}.pdf"
+    if not pdf_path.is_file():
+        return _fallback_marked_doc(doc, "pdf_missing")
+    out, _ok, _reason = _layout_from_pdf(doc, pdf_path)
     return out
+
+
+# Public alias (the r5 streaming path uses the same rebuild).
+layout_rebuilt_doc = _layout_rebuilt_doc
 
 
 def run_ember_extraction(docs: Iterable[dict], *, shards_dir: str | Path,
@@ -597,7 +1176,10 @@ def run_ember_extraction(docs: Iterable[dict], *, shards_dir: str | Path,
                          clock: Callable[[], str] = _utc_now_iso,
                          chunk_docs: int = 25,
                          layout_pdf_dir: str | Path | None = None,
-                         lane_bench_after: int = 2) -> dict:
+                         lane_bench_after: int = 2,
+                         pdf_cache: StreamingPdfCache | None = None,
+                         pdf_prefetch_ahead: int | None = None,
+                         redo_stored_text: bool = False) -> dict:
     """Read Ember-assigned docs and write loader shards incrementally.
 
     Per doc: select pages (named selector), build the standard prompt,
@@ -612,13 +1194,36 @@ def run_ember_extraction(docs: Iterable[dict], *, shards_dir: str | Path,
     run on one lane at a time; ``workers`` bounds total threads.
     Terminal docs already in ``done_ids`` (or in existing manifests
     under ``shards_dir`` when ``done_ids`` is None) are skipped, so a
-    rerun resumes."""
+    rerun resumes.
+
+    PDF layout text: with ``pdf_cache`` (T-313 r5) a prefetch thread
+    streams each doc's PDF (sha-verified where known) just ahead of
+    the workers; the file is deleted in ``flush`` once the doc's shard
+    is written. Without a cache, ``layout_pdf_dir`` keeps the r3
+    static-dir behaviour. Either way a doc whose PDF cannot be used
+    is read from stored text with ``text_source='stored_text'`` rows
+    and listed in ``needs_layout_redo.jsonl`` (never a silent
+    fallback); with neither configured, stored text is read as before
+    (``text_source`` stays the stored page method). With
+    ``redo_stored_text`` (CLI ``--redo-stored-text``), docs whose
+    existing shard rows are all ``stored_text`` are redo-eligible:
+    they are re-read in the same shards dir instead of skipped as
+    terminal, and the loader prefers the pdf_layout re-read."""
     shards_dir = Path(shards_dir)
     _guard_shards_dir(shards_dir)
     shards_dir.mkdir(parents=True, exist_ok=True)
     if done_ids is None:
         _rows, manifests = ext.discover_shards(shards_dir)
         done_ids = ext.done_doc_ids(manifests) if manifests else set()
+    redo_eligible: set[str] = set()
+    if redo_stored_text:
+        # Stored-text reads (all shard rows text_source='stored_text')
+        # become redo-eligible: a rerun into the SAME shards dir
+        # re-reads them (now with their PDF), instead of skipping
+        # them as terminal. The loader prefers the pdf_layout re-read
+        # over the stored row for identical keys.
+        redo_eligible = _stored_text_only_doc_ids(shards_dir) & set(done_ids)
+        done_ids = set(done_ids) - redo_eligible
     docs_list = list(docs)
     todo = [d for d in ext.order_documents(docs_list)
             if str(d.get("doc_id") or "") not in done_ids]
@@ -638,10 +1243,58 @@ def run_ember_extraction(docs: Iterable[dict], *, shards_dir: str | Path,
             if lane_failures[lane_name] >= max(1, int(lane_bench_after)):
                 lanes_benched.add(lane_name)
 
+    redo_path = shards_dir / "needs_layout_redo.jsonl"
+
     def process(doc: dict) -> dict:
         t0 = time.monotonic()
-        if layout_pdf_dir:
-            doc = _layout_rebuilt_doc(doc, layout_pdf_dir)
+        pdf_info: dict = {"status": "not_configured", "bytes": 0,
+                          "seconds": 0, "error": ""}
+        needs_redo = False
+        redo_reason = ""
+        if pdf_cache is not None:
+            fetched = pdf_cache.get(doc)
+            pdf_info = {
+                "status": fetched.get("status") or "",
+                "bytes": int(fetched.get("bytes") or 0),
+                "seconds": float(fetched.get("seconds") or 0),
+                "error": str(fetched.get("error") or ""),
+                "actual_sha256": str(fetched.get("actual_sha256") or ""),
+                "expected_sha256": str(fetched.get("expected_sha256") or ""),
+            }
+            if fetched.get("status") in ("downloaded", "cached") and fetched.get("path"):
+                doc, ok, redo_reason = _layout_from_pdf(doc, fetched["path"])
+                needs_redo = not ok
+            else:
+                redo_reason = (f"pdf_fetch_{fetched.get('status') or 'failed'}: "
+                               f"{fetched.get('error') or ''}".strip())
+                doc = _fallback_marked_doc(doc, redo_reason)
+                needs_redo = True
+        elif layout_pdf_dir:
+            pdf_path = Path(layout_pdf_dir) / f"{doc.get('file_key') or ''}.pdf"
+            if pdf_path.is_file():
+                doc, ok, redo_reason = _layout_from_pdf(doc, pdf_path)
+                needs_redo = not ok
+                pdf_info = {"status": "static_dir", "bytes": pdf_path.stat().st_size,
+                            "seconds": 0, "error": ""}
+            else:
+                redo_reason = "pdf_missing"
+                doc = _fallback_marked_doc(doc, redo_reason)
+                needs_redo = True
+                pdf_info = {"status": "failed", "bytes": 0, "seconds": 0,
+                            "error": "pdf_missing"}
+        text_source_doc = str(doc.get("text_source") or "")
+
+        def finish(rows: list, man: dict, lane: str, rotations: list,
+                   prompt_chars: int = 0) -> dict:
+            return {"rows": rows, "manifest": man, "lane": lane,
+                    "rotations": rotations,
+                    "elapsed_s": time.monotonic() - t0,
+                    "prompt_chars": prompt_chars,
+                    "text_source": text_source_doc or (
+                        "stored_text" if needs_redo else ""),
+                    "needs_layout_redo": bool(needs_redo),
+                    "redo_reason": redo_reason,
+                    "pdf_fetch": pdf_info}
         doc_id = str(doc.get("doc_id") or "")
         pages = {int(k): str(v) for k, v in (doc.get("pages") or {}).items()}
         selected = ext.select_pages(pages, selector=selector)
@@ -649,9 +1302,7 @@ def run_ember_extraction(docs: Iterable[dict], *, shards_dir: str | Path,
             man = _manifest_row(doc, "no_candidate_pages",
                                 extract_run_id=extract_run_id,
                                 model_version=model_version, clock=clock)
-            return {"rows": [], "manifest": man, "lane": "",
-                    "rotations": [], "elapsed_s": time.monotonic() - t0,
-                    "prompt_chars": 0}
+            return finish([], man, "", [])
         chunk = ext.build_chunk(pages, selected)
         messages = ext.build_messages(chunk)
         prompt_chars = len(ext.USER_TEMPLATE_HEAD) + len(chunk)
@@ -690,10 +1341,7 @@ def run_ember_extraction(docs: Iterable[dict], *, shards_dir: str | Path,
                     pages_selected=len(selected), prompt_chars=prompt_chars,
                     model_name=lane.model_short,
                     error=str(exc)[:300])
-                return {"rows": [], "manifest": man, "lane": lane.name,
-                        "rotations": rotations,
-                        "elapsed_s": time.monotonic() - t0,
-                        "prompt_chars": prompt_chars}
+                return finish([], man, lane.name, rotations, prompt_chars)
             finally:
                 sem.release()
             with bench_lock:
@@ -708,10 +1356,7 @@ def run_ember_extraction(docs: Iterable[dict], *, shards_dir: str | Path,
                     pages_selected=len(selected), prompt_chars=prompt_chars,
                     completion_chars=len(str(reply or "")),
                     model_name=lane.model_short, error=str(exc)[:300])
-                return {"rows": [], "manifest": man, "lane": lane.name,
-                        "rotations": rotations,
-                        "elapsed_s": time.monotonic() - t0,
-                        "prompt_chars": prompt_chars}
+                return finish([], man, lane.name, rotations, prompt_chars)
             extracted_at = clock()
             doc_rows, dropped = ext.validate_rows(
                 raw, doc, model_version=model_version,
@@ -729,17 +1374,13 @@ def run_ember_extraction(docs: Iterable[dict], *, shards_dir: str | Path,
                 completion_chars=len(str(reply or "")),
                 arithmetic_flags=n_flags, model_name=lane.model_short,
                 extracted_at=extracted_at)
-            return {"rows": doc_rows, "manifest": man, "lane": lane.name,
-                    "rotations": rotations,
-                    "elapsed_s": time.monotonic() - t0,
-                    "prompt_chars": prompt_chars}
+            return finish(doc_rows, man, lane.name, rotations, prompt_chars)
         man = _manifest_row(
             doc, "model_error", extract_run_id=extract_run_id,
             model_version=model_version, clock=clock,
             pages_selected=len(selected), prompt_chars=prompt_chars,
             error=f"all lanes free-limited, timed out or benched: {last_error[:300]}")
-        return {"rows": [], "manifest": man, "lane": "", "rotations": rotations,
-                "elapsed_s": time.monotonic() - t0, "prompt_chars": prompt_chars}
+        return finish([], man, "", rotations, prompt_chars)
 
     started = time.monotonic()
     results: list[dict] = []
@@ -760,6 +1401,24 @@ def run_ember_extraction(docs: Iterable[dict], *, shards_dir: str | Path,
         mans = [res["manifest"] for res in results_chunk]
         sp, mp = ext.write_shard_pair(rows, mans, shards_dir, shard_index)
         shards_written.extend([str(sp), str(mp)])
+        # Shard is written: a fallback doc joins the redo list for a
+        # later layout pass, and its PDF (if any) is deleted now (r5).
+        redo_entries = [res for res in results_chunk
+                        if res.get("needs_layout_redo")]
+        if redo_entries:
+            with redo_path.open("a", encoding="utf-8") as fh:
+                for res in redo_entries:
+                    fh.write(json.dumps({
+                        "doc_id": res["manifest"]["doc_id"],
+                        "reason": res.get("redo_reason") or "",
+                        "text_source": res.get("text_source") or "stored_text",
+                        "pdf_fetch": res.get("pdf_fetch") or {},
+                        "extract_run_id": extract_run_id,
+                        "logged_at": clock(),
+                    }, ensure_ascii=False) + "\n")
+        if pdf_cache is not None:
+            for res in results_chunk:
+                pdf_cache.release(str(res["manifest"].get("doc_id") or ""))
         with log_path.open("a", encoding="utf-8") as fh:
             for res in results_chunk:
                 fh.write(json.dumps({
@@ -769,30 +1428,62 @@ def run_ember_extraction(docs: Iterable[dict], *, shards_dir: str | Path,
                     "elapsed_s": round(res["elapsed_s"], 3),
                     "prompt_chars": res["prompt_chars"],
                     "rows_extracted": res["manifest"].get("rows_extracted", 0),
+                    "text_source": res.get("text_source") or "",
+                    "needs_layout_redo": bool(res.get("needs_layout_redo")),
+                    "pdf_fetch": res.get("pdf_fetch") or {},
                     "extract_run_id": extract_run_id,
                     "logged_at": clock(),
                 }, ensure_ascii=False) + "\n")
 
     pending: list[dict] = []
-    with ThreadPoolExecutor(max_workers=max(1, int(workers))) as pool:
-        futures = {pool.submit(process, d): d for d in todo}
-        for fut in as_completed(futures):
-            res = fut.result()
-            results.append(res)
-            all_rows.extend(res["rows"])
-            all_manifests.append(res["manifest"])
-            if res["lane"]:
-                by_lane[res["lane"]] = by_lane.get(res["lane"], 0) + 1
-            free_limit_errors += sum(1 for r in res["rotations"]
-                                     if r.get("reason") in ("free_limit", "timeout"))
-            rotations_total += len(res["rotations"])
-            pending.append(res)
-            if len(pending) >= int(chunk_docs):
-                flush(pending)
-                pending = []
-    flush(pending)
+    if pdf_cache is not None:
+        ahead = pdf_prefetch_ahead
+        if ahead is None:
+            ahead = pdf_cache.prefetch_ahead
+        if ahead is None:
+            ahead = 2 * max(1, int(workers))
+        pdf_cache.start_prefetch(todo, ahead=int(ahead))
+    try:
+        with ThreadPoolExecutor(max_workers=max(1, int(workers))) as pool:
+            futures = {pool.submit(process, d): d for d in todo}
+            for fut in as_completed(futures):
+                res = fut.result()
+                results.append(res)
+                all_rows.extend(res["rows"])
+                all_manifests.append(res["manifest"])
+                if res["lane"]:
+                    by_lane[res["lane"]] = by_lane.get(res["lane"], 0) + 1
+                free_limit_errors += sum(1 for r in res["rotations"]
+                                         if r.get("reason") in ("free_limit", "timeout"))
+                rotations_total += len(res["rotations"])
+                pending.append(res)
+                if len(pending) >= int(chunk_docs):
+                    flush(pending)
+                    pending = []
+        flush(pending)
+    finally:
+        if pdf_cache is not None:
+            try:
+                pdf_cache.release_all()
+            finally:
+                pdf_cache.close()
     elapsed = time.monotonic() - started
     total_prompt = sum(int(m.get("prompt_chars") or 0) for m in all_manifests)
+    fallback_docs = sum(1 for r in results if r.get("needs_layout_redo"))
+    source_docs: dict[str, int] = {}
+    for r in results:
+        key = r.get("text_source") or "stored_legacy"
+        source_docs[key] = source_docs.get(key, 0) + 1
+    pdf_stream: dict = {"enabled": pdf_cache is not None}
+    if pdf_cache is not None:
+        pdf_stream.update(pdf_cache.stats())
+    pdf_stream.update({
+        "fallback_docs": fallback_docs,
+        "fallback_fraction": (round(fallback_docs / len(results), 4)
+                              if results else 0),
+        "text_source_docs": source_docs,
+        "needs_layout_redo_path": str(redo_path) if fallback_docs else "",
+    })
     return {
         "docs_in": len(docs_list),
         "docs_processed": len(results),
@@ -813,6 +1504,9 @@ def run_ember_extraction(docs: Iterable[dict], *, shards_dir: str | Path,
         "workers": int(workers), "per_lane_ceiling": int(per_lane_ceiling),
         "selector": selector or ext.DEFAULT_SELECTOR_CONFIG,
         "layout_pdf_dir": str(layout_pdf_dir) if layout_pdf_dir else "",
+        "redo_stored_text": bool(redo_stored_text),
+        "redo_eligible_docs": len(redo_eligible),
+        "pdf_stream": pdf_stream,
         "extract_run_id": extract_run_id,
     }
 
@@ -865,7 +1559,21 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--lanes", default="",
                     help="comma-separated lanes to run (default: go,muse-code)")
     ap.add_argument("--layout-pdf-dir", default="",
-                    help="dir of <file_key>.pdf annual reports; selected page texts are layout-rebuilt from word coordinates before reading (T-313 r3). Missing PDF keeps stored text.")
+                    help="dir of <file_key>.pdf annual reports; selected page texts are layout-rebuilt from word coordinates before reading (T-313 r3). Missing PDF keeps stored text, marked stored_text + needs_layout_redo (r5).")
+    ap.add_argument("--pdf-cache-dir", default="",
+                    help="streaming PDF cache dir (T-313 r5; bulk: D:/RealityEngine/pdf_cache_ar); a prefetch thread keeps the next K PDFs here and each is deleted once its shard is written. Overrides --layout-pdf-dir per doc.")
+    ap.add_argument("--pdf-cache-max-gb", type=float, default=3.0,
+                    help="retained cache cap in GB (committed PDFs never exceed it; default 3)")
+    ap.add_argument("--pdf-prefetch-ahead", type=int, default=0,
+                    help="K = PDFs prefetched ahead of the workers (default 0 = 2x workers)")
+    ap.add_argument("--pdf-fetch-rate-limit-s", type=float, default=0.5,
+                    help="minimum seconds between PDF fetch starts (polite; default 0.5)")
+    ap.add_argument("--pdf-fetch-retries", type=int, default=3,
+                    help="fetch attempts per doc on transient errors (default 3)")
+    ap.add_argument("--pdf-fetch-timeout-s", type=int, default=120,
+                    help="per-fetch timeout seconds (default 120)")
+    ap.add_argument("--redo-stored-text", action="store_true",
+                    help="re-read docs whose existing shard rows are all text_source='stored_text' in the same shards dir (instead of skipping them as terminal); the loader prefers the pdf_layout re-read (T-313 r5)")
     args = ap.parse_args(argv)
 
     if args.make_assignment:
@@ -940,6 +1648,34 @@ def main(argv: list[str] | None = None) -> int:
         raise ValueError("pass --doc-ids, --assignment, or --sample-json")
     if args.limit > 0 and args.doc_ids:
         docs = docs[:args.limit]
+    pdf_cache = None
+    if args.pdf_cache_dir:
+        # Worklist-only docs (no text-store row) still need a file_key
+        # (cache filename) and pdf_url (fetch source): fill missing
+        # identity/url fields from the worklist, never overwriting
+        # text-store values (pdf_sha256 stays text-store-only).
+        try:
+            work_by_id = {str(r.get("doc_id") or ""): r
+                          for r in load_worklist_parquet(args.worklist)}
+        except Exception:  # noqa: BLE001 - enrichment is best-effort
+            work_by_id = {}
+        for d in docs:
+            w = work_by_id.get(str(d.get("doc_id") or ""))
+            if not w:
+                continue
+            for f in ("scripcode", "year", "file_key", "isin", "symbol",
+                      "pdf_url", "published_date", "published_at"):
+                if not d.get(f) and w.get(f):
+                    d[f] = w[f]
+            d["year"] = str(d.get("year") or "")
+        pdf_cache = StreamingPdfCache(
+            args.pdf_cache_dir,
+            max_bytes=int(float(args.pdf_cache_max_gb) * 1_000_000_000),
+            retries=args.pdf_fetch_retries,
+            rate_limit_s=args.pdf_fetch_rate_limit_s,
+            timeout_s=args.pdf_fetch_timeout_s,
+            prefetch_ahead=(int(args.pdf_prefetch_ahead) if args.pdf_prefetch_ahead > 0
+                            else 2 * max(1, int(args.workers))))
     lanes = [x for x in args.lanes.split(",") if x] or None
     transports = default_transports(
         reply_dir=args.reply_dir or None, go_timeout_s=args.timeout_s,
@@ -951,7 +1687,9 @@ def main(argv: list[str] | None = None) -> int:
         selector=args.selector or None,
         extract_run_id=args.extract_run_id,
         layout_pdf_dir=args.layout_pdf_dir or None,
-        lane_bench_after=args.lane_bench_after)
+        lane_bench_after=args.lane_bench_after,
+        pdf_cache=pdf_cache,
+        redo_stored_text=args.redo_stored_text)
     print(json.dumps(stats, indent=1, ensure_ascii=False, default=str))
     return 0
 

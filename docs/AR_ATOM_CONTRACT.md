@@ -209,13 +209,15 @@ Fixes, in order tried (same 12 pages, then the same seed-23 docs):
 - **(a) Layout text** (`reality_engine/ingestion/ar_layout_text.py`):
   rebuild page text from PDF word coordinates (rows by y, x-sorted,
   overprinted copies dropped within a 10pt band). Wired into the runner
-  as `--layout-pdf-dir` (`<file_key>.pdf` per doc; rebuilt pages are
-  stamped `text_layer_layout` as `text_source`; missing PDF keeps the
-  stored text). Alone it changed recall little (26/114) — text was
-  necessary but not binding. PDFs: all 36,365 worklist rows carry a BSE
-  `pdf_url`; locally held today are only the 2,789 seed `pdf_bytes`
-  (plus the separate decks corpus), so bulk needs a fetch/cache step
-  (`fetch_pdf` in the same module) before `--layout-pdf-dir` covers all.
+  as `--layout-pdf-dir` (`<file_key>.pdf` per doc; rebuilt pages were
+  stamped `text_layer_layout` as `text_source` in r3/r4 — since r5 the
+  stamp is `pdf_layout`, and a missing PDF keeps the stored text marked
+  `stored_text`, never silently; see the r5 section below). Alone it
+  changed recall little (26/114) — text was necessary but not binding.
+  PDFs: all 36,365 worklist rows carry a BSE `pdf_url`; locally held
+  today are only the 2,789 seed `pdf_bytes` (plus the separate decks
+  corpus), so bulk needs a fetch/cache step (`fetch_pdf` in the same
+  module) before `--layout-pdf-dir` covers all.
 - **(c) Prompt v3 + basis gate** (`ar_extract_v3.2026-12-10`): statement
   completeness (one row per line item × period column, subtotals
   included), unit copied from the header line even when garbled, and
@@ -253,6 +255,73 @@ kind stamps (3) and one missing unit (1). Evidence:
 `checks/t313_atom_r4/`; full numbers and the bulk command in
 `checks/T313_selector_ember.md` Round 4. Bulk still needs the PDF
 fetch/cache step (`--layout-pdf-dir` coverage) before it starts.
+
+## Streaming PDF fetch, dash-nil, stored-text redo (T-313 r5, 11 Dec 2026)
+
+Sources (measured 11 Dec): the worklist carries a BSE `pdf_url` for
+all 36,365 docs (`downloadable=1`); the text store holds `pdf_sha256`
+for all 33,758 docs it covers — the other 2,607 worklist docs have no
+stored pages and no known sha. `corporate_documents` local paths point
+at another host's disk (0 of its annual-report overlaps exist on this
+host; its mirror is on Drive, `gdrive:InfoDiffusion_archive/pdfs/
+<SYMBOL>/`), and on this disk only the 20 r3 trial PDFs exist. The
+bulk source is therefore per-doc BSE fetch, sha-verified where known.
+
+`StreamingPdfCache` in `ar_extract_ember.py` (CLI `--pdf-cache-dir`,
+bulk default `D:/RealityEngine/pdf_cache_ar`): one prefetch thread
+keeps the next K docs' PDFs resident (K = `--pdf-prefetch-ahead`,
+default 2x workers; `--pdf-cache-max-gb` default 3 GB retained cap,
+committed PDFs never exceed it — oldest unpinned evicted first);
+each PDF is deleted in the runner's shard `flush` once its doc's
+shard is written. Fetch is polite: 0.5 s minimum between fetch
+starts, 3 retries with exponential backoff on transient errors, a
+generic browser user-agent with a same-origin Referer (BSE returns
+403 to non-browser agents — measured; no personal details). Resumable
+is unchanged: terminal docs are skipped on rerun, except under
+`--redo-stored-text` below.
+
+No silent fallback: a doc whose PDF cannot be fetched (or whose
+rebuild yields no text — scanned/image PDFs) is read from stored text
+with `text_source='stored_text'` on its rows (layout pages carry
+`'pdf_layout'`; the r3/r4 `text_layer_layout` stamp is superseded),
+listed in `needs_layout_redo.jsonl` in the shards dir, and counted in
+the run stats (`fallback_fraction`, `text_source_docs`). Docs with no
+stored pages (worklist-only) are rebuilt from every PDF page when
+their PDF arrives; with no text layer at all they stay
+`no_candidate_pages` + redo-listed — those need the OCR/image lane
+(r3 open risk, still unbuilt).
+
+Dash-nil (check-2 decision): an atom whose printed value is `-`,
+`--`, `–`, `—` or `Nil` is kept with `value` NULL (never 0, never
+dropped for being a dash) and `value_kind='nil_dash'`; graders treat
+`nil_dash` rows as P-not-W. Check-2 censused 251/3,815 such rows in
+the v4 run.
+
+Redo: `--redo-stored-text` (runner `redo_stored_text=True`) makes
+docs whose existing shard rows are ALL `text_source='stored_text'`
+redo-eligible in the same shards dir — a rerun re-reads them from
+their PDFs instead of skipping them as terminal, and the loader's
+dedupe prefers the `pdf_layout` re-read over the stored row for an
+identical key. Docs with no rows cannot prove stored-text provenance
+and are not redo-eligible by this rule.
+
+Smoke (11 Dec, Muse Code lane only, workers 4, scratch shards under
+`%TEMP%/t313_r5_smoke`, cache `D:/RealityEngine/pdf_cache_ar`): the
+literal P0 first 10 (assignment order) fetched 9/10 (1 HTTP 404) at
+1.71 s/fetch, peak cache 141,100,140 bytes — but 0/10 were readable:
+all 9 fetched PDFs have no text layer at all (scanned/image PDFs;
+verified 0 extracted words on sampled pages), so outcomes were
+`no_candidate_pages` x10, all marked `stored_text` + redo-listed,
+0 model calls. The first 10 P0 docs WITH stored pages ran end to
+end: fetch 10/10 (sha256 verified 10/10, 0 mismatch) at 2.52
+s/fetch (25.2 s total, overlapped with reading), peak cache
+291,184,823 bytes at K=8, every PDF deleted after its shard (cache
+empty at rest), `pdf_layout` 10/10, fallback fraction 0.0; outcomes
+`ok` x9 + `parse_error` x1 (retryable), 1,586 rows from 1,263,506
+prompt chars in 708.0 s = 50.9 docs/h at workers 4 (check-2 measured
+124.7/h at workers 8 on its 20-doc set; fetch is not the bottleneck).
+Scanned PDFs like the literal first 10 need the OCR/image lane before
+they can be read at all — the streaming fetch itself worked.
 
 ## Grade gate v2: precision **and** recall
 
@@ -304,4 +373,8 @@ loader, CLI transport parsing incl. the r4 `muse exec --json` command
 form and JSONL reply parsing against a fake executable, text-db docs +
 prompt prep) and
 `reality_engine/tests/test_ar_layout_text.py` (row grouping, overprint
-dedup, layout wiring into the runner). 47 tests pass (11 Dec 2026).
+dedup, layout wiring into the runner) and
+`reality_engine/tests/test_ar_pdf_stream.py` (r5: cache cap/eviction,
+sha mismatch, fetch retries/rate limit, prefetch window, delete-after-
+shard, stored-text fallback marking + redo list, dash-nil rows,
+stored-text redo in the same shards dir). 60 tests pass (11 Dec 2026).
