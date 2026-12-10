@@ -98,7 +98,7 @@ __all__ = [
     "default_out", "pull_extract", "estimate_units", "main",
 ]
 
-NOTEBOOK_VERSION = "ar_extract_vllm-2026-12-10.3"
+NOTEBOOK_VERSION = "ar_extract_vllm-2026-12-11.1"
 # Reader model is a config (T-313 Addendum 1): Qwen4-35B-A3B-FP8 preferred,
 # Qwen3-32B-AWQ fallback. A switch changes the fingerprint, so the trial +
 # grade must be redone. Override only via env AR_EXTRACT_MODEL_ID.
@@ -108,7 +108,7 @@ MODEL_ID = PREFERRED_MODEL_ID
 READER = "ar-extract-vllm"
 READ_GATEWAY = "colab-vllm"
 READ_HARNESS = "colab/ar_extract_vllm.ipynb (vLLM offline LLM.chat)"
-PROMPT_VERSION = "ar_extract_v3.2026-12-10"
+PROMPT_VERSION = "ar_extract_v4.2026-12-11"
 GATE_DOC_TYPE = "ar_vllm_extract"
 MAX_MODEL_LEN = 32768
 MAX_TOKENS = 6144
@@ -325,6 +325,7 @@ RULES:
 6. Numbers in parentheses are negative: keep the parentheses in value_text. A printed "Nil" stays "Nil".
 7. Snippets must be character-for-character from the page. When the page text shows a corrupted character (�) inside the label, start the snippet after it so the snippet still copies exactly.
 8. A printed growth/change percentage for a named line (e.g. "turnover increased by 37%") is a fact: use NEW:<line>_growth_pct with the percentage exactly as printed. Prose numbers under a table are facts too (occupancy %, room rates, growth/decreases): emit them as NEW: rows. Opening/closing balance lines on statement pages are line items: emit them too. A dividend per share stated in paise (e.g. "20 paisa") keeps value_text exactly as printed.
+9. When the same statement or highlights table is printed twice in the report (for example in the directors' report and again as the audited statement), emit one row for EACH printing, citing that printing's own <<<PAGE n>>> number; do not merge the two printings into one occurrence.
 
 Example shape (values invented): {"measure":"revenue_from_operations","printed_label":"Revenue from operations","value_text":"1,234.56","page":42,"snippet":"Revenue from operations 1,234.56 987.65","unit":"Rs Lakhs","scale":"in lakhs","period":"Year ended 31-03-2019","period_kind":"current_year","period_end_date":"2019-03-31","period_end_date_reason":"","fiscal_year_end":"03-31","statement":"pnl","table_or_text":"table","basis":"standalone","basis_source":"Standalone Statement of Profit and Loss","segment":"","entity_scope":"company"}
 

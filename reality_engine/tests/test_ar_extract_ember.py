@@ -330,6 +330,117 @@ def test_cli_reply_free_limit_detection():
     assert ember._reply_from_cli('[{"a": 1}]', "", 0) == '[{"a": 1}]'
 
 
+# ------------------------------------------------------- Muse Code lane (r4) #
+
+def _jsonl_event(payload_type, text):
+    return json.dumps({"payload_type": payload_type,
+                       "payload": {"kind": "x", "text": text}})
+
+
+def test_muse_transport_uses_exec_form_and_parses_jsonl(tmp_path):
+    # T-313 r4: the verified headless form is `muse exec --model ...`
+    # (the old `muse run -m ...` form exits rc 2). Fake executable only.
+    seen = {}
+
+    def fake_runner(cmd, timeout=None):
+        seen["cmd"] = cmd
+        prompt_path = Path(cmd[cmd.index("--prompt-file") + 1])
+        seen["prompt_path"] = prompt_path
+        seen["prompt"] = prompt_path.read_text(encoding="utf-8")
+        stdout = "\n".join([
+            "muse: notice line on stdout is ignored",
+            _jsonl_event("run.lifecycle.started", "internal plumbing"),
+            _jsonl_event("run.output.delta", '[{"measure": "partial"}]'),
+            _jsonl_event("run.terminal.completed", '[{"measure": "x"}]'),
+        ])
+        return SimpleNamespace(stdout=stdout, stderr="muse: notice\n", returncode=0)
+
+    transport = ember.MuseCliTransport(work_dir=tmp_path, runner=fake_runner,
+                                       exe="muse-fake", timeout_s=900)
+    reply = transport(ember.LANES[1], [{"role": "system", "content": "SYS"},
+                                       {"role": "user", "content": "Profit after tax 75.00"}],
+                      {"doc_id": "500001|2019|5000010319"})
+    assert reply == '[{"measure": "x"}]'  # terminal text beats deltas
+    cmd = seen["cmd"]
+    assert cmd[:2] == ["muse-fake", "exec"]
+    assert cmd[cmd.index("--model") + 1] == "muse-ember-1.1"
+    assert cmd[cmd.index("--reasoning-effort") + 1] == "max"
+    assert "--json" in cmd and "--no-session-log" in cmd
+    assert "--preset" in cmd and cmd[cmd.index("--preset") + 1] == "empty"
+    assert "-m" not in cmd and "run" not in cmd
+    assert "Profit after tax 75.00" in seen["prompt"]
+    assert ember.MUSE_ASK in seen["prompt"]
+    assert not seen["prompt_path"].exists()  # temp prompt cleaned up
+
+
+def test_muse_reply_delta_fallback_and_rate_limit():
+    deltas_only = "\n".join([_jsonl_event("run.output.delta", "["),
+                             _jsonl_event("run.output.delta", "]")])
+    assert ember._muse_final_text(deltas_only) == "[]"
+    assert ember._reply_from_muse_jsonl(deltas_only, "", 0) == "[]"
+    with pytest.raises(ember.FreeLimitError):
+        ember._reply_from_muse_jsonl("", "Rate limit exceeded", 1)
+    with pytest.raises(RuntimeError):
+        ember._reply_from_muse_jsonl("", "boom", 2)
+
+
+def test_default_transports_lane_filter_and_timeouts():
+    only_muse = ember.default_transports(lanes=["muse-code"], muse_timeout_s=900,
+                                         go_timeout_s=300)
+    assert set(only_muse) == {"muse-code"}
+    assert only_muse["muse-code"].timeout_s == 900
+    both = ember.default_transports(go_timeout_s=300, muse_timeout_s=900)
+    assert both["go"].timeout_s == 300
+    assert set(both) == {"go", "muse-code"}
+
+
+def test_runner_benches_rate_limited_lane(tmp_path):
+    # r4: Go answering "Rate limit exceeded" must fall through at once
+    # and, after lane_bench_after consecutive refusals, be benched.
+    docs = [make_doc(f"50000{i}|2019|50000{i}0319") for i in range(4)]
+    go_calls = []
+
+    def go(lane, messages, d):
+        go_calls.append(d["doc_id"])
+        raise RuntimeError("Rate limit exceeded")
+
+    def muse_code(lane, messages, d):
+        return good_reply()
+
+    stats = ember.run_ember_extraction(
+        docs, shards_dir=tmp_path / "shards",
+        transports={"go": go, "muse-code": muse_code},
+        workers=1, per_lane_ceiling=2, extract_run_id="ember-bench",
+        lane_bench_after=2)
+    assert len(go_calls) == 2  # benched after 2 consecutive refusals
+    assert stats["lanes_benched"] == ["go"]
+    assert stats["by_lane"] == {"muse-code": 4}
+    assert stats["free_limit_errors"] == 2
+    assert stats["outcomes"] == {"ok": 4}
+    log = (tmp_path / "shards" / "ember_run_log.jsonl").read_text(encoding="utf-8")
+    entries = [json.loads(l) for l in log.splitlines()]
+    assert entries[-1]["rotations"][0]["reason"] == "lane_benched"
+
+
+def test_runner_rotates_on_call_timeout(tmp_path):
+    import subprocess as _sp
+    doc = make_doc()
+
+    def go(lane, messages, d):
+        raise _sp.TimeoutExpired(cmd="opencode", timeout=300)
+
+    stats = ember.run_ember_extraction(
+        [doc], shards_dir=tmp_path / "shards",
+        transports={"go": go, "muse-code": (lambda lane, m, d: good_reply())},
+        workers=1, per_lane_ceiling=1, extract_run_id="ember-to")
+    assert stats["outcomes"] == {"ok": 1}
+    assert stats["by_lane"] == {"muse-code": 1}
+    assert stats["free_limit_errors"] == 1
+    log = (tmp_path / "shards" / "ember_run_log.jsonl").read_text(encoding="utf-8")
+    entry = json.loads(log.splitlines()[0])
+    assert entry["rotations"][0]["reason"] == "timeout"
+
+
 # --------------------------------------------------------------- text db I/O #
 
 def test_docs_from_text_db_and_prepare_prompts(tmp_path):

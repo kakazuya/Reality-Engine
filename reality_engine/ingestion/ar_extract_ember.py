@@ -22,9 +22,14 @@ rest. This module is the Ember half (docs/AR_ATOM_CONTRACT.md):
 - transports are injectable callables ``(lane, messages, doc) -> reply``:
   ``OpencodeCliTransport`` shells out to ``opencode run`` (the deck/AR-queue
   pattern: prompt file attached, no tools, stdout is the reply),
-  ``ReplyFileTransport`` reads a pre-written reply file per doc (the
-  agent-in-loop trial mode, and how a Muse Code lane supervised by an
-  orchestrator session supplies its reads), and tests inject fakes.
+  ``MuseCliTransport`` shells out to the verified headless form
+  ``muse exec --json --model muse-ember-1.1 --reasoning-effort max
+  --prompt-file <f>`` (T-313 r4, measured; lean preset, no tools, no
+  session logs), ``ReplyFileTransport`` reads a pre-written reply file
+  per doc (the agent-in-loop trial mode), and tests inject fakes.
+  A free-limit reply or a call timeout rotates to the next lane at
+  once; after ``lane_bench_after`` consecutive such failures a lane is
+  benched for the rest of the run.
 
 Resume: docs with a terminal outcome (``ok``/``no_rows``/
 ``no_candidate_pages``) already present in the shards dir manifests are
@@ -87,7 +92,9 @@ class Lane:
 LANES = (
     Lane("go", "opencode-go/muse-ember-1.1-free#max", "opencode-go",
          "opencode", "muse-ember-1.1-free"),
-    Lane("muse-code", "muse/muse-ember-1.1#max", "muse-code",
+    # cli_model is the model id for that lane's own CLI: opencode takes
+    # provider/model#variant; `muse exec --model` takes the bare id (r4).
+    Lane("muse-code", "muse-ember-1.1", "muse-code",
          "muse", "muse-ember-1.1"),
 )
 
@@ -197,31 +204,103 @@ class OpencodeCliTransport:
             prompt_path.unlink(missing_ok=True)
 
 
-class MuseCliTransport:
-    """Muse Code lane through a local ``muse`` CLI when one is installed.
-    No verified headless syntax exists in this repo yet, so without the
-    executable this raises a plain RuntimeError (model_error, retried);
-    an orchestrator-supplied Muse Code session uses ReplyFileTransport
-    instead. Kept as its own transport so the lane stays in the rotation
-    order and can be swapped in one place."""
+MUSE_ASK = ("Reply with the requested JSON array only (or [] when "
+            "unsure). Do not use any tools.")
 
-    def __init__(self, *, timeout_s: int = 1200):
+
+def _muse_final_text(stdout: str) -> str:
+    """Final answer text from ``muse exec --json`` JSONL events: the
+    ``run.terminal.completed`` payload text, else the concatenated
+    ``run.output.delta`` texts. Non-JSON lines are ignored."""
+    terminal = ""
+    deltas: list[str] = []
+    for line in str(stdout or "").splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        payload = obj.get("payload") or {}
+        text = payload.get("text")
+        if not isinstance(text, str):
+            continue
+        if obj.get("payload_type") == "run.terminal.completed":
+            terminal = text
+        elif obj.get("payload_type") == "run.output.delta":
+            deltas.append(text)
+    return terminal or "".join(deltas)
+
+
+def _reply_from_muse_jsonl(stdout: str, stderr: str, returncode: int) -> str:
+    """Pure mapping from ``muse exec --json`` output to a reply (or raise).
+    Kept separate so tests never spawn a real CLI."""
+    text = _muse_final_text(stdout)
+    if text and (returncode == 0 or "run.terminal.completed" in str(stdout or "")):
+        return text
+    combined = f"{stdout}\n{stderr}"
+    if is_free_limit_error(combined) and not _looks_like_json_reply(text):
+        raise FreeLimitError(f"free limit: {combined.strip()[-300:]}")
+    raise RuntimeError(f"muse exec failed (rc={returncode}): {combined.strip()[-300:]}")
+
+
+def _muse_exe() -> str:
+    import shutil
+    found = (Path.home() / "AppData/Local/Programs/muse/muse.cmd")
+    if found.is_file():
+        return str(found)
+    exe = shutil.which("muse")
+    if not exe:
+        raise RuntimeError(
+            "muse CLI not found; supply Muse Code reads via "
+            "ReplyFileTransport (--reply-dir)")
+    return exe
+
+
+class MuseCliTransport:
+    """Muse Code lane through the verified headless form (T-313 r4,
+    measured 11 Dec 2026): ``muse exec --json --model muse-ember-1.1
+    --reasoning-effort max --prompt-file <f>`` with the lean preset
+    (``--preset empty --no-session-log --disable-reminders
+    --disable-write --disable-shell``: no tool side effects, no session
+    logs written per doc). The reply is the terminal event's text.
+    ``runner`` is injectable for tests. The old ``muse run -m`` form
+    was wrong (rc 2) and is gone."""
+
+    def __init__(self, *, timeout_s: int = 1200, work_dir: str | Path | None = None,
+                 runner: Callable | None = None, exe: str | None = None):
         self.timeout_s = int(timeout_s)
+        self.work_dir = Path(work_dir) if work_dir else None
+        self.runner = runner
+        self.exe = exe
 
     def __call__(self, lane: Lane, messages: list[dict], doc: dict) -> str:
-        import shutil
-        exe = shutil.which("muse")
-        if not exe:
-            raise RuntimeError(
-                "muse CLI not found; supply Muse Code reads via "
-                "ReplyFileTransport (--reply-dir)")
-        prompt_text = "\n\n".join(str(m.get("content") or "") for m in messages)
-        proc = subprocess.run(
-            [exe, "run", "-m", lane.cli_model, prompt_text],
-            stdin=subprocess.DEVNULL, capture_output=True, text=True,
-            encoding="utf-8", errors="replace", timeout=self.timeout_s,
-            creationflags=0x08000000)
-        return _reply_from_cli(proc.stdout, proc.stderr, proc.returncode)
+        prompt_text = "\n\n".join(
+            [str(m.get("content") or "") for m in messages] + [MUSE_ASK])
+        base = self.work_dir or Path.cwd()
+        base.mkdir(parents=True, exist_ok=True)
+        prompt_path = base / f"ember_{safe_stem(str(doc.get('doc_id') or 'doc'))}_{lane.name}.txt"
+        prompt_path.write_text(prompt_text, encoding="utf-8")
+        exe = self.exe or _muse_exe()
+        cmd = [exe, "exec", "--json", "--preset", "empty", "--no-session-log",
+               "--disable-reminders", "--disable-write", "--disable-shell",
+               "--model", lane.cli_model, "--reasoning-effort", "max",
+               "--prompt-file", str(prompt_path)]
+        if str(exe).lower().endswith((".cmd", ".bat")):
+            import os
+            cmd = [os.environ.get("COMSPEC", "cmd.exe"), "/c"] + cmd
+        try:
+            if self.runner is not None:
+                proc = self.runner(cmd, timeout=self.timeout_s)
+                return _reply_from_muse_jsonl(proc.stdout, proc.stderr, proc.returncode)
+            proc = subprocess.run(
+                cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                encoding="utf-8", errors="replace", timeout=self.timeout_s,
+                creationflags=0x08000000)  # CREATE_NO_WINDOW
+            return _reply_from_muse_jsonl(proc.stdout, proc.stderr, proc.returncode)
+        finally:
+            prompt_path.unlink(missing_ok=True)
 
 
 class ReplyFileTransport:
@@ -244,16 +323,25 @@ class ReplyFileTransport:
 
 def default_transports(*, reply_dir: str | Path | None = None,
                        timeout_s: int = 1200,
-                       work_dir: str | Path | None = None) -> dict[str, Callable]:
+                       go_timeout_s: int | None = None,
+                       muse_timeout_s: int | None = None,
+                       work_dir: str | Path | None = None,
+                       lanes: Iterable[str] | None = None) -> dict[str, Callable]:
     """Lane transports for a CLI run: reply files when ``reply_dir`` is
     given (agent trial mode, all lanes read the same files), else the
-    ``opencode run`` CLI for Go and the Muse CLI probe for Muse Code."""
+    ``opencode run`` CLI for Go and ``muse exec`` for Muse Code. Per-lane
+    timeouts (r4): a hung Go lane must fall through in minutes, not at
+    the 1200 s doc timeout; ``timeout_s`` remains the shared fallback."""
+    wanted = [lane for lane in LANES if lanes is None or lane.name in set(lanes)]
     if reply_dir:
-        return {lane.name: ReplyFileTransport(reply_dir) for lane in LANES}
-    return {
-        "go": OpencodeCliTransport(timeout_s=timeout_s, work_dir=work_dir),
-        "muse-code": MuseCliTransport(timeout_s=timeout_s),
+        return {lane.name: ReplyFileTransport(reply_dir) for lane in wanted}
+    built: dict[str, Callable] = {
+        "go": OpencodeCliTransport(
+            timeout_s=int(go_timeout_s or timeout_s), work_dir=work_dir),
+        "muse-code": MuseCliTransport(
+            timeout_s=int(muse_timeout_s or timeout_s), work_dir=work_dir),
     }
+    return {lane.name: built[lane.name] for lane in wanted}
 
 
 # --------------------------------------------------------------------------- #
@@ -508,18 +596,23 @@ def run_ember_extraction(docs: Iterable[dict], *, shards_dir: str | Path,
                          done_ids: set[str] | None = None,
                          clock: Callable[[], str] = _utc_now_iso,
                          chunk_docs: int = 25,
-                         layout_pdf_dir: str | Path | None = None) -> dict:
+                         layout_pdf_dir: str | Path | None = None,
+                         lane_bench_after: int = 2) -> dict:
     """Read Ember-assigned docs and write loader shards incrementally.
 
     Per doc: select pages (named selector), build the standard prompt,
     call lanes in Go -> Muse Code order until one answers or a
-    non-limit error occurs (a free-limit error rotates to the next lane
-    and is counted; exhausting every lane on free limits is a retryable
-    model_error). Validate through the standard gates with Ember
-    provenance. At most ``per_lane_ceiling`` calls run on one lane at a
-    time; ``workers`` bounds total threads. Terminal docs already in
-    ``done_ids`` (or in existing manifests under ``shards_dir`` when
-    ``done_ids`` is None) are skipped, so a rerun resumes."""
+    non-limit error occurs. A free-limit error or a call timeout
+    rotates to the next lane immediately (r4: a rate-limited or hung
+    Go lane must not burn the doc timeout before fall-through); after
+    ``lane_bench_after`` consecutive such failures a lane is benched
+    for the rest of the run and skipped at once. Exhausting every
+    lane is a retryable model_error. Validate through the standard
+    gates with Ember provenance. At most ``per_lane_ceiling`` calls
+    run on one lane at a time; ``workers`` bounds total threads.
+    Terminal docs already in ``done_ids`` (or in existing manifests
+    under ``shards_dir`` when ``done_ids`` is None) are skipped, so a
+    rerun resumes."""
     shards_dir = Path(shards_dir)
     _guard_shards_dir(shards_dir)
     shards_dir.mkdir(parents=True, exist_ok=True)
@@ -532,6 +625,18 @@ def run_ember_extraction(docs: Iterable[dict], *, shards_dir: str | Path,
     semaphores = {lane.name: threading.BoundedSemaphore(int(per_lane_ceiling))
                   for lane in LANES}
     log_path = shards_dir / "ember_run_log.jsonl"
+    bench_lock = threading.Lock()
+    lane_failures: dict[str, int] = {}
+    lanes_benched: set[str] = set()
+
+    def register_lane_failure(lane_name: str, rotations: list[dict],
+                              reason: str, error: str) -> None:
+        rotations.append({"lane": lane_name, "reason": reason,
+                          "error": str(error)[:300]})
+        with bench_lock:
+            lane_failures[lane_name] = lane_failures.get(lane_name, 0) + 1
+            if lane_failures[lane_name] >= max(1, int(lane_bench_after)):
+                lanes_benched.add(lane_name)
 
     def process(doc: dict) -> dict:
         t0 = time.monotonic()
@@ -556,19 +661,27 @@ def run_ember_extraction(docs: Iterable[dict], *, shards_dir: str | Path,
             transport = transports.get(lane.name)
             if transport is None:
                 continue
+            if lane.name in lanes_benched:
+                rotations.append({"lane": lane.name, "reason": "lane_benched",
+                                  "error": "lane benched after repeated "
+                                           "free-limit/timeout failures"})
+                continue
             sem = semaphores[lane.name]
             sem.acquire()
             try:
                 reply = transport(lane, messages, doc)
+            except (subprocess.TimeoutExpired, TimeoutError) as exc:
+                register_lane_failure(lane.name, rotations, "timeout", str(exc))
+                last_error = str(exc)
+                continue
             except FreeLimitError as exc:
-                rotations.append({"lane": lane.name, "reason": "free_limit",
-                                  "error": str(exc)[:300]})
+                register_lane_failure(lane.name, rotations, "free_limit", str(exc))
                 last_error = str(exc)
                 continue
             except Exception as exc:  # noqa: BLE001 - recorded, retryable
                 if is_free_limit_error(str(exc)):
-                    rotations.append({"lane": lane.name, "reason": "free_limit",
-                                      "error": str(exc)[:300]})
+                    register_lane_failure(lane.name, rotations, "free_limit",
+                                          str(exc))
                     last_error = str(exc)
                     continue
                 man = _manifest_row(
@@ -583,6 +696,8 @@ def run_ember_extraction(docs: Iterable[dict], *, shards_dir: str | Path,
                         "prompt_chars": prompt_chars}
             finally:
                 sem.release()
+            with bench_lock:
+                lane_failures[lane.name] = 0
             # Lane answered: parse + gate with Ember provenance.
             try:
                 raw = ext.parse_model_json(str(reply or ""))
@@ -622,7 +737,7 @@ def run_ember_extraction(docs: Iterable[dict], *, shards_dir: str | Path,
             doc, "model_error", extract_run_id=extract_run_id,
             model_version=model_version, clock=clock,
             pages_selected=len(selected), prompt_chars=prompt_chars,
-            error=f"all lanes free-limited: {last_error[:300]}")
+            error=f"all lanes free-limited, timed out or benched: {last_error[:300]}")
         return {"rows": [], "manifest": man, "lane": "", "rotations": rotations,
                 "elapsed_s": time.monotonic() - t0, "prompt_chars": prompt_chars}
 
@@ -669,7 +784,7 @@ def run_ember_extraction(docs: Iterable[dict], *, shards_dir: str | Path,
             if res["lane"]:
                 by_lane[res["lane"]] = by_lane.get(res["lane"], 0) + 1
             free_limit_errors += sum(1 for r in res["rotations"]
-                                     if r.get("reason") == "free_limit")
+                                     if r.get("reason") in ("free_limit", "timeout"))
             rotations_total += len(res["rotations"])
             pending.append(res)
             if len(pending) >= int(chunk_docs):
@@ -687,6 +802,7 @@ def run_ember_extraction(docs: Iterable[dict], *, shards_dir: str | Path,
                      for o in sorted({m["outcome"] for m in all_manifests})},
         "by_lane": by_lane,
         "free_limit_errors": free_limit_errors,
+        "lanes_benched": sorted(lanes_benched),
         "rotations": rotations_total,
         "prompt_chars": total_prompt,
         "elapsed_s": round(elapsed, 3),
@@ -738,7 +854,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--selector", default="", help="named selector config (default: wide)")
     ap.add_argument("--limit", type=int, default=0, help="read at most N docs this run")
     ap.add_argument("--extract-run-id", default="ember-t313")
-    ap.add_argument("--timeout-s", type=int, default=1200)
+    ap.add_argument("--timeout-s", type=int, default=300,
+                    help="Go lane per-call timeout seconds (r4: short, so a "
+                         "hung/rate-limited Go lane falls through fast)")
+    ap.add_argument("--muse-timeout-s", type=int, default=1200,
+                    help="Muse Code lane per-call timeout seconds")
+    ap.add_argument("--lane-bench-after", type=int, default=2,
+                    help="consecutive free-limit/timeout failures before a "
+                         "lane is benched for the rest of the run")
+    ap.add_argument("--lanes", default="",
+                    help="comma-separated lanes to run (default: go,muse-code)")
     ap.add_argument("--layout-pdf-dir", default="",
                     help="dir of <file_key>.pdf annual reports; selected page texts are layout-rebuilt from word coordinates before reading (T-313 r3). Missing PDF keeps stored text.")
     args = ap.parse_args(argv)
@@ -815,15 +940,18 @@ def main(argv: list[str] | None = None) -> int:
         raise ValueError("pass --doc-ids, --assignment, or --sample-json")
     if args.limit > 0 and args.doc_ids:
         docs = docs[:args.limit]
+    lanes = [x for x in args.lanes.split(",") if x] or None
     transports = default_transports(
-        reply_dir=args.reply_dir or None, timeout_s=args.timeout_s,
-        work_dir=str(Path(args.shards_dir) / "cli_prompts"))
+        reply_dir=args.reply_dir or None, go_timeout_s=args.timeout_s,
+        muse_timeout_s=args.muse_timeout_s,
+        work_dir=str(Path(args.shards_dir) / "cli_prompts"), lanes=lanes)
     stats = run_ember_extraction(
         docs, shards_dir=args.shards_dir, transports=transports,
         workers=args.workers, per_lane_ceiling=args.per_lane_ceiling,
         selector=args.selector or None,
         extract_run_id=args.extract_run_id,
-        layout_pdf_dir=args.layout_pdf_dir or None)
+        layout_pdf_dir=args.layout_pdf_dir or None,
+        lane_bench_after=args.lane_bench_after)
     print(json.dumps(stats, indent=1, ensure_ascii=False, default=str))
     return 0
 

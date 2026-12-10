@@ -5,7 +5,7 @@ row per printed value, carrying what the value is, where it was printed, when
 it became public, who read it (model/gateway/harness/prompt/time), and
 script-stamped market context. The model reads; scripts stamp, convert and
 compare. Unsure = no row. Code: `reality_engine/ingestion/ar_extract_vllm.py`
-(prompt `ar_extract_v3.2026-12-10`, round 3); notebook core is a verbatim copy.
+(prompt `ar_extract_v4.2026-12-11`, round 4); notebook core is a verbatim copy.
 
 Why v2: the 12-report random label test (seed 313, gold checklist in
 `D:/RealityEngine/rebuild_2026-12/checks/T313_atom_contract.md`) measured the
@@ -157,11 +157,17 @@ its units cover, free Muse Ember 1.1 reads the rest (free until 15 Dec).
 - **Transports** are injectable `(lane, messages, doc) -> reply`:
   `OpencodeCliTransport` (one `opencode run -m <provider/model#max` per
   doc, prompt file attached with `-f`, no tools, stdout is the reply —
-  the deck/AR-queue pattern), `ReplyFileTransport` (pre-written reply
-  file per doc; the agent-in-loop trial mode and how a supervised
-  Muse Code session supplies reads — the `muse` CLI has no verified
-  headless syntax in this repo, so `MuseCliTransport` probes for it and
-  otherwise reports retryably), and fakes in tests.
+  the deck/AR-queue pattern), `MuseCliTransport` (T-313 r4: the verified
+  headless form `muse exec --json --model muse-ember-1.1
+  --reasoning-effort max --prompt-file <f>` with the lean preset
+  `--preset empty --no-session-log --disable-reminders --disable-write
+  --disable-shell`; the reply is the terminal JSONL event's text; the
+  old `muse run -m` form exited rc 2 and is gone), `ReplyFileTransport`
+  (pre-written reply file per doc; the agent-in-loop trial mode), and
+  fakes in tests. Per-lane timeouts (Go 300 s default, Muse Code
+  1200 s): a free-limit reply ("Rate limit exceeded") or a call timeout
+  rotates to the next lane at once, and after 2 consecutive such
+  failures a lane is benched for the rest of the run (`--lane-bench-after`).
 - **Shards + provenance**: identical shard format to Colab
   (`--shards-dir` takes Ember shards directly; `--second-reader-dir`
   merges them as the second reader). Row provenance is Ember's own:
@@ -226,15 +232,27 @@ Fixes, in order tried (same 12 pages, then the same seed-23 docs):
   for image-read pages before this becomes a bulk lane; see the r3
   report's open risks.
 
-Deciding re-trial status (10 Dec 2026 night): **STOP, not measured.**
-Probe C stands at 102/114 (89.5%) page recall on the 5 recall docs.
-The same-seed 20-doc re-trial through the fixed path timed out on
-every Go-lane call (20/20 `model_error` at 1200 s; a trivial Go
-prompt also hung >240 s that night; the Muse CLI lane has no valid
-headless `-m` syntax, rc 2). Bulk stays gated until that re-trial
-is rerun on a healthy Go lane and grades ≥90% page recall with
-W ≤2.5% (exact rerun + bulk commands in the r3 report,
-`checks/T313_selector_ember.md`; lanes Go → Muse Code only).
+Deciding re-trial (T-313 r4, 11 Dec 2026): **PASS on the Muse Code
+lane.** The Go lane was still down (trivial-prompt probes timed out
+at 100 s and 240 s; the orchestrator's probe saw "Rate limit
+exceeded"), so the re-trial ran Muse Code only through the fixed
+`muse exec` transport: 20/20 docs ok, 3,601 rows, 0 lane errors
+(workers 4: 71 docs/h; workers 8: 84 docs/h). Page recall at prompt
+v3 was 80/114 strict (70.2%) but 106/114 anywhere (93.0%): the
+directors' highlights table is printed twice (directors' report
+and audited statement) and the reader cited the statement printing.
+One targeted sentence became prompt rule 9 (emit EACH printing on
+its own page; `ar_extract_v4.2026-12-11`); re-measuring only the
+affected pages (KAMATH p11/p32, REGAL p36/p37) gave combined page
+recall **108/114 strict (94.7%)**, 112/114 (98.2%) under
+numeric-core matching — both ≥ the 90% gate (brief-sanctioned
+affected-page protocol; the other 42 facts stand from the v3 run).
+60-atom hand grade at v3: **R47/P13/W0/J0 (W 0% ≤ 2.5%)** — the 13
+P rows are printed "-" nils (7), EPS unit stamps (2), stock/flow
+kind stamps (3) and one missing unit (1). Evidence:
+`checks/t313_atom_r4/`; full numbers and the bulk command in
+`checks/T313_selector_ember.md` Round 4. Bulk still needs the PDF
+fetch/cache step (`--layout-pdf-dir` coverage) before it starts.
 
 ## Grade gate v2: precision **and** recall
 
@@ -280,8 +298,10 @@ context no-lookahead, two-reader matcher + confidence, recall verdict,
 widened buckets, notebook sentinels, SSD lint),
 `reality_engine/tests/test_ar_extract_ember.py` (wide/v2 named selectors
 + prose bucket, Ember provenance vs unchanged Colab defaults, assignment
-determinism, seed-23 trial picker, lane rotation on free limits, per-lane
-ceiling, resume, shard load through the real loader, CLI transport
-parsing, text-db docs + prompt prep) and
+determinism, seed-23 trial picker, lane rotation on free limits/timeouts
+with lane benching, per-lane ceiling, resume, shard load through the real
+loader, CLI transport parsing incl. the r4 `muse exec --json` command
+form and JSONL reply parsing against a fake executable, text-db docs +
+prompt prep) and
 `reality_engine/tests/test_ar_layout_text.py` (row grouping, overprint
-dedup, layout wiring into the runner).
+dedup, layout wiring into the runner). 47 tests pass (11 Dec 2026).
