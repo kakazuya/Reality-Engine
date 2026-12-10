@@ -975,3 +975,132 @@ def test_live_looks_invalid_utf8_refuses(tmp_path):
     p.write_bytes(b'\xff{"lock_id": "v1"}\n')
     with pytest.raises(ValueError, match="UTF-8"):
         sc._count_live_looks("v1", p)
+
+
+# --------------------------------------------------------------------------- #
+# Blind periods (rule 7): windowed recomputations refused without the
+# engine's one logged look in that period; warm-up frames stay allowed
+# --------------------------------------------------------------------------- #
+def test_blind_custom_window_refused_direct_and_windowed(tmp_path):
+    rows = [{"date": "2015-12-31", "entity_id": "AAA", "sig": 2.0, "bad": 0},
+            {"date": "2015-12-31", "entity_id": "BBB", "sig": 1.0, "bad": 0},
+            {"date": "2016-12-30", "entity_id": "AAA", "sig": 1.0, "bad": 0},
+            {"date": "2016-12-30", "entity_id": "BBB", "sig": 2.0, "bad": 0}]
+    panel, mkt, idx = _frames_range("2015-01-01", "2017-03-31", "2016-02-15", rows)
+    market = sc.build_market(mkt, idx, None)
+    spec = sc.parse_spec(_spec())
+    with pytest.raises(ValueError, match="blind period"):
+        sc.compute_result(spec, panel, market,
+                          window=("2015-06-01", "2016-12-31"), window_label="custom")
+    with pytest.raises(ValueError, match="blind period"):
+        sc.run_book(spec, panel, market, window=("2015-06-01", "2016-12-31"))
+    # Refused before any file is read.
+    with pytest.raises(ValueError, match="blind period"):
+        sc.run_check_windowed(_spec(), tmp_path / "nope.duckdb", tmp_path / "nope.parquet",
+                              (), window=("2015-06-01", "2016-12-31"))
+    # The guarded path (blind_authorized, as run_blind_check sets after
+    # check_blind_lock) computes the same window from the same frames.
+    res = sc.compute_result(spec, panel, market,
+                            window=("2015-06-01", "2016-12-31"), window_label="custom",
+                            blind_authorized=True)
+    assert res["window"]["start"] == "2015-06-01"
+    assert res["window"]["end"] == "2016-12-31"
+    assert res["nav_path"]["dates"][0] >= "2015-06-01"
+
+
+def test_blind_holdout_window_allowed_with_warmup_frames():
+    rows = [{"date": "2016-06-30", "entity_id": "AAA", "sig": 2.0, "bad": 0},
+            {"date": "2016-06-30", "entity_id": "BBB", "sig": 1.0, "bad": 0},
+            {"date": "2016-07-29", "entity_id": "AAA", "sig": 2.0, "bad": 0},
+            {"date": "2016-07-29", "entity_id": "BBB", "sig": 1.0, "bad": 0}]
+    panel, mkt, idx = _frames_range("2014-01-01", "2017-03-31", "2016-09-15", rows)
+    market = sc.build_market(mkt, idx, None)
+    assert sc._blind_overlaps("2016-07-29", "2020-12-31") == []
+    res = sc.compute_result(sc.parse_spec(_spec()), panel, market,
+                            window=("2016-07-29", "2016-12-31"), window_label="custom")
+    assert res["window"] == {"label": "custom", "start": "2016-07-29",
+                             "end": "2016-12-31", "first_signal": "pre_window"}
+    assert res["nav_path"]["dates"][0] >= "2016-07-29"
+
+
+def test_blind_2027_window_refused_today(tmp_path):
+    # Today (2026-12-10 at writing) is on or before 2027-06-30, so the 2027
+    # blind period refuses: compute_result hits the 2026 guard first,
+    # run_check_windowed refuses on the blind guard before reading files.
+    rows = [{"date": "2027-02-26", "entity_id": "AAA", "sig": 2.0, "bad": 0},
+            {"date": "2027-02-26", "entity_id": "BBB", "sig": 1.0, "bad": 0}]
+    panel, mkt, idx = _frames_range("2027-01-01", "2027-06-30", "2027-03-15", rows)
+    market = sc.build_market(mkt, idx, None)
+    with pytest.raises(ValueError, match="touches 2026"):
+        sc.compute_result(sc.parse_spec(_spec()), panel, market,
+                          window=("2027-03-01", "2027-03-31"), window_label="custom")
+    with pytest.raises(ValueError, match="blind period"):
+        sc.run_check_windowed(_spec(), tmp_path / "nope.duckdb", tmp_path / "nope.parquet",
+                              (), window=("2027-03-01", "2027-03-31"))
+
+
+def test_blind_lock_requires_one_logged_look_and_signature(tmp_path):
+    panel_rows = [{"date": "2020-12-31", "entity_id": "AAA", "sig": 2.0, "bad": 0},
+                  {"date": "2020-12-31", "entity_id": "BBB", "sig": 1.0, "bad": 0}] + _PANEL_2026
+    panel, mkt, idx = _frames_range("2020-12-01", "2026-03-31", "2026-02-15", panel_rows)
+    spec_path, snap, panel_path = _write_inputs(tmp_path, panel, mkt, idx, stem="blind_")
+    locks = tmp_path / "blind_locks"
+    assert sc.main(["lock", str(spec_path), "--version", "v1", "--out", str(locks),
+                    "--snapshot", str(snap), "--panel", str(panel_path)]) == 0
+    lockfile = locks / "v1.json"
+    record = json.loads(lockfile.read_text(encoding="utf-8"))
+    good_sig = sc.locked_signature(sc.parse_spec(_spec()))
+    record["engine_signature"] = good_sig
+    record["lock_id"] = "v1"
+    lockfile.write_text(json.dumps(record, indent=1, sort_keys=True), encoding="utf-8")
+    sc.seal_lock(lockfile)
+    assert sc.verify_lock(lockfile)["overall"] == "PASS"
+    looks = tmp_path / "blind_looks.jsonl"
+    window = ("2015-06-01", "2016-12-31")
+
+    def _blind_looks(n, period="2010-01-01..2015-12-31"):
+        lines = [json.dumps({"lock_id": "v1", "blind_period": period})
+                 for _ in range(n)]
+        looks.write_text("".join(x + "\n" for x in lines), encoding="utf-8")
+
+    _blind_looks(0)
+    with pytest.raises(ValueError, match="exactly one logged engine look"):
+        sc.check_blind_lock(_spec(), lockfile, looks, window=window)
+    _blind_looks(1)
+    rec = sc.check_blind_lock(_spec(), lockfile, looks, window=window)
+    assert rec["lock_id"] == "v1"
+    _blind_looks(2)
+    with pytest.raises(ValueError, match="found 2"):
+        sc.check_blind_lock(_spec(), lockfile, looks, window=window)
+    # Signature mismatch (resealed, so only the signature check can refuse).
+    _blind_looks(1)
+    record = json.loads(lockfile.read_text(encoding="utf-8"))
+    record["engine_signature"] = "0000000000000000"
+    lockfile.write_text(json.dumps(record, indent=1, sort_keys=True), encoding="utf-8")
+    sc.seal_lock(lockfile)
+    with pytest.raises(ValueError, match="signature differs"):
+        sc.check_blind_lock(_spec(), lockfile, looks, window=window)
+    record["engine_signature"] = good_sig
+    lockfile.write_text(json.dumps(record, indent=1, sort_keys=True), encoding="utf-8")
+    sc.seal_lock(lockfile)
+    # The 2027 look waits until the period has ended, even with a look logged.
+    _blind_looks(1, period="2027-01-01..2027-06-30")
+    with pytest.raises(ValueError, match="waits until the period has ended"):
+        sc.check_blind_lock(_spec(), lockfile, looks,
+                            window=("2027-03-01", "2027-03-31"))
+    # A non-blind window is not this guard's business.
+    with pytest.raises(ValueError, match="does not overlap a blind period"):
+        sc.check_blind_lock(_spec(), lockfile, looks,
+                            window=("2016-07-29", "2020-12-31"))
+
+
+def test_blind_cli_custom_window_refused(tmp_path, capsys):
+    panel_rows = [{"date": "2020-12-31", "entity_id": "AAA", "sig": 2.0, "bad": 0},
+                  {"date": "2020-12-31", "entity_id": "BBB", "sig": 1.0, "bad": 0}]
+    panel, mkt, idx = _frames_range("2020-12-01", "2021-03-31", "2021-01-15", panel_rows)
+    spec_path, snap, panel_path = _write_inputs(tmp_path, panel, mkt, idx, stem="bcli_")
+    rc = sc.main(["check", str(spec_path), "--snapshot", str(snap),
+                 "--panel", str(panel_path),
+                 "--window-start", "2015-06-01", "--window-end", "2016-12-31"])
+    assert rc == 2
+    assert "blind period" in capsys.readouterr().err

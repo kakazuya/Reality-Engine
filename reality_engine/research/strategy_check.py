@@ -145,6 +145,13 @@ WINDOWS: Dict[str, Tuple[str, str]] = {
     "prove": ("2021-01-01", "2025-12-31"),
 }
 LIVE_START = "2026-01-01"
+# Blind periods (Shivam ruling 10 Dec 2026, FACTOR_LOOP.md rule 7), mirrored
+# from the engine: a windowed recomputation overlapping one runs only after
+# the engine's one logged look for the lock in that period (check_blind_lock).
+BLIND_PERIODS: Tuple[Tuple[str, str], ...] = (
+    ("2010-01-01", "2015-12-31"),
+    ("2027-01-01", "2027-06-30"),
+)
 DEFAULT_LIVE_LOOKS = Path("D:/RealityEngine/objective/live_looks.jsonl")
 INDEX5: Tuple[str, ...] = (
     "NIFTY SMALLCAP 250", "BSE 250 SMALLCAP", "NIFTY MIDCAP 150",
@@ -1335,7 +1342,8 @@ FIRST_SIGNAL_MODES = ("pre_window", "in_window")
 
 def run_book(spec: CheckedSpec, panel: pd.DataFrame, market: Market,
              window: Optional[Tuple[str, str]] = None,
-             first_signal: str = "pre_window") -> Dict[str, Any]:
+             first_signal: str = "pre_window",
+             blind_authorized: bool = False) -> Dict[str, Any]:
     """Run the day-loop book.
 
     ``window=None`` is the legacy prove path (2021-2025). A ``(lo, hi)``
@@ -1358,6 +1366,7 @@ def run_book(spec: CheckedSpec, panel: pd.DataFrame, market: Market,
         lo, hi = str(window[0])[:10], str(window[1])[:10]
     else:
         lo, hi = WINDOWS["prove"]
+    _refuse_blind_window(lo, hi, blind_authorized)
     days = [d for d in market.days if lo <= d <= hi]
     if len(days) < 2:
         raise ValueError(f"insufficient trading days in window {lo}..{hi}: {len(days)}")
@@ -2066,20 +2075,78 @@ def _refuse_2026_window(lo: str, hi: str, label: Optional[str],
             "use `check --window live --lock-file LOCK.json`")
 
 
+def _blind_overlaps(lo: str, hi: str) -> List[Tuple[str, str]]:
+    """Blind periods overlapped (inclusively) by the outcome window lo..hi."""
+    lo, hi = str(lo)[:10], str(hi)[:10]
+    return [(blo, bhi) for blo, bhi in BLIND_PERIODS if lo <= bhi and hi >= blo]
+
+
+def _blind_period_label(period: Tuple[str, str]) -> str:
+    return f"{period[0]}..{period[1]}"
+
+
+def _refuse_blind_window(lo: str, hi: str, blind_authorized: bool) -> None:
+    """Function-level blind guard (rule 7): a window overlapping a blind
+    period computes only through the guarded blind path, which sets
+    ``blind_authorized`` after :func:`check_blind_lock` passes."""
+    if blind_authorized:
+        return
+    overlaps = _blind_overlaps(str(lo)[:10], str(hi)[:10])
+    if overlaps:
+        raise ValueError(
+            f"refusing window {str(lo)[:10]}..{str(hi)[:10]}: it overlaps blind period "
+            f"{_blind_period_label(overlaps[0])}; a blind window recomputes only "
+            "through the guarded blind path (verified lock matching the spec "
+            "signature, exactly one logged engine look in that blind period) — "
+            "see check_blind_lock/run_blind_check")
+
+
+def _count_blind_looks(lock_id: str, blind_period: str, live_looks: Path) -> int:
+    """Looks logged for ``lock_id`` in ``blind_period`` (fail closed, like
+    :func:`_count_live_looks`): a malformed line raises ValueError."""
+    p = Path(live_looks)
+    if not p.exists():
+        return 0
+    try:
+        text = p.read_bytes().decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"malformed live-looks file {p}: not valid UTF-8 ({exc})") from exc
+    n = 0
+    for i, line in enumerate(text.splitlines(), start=1):
+        if not line.strip():
+            raise ValueError(f"malformed line {i} in live-looks file {p}: blank line")
+        try:
+            entry = json.loads(line)
+        except ValueError as exc:
+            raise ValueError(f"malformed line {i} in live-looks file {p}: {exc}") from exc
+        if not isinstance(entry, Mapping) or not isinstance(entry.get("lock_id"), str):
+            raise ValueError(
+                f"malformed line {i} in live-looks file {p}: "
+                "expected a JSON object with a string lock_id")
+        if entry["lock_id"] == lock_id and entry.get("blind_period") == blind_period:
+            n += 1
+    return n
+
+
 def compute_result(spec: CheckedSpec, panel: pd.DataFrame, market: Market,
                    window: Optional[Tuple[str, str]] = None,
                    window_label: Optional[str] = None,
                    first_signal: str = "pre_window",
-                   live_authorized: bool = False) -> Dict[str, Any]:
+                   live_authorized: bool = False,
+                   blind_authorized: bool = False) -> Dict[str, Any]:
     """Legacy (``window=None``) learn/check/prove result, or a single
     windowed result labelled ``live``/``custom`` when ``window`` is given.
-    ``live_authorized`` is internal: only the verified live path sets it."""
+    ``live_authorized`` is internal: only the verified live path sets it;
+    ``blind_authorized`` likewise for the verified blind path."""
     if window is not None:
         _refuse_2026_window(str(window[0])[:10], str(window[1])[:10],
                             window_label, live_authorized)
+        _refuse_blind_window(str(window[0])[:10], str(window[1])[:10],
+                             blind_authorized)
         return _compute_windowed_result(spec, panel, market, window,
                                         window_label or "custom",
-                                        first_signal=first_signal)
+                                        first_signal=first_signal,
+                                        blind_authorized=blind_authorized)
     book = run_book(spec, panel, market)
     dates = book["dates"]
     windows: Dict[str, Any] = {}
@@ -2145,9 +2212,11 @@ def compute_result(spec: CheckedSpec, panel: pd.DataFrame, market: Market,
 
 def _compute_windowed_result(spec: CheckedSpec, panel: pd.DataFrame, market: Market,
                              window: Tuple[str, str], label: str,
-                             first_signal: str = "pre_window") -> Dict[str, Any]:
+                             first_signal: str = "pre_window",
+                             blind_authorized: bool = False) -> Dict[str, Any]:
     lo, hi = str(window[0])[:10], str(window[1])[:10]
-    book = run_book(spec, panel, market, window=(lo, hi), first_signal=first_signal)
+    book = run_book(spec, panel, market, window=(lo, hi), first_signal=first_signal,
+                    blind_authorized=blind_authorized)
     dates = book["dates"]
     st_at = dict(slice_stats(dates, book["nav_after_tax"]))
     st_pt = dict(slice_stats(dates, book["nav_pre_tax"]))
@@ -2215,14 +2284,17 @@ def run_check_windowed(spec_raw: Mapping[str, Any], snapshot: Path, panel_path: 
                        window: Tuple[str, Optional[str]] = (LIVE_START, None),
                        window_label: Optional[str] = None,
                        first_signal: str = "pre_window",
-                       live_authorized: bool = False) -> Dict[str, Any]:
+                       live_authorized: bool = False,
+                       blind_authorized: bool = False) -> Dict[str, Any]:
     """Windowed recomputation. ``window[1] is None`` (live) ends the window
     on the last day present in the loaded market data. A window touching
     2026 is refused here (before any file is read) unless
     ``live_authorized`` — set only by :func:`run_live_check` after the
-    full live guard passes."""
+    full live guard passes; likewise a blind-period window is refused
+    unless ``blind_authorized`` — set only by :func:`run_blind_check`."""
     lo0 = str(window[0])[:10]
     hi0 = str(window[1])[:10] if window[1] else None
+    _refuse_blind_window(lo0, hi0 or lo0, blind_authorized)
     if not live_authorized and (lo0 >= LIVE_START or (hi0 is not None and hi0 >= LIVE_START)):
         _refuse_2026_window(lo0, hi0 or lo0, window_label, live_authorized)
     spec = parse_spec(spec_raw)
@@ -2232,7 +2304,8 @@ def run_check_windowed(spec_raw: Mapping[str, Any], snapshot: Path, panel_path: 
     hi = hi0 if hi0 else (market.days[-1] if market.days else lo)
     label = window_label or ("live" if lo == LIVE_START and not window[1] else "custom")
     return compute_result(spec, panel, market, window=(lo, hi), window_label=label,
-                          first_signal=first_signal, live_authorized=live_authorized)
+                          first_signal=first_signal, live_authorized=live_authorized,
+                          blind_authorized=blind_authorized)
 
 
 def run_live_check(spec_raw: Mapping[str, Any], snapshot: Path, panel_path: Path,
@@ -2893,6 +2966,173 @@ def check_live_lock(spec_raw: Mapping[str, Any], lock_path: Path,
     return dict(record)
 
 
+def check_blind_lock(spec_raw: Mapping[str, Any], lock_path: Path,
+                     live_looks_path: Path = DEFAULT_LIVE_LOOKS,
+                     *, window: Tuple[str, str],
+                     today: Any = None,
+                     snapshot_path: Optional[Path] = None,
+                     panel_path: Optional[Path] = None,
+                     extra_paths: Optional[Sequence[Path]] = None,
+                     index_history_path: Optional[Path] = None) -> Dict[str, Any]:
+    """Refuse (ValueError) unless a blind-period window may recompute.
+
+    Mirrors :func:`check_live_lock` for blind periods (rule 7): the window
+    must overlap a blind period; the 2027 look waits until that period has
+    ended; the lock verifies, carries an ``engine_signature`` equal to the
+    CLI spec's :func:`locked_signature` sealed by ``record_sha256``,
+    matches ``spec_raw``, binds any loaded files actually passed, and
+    ``live_looks_path`` holds exactly one logged engine look for its
+    ``lock_id`` in each overlapped blind period. This tool never writes a
+    look; it only recomputes after one. Returns the lock record."""
+    lo, hi = str(window[0])[:10], str(window[1])[:10]
+    overlaps = _blind_overlaps(lo, hi)
+    if not overlaps:
+        raise ValueError(
+            f"window {lo}..{hi} does not overlap a blind period; "
+            "use a research window (run_check_windowed) for non-blind windows")
+    today_str = str(today)[:10] if today is not None else datetime.date.today().isoformat()
+    datetime.date.fromisoformat(today_str)
+    for blo, bhi in overlaps:
+        if blo >= "2027-01-01" and today_str <= bhi:
+            raise ValueError(
+                f"refusing blind recomputation for window {lo}..{hi}: it overlaps "
+                f"blind period {_blind_period_label((blo, bhi))} and today "
+                f"({today_str}) is on or before {bhi}; the blind look waits "
+                "until the period has ended")
+    lock_path = Path(lock_path)
+    if not lock_path.exists():
+        raise ValueError(f"blind recomputation needs a readable lock file: {lock_path} does not exist")
+    try:
+        record = json.loads(lock_path.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise ValueError(f"lock file {lock_path} is not valid JSON: {exc}") from exc
+    if not isinstance(record, Mapping):
+        raise ValueError(f"lock file {lock_path} must hold one JSON object")
+    outcome = verify_lock(lock_path)
+    if outcome["overall"] != "PASS":
+        failing = [str(c.get("item")) for c in outcome["checks"] if not c.get("pass")]
+        raise ValueError(
+            f"lock record {lock_path} does not verify (failing: {failing}); "
+            "the locked spec or an input file changed since locking")
+    sig = record.get("engine_signature")
+    if not sig or not str(sig).strip():
+        raise ValueError(
+            f"lock record {lock_path} has no engine_signature; "
+            "re-lock with the engine lock command before any blind recomputation")
+    if not record.get("record_sha256"):
+        raise ValueError(
+            f"lock record {lock_path} has no record_sha256; "
+            "seal it (`strategy_check seal`) or re-lock before any blind recomputation")
+    if _record_sha256(record) != record.get("record_sha256"):
+        raise ValueError(
+            f"lock record {lock_path} record_sha256 does not match its identity "
+            "fields (lock_id/engine_signature/spec_sha256/input hashes were edited); "
+            "seal or re-lock it before any blind recomputation")
+    lock_id = record.get("lock_id") or record.get("lock_version")
+    if not lock_id or not str(lock_id).strip():
+        raise ValueError(f"lock record {lock_path} has no lock_id; cannot check the logged blind look")
+    lock_id = str(lock_id)
+    cli_spec = parse_spec(spec_raw)
+    try:
+        stored_spec = parse_spec(record.get("spec") or {})
+    except ValueError as exc:
+        raise ValueError(f"lock record {lock_path} spec does not parse: {exc}") from exc
+    if spec_sha256(cli_spec) != spec_sha256(stored_spec):
+        raise ValueError(
+            f"spec does not match lock record {lock_path} "
+            f"(spec_sha256 {spec_sha256(cli_spec)} vs lock {record.get('spec_sha256')}); "
+            "blind recomputation runs the locked spec only")
+    if locked_signature(cli_spec) != str(sig):
+        raise ValueError(
+            f"spec signature differs from lock record {lock_path} engine_signature "
+            f"({locked_signature(cli_spec)} vs {sig}); blind recomputation runs "
+            "the locked spec only")
+    if snapshot_path is not None:
+        actual = _loaded_file_sha256(Path(snapshot_path), record.get("snapshot"), "snapshot")
+        want = (record.get("snapshot") or {}).get("sha256") \
+            if isinstance(record.get("snapshot"), Mapping) else None
+        if actual != want:
+            raise ValueError(
+                f"snapshot file passed on the command line ({snapshot_path}, sha256 {actual}) "
+                f"does not match the lock record ({want}); refusing substituted input")
+    if panel_path is not None:
+        actual = _loaded_file_sha256(Path(panel_path), record.get("panel"), "panel")
+        want = (record.get("panel") or {}).get("sha256") \
+            if isinstance(record.get("panel"), Mapping) else None
+        if actual != want:
+            raise ValueError(
+                f"panel file passed on the command line ({panel_path}, sha256 {actual}) "
+                f"does not match the lock record ({want}); refusing substituted input")
+    if extra_paths is not None:
+        locked_extras = list(record.get("extra_features") or [])
+        if len(extra_paths) != len(locked_extras):
+            raise ValueError(
+                f"extra-feature files passed on the command line ({len(extra_paths)}) do not "
+                f"match the lock record set ({len(locked_extras)}); refusing substituted input")
+        actual_hashes = sorted(
+            _loaded_file_sha256(Path(p), locked_extras[i], f"extra-feature[{i}]")
+            if i < len(locked_extras) else sha256_file(Path(p))
+            for i, p in enumerate(extra_paths))
+        want_hashes = sorted(
+            str((f or {}).get("sha256")) if isinstance(f, Mapping) else ""
+            for f in locked_extras)
+        if actual_hashes != want_hashes:
+            raise ValueError(
+                "extra-feature files passed on the command line do not match the lock "
+                f"record set (sha256 {actual_hashes} vs locked {want_hashes}); "
+                "refusing substituted input")
+    locked_ih = record.get("index_history")
+    locked_ih_sha = locked_ih.get("sha256") if isinstance(locked_ih, Mapping) else None
+    if locked_ih_sha:
+        if index_history_path is None:
+            raise ValueError(
+                f"lock record {lock_path} was made with --index-history (sha256 {locked_ih_sha}); "
+                "pass --index-history <parquet> for the blind recomputation")
+        actual = _loaded_file_sha256(Path(index_history_path), locked_ih, "index-history")
+        if actual != locked_ih_sha:
+            raise ValueError(
+                f"index-history file passed on the command line ({index_history_path}, sha256 {actual}) "
+                f"does not match the lock record ({locked_ih_sha}); refusing substituted input")
+    elif index_history_path is not None:
+        raise ValueError(
+            f"lock record {lock_path} was made without --index-history; refusing "
+            f"--index-history {index_history_path}")
+    for period in overlaps:
+        label = _blind_period_label(period)
+        n_looks = _count_blind_looks(lock_id, label, Path(live_looks_path))
+        if n_looks != 1:
+            raise ValueError(
+                f"blind recomputation requires exactly one logged engine look for lock "
+                f"{lock_id!r} in blind period {label} in {live_looks_path}; found "
+                f"{n_looks}. This tool never authorises a look: the engine's blind "
+                "run must have happened first")
+    return dict(record)
+
+
+def run_blind_check(spec_raw: Mapping[str, Any], snapshot: Path, panel_path: Path,
+                    extra_paths: Sequence[Path] = (), *,
+                    window: Tuple[str, str],
+                    lock_path: Path,
+                    live_looks_path: Path = DEFAULT_LIVE_LOOKS,
+                    index_history_path: Optional[Path] = None,
+                    first_signal: str = "pre_window",
+                    today: Any = None) -> Dict[str, Any]:
+    """The guarded blind path — the only caller allowed to set
+    ``blind_authorized``: check the blind lock for ``window``, then
+    recompute the blind window. Requires an explicit window end."""
+    if not window[1]:
+        raise ValueError("blind recomputation needs an explicit window end")
+    check_blind_lock(spec_raw, Path(lock_path), Path(live_looks_path),
+                     window=(str(window[0])[:10], str(window[1])[:10]), today=today,
+                     snapshot_path=Path(snapshot), panel_path=Path(panel_path),
+                     extra_paths=[Path(p) for p in extra_paths or ()],
+                     index_history_path=Path(index_history_path) if index_history_path else None)
+    return run_check_windowed(
+        spec_raw, Path(snapshot), Path(panel_path), list(extra_paths or ()),
+        window=(str(window[0])[:10], str(window[1])[:10]), window_label="custom",
+        first_signal=first_signal, live_authorized=True, blind_authorized=True)
+
+
 def _validate_window_dates(start: str, end: str) -> Tuple[str, str]:
     try:
         lo = _d(start).isoformat()
@@ -2988,10 +3228,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if args.cmd == "check":
             spec_raw = _load_json(Path(args.spec))
             extras = list(args.extra_feature or ())
-            if args.index_history and args.window != "live":
+            if args.index_history and args.window != "live" and not (
+                    args.lock_file and args.window_start and args.window_end):
                 raise ValueError(
                     "--index-history binds the index-history parquet to the lock and is "
-                    "honoured only with --window live; a non-live check reads snapshot indices")
+                    "honoured only with --window live or a guarded blind window "
+                    "(--window-start/--window-end --lock-file); a non-live check "
+                    "reads snapshot indices")
             if args.window == "live":
                 if args.window_start or args.window_end:
                     raise ValueError("--window live cannot be combined with --window-start/--window-end")
@@ -3013,15 +3256,31 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 if not (args.window_start and args.window_end):
                     raise ValueError("--window-start and --window-end must be given together")
                 lo, hi = _validate_window_dates(str(args.window_start), str(args.window_end))
-                if hi >= LIVE_START:
-                    raise ValueError(
-                        f"refusing research window {lo}..{hi}: it touches 2026; "
-                        f"use --window live --lock-file LOCK.json after the logged engine look "
-                        f"(research windows must end before {LIVE_START})")
-                result = run_check_windowed(
-                    spec_raw, Path(args.snapshot), Path(args.panel), extras,
-                    window=(lo, hi), window_label="custom",
-                    first_signal=args.first_signal)
+                if args.lock_file:
+                    # Guarded blind recomputation (rule 7): the lock must
+                    # verify, match the spec signature, and the engine's one
+                    # blind look in the overlapped period must already be
+                    # logged — see check_blind_lock/run_blind_check.
+                    if args.first_signal == "in_window":
+                        raise ValueError(
+                            "--first-signal in_window is analysis-only and is refused for "
+                            "blind recomputation: it must use the engine (pre_window) "
+                            "first-signal rule")
+                    result = run_blind_check(
+                        spec_raw, Path(args.snapshot), Path(args.panel), extras,
+                        window=(lo, hi), lock_path=Path(args.lock_file),
+                        live_looks_path=Path(args.live_looks),
+                        index_history_path=Path(args.index_history) if args.index_history else None)
+                else:
+                    if hi >= LIVE_START:
+                        raise ValueError(
+                            f"refusing research window {lo}..{hi}: it touches 2026; "
+                            f"use --window live --lock-file LOCK.json after the logged engine look "
+                            f"(research windows must end before {LIVE_START})")
+                    result = run_check_windowed(
+                        spec_raw, Path(args.snapshot), Path(args.panel), extras,
+                        window=(lo, hi), window_label="custom",
+                        first_signal=args.first_signal)
             else:
                 result = run_check(spec_raw, Path(args.snapshot), Path(args.panel), extras)
             result["inputs"] = {
@@ -3030,7 +3289,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 "panel": str(Path(args.panel)),
                 "extra_features": [str(p) for p in args.extra_feature or ()],
             }
-            if args.window == "live":
+            if args.window == "live" or (args.lock_file and (args.window_start or args.window_end)):
                 result["inputs"]["lock_file"] = str(Path(args.lock_file))
                 result["inputs"]["live_looks"] = str(Path(args.live_looks))
                 if args.index_history:
