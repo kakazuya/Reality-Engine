@@ -445,3 +445,23 @@ Decision: a member is a v3 candidate only if it passes all three periods under t
 
 ### Plan 12 amendment (10 Dec 2026 20:45 IST, before any Plan 12 run; no outcome seen)
 The independent feature check (task c6a040a4) found broken adjusted prices in the source series: six holdout entities with `cum_price_factor` swinging up to 12 orders of magnitude with no corporate action (INE861A, INE655I, INE292A, INE213M, INE744I, INE533D; INE861A, INE292A, INE224E also in `truth_2026-12-11`), an unapplied consolidation (INE462D, 2019-02-21) and relisting splices after 379-396-day gaps (INE551C, INE140C). A top-20 `mom_12_1` list would hold such a name on 35-58 of 60 holdout month-ends. Data-hygiene rule added to all six features (not a tuning choice; same for every member): a feature value is NaN (so the name cannot be picked) when, inside that feature's lookback window, (a) any single observation-to-observation adjusted return is above +900% or below -90%, (b) any gap between observations exceeds 60 calendar days, or (c) the entity's `cum_price_factor` changes more than 3 times in the window with no `corp_action` row. Names whose prices break after purchase remain a residual risk, reported in each post-mortem. W1 is asked to fix the series in the next snapshot.
+
+## Plan 14 (pre-registered 10 Dec 2026 21:50 IST, before any run): W7 sector event feature (Shivam approved the trial)
+
+Feature: `D:/RealityEngine/ontology/w7_sector_event_feature.parquet` (merged 1e39ef04, PIT check 2 PASS; `EVENT_SPOTTER.md`), column `w7_sector_event_12m`, 2019-01..2025-12. It has no 2016-18 rows, so the multi-regime protocol's 2016-20 period cannot be tested: these are research trials, **not v3 candidates**, and no 2026 look follows whatever the result. Book: v1 economics (top 20, equal weight, staged 2% / 10 sessions, cost and tax), composite [NIFTY MIDCAP 150, NIFTY SMALLCAP 250] 200d gate, snapshot `truth_2026-12-11`, panel `panel_2026-12-11`.
+| Member | Score |
+|---|---|
+| P14a | `w7_sector_event_12m` alone (+1) |
+| P14b | composite of `w7_sector_event_12m` (+1, weight 1) and `buy_to_prior_holding_3m` (+1, weight 1) |
+Read: learn 2021-23 and check 2024-25 against the 10 Dec bar; P14b is compared with P11b (W3-0238, same gate and insider signal alone). Two trials, counted.
+
+Timing note: the Plan 14 text above was written to this file at 21:50 IST before the runs, but its commit collided with W7's staged Plan 13 merge (b8ecd9ae carries the Plan 14 message but W7's merge content), so the text is committed only now, after the runs. Spec file `D:/RealityEngine/w3/specs/plan14_w7_sector.json` matches it.
+
+### Plan 14 results (10 Dec 2026)
+| Member | Trial | Learn 2021-23 (CAGR / Sharpe / worst fall) | Check 2024-25 | Prove 2021-25 | Placebo p |
+|---|---|---|---|---|---|
+| P14a sector event 12m alone | W3-0241 | +16.0% / 0.92 / -16.5%, 0/5 | -2.4% / -0.05 / -17.0%, 0/5 | +8.5% / 0.55 / -17.0% | 0.95 |
+| P14b sector event + insider | W3-0242 | +22.6% / 1.43 / -12.8%, 0/5 | +5.0% / 0.39 / -14.5%, 0/5 | +15.2% / 1.00 / -17.7% | 0.38 |
+| reference P11b insider alone | W3-0238 | +38.4% / 2.10 / -12.3% | +14.9% / 0.93 / -12.4% | +28.5% / 1.63 / -12.4% | 0.05 |
+
+Both fail: the W7 sector event exposure does not make a monthly top-20 book (P14a loses to every index; placebo p 0.95), and adding it to the insider signal cuts the insider book's return by about 16 points in 2021-23 and 10 in 2024-25. W7's event-study edge (24-month neutralised returns) does not carry into this book format. Closed; no further trials on this feature without a new pre-registered design from W7.
