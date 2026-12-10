@@ -34,6 +34,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from reality_engine.research.blind_guard import assert_train_window
 from reality_engine.research.forecaster_targets import TARGET_NAMES
 from reality_engine.research.growth_forecaster import (
     ALL_SOURCES,
@@ -747,6 +748,8 @@ def main(argv=None) -> int:
     ap.add_argument("--start", default="2021-01-01",
                     help="first prediction date (panel must reach back to it)")
     args = ap.parse_args(argv)
+    # T-322 blind guard (Colab stage-b entrypoint): 2016-2025 only.
+    assert_train_window([args.start])
     df = pd.read_parquet(args.panel_features)
     attribution, arm_preds = compute_loo_attribution(
         df, refit_step=args.refit_step, workers=args.workers,

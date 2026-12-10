@@ -16,7 +16,7 @@ for submit/stop/unassign. Both are flags: ``--remote`` (writes, default
 Usage:
     python -m reality_engine.scripts.colab_jobs submit \
         --script path/to/script.py --job-id myjob --gpu heavy \
-        --arg 2021-01-01 --pip xgboost
+        --priority P0 --arg 2021-01-01 --pip xgboost
     python -m reality_engine.scripts.colab_jobs submit \
         --script colab/x.py@<commit-sha> --job-id myjob2
     python -m reality_engine.scripts.colab_jobs status [job_id] [--json]
@@ -40,11 +40,14 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-try:  # keep the job-id / gpu vocabulary identical to the runner's
-    from reality_engine.colab.colab_runner import JOB_ID_RE, VALID_GPU
+try:  # keep the job-id / gpu / priority vocabulary identical to the runner's
+    from reality_engine.colab.colab_runner import (
+        DEFAULT_PRIORITY, JOB_ID_RE, VALID_GPU, VALID_PRIORITY)
 except ImportError:  # running as a loose file, outside the package
     JOB_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
     VALID_GPU = ("heavy", "light", "none")
+    VALID_PRIORITY = ("P0", "P1", "P2")
+    DEFAULT_PRIORITY = "P1"
 
 DEFAULT_BASE = "InfoDiffusion_archive/colab"
 WRITE_REMOTE_DEFAULT = "gdrive:"
@@ -53,13 +56,18 @@ EXIT_OK, EXIT_JOB_FAILED, EXIT_ERROR, EXIT_NO_RUNNER = 0, 1, 2, 3
 
 
 def build_spec(*, job_id, submitted_by, script, args=None, env=None, pip=None,
-               gpu="none", max_hours=12.0, submitted_at=None):
+               gpu="none", max_hours=12.0, submitted_at=None, priority=DEFAULT_PRIORITY):
     """Build (and validate) one job spec dict. Pure: unit-tested offline."""
     if not JOB_ID_RE.match(job_id or ""):
         raise ValueError(f"bad job_id {job_id!r}: use letters/digits/._- only")
     gpu = str(gpu).lower()
     if gpu not in VALID_GPU:
         raise ValueError(f"bad gpu class {gpu!r}: choose heavy, light or none")
+    priority = str(priority or DEFAULT_PRIORITY).strip().upper()
+    if priority not in VALID_PRIORITY:
+        raise ValueError(
+            f"bad priority {priority!r}: choose " + ", ".join(VALID_PRIORITY)
+            + " (P0 primary, P1 default, P2 filler)")
     if not submitted_at:
         submitted_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     return {
@@ -70,6 +78,7 @@ def build_spec(*, job_id, submitted_by, script, args=None, env=None, pip=None,
         "env": {str(k): str(v) for k, v in (env or {}).items()},
         "pip": [str(p) for p in (pip or [])],
         "gpu": gpu,
+        "priority": priority,
         "max_hours": float(max_hours),
         "submitted_at": submitted_at,
     }
@@ -168,7 +177,8 @@ def cmd_submit(args):
     try:
         spec = build_spec(job_id=job_id, submitted_by=args.submitted_by,
                           script=script_field, args=args.arg, env=env,
-                          pip=args.pip, gpu=args.gpu, max_hours=args.max_hours)
+                          pip=args.pip, gpu=args.gpu, max_hours=args.max_hours,
+                          priority=args.priority)
     except ValueError as exc:
         return _fail(str(exc))
     try:
@@ -190,7 +200,7 @@ def cmd_submit(args):
             os.unlink(tmp_spec)
     except (OSError, RuntimeError) as exc:
         return _fail(str(exc))
-    print(f"submitted job {job_id} (gpu={spec['gpu']}, script={script_field})")
+    print(f"submitted job {job_id} (gpu={spec['gpu']}, priority={spec['priority']}, script={script_field})")
     print(f"monitor: python -m reality_engine.scripts.colab_jobs status {job_id}")
     return EXIT_OK
 
@@ -301,6 +311,9 @@ def build_parser():
     p.add_argument("--job-id", default=None)
     p.add_argument("--submitted-by", default="agent")
     p.add_argument("--gpu", default="none", choices=list(VALID_GPU))
+    p.add_argument("--priority", default=DEFAULT_PRIORITY, type=lambda s: str(s).upper(),
+                   choices=list(VALID_PRIORITY),
+                   help="queue priority: P0 primary, P1 default, P2 filler (T-322)")
     p.add_argument("--arg", action="append", default=[],
                    help="one script argument (repeatable)")
     p.add_argument("--env", action="append", default=[], help="KEY=VALUE (repeatable)")

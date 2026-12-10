@@ -337,9 +337,10 @@ python -m reality_engine.scripts.colab_jobs unassign
 - Job spec: `job_id`, `submitted_by`, `script` (a name under
   `jobs/scripts/`, uploaded by `submit`, or `{"repo_commit", "path"}` for
   a pinned repo checkout), `args`, `env`, `pip` (installed once per
-  package set, cached), `gpu` (`heavy`/`light`/`none`), `max_hours`.
-  Queue order is submission time. GPU rule: at most one `heavy` job at a
-  time; `light`/`none` jobs run alongside.
+  package set, cached), `gpu` (`heavy`/`light`/`none`), `max_hours`,
+  `priority` (`P0` primary, `P1` default, `P2` filler; T-322 below).
+  Queue order is priority first, then submission time. GPU rule: at
+  most one `heavy` job at a time; `light`/`none` jobs run alongside.
 - Control files in `jobs/control/`: `<job_id>.STOP` (SIGTERM, then
   SIGKILL after 60 s), `RUNNER.STOP` (runner exits after the current
   jobs finish), `UNASSIGN` (the runner calls `runtime.unassign()` once
@@ -354,6 +355,58 @@ python -m reality_engine.scripts.colab_jobs unassign
 - Secrets are never printed or stored: env values are never logged
   (only env keys land in status files), and no personal details go in
   any request. The queue holds no keys.
+
+### Priorities and the blind guard (T-322, 11 Dec 2026)
+
+`submit --priority P0|P1|P2` (default `P1`) sets the spec's `priority`
+field (`reality_engine/scripts/colab_jobs.py:build_spec` validates it;
+`reality_engine/colab/colab_runner.py` carries the same vocabulary,
+and the runner notebook `colab/colab_runner.ipynb` embeds the updated
+runner verbatim). The runner starts the highest-priority queued job
+first, submission time breaking ties within a priority, still under
+the one-`heavy`-at-a-time GPU rule. Specs queued before T-322 have no
+`priority` field and run as `P1` (runner fallback; the CLI itself
+rejects unknown labels).
+
+Yield rule: a running **P2 `heavy`** job yields its GPU slot to a
+queued P0/P1 `heavy` job — the runner SIGTERMs it at the next poll
+(SIGKILL after 60 s if ignored), moves its spec from `jobs/running/`
+back to `jobs/inbox/` under the same `job_id`, and marks it `queued`
+(never failed); when the slot frees, the same job resumes. The runner
+cannot see a job's internal checkpoint, so a yielded job loses only
+work since its last flush — the OCR worker
+(`colab/ar_ocr_worker.py`, the intended filler) flushes shards every
+`--docs-per-shard` documents and resumes from shards/manifests, which
+is its checkpoint. P0/P1 jobs never yield, and `light`/`none` jobs
+never force a yield (they run alongside anyway). A queue-uploaded
+OCR worker may omit `--colab-dir` (it auto-detects the shared folder
+and falls back to the copy of `ar_2010_2020_ocr.ipynb` on Drive for
+its helpers).
+
+**Re-run needed:** priority ordering and yielding live in the runner
+process already running in Colab, so they take effect only after
+Shivam re-runs the one cell of the updated
+`colab/colab_runner.ipynb`. Until then a restarted old runner ignores
+the `priority` field harmlessly and queues by submission time.
+
+Blind guard: `reality_engine/research/blind_periods.py` is the one
+home for the blind periods (2010-2015, H1 2027, the 2026 live year)
+and for the T-322 helpers `assert_train_window(dates,
+lo="2016-01-01", hi="2025-12-31")` and `assert_no_outcome_join(...)`,
+which raise `BlindGuardError` (a `ValueError`) on any 2010-2015, 2026
+or 2027 date; `reality_engine/research/blind_guard.py` re-exports
+them for job scripts. Wired into the exact CLI entrypoints the
+forecaster notebook stages call: `growth_forecaster.main` (in
+`reality_engine/research/growth_forecaster.py`) asserts the `--start`
+date is in-window and the fit log's `max_known_date` outcome join is
+clean, and `forecaster_attribution.main` (in
+`reality_engine/research/forecaster_attribution.py`) asserts its
+`--start`. Library callers of `fit_predict_expanding` are unchanged
+(feature warm-up reads of pre-2016 rows stay legal; outcomes/labels
+still never use them through these jobs). The forecaster notebook's
+`PINNED_COMMIT` must point at a commit containing the guard for the
+wiring to be active on Colab. Tests:
+`reality_engine/tests/test_colab_priority_and_blind_guard.py`.
 
 ### Optional SSH path (documented only — do not enable)
 
@@ -588,3 +641,6 @@ Every MCP connection opens the same Colab "scratchpad" notebook, so all drivers 
 ### Opening Colab in the Neo account (10 Dec 2026)
 
 `colab-mcp` opens the scratchpad with no account in the URL, so the browser used its first Google account instead of Neo. `reality_engine/scripts/colab_mcp_launcher.py` adds `?authuser=<COLAB_AUTHUSER>` (Neo is account 6 in the PC's browser) and then starts the server unchanged. The PC's T3 config runs the same few lines inline, so it needs no file on the PC: `uv.exe run --no-project --python 3.14 --with git+https://github.com/googlecolab/colab-mcp@b9ab3899e0f1fa493390b1fd6d54aa2e464ecdf1 python -c "<the launcher's main() body>"`, with env `COLAB_AUTHUSER=6`. Keep the inline code and `colab_mcp_launcher.py` identical; change both together. `--python 3.14` is required: colab-mcp needs Python 3.13 or newer, and without it uv picked the PC's Python 3.12. After any change to an MCP server, restart T3 Code on that machine, because OpenCode loads MCP servers only when it starts. Test: `reality_engine/tests/test_colab_mcp_launcher.py`.
+
+
+`growth_forecaster.py --live-eval` (added at merge, 11 Dec): the CLI's outcome-join guard normally refuses any fit whose known outcomes reach 2026; `--live-eval` allows 2026 for Shivam-approved Live-window evaluation only (never tuning) and still refuses 2010-2015 and 2027.

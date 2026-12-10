@@ -41,6 +41,7 @@ import pandas as pd
 from sklearn.ensemble import HistGradientBoostingRegressor
 from sklearn.linear_model import Ridge
 
+from reality_engine.research.blind_guard import assert_no_outcome_join, assert_train_window
 from reality_engine.research.factor_weights import newey_west_tstat, spearman_ic
 from reality_engine.research.forecaster_sources import SOURCE_GROUPS
 from reality_engine.research.forecaster_targets import RESULTS_FEATURES, TARGET_NAMES
@@ -810,14 +811,21 @@ def main(argv=None) -> int:
                          "CUDA when usable else CPU, serial fits")
     ap.add_argument("--start", default="2021-01-01",
                     help="first prediction date (panel must reach back to it; "
-                         "see docs/COLAB.md on the 2010-01-01 path)")
+                         "must lie in the 2016-2025 train window, T-322)")
     ap.add_argument("--n-seeds", type=int, default=1, help="T-311 bagging: fits averaged per (date, target)")
     ap.add_argument("--refit-avg", type=int, default=1, help="T-311: average fits at t, t-1, ...")
     ap.add_argument("--score-smooth", type=int, default=1, help="T-311: mean of last m monthly scores")
     ap.add_argument("--monotone", action="store_true", help="T-311: predeclared monotone constraints")
     ap.add_argument("--min-history", action="store_true", help="T-311: NaN score below history thresholds")
     ap.add_argument("--core-only", action="store_true", help="T-311: only results + price_momentum sources")
+    ap.add_argument("--live-eval", action="store_true",
+                    help="T-322: allow 2026 outcome dates in walk-forward fits (Live evaluation only, "
+                         "never tuning; 2010-2015 and 2027 stay blocked)")
     args = ap.parse_args(argv)
+    # T-322 blind guard (the Colab forecaster job entrypoint): no
+    # training/labels on 2010-2015, 2026 or 2027. Library callers of
+    # fit_predict_expanding keep warm-up reads; CLI jobs fail closed.
+    assert_train_window([args.start])
     if args.panel_features:
         df = pd.read_parquet(args.panel_features)
     elif args.snapshot and args.panel:
@@ -830,6 +838,16 @@ def main(argv=None) -> int:
         n_seeds=args.n_seeds, refit_avg=args.refit_avg,
         score_smooth=args.score_smooth, monotone=args.monotone,
         min_history=args.min_history, core_only=args.core_only)
+    if len(fit_log):
+        if args.live_eval:
+            # Live-window evaluation (Shivam-approved looks only): walk-forward fits may use
+            # outcomes that matured in 2026, but never 2010-2015 or 2027 (blind periods).
+            bad = [d for d in pd.to_datetime(fit_log["max_known_date"]).dropna()
+                   if d.year <= 2015 or d.year >= 2027]
+            if bad:
+                raise SystemExit(f"blind-period outcome join: {bad[0].date()} (T-322 blind guard)")
+        else:
+            assert_no_outcome_join(fit_log["max_known_date"])
     scores = score_predictions(predictions)
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)

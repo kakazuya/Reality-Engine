@@ -15,6 +15,11 @@ Job spec (JSON in jobs/inbox/<job_id>.json):
                | {"repo_commit": "<sha>", "path": "colab/x.py"},
      "args": [str], "env": {str: str}, "pip": [str],
      "gpu": "heavy" | "light" | "none", "max_hours": float,
+     "priority": "P0" | "P1" | "P2" (optional; default "P1";
+     T-322: queued jobs start highest-priority first, ties by file
+     mtime; a running P2 heavy job yields its GPU slot to a queued
+     P0/P1 heavy job -- SIGTERM, spec re-queued under the same job_id,
+     resumable jobs resume from their last checkpoint),
      "submitted_at": "<UTC ISO>" (optional; queue order uses file mtime)}
 
 Control files in jobs/control/:
@@ -48,7 +53,25 @@ IST = timezone(timedelta(hours=5, minutes=30), name="IST")
 DEFAULT_REPO_URL = "https://github.com/kakazuya/Reality-Engine.git"
 JOB_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 VALID_GPU = ("heavy", "light", "none")
+VALID_PRIORITY = ("P0", "P1", "P2")
+DEFAULT_PRIORITY = "P1"
+PRIORITY_RANK = {"P0": 0, "P1": 1, "P2": 2}
 JOB_DIRS = ("inbox", "running", "scripts", "logs", "status", "control")
+
+
+def normalize_priority(value):
+    """Canonical priority label; missing/invalid values fall back to P1.
+
+    Fallback (not an error) keeps specs queued before T-322 runnable.
+    The submit CLI validates strictly instead (see colab_jobs.build_spec).
+    """
+    label = str(value or "").strip().upper()
+    return label if label in PRIORITY_RANK else DEFAULT_PRIORITY
+
+
+def priority_rank(value):
+    """Sort rank for a priority label: P0 first, then P1, then P2."""
+    return PRIORITY_RANK[normalize_priority(value)]
 
 
 def utc_now():
@@ -196,11 +219,16 @@ class Job:
         self.state = "queued"
         self.error = None
         self.stop_requested = False
+        self.yield_requested = False
         self.term_sent_at = None
 
     @property
     def gpu_class(self):
         return str(self.spec.get("gpu") or "none").lower()
+
+    @property
+    def priority(self):
+        return normalize_priority(self.spec.get("priority"))
 
     def status_dict(self, res=None):
         now = utc_now()
@@ -210,6 +238,7 @@ class Job:
             "state": self.state,
             "pid": self.proc.pid if self.proc else None,
             "gpu": self.spec.get("gpu"),
+            "priority": self.priority,
             "script": self.spec.get("script"),
             "args": self.spec.get("args") or [],
             "env_keys": sorted((self.spec.get("env") or {}).keys()),
@@ -275,7 +304,9 @@ class DriveJobRunner:
             "updated_at_utc": iso_utc(utc_now()),
             "updated_at_ist": iso_ist(utc_now()),
             "jobs_running": sorted(self.running),
-            "jobs_queued": sorted(self.queued),
+            "jobs_queued": sorted(
+                self.queued,
+                key=lambda jid: (priority_rank(self.queued[jid].spec.get("priority")), jid)),
             "runtime_type": gpu["name"] if gpu else "CPU",
             "gpu": gpu,
             "cpu_pct": res["cpu_pct"],
@@ -421,14 +452,22 @@ class DriveJobRunner:
         self.write_status(job, res=resources())
 
     def scan_inbox(self):
-        """Start every inbox spec the GPU rule allows, in submission order."""
+        """Start every inbox spec the GPU rule allows.
+
+        Order (T-322): highest priority first (P0, then P1, then P2),
+        submission time (file mtime) breaking ties within a priority.
+        """
         inbox = self.jobs_dir / "inbox"
-        specs = sorted(inbox.glob("*.json"), key=lambda p: (p.stat().st_mtime, p.name))
-        for path in specs:
+        entries = []
+        for path in inbox.glob("*.json"):
             try:
                 spec = read_json(path)
+                mtime = path.stat().st_mtime
             except (OSError, ValueError):
                 continue  # still uploading, or corrupt: retry next poll
+            entries.append((priority_rank(spec.get("priority")), mtime, path.name, path, spec))
+        entries.sort(key=lambda e: (e[0], e[1], e[2]))
+        for _rank, _mtime, _name, path, spec in entries:
             job_id = str(spec.get("job_id") or path.stem)
             if not JOB_ID_RE.match(job_id) or job_id in self.running or job_id in self.finished:
                 continue
@@ -444,26 +483,105 @@ class DriveJobRunner:
             self.start_job(job)
 
     def poll_running(self):
-        """Collect finished jobs; enforce STOP grace and max_hours."""
+        """Collect finished jobs; enforce STOP/yield grace and max_hours."""
         for job in list(self.running.values()):
             proc = job.proc
             if proc is None:
                 continue
             rc = proc.poll()
             if rc is None:
-                if job.stop_requested and job.term_sent_at is not None:
+                if (job.stop_requested or job.yield_requested) \
+                        and job.term_sent_at is not None:
                     if time.monotonic() - job.term_sent_at >= self.kill_grace_seconds:
                         terminate_group(proc, signal.SIGKILL)
                 self._enforce_timeout(job)
                 continue
-            if job.stop_requested:
+            if job.yield_requested:
+                self.requeue_yielded(job)
+            elif job.stop_requested:
                 self.finish_job(job, "killed")
             elif rc == 0:
                 self.finish_job(job, "done")
             else:
                 self.finish_job(job, "failed")
 
+    def request_yield(self, job, reason="yielding to higher-priority job"):
+        """SIGTERM a running P2 job so it stops at its next checkpoint.
+
+        Checkpointed/resumable jobs (e.g. the OCR worker, which flushes
+        shards periodically) lose only work since their last flush; the
+        spec is re-queued on exit (requeue_yielded), never marked failed.
+        """
+        if job.yield_requested or job.stop_requested or job.proc is None:
+            return
+        job.yield_requested = True
+        job.term_sent_at = time.monotonic()
+        job.error = reason
+        terminate_group(job.proc, signal.SIGTERM)
+        if job.log_path is not None:
+            with open(job.log_path, "a", encoding="utf-8") as log:
+                log.write(f"[runner] SIGTERM sent (yield: {reason}); SIGKILL after "
+                          f"{self.kill_grace_seconds:.0f} s; job will be re-queued\n")
+
+    def maybe_yield(self):
+        """Yield running P2 heavy jobs to queued P0/P1 heavy jobs (T-322).
+
+        Only the contended case preempts: a queued higher-priority heavy
+        job cannot start while a P2 heavy job holds the single GPU slot
+        (light/none jobs can always run alongside, so they never force
+        a yield). P0/P1 jobs never yield.
+        """
+        higher = [job for job in self.queued.values()
+                  if priority_rank(job.spec.get("priority")) < PRIORITY_RANK["P2"]]
+        if not higher:
+            return []
+        yielded = []
+        for job in list(self.running.values()):
+            if job.priority != "P2" or job.gpu_class != "heavy":
+                continue
+            if job.yield_requested or job.stop_requested:
+                continue
+            for queued in higher:
+                if queued.gpu_class == "heavy" and queued.job_id not in self.running:
+                    self.request_yield(
+                        job,
+                        reason=f"yielding GPU slot to queued {queued.priority} job {queued.job_id}")
+                    yielded.append(job)
+                    break
+        return yielded
+
+    def requeue_yielded(self, job):
+        """Move a yielded job's spec back to inbox/ under the same job_id."""
+        if job.proc is not None:
+            job.exit_code = job.proc.returncode
+        job.state = "queued"
+        job.ended_at = utc_now()
+        job.started_at = None
+        job.proc = None
+        job.yield_requested = False
+        job.stop_requested = False
+        job.term_sent_at = None
+        self.running.pop(job.job_id, None)
+        dest = self.jobs_dir / "inbox" / f"{job.job_id}.json"
+        try:
+            os.replace(job.spec_path, dest)
+            job.spec_path = dest
+        except OSError:
+            try:
+                shutil.copyfile(job.spec_path, dest)
+                job.spec_path = dest
+            except OSError as exc:
+                job.state = "failed"
+                job.error = f"yielded but spec could not be re-queued: {exc}"[:500]
+                self.finished[job.job_id] = job
+                self.write_status(job)
+                return
+        self.queued[job.job_id] = job
+        self.write_status(job)
+
     def _enforce_timeout(self, job):
+        if job.yield_requested:
+            return
         max_hours = job.spec.get("max_hours")
         if not max_hours or not job.started_at:
             return
@@ -473,7 +591,7 @@ class DriveJobRunner:
         self.request_stop(job, reason="timeout")
 
     def request_stop(self, job, reason="stop requested"):
-        if job.stop_requested or job.proc is None:
+        if job.stop_requested or job.yield_requested or job.proc is None:
             return
         job.stop_requested = True
         job.term_sent_at = time.monotonic()
@@ -534,6 +652,7 @@ class DriveJobRunner:
         self.check_control()
         self.poll_running()
         self.scan_inbox()
+        self.maybe_yield()
         self.write_all_status()
         if time.monotonic() - self._last_heartbeat_at >= self.heartbeat_seconds:
             self.write_heartbeat()

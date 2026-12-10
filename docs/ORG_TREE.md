@@ -38,7 +38,7 @@ Tickets and standing rules matter more than code tests: each was raised after a 
 | Rules store `rules.jsonl`, `rules_for.py`, `render_rulings.py` | T-321 | `docs/rulings/RULES_STORE.md` | draft merged (128 rows, 75 without a why); Neon curation next |
 | Front desk (tickets + Shivam's answers) `front_desk_intake.py` | T-319 | `docs/FRONT_DESK.md` | merged b31e7a71; thread not started |
 | Docs keeper (wakes on `docs_dirty.flag` + non-keeper commits) | T-320 | `docs/ops/tree_watch.md` | gate merged; keeper thread not started |
-| Colab priorities + blind guard | T-322 | `docs/COLAB.md` | in progress |
+| Colab priorities + blind guard | T-322 | `docs/COLAB.md` | merged; P2 OCR queued; P0 forecaster lacks Drive inputs; runner needs notebook refresh |
 
 ## Quota
 - Gemini 4 Neon has no quota window of its own: it shares the Antigravity Neo `gemini-5h` / `gemini-weekly` windows with Neo Hydrogen. One xhigh consult measured about 0.5% of the week. `harness_quota` reserves the `neo_hydrogen` lane for Neon until 13 Dec 03:22 IST.
