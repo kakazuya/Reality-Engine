@@ -44,6 +44,17 @@ Selector round 2 (T-313 r2, 10 Dec 2026): the wide selector
 runner in ``reality_engine/ingestion/ar_extract_ember.py`` (same prompt,
 same shard format, Ember provenance per row).
 
+T4 second-reader profile (T-313, 10 Dec 2026): ``PROFILE="t4"`` in the
+notebook serves ``Qwen/Qwen3-14B-AWQ`` (8B fallback) with ``dtype="half"``
+on the shared Colab T4 (sm75) as a SECOND reader beside Ember-main, in a
+background process with heartbeat/stop-file control, chunking the same
+selected pages per request (``chunk_selected_pages`` + ``extract_documents``
+``max_request_chars``), provenance gateway ``colab-t4`` and its own
+fingerprint (``fingerprint_for_profile("t4")``; the A100 fingerprint is
+unchanged). Pure helpers: ``profile_config``, ``t4_memory_plan``,
+``check_t4_gpu``, ``estimate_t4_units``, ``write_heartbeat``,
+``stop_requested``. Notebook built by ``colab/make_ar_extract_notebook.py``.
+
 Provenance on every row follows ``.claude/skills/read-provenance`` and
 ``.claude/skills/row-contract``: ``reader``, ``read_model``, ``read_gateway``,
 ``read_harness``, ``prompt_fp`` (``ar_vllm_extract:<12 hex>``, the same hash
@@ -96,6 +107,15 @@ __all__ = [
     "done_doc_ids", "grade_pass", "grade_verdict", "write_grade_marker",
     "check_grade_marker", "build_grade_pack", "export_seed_shards", "build_extract_store",
     "default_out", "pull_extract", "estimate_units", "main",
+    "T4_MODEL_ID", "T4_FALLBACK_MODEL_ID", "T4_READ_GATEWAY", "T4_READER",
+    "T4_READ_HARNESS", "T4_DTYPE", "T4_KV_CACHE_DTYPE", "T4_MAX_MODEL_LEN",
+    "T4_MAX_TOKENS", "T4_MAX_NUM_SEQS", "T4_MAX_REQUEST_CHARS",
+    "T4_OCR_RESERVE_BYTES", "T4_SAFETY_BYTES", "T4_WEIGHTS_EST_BYTES",
+    "T4_MIN_KV_BYTES", "T4_MAX_VLLM_BYTES", "T4_PROMPT_TOKENS_S",
+    "T4_DECODE_TOKENS_S", "T4_DERATE", "effective_t4_model_id", "profile_config",
+    "fingerprint_for_profile", "prompt_fp_for", "t4_memory_plan",
+    "check_t4_gpu", "chunk_selected_pages", "estimate_t4_units",
+    "write_heartbeat", "stop_requested",
 ]
 
 NOTEBOOK_VERSION = "ar_extract_vllm-2026-12-10.3"
@@ -605,7 +625,8 @@ def validate_rows(raw_rows: list, doc: dict, *, model_version: str,
                   extract_run_id: str, extracted_at: str,
                   reader: str = READER, read_gateway: str = READ_GATEWAY,
                   read_harness: str = READ_HARNESS,
-                  model_name: str | None = None) -> tuple[list[dict], dict[str, int]]:
+                  model_name: str | None = None,
+                  fp_override: str | None = None) -> tuple[list[dict], dict[str, int]]:
     """The deterministic gate layer. A row survives only when its snippet is
     verbatim on the cited page, its value text sits inside the snippet, the
     measure is on the closed list, basis is standalone/consolidated, and a
@@ -757,7 +778,7 @@ def validate_rows(raw_rows: list, doc: dict, *, model_version: str,
             "read_model": f"{read_gateway}/{model_name or effective_model_id()}",
             "read_gateway": read_gateway,
             "read_harness": read_harness,
-            "prompt_fp": prompt_fp(),
+            "prompt_fp": fp_override or prompt_fp(),
             "prompt_version": PROMPT_VERSION,
             "model_name": model_name or effective_model_id(),
             "model_version": model_version,
@@ -854,6 +875,11 @@ def extract_documents(docs: Iterable[dict], chat_batch: Callable,
                       batch_size: int = 16, done_ids: set | None = None,
                       clock: Callable[[], str] = _utc_now_iso,
                       selector: str | None = None,
+                      max_request_chars: int | None = None,
+                      reader: str = READER, read_gateway: str = READ_GATEWAY,
+                      read_harness: str = READ_HARNESS,
+                      model_name: str | None = None,
+                      fp_override: str | None = None,
                       ) -> tuple[list[dict], list[dict]]:
     """Run extraction over ``docs`` (each with ``pages``/``page_methods``).
 
@@ -862,13 +888,24 @@ def extract_documents(docs: Iterable[dict], chat_batch: Callable,
     tests). Returns (extracted rows, per-document manifest rows). Docs in
     ``done_ids`` are skipped without a manifest row (resume); parse/model
     errors get manifest outcomes that the next run retries.
-    """
+
+    ``max_request_chars`` (T4 profile) splits a doc's selected pages into
+    several requests of at most that many chunk characters and merges the
+    replies before the gates run once per doc, so the same selected pages
+    are read (the two-reader matcher pairs on doc/page/measure) without
+    any single prompt overflowing the serving context. ``None`` keeps the
+    one-prompt-per-doc behaviour byte-identical. ``reader``/gateway/
+    harness/``model_name``/``fp_override`` stamp non-default provenance
+    (T4 second reader; defaults unchanged for A100/Ember callers that pass
+    their own values to ``validate_rows`` directly)."""
     done_ids = done_ids or set()
     todo = [d for d in order_documents(list(docs))
             if str(d.get("doc_id")) not in done_ids]
     rows: list[dict] = []
     manifest: list[dict] = []
-    pending: list[dict] = []   # {doc, messages, prompt_chars}
+    pending: list[dict] = []   # {doc, messages, n_selected, prompt_chars} per prompt
+    man_model = model_name or effective_model_id()
+    man_fp = fp_override or prompt_fp()
 
     def manifest_row(doc: dict, outcome: str, **kw) -> dict:
         base = {
@@ -883,8 +920,8 @@ def extract_documents(docs: Iterable[dict], chat_batch: Callable,
             "pages_total": len(doc.get("pages") or {}),
             "pages_selected": 0, "prompt_chars": 0, "completion_chars": 0,
             "extract_run_id": extract_run_id, "extracted_at": clock(),
-            "model_name": effective_model_id(), "model_version": model_version,
-            "prompt_version": PROMPT_VERSION, "prompt_fp": prompt_fp(),
+            "model_name": man_model, "model_version": model_version,
+            "prompt_version": PROMPT_VERSION, "prompt_fp": man_fp,
             "notebook_version": NOTEBOOK_VERSION, "error": "",
         }
         base.update(kw)
@@ -893,40 +930,59 @@ def extract_documents(docs: Iterable[dict], chat_batch: Callable,
     def flush(batch: list[dict]) -> None:
         if not batch:
             return
+        # Group prompts by doc (a chunked doc contributes several prompts);
+        # totals are per doc across its prompts, replies align by position.
+        groups: dict[int, dict] = {}
+        pos: dict[int, list[int]] = {}
+        for i, b in enumerate(batch):
+            g = groups.setdefault(id(b["doc"]), {
+                "doc": b["doc"], "n_selected": 0, "prompt_chars": 0})
+            g["n_selected"] += b["n_selected"]
+            g["prompt_chars"] += b["prompt_chars"]
+            pos.setdefault(id(b["doc"]), []).append(i)
         prompts = [b["messages"] for b in batch]
         try:
             replies = chat_batch(prompts)
             if len(replies) != len(prompts):
                 raise ValueError(f"chat_batch returned {len(replies)} replies for {len(prompts)} prompts")
         except Exception as exc:  # noqa: BLE001 - recorded per doc, retried next run
-            for b in batch:
+            for g in groups.values():
                 manifest.append(manifest_row(
-                    b["doc"], "model_error", pages_selected=b["n_selected"],
-                    prompt_chars=b["prompt_chars"], error=str(exc)[:300]))
+                    g["doc"], "model_error", pages_selected=g["n_selected"],
+                    prompt_chars=g["prompt_chars"], error=str(exc)[:300]))
             return
-        for b, reply in zip(batch, replies):
-            doc = b["doc"]
-            comp_chars = len(str(reply or ""))
-            try:
-                raw = parse_model_json(str(reply or ""))
-            except Exception as exc:  # noqa: BLE001
+        for g in groups.values():
+            doc = g["doc"]
+            doc_replies = [replies[i] for i in pos[id(doc)]]
+            comp_chars = sum(len(str(r or "")) for r in doc_replies)
+            raw_all: list = []
+            parse_error = ""
+            for reply in doc_replies:
+                try:
+                    raw_all.extend(parse_model_json(str(reply or "")))
+                except Exception as exc:  # noqa: BLE001
+                    parse_error = str(exc)[:300]
+                    break
+            if parse_error:
                 manifest.append(manifest_row(
-                    doc, "parse_error", pages_selected=b["n_selected"],
-                    prompt_chars=b["prompt_chars"], completion_chars=comp_chars,
-                    error=str(exc)[:300]))
+                    doc, "parse_error", pages_selected=g["n_selected"],
+                    prompt_chars=g["prompt_chars"], completion_chars=comp_chars,
+                    error=parse_error))
                 continue
             extracted_at = clock()
             doc_rows, dropped = validate_rows(
-                raw, doc, model_version=model_version,
-                extract_run_id=extract_run_id, extracted_at=extracted_at)
+                raw_all, doc, model_version=model_version,
+                extract_run_id=extract_run_id, extracted_at=extracted_at,
+                reader=reader, read_gateway=read_gateway,
+                read_harness=read_harness, model_name=model_name,
+                fp_override=fp_override)
             n_flags = apply_arithmetic_flags(doc_rows)
             rows.extend(doc_rows)
-            total_dropped = sum(dropped.values())
             manifest.append(manifest_row(
                 doc, "ok" if doc_rows else "no_rows",
-                rows_extracted=len(doc_rows), rows_dropped=total_dropped,
+                rows_extracted=len(doc_rows), rows_dropped=sum(dropped.values()),
                 drop_reasons=json.dumps(dropped, sort_keys=True),
-                pages_selected=b["n_selected"], prompt_chars=b["prompt_chars"],
+                pages_selected=g["n_selected"], prompt_chars=g["prompt_chars"],
                 completion_chars=comp_chars, arithmetic_flags=n_flags,
                 extracted_at=extracted_at))
 
@@ -936,13 +992,18 @@ def extract_documents(docs: Iterable[dict], chat_batch: Callable,
         if not selected:
             manifest.append(manifest_row(doc, "no_candidate_pages"))
             continue
-        chunk = build_chunk(pages, selected)
-        pending.append({"doc": doc, "messages": build_messages(chunk),
-                        "n_selected": len(selected),
-                        "prompt_chars": len(USER_TEMPLATE_HEAD) + len(chunk)})
-        if len(pending) >= batch_size:
-            flush(pending)
-            pending = []
+        if max_request_chars:
+            groups = chunk_selected_pages(pages, selected, int(max_request_chars))
+        else:
+            groups = [selected]
+        for group in groups:
+            chunk = build_chunk(pages, group)
+            pending.append({"doc": doc, "messages": build_messages(chunk),
+                            "n_selected": len(group),
+                            "prompt_chars": len(USER_TEMPLATE_HEAD) + len(chunk)})
+            if len(pending) >= batch_size:
+                flush(pending)
+                pending = []
     flush(pending)
     return rows, manifest
 
@@ -1347,7 +1408,8 @@ def grade_pass(counts: tuple[int, int, int, int]) -> bool:
 def write_grade_marker(path: str | Path, counts: tuple[int, int, int, int], *,
                        reviewer: str, author: str, evidence: str,
                        reviewer_model: str = "", recall_found: int = 0,
-                       recall_total: int = 0) -> dict:
+                       recall_total: int = 0, fingerprint: str | None = None,
+                       model_name: str | None = None) -> dict:
     """The Drive marker the bulk notebook checks before it may run. Refuses
     author==reviewer and a pass under 60 graded rows (checkpoint-grade)."""
     if reviewer.strip().lower() == author.strip().lower():
@@ -1355,11 +1417,12 @@ def write_grade_marker(path: str | Path, counts: tuple[int, int, int, int], *,
     n = sum(int(x) for x in counts)
     if n < 60:
         raise ValueError(f"a grade needs >= 60 rows, got {n}")
+    fp = fingerprint or prompt_fingerprint()
     marker = {
         "doc_type": GATE_DOC_TYPE,
-        "fingerprint": prompt_fingerprint(),
-        "prompt_fp": prompt_fp(),
-        "model_name": MODEL_ID,
+        "fingerprint": fp,
+        "prompt_fp": f"{GATE_DOC_TYPE}:{fp}",
+        "model_name": model_name or MODEL_ID,
         "verdict": grade_verdict(counts),
         "counts_RPWJ": "/".join(str(int(x)) for x in counts),
         "reviewer": reviewer, "author": author,
@@ -1376,9 +1439,11 @@ def write_grade_marker(path: str | Path, counts: tuple[int, int, int, int], *,
     return marker
 
 
-def check_grade_marker(path: str | Path) -> tuple[bool, str]:
+def check_grade_marker(path: str | Path, fingerprint: str | None = None) -> tuple[bool, str]:
     """(allowed, reason): bulk runs only on a passing marker at THIS
-    fingerprint (prompt or model change voids it, as in read_gate)."""
+    fingerprint (prompt or model change voids it, as in read_gate).
+    ``fingerprint`` defaults to the A100 reader identity; the T4 profile
+    passes ``fingerprint_for_profile("t4")`` (separate marker file)."""
     path = Path(path)
     if not path.is_file():
         return False, f"no grade marker at {path}; run the 40-doc trial and grade 60 rows first"
@@ -1386,7 +1451,7 @@ def check_grade_marker(path: str | Path) -> tuple[bool, str]:
         marker = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         return False, f"unreadable grade marker {path}: {exc}"
-    if marker.get("fingerprint") != prompt_fingerprint():
+    if marker.get("fingerprint") != (fingerprint or prompt_fingerprint()):
         return False, ("grade marker fingerprint does not match this prompt/model; "
                        "re-run the trial and re-grade")
     if marker.get("verdict") != "pass":
@@ -1499,6 +1564,239 @@ def estimate_units(documents: int, avg_prompt_chars: float, avg_completion_chars
         "est_units": round(seconds / 3600.0 * units_per_hour, 1),
         "binding": "prefill" if prefill_s >= decode_s else "decode",
     }
+
+
+# --------------------------------------------------------------------------- #
+# T4 second-reader profile (T-313, 10 Dec 2026): Colab T4 as SECOND AR reader.
+# Muse Ember 1.1 is the main reader; this profile only supplements it and
+# never gates it (no read_gate entry; its grade marker is separate). T4 is
+# sm75: no FP8, no bf16, so AWQ weights are served with dtype="half" and an
+# fp16 KV cache. The OCR process already on the GPU keeps its allocation:
+# vLLM's budget is computed from FREE memory at start (t4_memory_plan),
+# capped, and the run refuses to start when free memory cannot hold the
+# weights plus a minimum KV pool. The wide selector's single prompt
+# (~109k chars ~ 27k tokens + head, plus up to 6,144 completion tokens)
+# cannot fit one T4 request alongside a useful KV pool, so T4 chunks the
+# SAME selected pages into <= T4_MAX_REQUEST_CHARS requests per doc and
+# merges replies before the gates (extract_documents); pairing with the
+# Ember read is unchanged because matching keys on doc/page/measure.
+# Everything in this block is pure/stdlib so the laptop tests cover it
+# without a GPU; torch/vLLM stay in the notebook cells only.
+# --------------------------------------------------------------------------- #
+
+T4_READER = "ar-extract-vllm-t4"
+T4_READ_GATEWAY = "colab-t4"
+T4_READ_HARNESS = "colab/ar_extract_vllm.ipynb T4 profile (vLLM offline LLM.chat, background runner)"
+# Model pick by memory math on a ~15 GB T4 with ~1 GB already held by OCR
+# (vLLM budget <= ~13.5 GB): Qwen3-14B-AWQ weights ~9.5 GB (14.8B params:
+# 4-bit linears ~7.4 GB + scales + tied fp16 embeddings ~1.5 GB; estimate,
+# +-20%) leave ~4 GB KV (~24k tokens at ~160 KB/token: 40 layers x 8 KV
+# heads x 128 dim x 2 (K+V) x 2 bytes) - enough for chunked ~11k-token
+# prompts at max_num_seqs=4 admission. The 8B sibling (~5.5 GB) is the
+# fallback when free memory refuses the 14B or the smoke trial is too
+# slow; Qwen3-8B fp16 (~16 GB) does not fit at all. Quality first: as a
+# second reader its agreement signal is only worth the stronger model's
+# basis/period discrimination; speed is recovered by chunking + batching.
+T4_MODEL_ID = "Qwen/Qwen3-14B-AWQ"
+T4_FALLBACK_MODEL_ID = "Qwen/Qwen3-8B-AWQ"
+T4_DTYPE = "half"  # sm75 has no bf16/FP8 path in vLLM for these builds
+T4_KV_CACHE_DTYPE = "fp16"
+T4_MAX_MODEL_LEN = 32768
+T4_MAX_TOKENS = MAX_TOKENS
+T4_MAX_NUM_SEQS = 4
+# Head (6,264 chars) + 40,000 chunk chars ~ 11.6k tokens; + 6,144 completion
+# tokens stays under the 32,768 serving cap with margin, and a single
+# selected page never exceeds this (build_chunk windows pages at 16k chars).
+T4_MAX_REQUEST_CHARS = 40000
+T4_OCR_RESERVE_BYTES = 1024 ** 3
+T4_SAFETY_BYTES = 512 * 1024 * 1024
+T4_MAX_VLLM_BYTES = 13_500_000_000
+T4_MIN_KV_BYTES = 2_000_000_000
+T4_WEIGHTS_EST_BYTES = {
+    "Qwen/Qwen3-14B-AWQ": 9_500_000_000,
+    "Qwen/Qwen3-8B-AWQ": 5_500_000_000,
+}
+# Planning rates (ESTIMATES to be replaced by the T4 trial's measured
+# chars/sec): raw T4 prefill ~3,500 tok/s aggregate, decode ~300 tok/s
+# aggregate for a 14B AWQ at batch 4 (320 GB/s bandwidth-bound), derated
+# x0.65 in estimate_t4_units for tokenisation, Drive I/O and shard writes.
+T4_PROMPT_TOKENS_S = 3500.0
+T4_DECODE_TOKENS_S = 300.0
+T4_DERATE = 0.65
+T4_UNITS_PER_HOUR_EST = 5.0  # labelled assumption; the unit meter replaces it
+
+
+def effective_t4_model_id() -> str:
+    """T4 model that will serve (env AR_EXTRACT_T4_MODEL_ID wins)."""
+    return (os.environ.get("AR_EXTRACT_T4_MODEL_ID") or T4_MODEL_ID).strip()
+
+
+def profile_config(profile: str = "a100") -> dict:
+    """Serving/provenance config for one notebook profile. ``a100`` returns
+    the legacy constants exactly (dtype None = vLLM default, single
+    prompt per doc); ``t4`` returns the second-reader block above."""
+    if profile == "a100":
+        model = effective_model_id()
+        return {
+            "profile": "a100", "model_id": model, "dtype": None,
+            "kv_cache_dtype": "fp16", "max_model_len": MAX_MODEL_LEN,
+            "max_tokens": MAX_TOKENS, "max_num_seqs": 32,
+            "max_request_chars": None, "reader": READER,
+            "read_gateway": READ_GATEWAY, "read_harness": READ_HARNESS,
+            "model_name": model,
+            "prompt_fp": prompt_fp(),
+            "fingerprint": prompt_fingerprint(),
+        }
+    if profile == "t4":
+        model = effective_t4_model_id()
+        fp = fingerprint_for_profile("t4")
+        return {
+            "profile": "t4", "model_id": model, "dtype": T4_DTYPE,
+            "kv_cache_dtype": T4_KV_CACHE_DTYPE,
+            "max_model_len": T4_MAX_MODEL_LEN, "max_tokens": T4_MAX_TOKENS,
+            "max_num_seqs": T4_MAX_NUM_SEQS,
+            "max_request_chars": T4_MAX_REQUEST_CHARS, "reader": T4_READER,
+            "read_gateway": T4_READ_GATEWAY, "read_harness": T4_READ_HARNESS,
+            "model_name": model,
+            "prompt_fp": f"{GATE_DOC_TYPE}:{fp}", "fingerprint": fp,
+        }
+    raise ValueError(f"unknown profile {profile!r}; choices: 'a100', 't4'")
+
+
+def _fingerprint_text_for(profile: str) -> str:
+    if profile == "a100":
+        return _fingerprint_text()
+    cfg_model = effective_t4_model_id()
+    return (f"t4\n{cfg_model}\n{NOTEBOOK_VERSION}\n{PROMPT_VERSION}\n"
+            f"dtype={T4_DTYPE}\nkv={T4_KV_CACHE_DTYPE}\n"
+            f"enable_thinking={ENABLE_THINKING}\nreasoning_effort={REASONING_EFFORT}\n"
+            f"max_chunk_chars={MAX_CHUNK_CHARS}\nmax_request_chars={T4_MAX_REQUEST_CHARS}\n"
+            f"max_model_len={T4_MAX_MODEL_LEN}\nmax_tokens={T4_MAX_TOKENS}\n"
+            f"selector={DEFAULT_SELECTOR_CONFIG}:{SELECTOR_CONFIGS[DEFAULT_SELECTOR_CONFIG]}\n"
+            f"{SYSTEM_PROMPT}\n{USER_TEMPLATE_HEAD}\n{','.join(ALL_MEASURES)}")
+
+
+def fingerprint_for_profile(profile: str = "a100") -> str:
+    """12-hex reader fingerprint per profile. ``a100`` is byte-identical to
+    ``prompt_fingerprint()`` (existing markers/trials unaffected); ``t4``
+    hashes its own model/serving/chunking config so a grade for one
+    profile never counts for the other. The T4 fingerprint is provenance
+    only: it is deliberately not wired into read_gate (second reader)."""
+    if profile not in ("a100", "t4"):
+        raise ValueError(f"unknown profile {profile!r}; choices: 'a100', 't4'")
+    return hashlib.sha256(_fingerprint_text_for(profile).encode("utf-8")).hexdigest()[:12]
+
+
+def prompt_fp_for(profile: str = "a100") -> str:
+    return f"{GATE_DOC_TYPE}:{fingerprint_for_profile(profile)}"
+
+
+def t4_memory_plan(total_bytes: int, free_bytes: int,
+                     model_id: str | None = None) -> dict:
+    """Pure T4 memory arithmetic (no torch): vLLM budget from FREE memory.
+
+    ``free_bytes`` is measured at start, so OCR's existing allocation is
+    already excluded; the OCR reserve additionally caps the vLLM footprint
+    at ``total - reserve`` so a later OCR growth is not starved. Refuses
+    (``ok=False``) when free memory cannot hold estimated weights plus
+    ``T4_MIN_KV_BYTES`` after the safety margin. ``utilization`` is the
+    value to pass as vLLM ``gpu_memory_utilization`` (fraction of TOTAL)."""
+    model = model_id or effective_t4_model_id()
+    weights = T4_WEIGHTS_EST_BYTES.get(model, 9_500_000_000)
+    needed = weights + T4_MIN_KV_BYTES
+    budget = min(int(free_bytes) - T4_SAFETY_BYTES, T4_MAX_VLLM_BYTES,
+                 int(total_bytes) - T4_OCR_RESERVE_BYTES)
+    ok = budget >= needed and int(free_bytes) >= needed + T4_SAFETY_BYTES
+    util = (budget / float(total_bytes)) if total_bytes else 0.0
+    util = max(0.0, min(0.95, util))
+    reason = ""
+    if not ok:
+        reason = (f"free {int(free_bytes)/1e9:.2f} GB cannot hold {model} "
+                  f"(est. weights {weights/1e9:.1f} GB + min KV "
+                  f"{T4_MIN_KV_BYTES/1e9:.1f} GB + safety "
+                  f"{T4_SAFETY_BYTES/1e9:.2f} GB); free the OCR process or "
+                  f"use {T4_FALLBACK_MODEL_ID} (AR_EXTRACT_T4_MODEL_ID)")
+    return {
+        "model_id": model, "ok": ok, "reason": reason,
+        "total_bytes": int(total_bytes), "free_bytes": int(free_bytes),
+        "weights_est_bytes": int(weights), "needed_bytes": int(needed),
+        "budget_bytes": int(max(budget, 0)),
+        "kv_est_bytes": int(max(budget - weights, 0)) if ok else 0,
+        "gpu_memory_utilization": round(util, 4) if ok else 0.0,
+    }
+
+
+def check_t4_gpu(name: str, major: int, minor: int) -> tuple[bool, str]:
+    """T4 profile precondition: a Tesla T4 (sm75) and nothing else. The
+    notebook prints name/capability/free memory first, then aborts via
+    this check (dtype/serving assumptions above hold only there)."""
+    label = str(name or "")
+    if "t4" not in label.lower():
+        return False, f"profile t4 requires a T4 GPU, got {label!r}; pick the T4 runtime or set PROFILE=\"a100\""
+    if (int(major), int(minor)) != (7, 5):
+        return False, f"profile t4 requires sm75, got sm{int(major)}{int(minor)} ({label}); pick the T4 runtime or set PROFILE=\"a100\""
+    return True, f"{label} sm{major}{minor} ok for profile t4"
+
+
+def chunk_selected_pages(pages: dict[int, str], selected: list[int],
+                         max_chars: int) -> list[list[int]]:
+    """Split ordered selected pages into request groups whose summed page
+    text stays within ``max_chars`` (page markers added later by
+    build_chunk). A single page larger than the cap forms its own group
+    (build_chunk windows it). Order and coverage are preserved, so chunked
+    T4 reads deliver exactly the pages the selector chose."""
+    if max_chars <= 0:
+        raise ValueError("max_chars must be positive")
+    groups: list[list[int]] = []
+    cur: list[int] = []
+    cur_chars = 0
+    for p in selected:
+        n = len(str(pages.get(p) or ""))
+        if cur and cur_chars + n > max_chars:
+            groups.append(cur)
+            cur, cur_chars = [], 0
+        cur.append(int(p))
+        cur_chars += n
+    if cur:
+        groups.append(cur)
+    return groups
+
+
+def estimate_t4_units(documents: int, avg_prompt_chars: float,
+                      avg_completion_chars: float, *,
+                      units_per_hour: float = T4_UNITS_PER_HOUR_EST) -> dict:
+    """T4 wall-time/units estimate (labelled planning estimate): the A100
+    estimator at T4 token rates. ``avg_prompt_chars`` should include the
+    repeated head per chunk request; prefix caching reuses it, so this
+    stays conservative. Adds ``est_docs_per_hour``."""
+    est = estimate_units(documents, avg_prompt_chars, avg_completion_chars,
+                         prompt_tokens_s=T4_PROMPT_TOKENS_S * T4_DERATE,
+                         decode_tokens_s=T4_DECODE_TOKENS_S * T4_DERATE,
+                         units_per_hour=units_per_hour)
+    est["est_docs_per_hour"] = (round(documents / (est["est_minutes"] / 60.0), 1)
+                                if est["est_minutes"] else 0.0)
+    est["profile"] = "t4"
+    est["note"] = "estimate; replace with trial-measured chars/sec and the unit meter"
+    return est
+
+
+def write_heartbeat(path: str | Path, **fields: Any) -> dict:
+    """Progress heartbeat for the background T4 runner: JSON written
+    atomically (tmp + replace) so a driver polling Drive never reads a
+    torn file. Returns the dict written (plus ``updated_at``)."""
+    state = dict(fields)
+    state["updated_at"] = _utc_now_iso()
+    out = Path(path)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_name(out.name + ".tmp")
+    tmp.write_text(json.dumps(state, indent=1, sort_keys=True), encoding="utf-8")
+    os.replace(tmp, out)
+    return state
+
+
+def stop_requested(stop_path: str | Path) -> bool:
+    """True when the driver has dropped the stop file for the T4 runner."""
+    return Path(stop_path).is_file()
 
 
 # --------------------------------------------------------------------------- #
