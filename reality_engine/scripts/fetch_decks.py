@@ -44,6 +44,8 @@ from curl_cffi import requests as cr
 ROOT = Path(__file__).resolve().parents[2]
 DATA = ROOT / "reality_engine" / "data"
 FEED = ROOT / "analysis" / "bse_announcements.db"
+if not FEED.exists():  # laptop main (agavaibh) holds only data/bse_announcements.db; same fallback as snapshot_research_tables.py (T-307)
+    FEED = DATA / "bse_announcements.db"
 LIVE_DB = DATA / "equity_intelligence.db"
 OUT_DB = DATA / "deck_figures.db"
 SNAPSHOT = max((DATA / "snapshots").glob("truth_*.duckdb"))  # newest dated snapshot
