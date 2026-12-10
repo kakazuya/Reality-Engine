@@ -14,6 +14,14 @@ the selection rule pre-written in ``docs/research/GROWTH_FORECASTER.md``
         --pred-12-08 D:/RealityEngine/forecaster/predictions.parquet \
         --out-dir D:/RealityEngine/forecaster/stable_2026-12-11 \
         --workers 4
+
+Add the extra 3-month smoothed score columns to an existing stable run
+(no refit; predictions.parquet + stripped W3 file rewritten atomically):
+
+    python -m reality_engine.research.forecaster_stability \
+        --add-smooth3 \
+        --out-dir D:/RealityEngine/forecaster/stable_2026-12-11 \
+        --stripped D:/RealityEngine/w3/features/forecaster_scores_stable_truth_2026-12-11.parquet
 """
 
 from __future__ import annotations
@@ -553,6 +561,187 @@ def add_revisions(pred: pd.DataFrame, cols=REVISION_COLS) -> pd.DataFrame:
     return work.drop(columns=["_ord"]).reset_index(drop=True)
 
 
+SMOOTH3_COLS = tuple(f"score_{t}_smooth3" for t in TARGET_NAMES)
+SMOOTH3_MIN_MONTHS = 2
+SMOOTH3_DEFINITION = (
+    "score_<t>_smooth3 at month t = mean of the entity's own finite "
+    "score_<t> values at calendar month-ends t, t-1 and t-2 (rows present "
+    "in the panel; a missing calendar month contributes nothing and is "
+    "never filled from a later row or from a row older than t-2). NaN when "
+    "the current score_<t> is non-finite or fewer than 2 of the 3 calendar "
+    "months have a finite score (SMOOTH3_MIN_MONTHS=2); with exactly 2 "
+    "finite months the mean of those 2. Past rows only, so the value at t "
+    "is known at t. Extra columns only: score_*, pred_*, revisions and "
+    "surprise columns are unchanged."
+)
+
+
+def add_smooth3_scores(pred: pd.DataFrame, targets=TARGET_NAMES,
+                       min_months: int = SMOOTH3_MIN_MONTHS) -> pd.DataFrame:
+    """Append ``score_<t>_smooth3`` columns (see ``SMOOTH3_DEFINITION``).
+
+    Separate from ``growth_forecaster.smooth_scores``: that helper takes
+    the last ``m`` *rows* per entity (a missing month pulls in the row
+    before it) and allows a 1-row mean, which differs from the calendar
+    definition above. ``smooth_scores`` is left unchanged so the T-311
+    grid results stand. Assumes at most one row per (entity, month), as
+    in the forecaster panels; the calendar-month check also guards any
+    duplicate months. Input row order and all pre-existing columns are
+    preserved; only the new columns are added (recomputed if present).
+    """
+    min_months = int(min_months)
+    if not 1 <= min_months <= 3:
+        raise ValueError("min_months must be between 1 and 3")
+    out = pred.copy()
+    n = len(out)
+    for tgt in targets:
+        if f"score_{tgt}_smooth3" not in out.columns:
+            out[f"score_{tgt}_smooth3"] = np.nan
+    if n == 0:
+        return out
+    dates = pd.to_datetime(out["date"]).dt.normalize()
+    month_idx = (dates.dt.year * 12 + dates.dt.month).to_numpy(dtype=int)
+    ents = out["entity_id"].astype(str).to_numpy()
+    order = pd.DataFrame({"_ord": np.arange(n), "entity_id": ents,
+                          "month_idx": month_idx}).sort_values(
+        ["entity_id", "month_idx", "_ord"], kind="mergesort")
+    sorted_ord = order["_ord"].to_numpy(dtype=int)
+    sorted_ent = order["entity_id"].to_numpy()
+    sorted_month = order["month_idx"].to_numpy(dtype=int)
+    for tgt in targets:
+        col, new_col = f"score_{tgt}", f"score_{tgt}_smooth3"
+        if col not in out.columns:
+            continue
+        vals = pd.to_numeric(out[col], errors="coerce").replace(
+            [np.inf, -np.inf], np.nan).to_numpy(dtype=float)[sorted_ord]
+        # Calendar lookup by (entity, month index): t-1/t-2 are the exact
+        # previous calendar months, so a missing month-1 row still finds
+        # month-2, and a row older than t-2 is never pulled in.
+        lookup: dict = {}
+        for e, m, v in zip(sorted_ent, sorted_month, vals):
+            lookup.setdefault((e, int(m)), float(v))
+        cand = [vals]
+        for lag in (1, 2):
+            cand.append(np.array(
+                [lookup.get((e, int(m) - lag), np.nan)
+                 for e, m in zip(sorted_ent, sorted_month)], dtype=float))
+        stacked = np.column_stack(cand)
+        finite = np.isfinite(stacked)
+        counts = finite.sum(axis=1)
+        with np.errstate(invalid="ignore"):
+            means = np.where(counts > 0,
+                             np.where(finite, stacked, 0.0).sum(axis=1)
+                             / np.maximum(counts, 1), np.nan)
+        smoothed_sorted = np.where(
+            np.isfinite(vals) & (counts >= min_months), means, np.nan)
+        smoothed = np.empty(n, dtype=float)
+        smoothed[sorted_ord] = smoothed_sorted
+        out[new_col] = smoothed
+    return out
+
+
+def smooth3_extra_report(pred: pd.DataFrame, k: int = 50) -> dict:
+    """Unsmoothed vs smooth3 for ``rev_4q``/``pat_4q``: mean rank IC (W2
+    convention via ``score_predictions``: rows with target and naive, and a
+    finite score), consecutive-month top-k overlap and Spearman, per period.
+    The smooth3 IC swaps ``score_<t>`` for ``score_<t>_smooth3`` so the
+    same scoring code path is used."""
+    report: dict = {"definition": SMOOTH3_DEFINITION, "k": int(k),
+                    "min_months": SMOOTH3_MIN_MONTHS, "targets": {}}
+    for tgt in CORE_TARGETS:
+        base_col, smooth_col = f"score_{tgt}", f"score_{tgt}_smooth3"
+
+        def ic_by_period(col):
+            if col == base_col:
+                scored = score_predictions(pred, targets=(tgt,))
+            else:
+                swapped = pred.copy()
+                swapped[base_col] = pd.to_numeric(swapped[col], errors="coerce")
+                scored = score_predictions(swapped, targets=(tgt,))
+            return {str(r["period"]): (float(r["model_rank_ic"]),
+                                       int(r["n_months"]))
+                    for r in scored.to_dict("records")}
+
+        ic_base, ic_smooth = ic_by_period(base_col), ic_by_period(smooth_col)
+        stab_base = rank_stability(pred, base_col, k)["periods"]
+        stab_smooth = rank_stability(pred, smooth_col, k)["periods"]
+        periods = {}
+        for period in PERIODS:
+            b_ic, b_n = ic_base.get(period, (float("nan"), 0))
+            s_ic, s_n = ic_smooth.get(period, (float("nan"), 0))
+            b_top = stab_base[period]["mean_top_overlap"]
+            s_top = stab_smooth[period]["mean_top_overlap"]
+            b_rho = stab_base[period]["mean_rho"]
+            s_rho = stab_smooth[period]["mean_rho"]
+            periods[period] = {
+                "unsmoothed_mean_rank_ic": b_ic,
+                "smooth3_mean_rank_ic": s_ic,
+                "delta_ic_smooth3_minus_unsmoothed": s_ic - b_ic,
+                "unsmoothed_n_months_ic": b_n,
+                "smooth3_n_months_ic": s_n,
+                "unsmoothed_mean_top50_overlap": b_top,
+                "smooth3_mean_top50_overlap": s_top,
+                "delta_top50_smooth3_minus_unsmoothed": s_top - b_top,
+                "unsmoothed_mean_rho": b_rho,
+                "smooth3_mean_rho": s_rho,
+                "delta_rho_smooth3_minus_unsmoothed": s_rho - b_rho,
+                "n_pairs": int(stab_smooth[period]["n_pairs"]),
+            }
+        report["targets"][tgt] = {
+            "unsmoothed_column": base_col, "smooth3_column": smooth_col,
+            "periods": periods}
+    return report
+
+
+def add_smooth3_to_outputs(out_dir, stripped_path=None) -> dict:
+    """Read ``<out_dir>/predictions.parquet`` (+ stripped W3 file), add the
+    smooth3 columns and rewrite both atomically (tmp + ``os.replace`` in
+    the same directory, per ``docs/SSD_WRITE_PROTOCOL.md``); no refit.
+    Adds ``smooth3_extra`` to ``stability_report.json`` without altering
+    existing keys. Returns a summary dict."""
+    out_dir = Path(out_dir)
+    pred_path = out_dir / "predictions.parquet"
+    pred = pd.read_parquet(pred_path)
+    with_smooth = add_smooth3_scores(pred)
+    extra = smooth3_extra_report(with_smooth)
+    stripped_out = None
+    if stripped_path is not None:
+        stripped_path = Path(stripped_path)
+        stripped_in = pd.read_parquet(stripped_path)
+        stripped_out = add_smooth3_scores(stripped_in)
+        # Place the smooth3 block right after the score_* block, keeping
+        # every pre-existing column (values and relative order) intact.
+        base_cols = [c for c in stripped_out.columns if c not in SMOOTH3_COLS]
+        score_pos = [base_cols.index(f"score_{t}") for t in TARGET_NAMES
+                     if f"score_{t}" in base_cols]
+        insert_at = (max(score_pos) + 1) if score_pos else len(base_cols)
+        have_smooth = [c for c in SMOOTH3_COLS if c in stripped_out.columns]
+        stripped_out = stripped_out[base_cols[:insert_at] + have_smooth
+                                    + base_cols[insert_at:]]
+        assert not [c for c in stripped_out.columns if c.startswith("target_")]
+    tmp = pred_path.with_name(pred_path.stem + ".tmp.parquet")
+    with_smooth.to_parquet(tmp, index=False)
+    os.replace(tmp, pred_path)
+    if stripped_out is not None:
+        tmp = stripped_path.with_name(stripped_path.stem + ".tmp.parquet")
+        stripped_out.to_parquet(tmp, index=False)
+        os.replace(tmp, stripped_path)
+    report_path = out_dir / "stability_report.json"
+    report = json.loads(report_path.read_text(encoding="utf-8")) \
+        if report_path.exists() else {}
+    report["smooth3_extra"] = extra
+    tmp = report_path.with_name(report_path.stem + ".tmp.json")
+    tmp.write_text(json.dumps(report, indent=2, default=_jsonable),
+                   encoding="utf-8")
+    os.replace(tmp, report_path)
+    return {"out_dir": str(out_dir), "predictions": str(pred_path),
+            "n_rows": int(len(with_smooth)),
+            "smooth3_columns": list(SMOOTH3_COLS),
+            "stripped": str(stripped_path) if stripped_path else None,
+            "stripped_rows": int(len(stripped_out)) if stripped_out is not None else None,
+            "stripped_columns": int(stripped_out.shape[1]) if stripped_out is not None else None}
+
+
 def _sessions_for(panel: pd.DataFrame) -> pd.DatetimeIndex:
     dates = set(pd.to_datetime(panel["date"]).dt.normalize().unique())
     for col in [c for c in panel.columns if c.startswith("known_date_")]:
@@ -692,6 +881,7 @@ def stripped_frame(pred_with_revs: pd.DataFrame, surprise_panel: pd.DataFrame) -
     rev1m_/rev3m_* revision columns, then fc_surprise_* columns. No target_*."""
     cols = (["date", "entity_id"]
             + [f"score_{t}" for t in TARGET_NAMES]
+            + [f"score_{t}_smooth3" for t in TARGET_NAMES]
             + [f"pred_{t}" for t in TARGET_NAMES]
             + [f"rev1m_{c}" for c in REVISION_COLS]
             + [f"rev3m_{c}" for c in REVISION_COLS])
@@ -987,18 +1177,34 @@ def run_all(panel_path: Path, panel_1210_path: Path, panel_1208_path: Path,
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="T-311 forecaster stability, grid and chosen run")
-    ap.add_argument("--panel", required=True)
-    ap.add_argument("--panel-12-10", required=True)
-    ap.add_argument("--panel-12-08", required=True)
-    ap.add_argument("--pred-12-10", required=True)
-    ap.add_argument("--pred-12-08", required=True)
-    ap.add_argument("--out-dir", required=True)
+    ap.add_argument("--panel", default=None)
+    ap.add_argument("--panel-12-10", default=None)
+    ap.add_argument("--panel-12-08", default=None)
+    ap.add_argument("--pred-12-10", default=None)
+    ap.add_argument("--pred-12-08", default=None)
+    ap.add_argument("--out-dir", default=None)
     ap.add_argument("--stripped", default="D:/RealityEngine/w3/features/forecaster_scores_stable_truth_2026-12-11.parquet")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--skip-decomposition", action="store_true")
     ap.add_argument("--gpu-pred", default=None,
                     help="optional GPU-run predictions for the non-selected averaging line")
+    ap.add_argument("--add-smooth3", action="store_true",
+                    help="T-311 follow-up: add score_*_smooth3 extra columns to the "
+                         "existing predictions.parquet in --out-dir (and the --stripped "
+                         "W3 file), rewrite atomically, no refit; requires --out-dir")
     args = ap.parse_args(argv)
+    if args.add_smooth3:
+        if not args.out_dir:
+            ap.error("--add-smooth3 requires --out-dir")
+        result = add_smooth3_to_outputs(Path(args.out_dir), Path(args.stripped))
+        print(json.dumps(result, indent=2))
+        return 0
+    missing = [flag for flag, val in (
+        ("--panel", args.panel), ("--panel-12-10", args.panel_12_10),
+        ("--panel-12-08", args.panel_12_08), ("--pred-12-10", args.pred_12_10),
+        ("--pred-12-08", args.pred_12_08), ("--out-dir", args.out_dir)) if not val]
+    if missing:
+        ap.error("missing required argument(s): " + ", ".join(missing))
     result = run_all(Path(args.panel), Path(args.panel_12_10), Path(args.panel_12_08),
                      Path(args.pred_12_10), Path(args.pred_12_08), Path(args.out_dir),
                      Path(args.stripped), workers=args.workers,

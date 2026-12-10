@@ -291,3 +291,22 @@ Largest top-50 rank movers between the 12-08 and 12-10 runs at 2025-06-30 (`scor
 
 **Outputs** (`D:/RealityEngine/forecaster/stable_2026-12-11/`): `predictions.parquet` (85,636 rows, chosen `monotone` config, plus revision columns), `fit_log.parquet` (426 rows, 0 rows with `max_known_date >= 2026-01-01`), `score_report.json`, `stability_report.json` (baseline vs chosen all periods, refit-noise decomposition, feature-swap decomposition with top movers, cross-run 12-08 vs 12-10, GPU averaging extra line, revision/surprise coverage), `grid.csv` (11 configs), `realised_vs_forecast.parquet`, `surprise_panel.parquet`; stripped W3 copy `D:/RealityEngine/w3/features/forecaster_scores_stable_truth_2026-12-11.parquet` (85,636 rows, 43 columns, 0 `target_*`). Code: `reality_engine/research/forecaster_stability.py` (`rank_stability`, `cross_run_stability`, `refit_noise_decomposition`, `feature_swap_decomposition`, `top_rank_movers`, `add_revisions`, `build_realised_vs_forecast`, `build_surprise_panel`, `gpu_averaging_comparison`, `evaluate_predictions`, `choose_config`, grid driver CLI) and opt-in stabilisers in `reality_engine/research/growth_forecaster.py`; tests `reality_engine/tests/test_forecaster_stability.py`. Run defects found and fixed: bagging subsamples could leave a sparse column single-valued and crash HGB binning — columns are now refiltered per seed (regression test `test_bagging_sparse_column_does_not_crash`). Default-path proof: predictions hash on a small real panel (rows before 2022) is identical old-vs-new code, `d84c7bf8f40d3a28794e4db5e5ccb994f9e133daa84cb2f7ad3bf93ed0123060`.
 
+### Extra 3-month smoothed scores (`score_*_smooth3`, T-311 follow-up)
+
+The six `score_<t>_smooth3` columns (`rev`/`pat` × `2q`/`4q`/`8q`) are now appended to both output files above (`predictions.parquet` 85,636 × 51; stripped W3 file 85,636 × 49, still 0 `target_*`), computed by `add_smooth3_scores` / `add_smooth3_to_outputs` in `reality_engine/research/forecaster_stability.py` via `--add-smooth3` (reads the existing files, no refit, tmp + `os.replace`). They are an **extra input for W3, not the selected score**: `score_*` stays the chosen `monotone` score, and `pred_*`, revisions and surprise columns are untouched (verified value-identical per pre-existing column).
+
+Definition (`SMOOTH3_DEFINITION`): at month `t`, the mean of the entity's own finite `score_<t>` at calendar month-ends `t`, `t-1`, `t-2` present in the panel — a missing calendar month contributes nothing and is never filled from a later row or from a row older than `t-2`. NaN when the current score is non-finite or fewer than 2 of the 3 months are finite; with exactly 2 finite months, the mean of those 2. Past rows only. This is a separate helper because `growth_forecaster.smooth_scores` (unchanged, so the grid above stands) takes the last `m` *rows* per entity and allows a 1-row mean; the calendar rule differs on gaps.
+
+Measured on the chosen (`monotone`) run itself — unsmoothed → `smooth3` (mean rank IC by the W2 convention, consecutive-month top-50 overlap / Spearman; full values in `stability_report.json` → `smooth3_extra`):
+
+| score | period | mean rank IC | top-50 overlap | rho |
+|---|---|---|---|---|
+| `rev_4q` | 2021-2023 | 0.288 → 0.272 | 0.546 → 0.714 | 0.818 → 0.944 |
+| `rev_4q` | 2024-2025 | 0.438 → 0.421 | 0.663 → 0.768 | 0.866 → 0.954 |
+| `rev_4q` | 2026 | 0.379 → 0.367 | 0.695 → 0.809 | 0.875 → 0.958 |
+| `pat_4q` | 2021-2023 | 0.348 → 0.344 | 0.547 → 0.715 | 0.822 → 0.946 |
+| `pat_4q` | 2024-2025 | 0.373 → 0.356 | 0.645 → 0.727 | 0.846 → 0.944 |
+| `pat_4q` | 2026 | 0.341 → 0.335 | 0.662 → 0.755 | 0.862 → 0.951 |
+
+Smoothing the chosen scores buys top-50 overlap 0.55 → 0.71 on 2021-2023 at a small IC cost (`rev_4q` −0.016, `pat_4q` −0.004) — the same trade the grid measured on baseline. The 2026 IC rests on 1 scored month (targets realised so far); its overlap/rho use 11 month pairs. Tests: `test_smooth3_calendar_gap_and_min_months`, `test_smooth3_never_uses_future_rows`, `test_smooth3_existing_columns_unchanged_all_targets`, `test_smooth3_cli_roundtrip_preserves_columns` in `reality_engine/tests/test_forecaster_stability.py`.
+

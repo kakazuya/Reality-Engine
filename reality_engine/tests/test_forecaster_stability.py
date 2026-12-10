@@ -8,7 +8,9 @@ import pytest
 
 from reality_engine.research.forecaster_stability import (
     REVISION_COLS,
+    SMOOTH3_COLS,
     add_revisions,
+    add_smooth3_scores,
     build_realised_vs_forecast,
     build_surprise_panel,
     choose_config,
@@ -17,6 +19,9 @@ from reality_engine.research.forecaster_stability import (
     rank_stability,
     refit_noise_decomposition,
     stripped_frame,
+)
+from reality_engine.research.forecaster_stability import (
+    main as forecaster_stability_main,
 )
 from reality_engine.research.growth_forecaster import (
     smooth_scores,
@@ -330,3 +335,152 @@ def test_feature_swap_decomposition_small_panel():
     assert "price_momentum" in groups
     assert "__targets__" in groups
     assert len(out["top_movers_rev_4q"][str(t.date())]) >= 1
+
+
+def _smooth3_fixture():
+    dates = pd.to_datetime(["2021-01-31", "2021-02-28", "2021-03-31",
+                            "2021-05-31", "2021-06-30"])
+    series = {
+        "A": [0.0, 3.0, 6.0, 12.0, 15.0],          # April missing
+        "B": [10.0, np.nan, 20.0, 30.0, 40.0],     # Feb score NaN
+        "C": [np.nan, np.nan, 100.0, np.nan, 200.0],  # sparse
+    }
+    rows = []
+    for e, vals in series.items():
+        for t, v in zip(dates, vals):
+            if e == "C" and t not in (dates[2], dates[4]):
+                continue
+            rows.append({"date": t, "entity_id": e, "score_rev_4q": v,
+                         "pred_rev_4q": v * 2.0})
+    return pd.DataFrame(rows)
+
+
+def _smooth3_at(out, entity, date, col="score_rev_4q_smooth3"):
+    sub = out[(out["entity_id"] == entity)
+              & (out["date"] == pd.Timestamp(date))]
+    assert len(sub) == 1
+    return sub.iloc[0][col]
+
+
+def test_smooth3_calendar_gap_and_min_months():
+    out = add_smooth3_scores(_smooth3_fixture(), targets=("rev_4q",))
+    # Fewer than 2 finite calendar months -> NaN (first month).
+    assert np.isnan(_smooth3_at(out, "A", "2021-01-31"))
+    # Exactly 2 finite months -> mean of what exists.
+    assert _smooth3_at(out, "A", "2021-02-28") == pytest.approx(1.5)
+    assert _smooth3_at(out, "A", "2021-03-31") == pytest.approx(3.0)
+    # April missing: May window is Mar + May (t-2, t); Feb (t-3) excluded,
+    # and the missing month is not filled from any later row.
+    assert _smooth3_at(out, "A", "2021-05-31") == pytest.approx(9.0)
+    assert _smooth3_at(out, "A", "2021-06-30") == pytest.approx(13.5)
+    # A NaN score month contributes nothing but does not block the other two.
+    assert np.isnan(_smooth3_at(out, "B", "2021-02-28"))  # current NaN -> NaN
+    assert _smooth3_at(out, "B", "2021-03-31") == pytest.approx(15.0)
+    # C in June: only the current month is in [t-2, t]; March is t-3.
+    assert np.isnan(_smooth3_at(out, "C", "2021-06-30"))
+    assert np.isnan(_smooth3_at(out, "C", "2021-03-31"))
+
+
+def test_smooth3_never_uses_future_rows():
+    pred = _smooth3_fixture()
+    out = add_smooth3_scores(pred, targets=("rev_4q",))
+    attacked = pred.copy()
+    attacked.loc[(attacked["entity_id"] == "A")
+                 & (attacked["date"] == "2021-06-30"), "score_rev_4q"] = 999.0
+    out2 = add_smooth3_scores(attacked, targets=("rev_4q",))
+    early = out2[(out2["entity_id"] == "A") & (out2["date"] <= "2021-05-31")]
+    early = early.sort_values("date")["score_rev_4q_smooth3"].tolist()
+    base = out[(out["entity_id"] == "A") & (out["date"] <= "2021-05-31")]
+    base = base.sort_values("date")["score_rev_4q_smooth3"].tolist()
+    assert np.allclose(early, base, equal_nan=True)
+    assert _smooth3_at(out2, "A", "2021-06-30") == pytest.approx((12.0 + 999.0) / 2)
+
+
+def test_smooth3_existing_columns_unchanged_all_targets():
+    pred = _smooth3_fixture()
+    for tgt in ("rev_2q", "rev_8q", "pat_2q", "pat_4q", "pat_8q"):
+        pred[f"score_{tgt}"] = pred["score_rev_4q"]
+    pred["rev1m_score_rev_4q"] = 0.5
+    shuffled = pred.sample(frac=1.0, random_state=3).reset_index(drop=True)
+    out = add_smooth3_scores(shuffled)
+    assert out["date"].tolist() == shuffled["date"].tolist()
+    assert out["entity_id"].tolist() == shuffled["entity_id"].tolist()
+    for c in shuffled.columns:
+        if pd.api.types.is_numeric_dtype(shuffled[c]):
+            assert np.allclose(out[c].to_numpy(dtype=float),
+                               shuffled[c].to_numpy(dtype=float),
+                               equal_nan=True), c
+        else:
+            assert out[c].tolist() == shuffled[c].tolist(), c
+    for c in SMOOTH3_COLS:
+        assert c in out.columns
+    assert _smooth3_at(out, "A", "2021-05-31", "score_pat_8q_smooth3") \
+        == pytest.approx(9.0)
+
+
+def test_smooth3_cli_roundtrip_preserves_columns(tmp_path):
+    rng = np.random.default_rng(11)
+    dates = pd.period_range("2021-01-31", periods=6, freq="M") \
+        .to_timestamp(how="end").normalize()
+    rows = []
+    for t in dates:
+        for e in range(30):
+            row = {"date": t, "entity_id": f"E{e:03d}", "sentinel": 7.0}
+            for tgt in ("rev_2q", "rev_4q", "rev_8q", "pat_2q", "pat_4q", "pat_8q"):
+                row[f"target_{tgt}"] = float(e) + rng.normal(0, 0.1)
+                row[f"naive_{tgt}"] = float(e) + rng.normal(0, 1.0)
+                row[f"score_{tgt}"] = float(e) + float(t.month) * 0.01 \
+                    + rng.normal(0, 0.1)
+                row[f"pred_{tgt}"] = row[f"score_{tgt}"] * 2.0
+            rows.append(row)
+    pred = pd.DataFrame(rows)
+    out_dir = tmp_path / "stable"
+    out_dir.mkdir()
+    pred.to_parquet(out_dir / "predictions.parquet", index=False)
+    stripped_cols = ["date", "entity_id"] + [
+        c for c in pred.columns if c.startswith(("score_", "pred_"))]
+    stripped_path = tmp_path / "stripped.parquet"
+    pred[stripped_cols].to_parquet(stripped_path, index=False)
+    (out_dir / "stability_report.json").write_text(
+        '{"existing_key": {"keep": 1}}', encoding="utf-8")
+
+    rc = forecaster_stability_main(
+        ["--add-smooth3", "--out-dir", str(out_dir),
+         "--stripped", str(stripped_path)])
+    assert rc == 0
+
+    after = pd.read_parquet(out_dir / "predictions.parquet")
+    assert len(after) == len(pred)
+    for c in pred.columns:
+        if pd.api.types.is_numeric_dtype(pred[c]):
+            assert np.allclose(after[c].to_numpy(dtype=float),
+                               pred[c].to_numpy(dtype=float), equal_nan=True), c
+        elif c == "date":
+            assert pd.to_datetime(after[c]).tolist() == pd.to_datetime(pred[c]).tolist(), c
+        else:
+            assert after[c].astype(str).tolist() == pred[c].astype(str).tolist(), c
+    expected = add_smooth3_scores(pred)
+    for c in SMOOTH3_COLS:
+        assert np.allclose(after[c].to_numpy(dtype=float),
+                           expected[c].to_numpy(dtype=float), equal_nan=True), c
+
+    stripped_after = pd.read_parquet(stripped_path)
+    assert len(stripped_after) == len(pred)
+    assert not [c for c in stripped_after.columns if c.startswith("target_")]
+    for c in stripped_cols:
+        if c in ("date", "entity_id"):
+            continue
+        assert np.allclose(stripped_after[c].to_numpy(dtype=float),
+                           pred[c].to_numpy(dtype=float), equal_nan=True), c
+    for c in SMOOTH3_COLS:
+        assert c in stripped_after.columns
+
+    import json as _json
+    report = _json.loads((out_dir / "stability_report.json").read_text())
+    assert report["existing_key"] == {"keep": 1}
+    extra = report["smooth3_extra"]
+    assert set(extra["targets"]) == {"rev_4q", "pat_4q"}
+    cell = extra["targets"]["rev_4q"]["periods"]["2021-2023"]
+    assert np.isfinite(cell["smooth3_mean_rank_ic"])
+    assert np.isfinite(cell["unsmoothed_mean_rank_ic"])
+    assert np.isfinite(cell["smooth3_mean_top50_overlap"])
