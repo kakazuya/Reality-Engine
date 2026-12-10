@@ -279,7 +279,97 @@ not do. Forecasts that use them must carry the unverified label.
 
 ## Colab MCP server (laptop, 10 Dec 2026)
 
-T3 gives agents on the laptop Google's Colab MCP server (`colab-mcp`), registered with `t3_mcp_server_update`: `uvx --from git+https://github.com/googlecolab/colab-mcp@b9ab3899e0f1fa493390b1fd6d54aa2e464ecdf1 colab-mcp` (`uv` 0.13.1 installed with `pip install --user uv`; `uvx.exe` in `C:/Users/agarw/AppData/Roaming/Python/Python314/Scripts/`). It lets an agent add, run and read cells of a Colab notebook that is open in a browser tab (Chrome or Edge) signed in to the Antigravity Neo Google account, so agents can run and resume these notebooks without Shivam pressing Run all. It needs a client that refreshes its tool list while running (Claude Code is named by Google; OpenCode and Antigravity are untested). The first start was blocked by Windows Smart App Control; Shivam turned Smart App Control off on 10 Dec.
+T3 gives agents on the laptop Google's Colab MCP server (`colab-mcp`), registered with `t3_mcp_server_update`: `uvx --from git+https://github.com/googlecolab/colab-mcp@b9ab3899e0f1fa493390b1fd6d54aa2e464ecdf1 colab-mcp` (`uv` 0.13.1 installed with `pip install --user uv`; `uvx.exe` in `C:/Users/agarw/AppData/Roaming/Python/Python314/Scripts/`). It lets an agent add, run and read cells of a Colab notebook that is open in a browser tab (Chrome or Edge) signed in to the Antigravity Neo Google account, so agents can run and resume these notebooks without Shivam pressing Run all. It needs a client that refreshes its tool list while running (Claude Code is named by Google; OpenCode and Antigravity are untested). The first start was blocked by Windows Smart App Control; Shivam turned Smart App Control off on 10 Dec. **Superseded as the preferred path by the Drive job queue below (10 Dec 22:00 IST: colab-mcp browser-driving proved unreliable); colab-mcp is now the fallback only.**
+
+## Drive job queue (preferred over colab-mcp) (W8, 10 Dec 2026)
+
+Shivam opens one Colab tab and runs ONE cell once; after that any agent
+(Claude, OpenCode, Antigravity, laptop or PC) submits and monitors Colab
+jobs with rclone only — no MCP, no browser driving. Code:
+
+- `colab/colab_runner.ipynb` — markdown header + one code cell: mounts
+  Drive, resolves the shared folder, writes the runner to
+  `/content/colab_runner.py` and starts it with `nohup` in the
+  background, then returns immediately. The resolver is the
+  content-aware variant of the T-312 one above: `REALITY_COLAB_DIR`
+  (then `REALITY_COLAB_DRIVE_ROOT`), then the shortcut-contents target,
+  then MyDrive — a candidate counts only when populated, so an empty
+  MyDrive decoy never wins over the real shared folder.
+- `reality_engine/colab/colab_runner.py` — the runner (standard library
+  only, so it runs alone in Colab). The notebook embeds this exact text;
+  a test asserts the two match. Polls every 20 s, writes the heartbeat
+  `jobs/runner.json` every 20 s and each job's `jobs/status/<job_id>.json`
+  every 30 s (state queued/running/done/failed/killed, pid,
+  started/ended in UTC and IST, exit code, last 40 log lines, GPU/CPU/RAM).
+- `reality_engine/colab/__init__.py` — package marker for the runner.
+- `reality_engine/scripts/colab_jobs.py` — the agent CLI (below).
+- `reality_engine/tests/test_colab_runner.py` — offline tests (temp
+  folder stands in for Drive; `runtime.unassign` mocked).
+
+### One-time setup (Shivam, about 2 minutes)
+
+1. Open `colab/colab_runner.ipynb` in the Neo Google account (the copy
+   in `gdrive:InfoDiffusion_archive/colab/`).
+2. Pick any runtime (A100/L4/T4 as the coming jobs need; change the
+   runtime type only between sessions, never under a running queue).
+3. Run the one code cell. It mounts Drive, resolves the shared folder,
+   writes the runner and starts it in the background.
+4. **Keep the tab open.** Colab Pro without background execution needs
+   the tab open while jobs run; closing it can reclaim the runtime.
+   After this one cell, nobody touches the browser again.
+
+### How agents submit, monitor and stop
+
+```
+python -m reality_engine.scripts.colab_jobs submit --script path/to/script.py --job-id X --gpu heavy --arg 2021-01-01 --pip xgboost --env K=V
+python -m reality_engine.scripts.colab_jobs submit --script colab/x.py@<commit-sha> --job-id X
+python -m reality_engine.scripts.colab_jobs status [job_id] [--json]
+python -m reality_engine.scripts.colab_jobs logs <job_id> --tail 100
+python -m reality_engine.scripts.colab_jobs stop <job_id>
+python -m reality_engine.scripts.colab_jobs unassign
+```
+
+- Layout under `<colab>/jobs/`: `inbox/` (specs), `running/` (specs
+  claimed atomically), `scripts/` (uploaded scripts), `logs/<job_id>.log`,
+  `status/<job_id>.json`, `control/`, plus `runner.json` (heartbeat:
+  IST time, jobs running/queued, GPU/CPU/RAM, runtime type).
+- Job spec: `job_id`, `submitted_by`, `script` (a name under
+  `jobs/scripts/`, uploaded by `submit`, or `{"repo_commit", "path"}` for
+  a pinned repo checkout), `args`, `env`, `pip` (installed once per
+  package set, cached), `gpu` (`heavy`/`light`/`none`), `max_hours`.
+  Queue order is submission time. GPU rule: at most one `heavy` job at a
+  time; `light`/`none` jobs run alongside.
+- Control files in `jobs/control/`: `<job_id>.STOP` (SIGTERM, then
+  SIGKILL after 60 s), `RUNNER.STOP` (runner exits after the current
+  jobs finish), `UNASSIGN` (the runner calls `runtime.unassign()` once
+  no job is running, so units stop burning). `stop`/`unassign` CLI
+  commands just drop these files.
+- Remotes: reads use `gdrive_ro:` (readonly scope; it sees the shared
+  folder), writes use `gdrive:` (drive.file scope — the writable laptop
+  remote for the shared folder). Both are flags: `--remote` (writes,
+  default `gdrive:`) and `--read-remote` (reads, default `gdrive_ro:`).
+  Exit codes: 0 ok, 1 named job failed/killed, 2 usage/transfer error,
+  3 runner heartbeat missing (see the CLI docstring).
+- Secrets are never printed or stored: env values are never logged
+  (only env keys land in status files), and no personal details go in
+  any request. The queue holds no keys.
+
+### Optional SSH path (documented only — do not enable)
+
+If interactive access is ever needed while units remain: in Colab,
+install `openssh-server` and `cloudflared`, disable password auth
+(key-only, Shivam's public key), start `sshd`, open a cloudflared
+quick tunnel to `localhost:22`, and publish the tunnel host to
+`jobs/ssh.json`. From Windows, connect with:
+
+```
+ssh -o ProxyCommand="cloudflared access ssh --hostname %h" <user>@<tunnel-host>
+```
+
+Colab's FAQ allows SSH/remote control only while the account has a
+positive compute-unit balance. The Neo account's units expire
+**13 Dec 2026**; after that this path is not allowed. It is not enabled
+by default — the Drive queue above is the supported path.
 
 ## Forecaster GPU + placebo batch (T-309, W8 item 1)
 
