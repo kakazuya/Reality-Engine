@@ -155,6 +155,18 @@ names a record under `D:/RealityEngine/w3/locks/`; each live look is
 logged to `D:/RealityEngine/objective/live_looks.jsonl`. A refused look
 writes no ledger row.
 
+## Multi-regime protocol for v3 and later (pre-registered 10 Dec 2026, before any v3 trial)
+
+Why: three locked versions (v1, v2a, v2b; one family of insider / growth / surprise books) passed 2021-25 and all failed the same blind 2026 run (-9.9%, -11.2%, -5.8% vs small/mid indices +2% to +9%). Signals that won 2021-23 faded in 2024-25 and the reverse; two regimes are not enough evidence (`TRIAL_SYNTHESIS.md`, Synthesis 7 and the standing note).
+
+Rules for any v3 candidate:
+1. **Three test periods, all required**: 2016-07-29..2020-12-31 (holdout window, `phase="holdout"`), learn 2021-23 and check 2024-25, each beating all five indices on CAGR and Sharpe after cost and tax with the worst fall no deeper than the shallower of NIFTY Midcap 150 and NIFTY Smallcap 250 over the same period (10 Dec bar). For 2016-20 the indices come from `D:/RealityEngine/w3/indices/index_history_2010_2026.parquet` (`docs/research/INDEX_HISTORY.md`): any index that is a price series or a stated proxy there is reported with that label, and the verdict states it.
+2. **Sub-periods reported separately, not as extra pass bars**: the 2018 small-cap fall (2018-01-01..2019-08-31) and the 2020 crash and recovery (2020-01-01..2020-12-31): book vs each index, return and worst fall.
+3. **Decide on 2016-20 and 2021-23 together; check on 2024-25.** No parameter is changed after a run; every run is counted.
+4. **Data honesty**: fundamentals before 2021 are survivor-biased until W1 joins W4's `results_2010_2020.db` / `shp_2015_2020.db` with delisted ISINs into a truth snapshot (W2 T-314: FY coverage 3-7%, delisted coverage 0). Any 2016-20 result that uses fundamentals on today's data is labelled "survivor-only, not a pass". Price, volume, delivery, deal, corporate-action and NSE insider / SAST signals (insider from 2015-11) are usable now.
+5. **2026 is no longer fully blind for this family**: it has been looked at three times (v1, v2a, v2b). A v3 that passes 1-3 gets one 2026 run; its report states that discount, and the family-wise BH test counts all 2026 looks.
+6. **The NIFTY 500 200-day gate** (the shared element of the three 2026 failures, which held cash through both 2026 rebounds) is studied on 2016-20 only; it is never tuned on 2026.
+
 ## Speed and cache
 
 Price, ADV and return matrices build once per snapshot and cache as one
