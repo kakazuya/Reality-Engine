@@ -176,6 +176,158 @@ def test_spec_parse_demo_shape():
         sc.parse_spec(json.loads(json.dumps(spec.to_dict()))))
 
 
+# --------------------------------------------------------------------------- #
+# Score sleeves (engine v4 subset): parsing, summed weights, refusals, hashes
+# --------------------------------------------------------------------------- #
+def _sleeve_raw(**kw):
+    base = {"hypothesis": "checker sleeve hand case", "expected": "known NAV",
+            "score": [], "n_stocks": None, "weighting": "equal",
+            "phase": "prove", "cash_rule": "none",
+            "sleeves": [
+                {"score": [["sig_a", 1, 1.0]], "n_stocks": 2, "weight": 0.5},
+                {"score": [["sig_b", 1, 1.0]], "n_stocks": 2, "weight": 0.5},
+            ]}
+    base.update(kw)
+    return base
+
+
+def _sleeve_frames():
+    """16 names flat at 100 except AAA doubles on 2021-01-15; Rs 10 cr/day."""
+    fillers = [f"F{i:02d}" for i in range(1, 13)]
+    ents = ["AAA", "BBB", "CCC", *fillers]
+    mkt = []
+    for d in DAYS:
+        for ent in ents:
+            px = 200.0 if (ent == "AAA" and d >= "2021-01-15") else 100.0
+            mkt.append({"entity_id": ent, "date": d, "raw_close": px,
+                        "tr_open": px, "tr_close": px, "value_inr": 100_000_000.0})
+    rows = [
+        {"date": "2020-12-31", "entity_id": "AAA", "sig_a": 100.0, "sig_b": 90.0, "bad": 0},
+        {"date": "2020-12-31", "entity_id": "BBB", "sig_a": 90.0, "sig_b": 80.0, "bad": 0},
+        {"date": "2020-12-31", "entity_id": "CCC", "sig_a": 70.0, "sig_b": 100.0, "bad": 0},
+    ]
+    for i, ent in enumerate(fillers):
+        rows.append({"date": "2020-12-31", "entity_id": ent,
+                     "sig_a": 89.0 - i, "sig_b": 79.0 - i, "bad": 0})
+    panel = pd.DataFrame(rows)
+    idx = {name: [(d, 100.0) for d in DAYS] for name in (*sc.INDEX5, "NIFTY 500")}
+    return panel, pd.DataFrame(mkt), idx
+
+
+def test_sleeve_summed_weights_hand_case():
+    panel, mkt, idx = _sleeve_frames()
+    spec = sc.parse_spec(_sleeve_raw())
+    assert [s["weight"] for s in spec.sleeves] == [0.5, 0.5]
+    assert spec.sleeves[0]["weighting"] is None
+    assert spec.sleeves[0]["rank_buffer"] == 0
+    assert spec.to_dict()["sleeves"][0] == {
+        "score": [["sig_a", 1, 1.0]], "filters": [], "vetoes": [],
+        "n_stocks": 2, "weight": 0.5, "weighting": None, "rank_buffer": 0}
+    market = sc.build_market(mkt, idx, None)
+    res = sc.compute_result(spec, panel, market)
+    # Sleeve A (sig_a top 2: AAA, BBB) and sleeve B (sig_b top 2: CCC, AAA)
+    # sum AAA to 0.5*1/2 + 0.5*1/2 = 0.5 before the under-15 fill. The merged
+    # book has 3 unique names, so the largest sleeve (tie: the first) fills
+    # from its ranked stream F01..F12 until 15 unique names; its membership
+    # grows to 14, so its within weight rescales to 1/14. Combined raw
+    # weights: AAA 1/28 + 1/4 = 2/7, BBB 1/28, CCC 1/4, each filler 1/28
+    # (sum 1). Unstaged buys scale pro-rata by s = 1/1.0015 (targets sum to
+    # CAP, cash is CAP including the buy fee). Only AAA gains (doubles).
+    s = 1.0 / 1.0015
+    p_a = CAP * (2.0 / 7.0) * s
+    want_final = CAP * s + p_a - 0.0015 * (CAP * s + p_a) - 0.15 * p_a
+    want_costs = 0.0015 * CAP * s + 0.0015 * (CAP * s + p_a)
+    assert res["strategy"]["final_nav_inr"] == pytest.approx(want_final, rel=1e-9)
+    assert res["strategy"]["costs_inr"] == pytest.approx(want_costs, abs=1e-6)
+    assert res["strategy"]["taxes_inr"] == pytest.approx(0.15 * p_a, abs=1e-6)
+    assert res["strategy"]["trades"] == 30
+
+
+def test_sleeve_refusals():
+    with pytest.raises(ValueError, match="refuses event sleeves"):
+        sc.parse_spec(_sleeve_raw(sleeves=[
+            {"event": {"file": "events.parquet", "value_col": "surprise",
+                       "top_pct": 0.2, "lookback_days": 92, "hold_sessions": 63,
+                       "max_positions": 10}, "weight": 1.0}]))
+    with pytest.raises(ValueError, match="must sum to 1"):
+        sc.parse_spec(_sleeve_raw(sleeves=[
+            {"score": [["sig_a", 1, 1.0]], "n_stocks": 2, "weight": 0.5},
+            {"score": [["sig_b", 1, 1.0]], "n_stocks": 2, "weight": 0.4}]))
+    with pytest.raises(ValueError, match="inv_vol"):
+        sc.parse_spec(_sleeve_raw(sleeves=[
+            {"score": [["sig_a", 1, 1.0]], "n_stocks": 2, "weight": 1.0,
+             "weighting": "inv_vol"}]))
+    with pytest.raises(ValueError, match="rank_buffer"):
+        sc.parse_spec(_sleeve_raw(sleeves=[
+            {"score": [["sig_a", 1, 1.0]], "n_stocks": 2, "weight": 1.0,
+             "rank_buffer": 20}]))
+    with pytest.raises(ValueError, match="future-outcome"):
+        sc.parse_spec(_sleeve_raw(sleeves=[
+            {"score": [["ret_ex_12m", 1, 1.0]], "n_stocks": 2, "weight": 1.0}]))
+    with pytest.raises(ValueError, match="top-level score must be empty"):
+        sc.parse_spec(_sleeve_raw(score=[["sig_a", 1, 1.0]]))
+    with pytest.raises(ValueError, match=r"1\.\.30"):
+        sc.parse_spec(_sleeve_raw(sleeves=[
+            {"score": [["sig_a", 1, 1.0]], "n_stocks": 31, "weight": 1.0}]))
+    with pytest.raises(ValueError, match="needs weight"):
+        sc.parse_spec(_sleeve_raw(sleeves=[
+            {"score": [["sig_a", 1, 1.0]], "n_stocks": 2}]))
+    with pytest.raises(ValueError, match="corr_skip"):
+        sc.parse_spec(_sleeve_raw(corr_skip={"lookback": 60,
+                                              "max_mean_corr": 0.5,
+                                              "min_obs": 40}))
+    with pytest.raises(ValueError, match="corr_skip"):
+        sc.parse_spec(_spec(corr_skip={"lookback": 60}))
+
+
+def test_sleeve_hash_equality_with_factor_loop():
+    from reality_engine.research import factor_loop as fl
+    raw_sleeve = _sleeve_raw(
+        sleeves=[
+            {"score": [["sig_a", 1, 1.0], ["sig_b", -1, 0.5]], "n_stocks": 10,
+             "weight": 0.6, "weighting": "equal",
+             "filters": [{"column": "bad", "op": "==", "value": 0}]},
+            {"score": [["sig_b", 1, 1.0]], "n_stocks": 5, "weight": 0.4,
+             "vetoes": [{"column": "bad", "op": "==", "value": 1}]},
+        ],
+        index_gate={"index": "nifty 500", "sma_days": 200,
+                    "mode": "all_cash", "confirm_days": 1},
+        execution={"participation": 0.02, "max_sessions": 10})
+    ts = fl.TrialSpec.from_dict(json.loads(json.dumps(raw_sleeve)))
+    cs = sc.parse_spec(json.loads(json.dumps(raw_sleeve)))
+    assert cs.to_dict()["sleeves"] == ts.to_dict()["sleeves"]
+    assert sc.spec_hash(cs) == ts.spec_hash()
+    assert sc.locked_signature(cs) == fl.locked_signature(ts)
+    # The mirror also holds for a plain spec (no sleeves key in the payload
+    # the engine hashes for spec_hash; kept as null in locked_signature).
+    raw_plain = _spec(index_gate={"index": "NIFTY 500", "sma_days": 200,
+                                  "mode": "all_cash", "confirm_days": 1},
+                      execution={"participation": 0.02, "max_sessions": 10})
+    ts_p = fl.TrialSpec.from_dict(json.loads(json.dumps(raw_plain)))
+    cs_p = sc.parse_spec(json.loads(json.dumps(raw_plain)))
+    assert sc.spec_hash(cs_p) == ts_p.spec_hash()
+    assert sc.locked_signature(cs_p) == fl.locked_signature(ts_p)
+
+
+def test_sleeve_lock_and_verify(tmp_path):
+    spec_path, snap, panel_path = _write_tiny_inputs(tmp_path)
+    spec_path.write_text(json.dumps(_sleeve_raw(
+        sleeves=[{"score": [["sig", 1, 1.0]], "n_stocks": 1, "weight": 0.6},
+                 {"score": [["sig", 1, 1.0]], "n_stocks": 1, "weight": 0.4}])),
+        encoding="utf-8")
+    locks = tmp_path / "locks_sleeve"
+    assert sc.main(["lock", str(spec_path), "--version", "vsleeve",
+                    "--out", str(locks), "--snapshot", str(snap),
+                    "--panel", str(panel_path)]) == 0
+    lockfile = locks / "vsleeve.json"
+    record = json.loads(lockfile.read_text(encoding="utf-8"))
+    assert record["spec"]["sleeves"][0]["n_stocks"] == 1
+    assert record["spec_sha256"] == sc.spec_sha256(
+        sc.parse_spec(record["spec"]))
+    assert sc.main(["verify", str(lockfile)]) == 0
+    assert sc.main(["verify", str(lockfile), "--recompute"]) == 0
+
+
 def test_pit_join_known_after_signal_not_used():
     panel = pd.DataFrame([
         {"date": "2021-01-29", "entity_id": "AAA"},

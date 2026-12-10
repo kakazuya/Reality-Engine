@@ -46,6 +46,14 @@ Input is one TrialSpec-format JSON object. Supported:
   date on the full panel, signed weight folded in, ties by entity_id;
 - `n_stocks` 15–30, `weighting="equal"` — each chosen name targets
   `open_nav / n_stocks` (not `1/len(chosen)`), capped at `0.10 * ADV20`;
+- optional score `sleeves` (engine v4, equal weight only): each sleeve
+  `{score, filters, vetoes, n_stocks, weight[, weighting, rank_buffer]}`
+  with `n_stocks` 1–30, weights summing to 1 (within 1e-6) and top-level
+  `score`/`n_stocks`/`filters`/`vetoes` empty; a sleeve score may name
+  several `(column, sign, weight)` entries (percentile composite, the
+  one-score formula generalised). Each sleeve selects monthly on its
+  own ranking and the contributions sum per name (see Semantics); the
+  merged book then runs the same daily gate/staged/cost/tax path;
 - monthly rebalance: signal on the panel date, trade at the next trading
   session's open (TR open, falling back to TR close);
 - `filters` (restrict the ranked pool after ranking) and `vetoes`
@@ -63,11 +71,14 @@ Refused with a clear error (never silently ignored): unknown spec keys,
 multiple score columns, `inv_vol`, rank buffer, `cash_rule` regime or
 drawdown and any non-default regime/brake tuning, stop rules,
 `breadth_gate`, `dd_brake_daily`, `vol_target`, `sector_cap`,
-`tax_aware_hold`, `extended_warmup=True`, phase live/stress, a set
+`tax_aware_hold`, `corr_skip`, per-sleeve `inv_vol` weighting or
+non-zero per-sleeve rank buffer, event-triggered sleeves
+(`sleeves[].event`), `extended_warmup=True`, phase live/stress, a set
 `lock_id`, malformed gate/execution/filter rules, and future-outcome
 columns (`ret_ex_*`, `known_*`, `fwd_1y_*`, `realised_*`, `excess_*`,
 `surprise_*`, any other `fwd_*` outside the estimate allowlist) as score,
-filter, veto or extra feature.
+filter, veto or extra feature (sleeve scores, filters and vetoes
+included).
 
 ## Semantics reproduced
 
@@ -93,6 +104,28 @@ filter, veto or extra feature.
   at the prior close for ADV ≥ Rs 50 lakh (15 sessions) and price ≥ Rs 10.
   Landing on a monthly rebalance day folds into that rebalance instead
   of trading twice; the folded scale applies even when unchanged.
+- **Score sleeves (engine v4, equal only).** Each sleeve ranks on its own
+  percentile composite (several score entries allowed, ranks on the full
+  panel, filters restrict the pool, vetoes recorded per date for
+  backfill), walks its ranked stream applying veto, ADV20 ≥ Rs 50 lakh
+  with 15 sessions and price ≥ Rs 10, and takes its first `n_stocks`
+  names at within weight `1/n_stocks` (slots failing the universe tests
+  stay in cash). A name in several sleeves holds the sum of its
+  `sleeve_weight × within_weight` contributions. Below 15 unique names
+  the merged book fills, in ranked order, from the largest-weight
+  sleeve's remaining eligible candidates (earliest sleeve on a tie)
+  until 15; that sleeve's within weights rescale over its enlarged
+  membership (`1/len(membership)` once it exceeds its `n_stocks`), so
+  its capital share is unchanged. Above 30 unique names it keeps the 30
+  largest combined raw weights (tie entity asc), drops the rest from
+  every membership, recomputes within weights on the trimmed
+  memberships and rescales the kept raw weights proportionally to the
+  pre-trim total. The combined target is ADV-capped once per name
+  (`0.10 × ADV20`), and the stored month-end target weights the daily
+  gate re-enters are the combined post-cap fractions, exactly as for a
+  plain spec. Sleeve selection counts scan each sleeve's full ranked
+  stream (the engine's sleeve-stream convention); the plain path stops
+  counting once its book fills.
 - **Staged execution.** Every trade becomes a pending order sliced at
   each session's open, capped by `participation ×` the **previous**
   session's traded value (previous ADV20 as fallback). Unfilled buys are
@@ -189,7 +222,15 @@ file hashes): `lock` seals what it writes, and `seal LOCK.json`
 recomputes and stores it — `factor_loop lock` adds `lock_id` and
 `engine_signature` after this tool's `lock` and then seals, so the hash
 covers the engine's additions too. Paths are stored resolved-absolute,
-so `verify` works from any directory on the locking machine.
+so `verify` works from any directory on the locking machine. Sleeve
+specs lock and verify identically (a sleeve lock + `verify
+--recompute` round-trip is unit-tested); sleeves serialise in the
+record exactly as `TrialSpec.to_dict()` serialises them, and the
+checker's `spec_hash`/`locked_signature` mirror functions reproduce
+the engine's `spec_hash`/`locked_signature` on the supported subset
+(sleeve specs included, unit-tested against `factor_loop`) — the
+record itself keeps `spec_sha256` plus the `engine_signature` that
+`factor_loop lock` adds.
 
 `verify` recomputes every file hash and size, the spec hash from the
 stored spec, `numbers_sha256`, and `record_sha256`, and checks that the
@@ -341,10 +382,43 @@ insider extra `83653bfa…`, git `e3ff4e4b…` (dirty flag true — the demo
 ran from the uncommitted worktree), `verify` PASS on all four checks.
 Runtime 236 s including hashing the 10.9 GB snapshot.
 
+## Sleeve agreement (10 Dec 2026)
+
+P10b (W3-0230, `D:/RealityEngine/w3/specs/v2_p10b_single.json`:
+insider20 50% + insider10 25% + R3-top10 25%, NIFTY 500/200 gate,
+staged 2%) on `truth_2026-12-11` + panel_2026-12-11 + insider features
+2026-12-11 + growth_vs_price features: checker `spec_sha256`
+`3939063bece043803c9c03dab9a81c13c9e626f37869bf4f86b54a9ef096b253`,
+mirror `spec_hash` `eec778b5b954` and `locked_signature`
+`3df9cf35535d4e05` (both equal to `factor_loop`'s for the same spec).
+After tax: learn +34.989% / 1.925 / −13.85%, check +20.580% / 1.197 /
+−11.62%, prove +28.956% / 1.627 / −13.85%, 5/5 indices beaten in every
+window; costs Rs 18,46,498, tax Rs 53,63,279, 4,962 trades (2,424
+staged orders, 380 dropped buys). Engine W3-0230 displayed
++35.0%/1.93/−13.8%, +20.6%/1.20/−11.6%, +29.0%/1.63/−13.8% (5/5 each):
+agreement at the engine's displayed rounding in every cell (learn
+Sharpe 1.9250 sits on the rounding boundary), inside the `--expect`
+tolerances below.
+
+W3-0191 (first spec of `D:/RealityEngine/w3/specs/v2_rebuilt_20261210.json`:
+insider10 60% + 13-source forecaster10 40%, same gate/staged) on
+`truth_2026-12-10` + panel_2026-12-10 + insider features 2026-12-10 +
+`forecaster_scores_13src_rebuilt_20261210`: checker `spec_sha256`
+`65f7e14d5ee8e21aa60a718284de97a442f70d8e2ffcb45667a824185400db9b`,
+mirror `spec_hash` `b370b813cd59` / `locked_signature`
+`d3757013a175e0d6`. Prove checker +34.580% / 1.790 / −19.63% vs engine
++34.6% / 1.79 / −19.6% (exact at display rounding); checker learn
++43.239% / 2.156 / −19.63% (4/5), check +22.965% / 1.263 / −13.05%
+(5/5); costs Rs 23,39,922, tax Rs 70,61,300, 3,564 trades. Locked v1
+unchanged: `verify --recompute` PASS before and after this change,
+`numbers_sha256`
+`a9502e95f07c8fde83bef77e62530cefb57800eac368f27d666f1b9c73ec7dd8`
+identical.
+
 ## Verification
 
 `python -m pytest -q reality_engine/tests/test_strategy_check.py`
-(empty `REALITY_DATA_ROOT`, 20 tests): AST independence (no engine
+(empty `REALITY_DATA_ROOT`, 25 tests): AST independence (no engine
 imports); a synthetic two-stock panel with hand-computed NAV, cost and
 tax (AAA doubles: final Rs 1,05,61,666.67 after tax on Rs 1 crore,
 costs Rs 5,000, tax Rs 1,00,000, 4 trades); veto backfill to the second
@@ -352,7 +426,14 @@ name; FY tax hand checks (exemption, cross-bucket set-off, no retroactive
 re-tax across 2024-07-23); spec refusals for every unsupported feature;
 point-in-time extra join (a value known after the signal never leaks
 back); `--expect` tolerance pass/fail; sessions-needed diagnostic at the
-spec's staged participation; CLI check + lock + verify on tiny
+spec's staged participation; sleeve hand case (16 names, summed
+contributions through the under-15 fill: hand NAV/costs/tax/trades),
+sleeve refusals (event sleeve, weights not summing to 1, per-sleeve
+inv_vol/rank_buffer, future-outcome sleeve score, non-empty top-level
+score, sleeve n_stocks outside 1..30, corr_skip plain and sleeved),
+checker/engine `spec_hash` and `locked_signature` equality for sleeve
+and plain specs, and a sleeve lock + `verify --recompute` round-trip;
+CLI check + lock + verify on tiny
 temp snapshot/panel files, including tamper detection (rewriting the
 panel flips `verify` to FAIL, editing a recorded number fails the
 numbers hash, and editing a number plus repairing `numbers_sha256`
