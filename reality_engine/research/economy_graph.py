@@ -473,7 +473,7 @@ class GraphBuilder:
                  effective_to=None):
         if src == dst or src not in self.nodes or dst not in self.nodes:
             return None
-        if edge_type in ("supplier_customer", "competitor_peer"):
+        if edge_type in ("supplier_customer", "competitor_peer", "peer_analog"):
             se = self.nodes[src].get("entity_id")
             de = self.nodes[dst].get("entity_id")
             if se and de and se == de:
@@ -1021,6 +1021,7 @@ def _add_geo_edges(gb: GraphBuilder, src, equity_db, resolver: SymbolResolver, s
 def _add_logistics_edges(gb: GraphBuilder, src, equity_db, resolver: SymbolResolver, lab_by_isin, stats: dict):
     """Family 6: logistics/supply-chain exposure themes."""
     n = 0
+    stats.setdefault("peer_analog_edges", 0)
     if equity_db and Path(equity_db).is_file():
         con = _sqlite_ro(Path(equity_db))
         try:
@@ -1047,15 +1048,22 @@ def _add_logistics_edges(gb: GraphBuilder, src, equity_db, resolver: SymbolResol
                                    evidence_text=key[:300]):
                         n += 1
                 elif str(getattr(r, "dst_kind", "")) == "company":
+                    # T-315: company_entity_edges company-company rows are
+                    # transcript text-similarity analogs (business_analog /
+                    # financial_analog), NOT supply links. Label peer_analog,
+                    # never supplier_customer.
                     peer = resolver.resolve_symbol(key)
+                    fam_slug = _slug(fam)
+                    if fam_slug == "unknown":
+                        fam_slug = "analog"
                     if peer and peer in gb.node_isins and gb.add_edge(
-                            gb.company_node(isin), gb.company_node(peer), "supplier_customer",
+                            gb.company_node(isin), gb.company_node(peer), "peer_analog",
                             direction=0, weight=(float(r.weight) if pd.notna(r.weight) else None),
                             confidence=0.5, known_at=None,
-                            derivation_method="company_entity_edges_static_undated",
+                            derivation_method=f"company_entity_edges_{fam_slug}_static_undated",
                             src_table="company_entity_edges",
                             src_row=f"company_entity_edges:{r.src_symbol}:{key}"):
-                        n += 1
+                        stats["peer_analog_edges"] = stats.get("peer_analog_edges", 0) + 1
     if _has_table_snap(src, "ar_facts"):
         ar = src.execute(
             "SELECT isin, category, item, quote, known_at_utc, fact_id, page FROM ar_facts "
