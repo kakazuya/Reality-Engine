@@ -327,3 +327,24 @@ Every v2 result so far rests on 2021-23 (a broad small and mid-cap rally) and 20
 | Volatility targeting (E1) | Sensex TRI | from 2010 (enough) | none |
 
 Priority for cross-regime tests: (1) NIFTY 500, Midcap 150 and Smallcap 250 TRI back to 2016 (cheap; unblocks every gate test in the 2018-19 fall); (2) BSE insider coverage after 2022-07 and before 2017-02; (3) W2 predictions back to 2016 (largest; unblocks the forecaster, R3 and Plan 9-10 holdouts).
+
+## The drawdown bar changed after the v2 results were seen (10 Dec 2026)
+
+Shivam changed acceptance item 2 on 10 Dec 2026 (`24ad5ec4`, `tasks/OBJECTIVE.md` section 2, FRAMEWORK amendment): the worst fall is now compared with the shallower of the NIFTY Midcap 150 and NIFTY Smallcap 250 falls over the same period (2021-23 -21.1%, 2024-25 -20.9%, 2021-25 -21.1%: Midcap 150 each time), not with the Sensex (-16.4%). Raw and risk-adjusted return must still beat all five indices in both halves after cost and tax. **This change was made after the v2 trial results had been seen**, so it can favour books already known to fall 16-21%; the blind 2026 run stays the deciding test for any candidate, and every trial is still reported against the Sensex bar too.
+
+All 225 trials with full window tables were re-judged from their post-mortems (`D:/RealityEngine/w3/robustness/rejudge_new_dd_bar_20261210.csv`): 41 pass both halves under the old Sensex bar, 68 under the new bar. Most are on the retired `truth_2026-12-08` snapshot and are not acceptance evidence. Those on the rebuilt data:
+
+| Trial | Snapshot | Book | 2021-23 | 2024-25 | 2021-25 / Sharpe / worst fall | Old bar (both halves) | New bar (both halves) |
+|---|---|---|---|---|---|---|---|
+| W3-0205 | 12-11 | v1 (locked; failed 2026) | +38.3% | +18.2% | +29.9% / 1.68 / -14.2% | pass | pass |
+| W3-0207 | 12-11 | v1 + re-entry above 50-day mean | +38.5% | +15.0% | +28.6% / 1.60 / -17.8% | fail | pass |
+| W3-0230 | 12-11 | P10b blend (12-10 R3) | +35.0% | +20.6% | +29.0% / 1.63 / -13.8% | pass | pass |
+| W3-0231 | 12-11 | P10c blend + vol target | +34.3% | +16.7% | +26.9% / 1.62 / -13.3% | pass | pass |
+| **W3-0232** | 12-11 | **P10b-S blend (W2 stable surprise)** | +37.8% | +21.1% | **+30.8% / 1.74 / -13.5%** | pass | pass |
+| W3-0191 | 12-10 | 60% insider / 40% forecaster, NIFTY 500 gate | +43.2% | +23.0% | +34.6% / 1.79 / -19.6% | fail | pass |
+| W3-0192 | 12-10 | 60/40, Midcap gate | +42.8% | +21.4% | +33.7% / 1.76 / -17.3% | fail | pass |
+| W3-0193 | 12-10 | 60/40, Smallcap gate | +37.4% | +21.0% | +30.4% / 1.68 / -16.3% | pass | pass |
+| W3-0200 / 0201 | 12-10 | 60/40 with 20 forecaster names (+ order sleeve) | +40.5% / +40.2% | +23.9% / +24.2% | +33.4% / 1.79 / -17.9% | fail | pass |
+| W3-0203 / 0204 | 12-10 | v1 + broad / narrow adverse veto | +37.7% / +35.7% | +17.5% / +19.1% | +29.2% / 1.63 / -14.7%; +28.8% / 1.63 / -13.9% | pass | pass |
+
+v2 candidate (rule logged before its run): **P10b-S (W3-0232)**, which passes both halves under both bars and beats v1 on 2021-25 return, Sharpe and worst fall. It is locked and gets its one blind 2026 run once the independent checker supports sleeve books. Whether the other new-bar passers also get a 2026 run is put to the orchestrator: several are v1 variants whose 2026 path is already partly known from v1's look, and each extra 2026 look weakens 2026 as a test.
