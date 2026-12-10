@@ -68,7 +68,7 @@ Research may start now on `truth_2026-12-08` / `t260_v5`. **No acceptance result
 
 ## 4. Models and checking (Q11, 9 Dec)
 
-- Workers build on Muse Ember 1.1 at max effort. Running tasks use Meta (Muse Code) first, then OpenCode Zen, then OpenCode Go (`harness_quota.py` `task_chain`).
+- Workers, readers and graders run on free Muse Ember 1.1 at max effort until 15 Dec (Shivam, 10 Dec: no other free or paid model without asking, vision/deck re-reads included). Running tasks use Meta (Muse Code) first, then OpenCode Go, then OpenCode Zen (`harness_quota.py` `task_chain`, 10 Dec order).
 - Checking chain:
   1. another Muse Ember session checks the work;
   2. if that check fails, or is too lenient (passes without recomputing the numbers from source), it goes to Sonnet 5.5 high;

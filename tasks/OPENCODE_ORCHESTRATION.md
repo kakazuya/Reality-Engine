@@ -1,7 +1,9 @@
 # Orchestrating OpenCode headlessly (how Claude drives the OpenCode accounts)
 
 Written 2026-10-13 after two days of running the annual-report (AR) and deck readers through OpenCode. Read this before
-touching anything OpenCode-related. Companion files:
+touching anything OpenCode-related.
+
+> **Paused until 16 Dec 2026 (Shivam, 10 Dec):** this week's pick for every worker, reader, grader and vision task is free Muse Ember 1.1 at max effort (`harness_quota` `task_chain`). The LongCat/Gemma/Gemini reader routes (§3-§4) and the DeepSeek harness (§5) below are how-to history until 16 Dec; do not start them this week, and never a paid Go model, without asking Shivam. Companion files:
 - `tasks/ar_study/READER_FINDINGS.md`: which models passed, and the quotas.
 - `reality_engine/scripts/reader_profiles.json`: per-model prompt, piece size, limits and slots.
 - `reality_engine/scripts/zen_models.json`: register of passed Zen models.

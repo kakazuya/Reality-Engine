@@ -13,7 +13,7 @@
 
 ## Models and keys
 - Ladder after 15 Dec (5 Dec): errands -> free Go; harder -> DeepSeek (OpenCode, max effort) off-peak (peak Mon-Fri 06:30-09:30, 11:30-15:30 IST) / agy Hydrogen peak; failing -> Hydrogen high, then Neon medium; review -> Opus medium. Free only while free [check: free_model_check]. No headless Opus unless asked. Reading: Kilo free models that passed the test.
-- Until 15 Dec (9 Dec): most work on free Muse Ember 1.1 (OpenCode Go/Zen, Muse Code), max effort everywhere; tasks Meta>Go>Zen, else Go>Zen>Meta (10 Dec); no DeepSeek; orchestrator Hydrogen high (agy) or Sonnet 5.5 high; no Opus/Neon orchestrating. Orchestrators (10 Dec): paid lanes only (Claude, agy SV/Neo Hydrogen, Neo Claude Sonnet) by `harness_quota` budget, hand over <15% 5h; workers Ember. Checks: Ember, Sonnet high, agy SV/Neo Hydrogen high, Opus medium, Neon high.
+- Until 15 Dec (9 Dec): all work on free Muse Ember 1.1 (Go/Zen/Meta), max effort — workers, readers, graders and vision/deck re-reads (10 Dec); no DeepSeek, no other model without asking; tasks Meta>Go>Zen, else Go>Zen>Meta (10 Dec). Orchestrators (10 Dec): paid lanes only (Claude/agy Hydrogen/Sonnet) by `harness_quota` budget, hand over <15% 5h; workers Ember. Checks: Ember, Sonnet high, agy SV/Neo Hydrogen high, Opus medium, Neon high.
 
 ## How we work
 - Claude reviews, workers build; Opus writes ~20-25% (design, tests, review, one working example). Briefs per `worker-brief-merge` (evidence, steps, limits, stop rule); unknown method -> Opus prototypes first. Check a finished worker on Opus's own tests and sample, log, merge [check: worker_review] [check: merge_tests]. No pilot bank reasoning to workers. Page-reading subagents: batches of 8 pages, under 100k context, Haiku medium.

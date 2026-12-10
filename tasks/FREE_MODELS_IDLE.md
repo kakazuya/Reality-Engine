@@ -1,5 +1,7 @@
 # Free models: in use vs idle (2026-10-14 03:10)
 
+> **Paused until 16 Dec 2026 (Shivam, 10 Dec):** the pick this week is free Muse Ember 1.1 at max effort for all work, readers and graders included. The tables below are the October snapshot; do not pick MiMo, Gemini, Gemma, LongCat, DeepSeek or any model here this week without asking Shivam.
+
 Purpose (Shivam): know which free models have spare capacity for other work (boilerplate coding, planning strategy
 tests) once ingestion is done. Sources: `reader_watch.json` (free lists, refreshed every 2 h by `new_reader_check.py`),
 `zen_models.json`, `tasks/ar_study/READER_FINDINGS.md`, deck verdicts in `reality_engine/data/reader_tests/`.

@@ -190,3 +190,7 @@ Rule: OpenCode Go before Zen in both Muse Ember orders (tasks Meta > Go > Zen; e
 ## 2026-12-10 | Goal and scope
 Rule: The strategy's worst drawdown is compared with the indices that resemble the book (the shallower of Nifty Midcap 150 and Nifty Smallcap 250), not the Sensex. Decided after the v2 trials were seen, so the blind 2026 run stays decisive and the Sensex comparison is still reported.
 > compare with midcap and smallcap
+
+## 2026-12-10 | Models and keys
+Rule: Until 15 Dec all worker, reader, grader and vision work runs on free Muse Ember 1.1; no other model without asking. The ladder resumes 16 Dec.
+> We are using Muse Ember 1.1 free till 15th ... I think the documents are not updated.

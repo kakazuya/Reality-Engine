@@ -3,6 +3,8 @@
 Written 2026-10-12, revised the same day after the first runs. Authority: `tasks/FRAMEWORK.md`, then `tasks/STATE.md`.
 This handbook covers ONE job: reading annual reports (ARs) with the OpenCode **Zen** free models.
 
+> **Paused until 16 Dec 2026 (Shivam, 10 Dec):** AR reading this week runs on free Muse Ember 1.1 at max effort (skill `model-ladder`); the LongCat/Gemma route table below is history until 16 Dec. Do not pick another reader without asking Shivam.
+
 ## How it works
 
 ARs are read page by page by free models. Every fact is stored with its page and quote in
