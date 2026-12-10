@@ -161,6 +161,19 @@ def test_snapshot_emission_asof_and_ytd_derived_quarter():
     assert quarters["avail_date"].min() == pd.Timestamp("2018-08-15")
 
 
+def test_dec_year_end_fy_end_is_actual_q4_period_end():
+    rows = []
+    for pe, rev, av in (("2019-03-31", 25.0, "2019-05-15"), ("2019-06-30", 25.0, "2019-08-15"),
+                        ("2019-09-30", 25.0, "2019-11-15"), ("2019-12-31", 25.0, "2020-02-15")):
+        rows.append({"entity_id": "E1", "basis": "Standalone", "period_end": pe,
+                     "fy_label": "2019-01-01", "avail_date": av, "rev": rev,
+                     "ytd_rev": rev, "pat_rec": 2.5, "ytd_pat_rec": 2.5})
+    lines, _ = fy_lines_from_filings(pd.DataFrame(rows))
+    rev = lines[lines["metric"] == "rev"].iloc[0]
+    assert rev["fy_end"] == pd.Timestamp("2019-12-31")  # not stamped next 31 Mar
+    assert rev["known_at"] == pd.Timestamp("2020-02-15")
+
+
 # --------------------------------------------------------------------------- #
 # W4 quarterly sums
 # --------------------------------------------------------------------------- #

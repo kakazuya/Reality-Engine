@@ -274,7 +274,8 @@ def fy_lines_from_filings(filings: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataF
                     if ok:
                         emitted.add((y, metric))
                         line_rows.append({"entity_id": entity, "basis": basis,
-                                          "fy_end": fy_end_ts(y), "metric": metric,
+                                          "fy_end": pd.Timestamp(int(periods_ns[last4[-1]]), unit="ns"),
+                                          "metric": metric,
                                           "value": float(np.sum(vals)),
                                           "known_at": pd.Timestamp(av, unit="ns"),
                                           "source": "snapshot_results_key"})
@@ -318,7 +319,8 @@ def _fy_from_quarter_rows(long_q: pd.DataFrame) -> pd.DataFrame:
         span = (pd.Timestamp(last4["period_end"].iloc[-1]) - pd.Timestamp(last4["period_end"].iloc[0])).days
         if not (240 <= span <= 300):
             continue
-        rows.append({"entity_id": ent, "basis": basis, "fy_end": fy_end_ts(y), "metric": metric,
+        rows.append({"entity_id": ent, "basis": basis,
+                     "fy_end": pd.Timestamp(last4["period_end"].max()), "metric": metric,
                      "value": float(last4["value"].sum()),
                      "known_at": pd.Timestamp(last4["avail_date"].max()),
                      "source": "w4_quarterly_results"})
@@ -612,6 +614,8 @@ def attach_fy_features(grid: pd.DataFrame, fy_lines: pd.DataFrame,
                 "by_year": {int(y): (float(v), pd.Timestamp(k)) for y, v, k in
                             zip(gm["fy_year"], pd.to_numeric(gm["value"], errors="coerce"),
                                 gm["known_at"])},
+                "fy_end_by_year": {int(y): pd.Timestamp(fe) for y, fe in
+                                   zip(gm["fy_year"], pd.to_datetime(gm["fy_end"]))},
             }
         series[(str(ent), str(basis))] = ent_s
 
@@ -679,7 +683,7 @@ def attach_fy_features(grid: pd.DataFrame, fy_lines: pd.DataFrame,
             g1r = g2r = g1p = g2p = np.nan
             if rev0 is not None and not rev_stale:
                 y0 = rev0[0]
-                out.at[row_i, "fy_end0_rev"] = fy_end_ts(y0)
+                out.at[row_i, "fy_end0_rev"] = rev_s["fy_end_by_year"].get(y0, fy_end_ts(y0))
                 out.at[row_i, "fy_rev0"] = rev0[1]
                 g1r, g2r = _growth(rev_s, y0, "rev")
                 out.at[row_i, "ttm_rev_yoy"] = g1r
@@ -691,7 +695,7 @@ def attach_fy_features(grid: pd.DataFrame, fy_lines: pd.DataFrame,
                     out.at[row_i, "log_ttm_rev"] = float(np.log(rev0[1]))
             if pat0 is not None and not pat_stale:
                 y0 = pat0[0]
-                out.at[row_i, "fy_end0_pat"] = fy_end_ts(y0)
+                out.at[row_i, "fy_end0_pat"] = pat_s["fy_end_by_year"].get(y0, fy_end_ts(y0))
                 out.at[row_i, "fy_pat0"] = pat0[1]
                 g1p, g2p = _growth(pat_s, y0, "pat")
                 out.at[row_i, "ttm_pat_yoy_rec"] = g1p
@@ -1142,14 +1146,29 @@ def main(argv=None) -> int:
     ap.add_argument("--monotone", action="store_true",
                     help="predeclared monotone signs (growth_forecaster.MONOTONE_SIGNS)")
     ap.add_argument("--panel-only", action="store_true", help="build/write panel only, skip fit")
+    ap.add_argument("--panel-features", default=None,
+                    help="reuse a built panel parquet instead of rebuilding inputs "
+                         "(fit/scoring stage only; conflicts/stats read from --out-dir)")
     args = ap.parse_args(argv)
 
-    panel, lines, conflicts, stats = build_panel(
-        args.snapshot, args.w4_results, args.w4_shp, args.ar_store)
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    _write_atomic(panel, out_dir / "panel_features.parquet")
-    conflicts.to_csv(out_dir / "fy_conflicts.csv", index=False)
+    if args.panel_features:
+        panel = pd.read_parquet(args.panel_features)
+        panel["date"] = pd.to_datetime(panel["date"]).dt.normalize()
+        panel["entity_id"] = panel["entity_id"].astype(str)
+        lines = pd.DataFrame(columns=FY_LINE_COLS)
+        cpath = out_dir / "fy_conflicts.csv"
+        conflicts = pd.read_csv(cpath) if cpath.exists() else pd.DataFrame(columns=[
+            "entity_id", "basis", "fy_end", "metric", "kept_value", "kept_source",
+            "kept_known_at", "other_value", "other_source", "other_known_at", "rel_diff"])
+        stats = {"reused_panel": str(args.panel_features),
+                 "fy_lines_by_source": {}, "fy_conflicts": int(len(conflicts))}
+    else:
+        panel, lines, conflicts, stats = build_panel(
+            args.snapshot, args.w4_results, args.w4_shp, args.ar_store)
+        _write_atomic(panel, out_dir / "panel_features.parquet")
+        conflicts.to_csv(out_dir / "fy_conflicts.csv", index=False)
     cov = coverage_by_year(panel)
     cov.to_csv(out_dir / "coverage_by_year.csv", index=False)
     print(f"panel rows={len(panel)} dates={panel['date'].min()}..{panel['date'].max()} "
