@@ -528,9 +528,15 @@ lifecycle in `ar_extract_l4.py`), tests
   tag — guessed prebuilt names 404 at b11556, no longer tried — else
   a timed server-only cmake build at bounded `-j4`
   (`--build-jobs N` to change): `-DGGML_CUDA=ON
-  -DLLAMA_BUILD_UI=OFF -DCMAKE_CUDA_ARCHITECTURES=89`,
-  `--target llama-server` — the first full build died in
-  `llama-ui-assets`, and unbounded `-j` OOM-killed nvcc beside the
+  -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF
+  -DCMAKE_CUDA_ARCHITECTURES=89`, `--target llama-server` — the
+  server hard-depends on `llama-ui-assets` even with the UI build
+  off, and `LLAMA_USE_PREBUILT_UI` (default ON at b11556) gates its
+  HF-bucket download, so both switches are pinned OFF (empty
+  embedded UI; the job uses the HTTP API only) and any stale
+  build-dir UI dist is cleared before configure — the bonsai-3
+  b1 fetch failure died in ui-assets validation of the partial
+  dist, unbounded `-j` OOM-killed nvcc beside the
   OCR workers; build time logged, FULL configure+build output to
   `build_log.txt` beside the heartbeat, first 20 error/killed/fatal
   lines into the job log + heartbeat on failure with free RAM/VRAM

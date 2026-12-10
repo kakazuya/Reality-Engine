@@ -662,6 +662,16 @@ def test_bonsai_cmake_commands_server_only_sm89_ui_off():
     configure2, _ = job.bonsai_cmake_commands("src", "build", None)
     assert not any(a.startswith("-DLLAMA") and a.endswith("=OFF")
                    for a in configure2)
+    # Build fix 3: BOTH b11556 switches pinned OFF (LLAMA_BUILD_UI
+    # only skips npm; LLAMA_USE_PREBUILT_UI gates the HF download).
+    configure3, _ = job.bonsai_cmake_commands(
+        "src", "build", ("LLAMA_BUILD_UI", "LLAMA_USE_PREBUILT_UI"))
+    assert "-DLLAMA_BUILD_UI=OFF" in configure3
+    assert "-DLLAMA_USE_PREBUILT_UI=OFF" in configure3
+    # Duplicates collapse to one flag each.
+    configure4, _ = job.bonsai_cmake_commands(
+        "src", "build", ["LLAMA_BUILD_UI", "LLAMA_BUILD_UI"])
+    assert configure4.count("-DLLAMA_BUILD_UI=OFF") == 1
 
 
 def test_job_build_jobs_flag_parsing():
@@ -757,7 +767,8 @@ def test_ensure_llama_build_failure_reports_memory_and_build_log(tmp_path, monke
     src = localcache / "src"
     src.mkdir(parents=True)
     (src / "CMakeLists.txt").write_text(
-        'option(LLAMA_BUILD_UI "build the embedded Web UI" OFF)\n',
+        'option(LLAMA_BUILD_UI "build the embedded Web UI" OFF)\n'
+        'option(LLAMA_USE_PREBUILT_UI "use prebuilt UI" ON)\n',
         encoding="utf-8")
     monkeypatch.setattr(job.shutil, "which", lambda _name: None)
     monkeypatch.setattr(job, "_llama_cache_dir", lambda: localcache)
@@ -788,6 +799,9 @@ def test_ensure_llama_build_failure_reports_memory_and_build_log(tmp_path, monke
     assert any("free RAM:" in line for line in logs)
     assert downloads == []  # no guessed prebuilt names are tried
     assert any("-j2" in cmd for cmd in seen_cmds)
+    # Build fix 3: configure pins BOTH declared UI switches OFF.
+    assert any("-DLLAMA_BUILD_UI=OFF" in cmd for cmd in seen_cmds)
+    assert any("-DLLAMA_USE_PREBUILT_UI=OFF" in cmd for cmd in seen_cmds)
     build_log = (colab / "outputs" / "ar_extract_l4_trial" / "bonsai"
                  / "build_log.txt")
     assert build_log.is_file()  # truncated/created before the build
@@ -807,6 +821,40 @@ def test_detect_ui_off_option_reads_tag_cmake(tmp_path):
     (src / "CMakeLists.txt").write_text('option(OTHER "x" ON)\n',
                                         encoding="utf-8")
     assert job.detect_ui_off_option(src) is None
+
+
+def test_detect_ui_off_options_pins_both_b11556_switches(tmp_path):
+    src = tmp_path / "src"
+    src.mkdir()
+    # Exact b11556 top-level declarations (lines 137-138).
+    (src / "CMakeLists.txt").write_text(
+        'option(LLAMA_BUILD_UI        "llama: build the embedded Web UI for server"                                       OFF)\n'
+        'option(LLAMA_USE_PREBUILT_UI "llama: use prebuilt UI from HF Bucket when available" ON)\n',
+        encoding="utf-8")
+    assert job.detect_ui_off_options(src) == (
+        "LLAMA_BUILD_UI", "LLAMA_USE_PREBUILT_UI")
+    assert job.detect_ui_off_option(src) == "LLAMA_BUILD_UI"
+    (src / "CMakeLists.txt").write_text(
+        'option(LLAMA_USE_PREBUILT_UI "x" ON)\n', encoding="utf-8")
+    assert job.detect_ui_off_options(src) == ("LLAMA_USE_PREBUILT_UI",)
+    (src / "CMakeLists.txt").write_text('option(OTHER "x" ON)\n',
+                                        encoding="utf-8")
+    assert job.detect_ui_off_options(src) == ()
+
+
+def test_clean_stale_ui_dist_removes_partial_tree(tmp_path):
+    build = tmp_path / "build"
+    dist = build / "tools" / "ui" / "dist"
+    dist.mkdir(parents=True)
+    (dist / "index.html").write_text("<html></html>", encoding="utf-8")
+    (dist / "bundle-deadbeef.js").write_text("x", encoding="utf-8")
+    logs = []
+    removed = job.clean_stale_ui_dist(build, logs.append)
+    assert removed == dist
+    assert not dist.exists()
+    assert any("cleared stale UI dist" in line for line in logs)
+    # Absent tree: no-op returning None, nothing raised.
+    assert job.clean_stale_ui_dist(build, logs.append) is None
 
 
 def test_binary_ok_requires_rc0_and_pinned_tag():

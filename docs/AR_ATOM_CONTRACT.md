@@ -265,7 +265,10 @@ instead of driven from a notebook cell. Runbook: `docs/COLAB.md`
   404 at b11556) else a server-only cmake build at bounded `-j4`
   (`--build-jobs`), full log to `build_log.txt` beside the
   heartbeat, first 20 error lines + free RAM/VRAM reported on
-  failure (bonsai build fix 2). Vendor benchmarks unverified — the
+  failure (bonsai build fix 2); UI provisioning pinned fully off
+  (`LLAMA_BUILD_UI` + `LLAMA_USE_PREBUILT_UI` OFF, stale build-dir
+  UI dist cleared — empty embedded UI, HTTP API only; bonsai build
+  fix 3). Vendor benchmarks unverified — the
   same-5-docs smoke decides (see Provenance).
 - **Same pages, chunked requests**: selected pages are split into
   plan-sized requests (`chunk_selected_pages` via
@@ -354,7 +357,7 @@ Generation drift found and fixed by the generator: the committed notebook's
 core carried the old PAT-weighted prose patterns; it now matches the module
 (narrative-only prose bucket).
 L4 queue job + bonsai: `reality_engine/tests/test_ar_extract_l4_job.py`
-(44 tests: l4/bonsai profile config + fingerprints incl. the qwen14b pin,
+(46 tests: l4/bonsai profile config + fingerprints incl. the qwen14b pin,
 funded memory plans, bonsai slot/KV math + server argv, validated-row
 provenance for both models, per-model output/marker paths, arg parsing
 incl. `--model`, todo/resume/STOP, smoke doc-ids file, dry refusal,
@@ -362,4 +365,5 @@ shard-index build/reuse/invalidation, scoped-load filter, missing-doc
 heartbeat, KV-margin measured cases, chunk-fit at funded/15,000,
 max-model-len cap/flag, llama cmake/UI-detection + Drive-cache
 version gate, bonsai build fix 2 (-j flag, build_log capture +
-error extraction, API asset selection, failure memory report)).
+error extraction, API asset selection, failure memory report,
+bonsai build fix 3 (both UI switches pinned OFF, stale-dist clean)).

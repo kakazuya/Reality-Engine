@@ -8,9 +8,13 @@ GGUF under stock llama-server (pinned tag in ``ar_extract_vllm``),
 funded by ``bonsai_memory_plan`` slot/KV arithmetic with the same OCR
 reserve; the job ensures the llama.cpp binary (one GitHub-API-listed
 prebuilt release asset, else a timed CUDA cmake build at bounded
-``-j4``: llama-server target only, UI off, sm89, full log to
-``build_log.txt`` beside the heartbeat; binary + libs cached on
-Drive under outputs/tools/ and version-checked before reuse) and
+``-j4``: llama-server target only, UI provisioning off - every
+declared UI option pinned OFF (``LLAMA_BUILD_UI`` and
+``LLAMA_USE_PREBUILT_UI`` at b11556) and any stale build-dir UI
+dist cleared, so no network UI fetch can fail the build - sm89,
+full log to ``build_log.txt`` beside the heartbeat; binary + libs
+cached on Drive under outputs/tools/ and version-checked before
+reuse) and
 the GGUF (name/size/sha256 logged),
 health-checks the server before sending work, calls its
 OpenAI-compatible endpoint, and kills it on exit/STOP/SIGTERM.
@@ -433,14 +437,21 @@ def _llama_cache_dir() -> Path:
 
 
 _UI_OPTION_CANDIDATES = ("LLAMA_BUILD_UI", "LLAMA_BUILD_WEBUI",
-                         "LLAMA_UI", "BUILD_WEBUI")
+                         "LLAMA_UI", "BUILD_WEBUI",
+                         "LLAMA_USE_PREBUILT_UI",
+                         "LLAMA_USE_PREBUILT_WEBUI")
 
 
-def detect_ui_off_option(src) -> str | None:
-    """Exact UI-off CMake option declared by this llama.cpp tag, or
-    None. At b11556 the top-level CMakeLists declares
-    ``option(LLAMA_BUILD_UI ... OFF)``; detection keeps the build
-    correct if the name differs at another tag."""
+def detect_ui_off_options(src) -> tuple:
+    """Every declared UI-provisioning CMake option this llama.cpp
+    tag honours, in pin-off order. At b11556 the top-level
+    CMakeLists declares both ``LLAMA_BUILD_UI`` (npm build, default
+    OFF) and ``LLAMA_USE_PREBUILT_UI`` (HF-bucket download, default
+    ON), and llama-server-impl hard-depends on llama-ui-assets
+    either way - so BOTH must be pinned OFF or the build still
+    tries the network fetch (bonsai-3 died in ui-assets asset
+    validation after the b1 fetch failed). Detection keeps the
+    build correct if names differ or an option is removed."""
     src = Path(src)
     texts = []
     for rel in ("CMakeLists.txt", "src/CMakeLists.txt",
@@ -449,31 +460,69 @@ def detect_ui_off_option(src) -> str | None:
         if cand.is_file():
             texts.append(cand.read_text(encoding="utf-8", errors="replace"))
     blob = "\n".join(texts)
+    found = []
     for name in _UI_OPTION_CANDIDATES:
         if re.search(rf"option\(\s*{name}\b", blob):
-            return name
-    return None
+            found.append(name)
+    return tuple(found)
+
+
+def detect_ui_off_option(src) -> str | None:
+    """First declared UI-off option (single-name getter)."""
+    options = detect_ui_off_options(src)
+    return options[0] if options else None
 
 
 def bonsai_cmake_commands(src, build, ui_option, jobs=DEFAULT_BUILD_JOBS):
     """Configure + server-only build commands (pure): CUDA on, sm89
-    only, UI off when the tag declares the option, and
-    ``--target llama-server`` so unrelated targets (the b11556
-    llama-ui-assets failure) never build. Parallelism is bounded
-    (``-j<jobs>``, default 4): unbounded -j OOM-killed nvcc on the
-    shared box beside 4 OCR workers. RPATH-$ORIGIN lets the copied
-    binary+libs run from the Drive cache."""
+    only, every UI-provisioning option pinned OFF (``ui_option`` is
+    a name, an iterable of names, or None), and
+    ``--target llama-server`` so unrelated targets never build.
+    Parallelism is bounded (``-j<jobs>``, default 4): unbounded -j
+    OOM-killed nvcc on the shared box beside 4 OCR workers.
+    RPATH-$ORIGIN lets the copied binary+libs run from the Drive
+    cache. With UI provisioning off the ui-assets script embeds an
+    empty asset table (no index.html) - the supported no-UI server;
+    this job only calls the HTTP API, never the browser UI."""
     if int(jobs) < 1:
         raise ValueError("build jobs must be a positive int")
+    if ui_option is None:
+        ui_options = ()
+    elif isinstance(ui_option, str):
+        ui_options = (ui_option,)
+    else:
+        ui_options = tuple(ui_option)
     configure = ["cmake", "-S", str(src), "-B", str(build),
                  "-DCMAKE_BUILD_TYPE=Release", "-DGGML_CUDA=ON",
                  "-DCMAKE_CUDA_ARCHITECTURES=89",
                  "-DCMAKE_BUILD_RPATH_USE_ORIGIN=ON"]
-    if ui_option:
-        configure.append(f"-D{ui_option}=OFF")
+    for name in dict.fromkeys(ui_options):
+        configure.append(f"-D{name}=OFF")
     build_cmd = ["cmake", "--build", str(build),
                  "--target", "llama-server", f"-j{int(jobs)}"]
     return [configure, build_cmd]
+
+
+def clean_stale_ui_dist(build, log):
+    """Remove a previous build's UI dist tree
+    (``<build>/tools/ui/dist``) before configure. With both UI
+    switches OFF the ui-assets script falls back to embedding
+    whatever dist exists; a partial tree left by a failed HF fetch
+    then fails asset validation (the bonsai-3 FATAL_ERROR) instead
+    of building the supported empty-UI server. Best-effort:
+    returns the removed path, or None when absent/unremovable."""
+    dist = Path(build) / "tools" / "ui" / "dist"
+    if not dist.exists():
+        return None
+    try:
+        shutil.rmtree(dist)
+    except OSError as exc:
+        log(f"stale UI dist {dist} not removable "
+            f"({exc.__class__.__name__}: {exc}); configure continues")
+        return None
+    log(f"cleared stale UI dist {dist} "
+        "(empty embedded UI; server API only)")
+    return dist
 
 
 def llama_tools_cache_dir(colab_dir) -> Path:
@@ -531,7 +580,9 @@ def ensure_llama_server(log, colab_dir=None, *, _runner=None,
     before use: PATH, Drive cache (outputs/tools/...), local cache,
     the one GitHub-API-listed prebuilt asset (ubuntu CUDA zip when
     the listing has one), else a timed server-only cmake CUDA build
-    (UI off, sm89, ``-j<build_jobs>``) whose full configure+build
+    (UI provisioning off - every declared UI option pinned OFF and
+    any stale build-dir UI dist cleared - sm89, ``-j<build_jobs>``)
+    whose full configure+build
     output lands in build_log_path (default the trial bonsai
     ``build_log.txt`` under the colab dir) and whose binary+libs are
     cached on Drive for later runs. Build/download time is always
@@ -596,7 +647,7 @@ def ensure_llama_server(log, colab_dir=None, *, _runner=None,
     if not (src / "CMakeLists.txt").is_file():
         _run_logged(["git", "clone", "--depth", "1", "--branch", tag,
                      "--single-branch", _LLAMA_REPO_URL, str(src)], log)
-    ui_option = detect_ui_off_option(src)
+    ui_options = detect_ui_off_options(src)
     if build_log_path is None:
         build_log_path = (Path(colab_dir) / "outputs" / "ar_extract_l4_trial"
                           / "bonsai" / "build_log.txt"
@@ -609,12 +660,14 @@ def ensure_llama_server(log, colab_dir=None, *, _runner=None,
     except OSError as exc:
         log(f"build log {build_log_path} not writable "
             f"({exc.__class__.__name__}: {exc}); build output still logged")
+    clean_stale_ui_dist(build, log)
     log(f"building stock llama.cpp {tag} CUDA sm89, server target only, "
-        f"-j{int(build_jobs)}; UI option: {ui_option or 'none declared'}; "
+        f"-j{int(build_jobs)}; UI options pinned OFF: "
+        f"{', '.join(ui_options) if ui_options else 'none declared'}; "
         f"full cmake log: {build_log_path}...")
     started = time.monotonic()
     try:
-        for cmd in bonsai_cmake_commands(src, build, ui_option,
+        for cmd in bonsai_cmake_commands(src, build, ui_options,
                                          jobs=build_jobs):
             _run_logged_to_file(cmd, log, build_log_path, timeout_s=7200)
     except Exception as exc:  # noqa: BLE001 - report memory, then refuse
