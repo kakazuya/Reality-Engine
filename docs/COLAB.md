@@ -69,6 +69,7 @@ Notebooks: `colab/ar_2010_2020_text.ipynb` (CPU runtime) and
    http_404, parse_error` are never retried; `fetch_error` is retried next
    run). Re-running skips doc ids already in shards, the queue, or a
    finished manifest. Set `PILOT_DOCS = 500` for a first pilot batch.
+3a. **OCR queue job (10 Dec 2026, preferred).** `colab/ar_ocr_worker.py` runs one OCR worker per Drive-queue job (`--worker k --workers N --colab-dir <shared colab folder>`): docTR on the GPU (5.3x RapidOCR on the T4 benchmark), most-useful-first order (whole-report scans 2015-20, then partial docs 2015-20, then 2010-14), resume from every shard/manifest, shards `shard_L<k>_NNNNN.parquet`, `method = ocr_doctr`; it execs the notebook's cell 3 helpers so the polite-fetch rules stay in one place (per-worker interval 0.55 s x N, so <=2 requests/s in total).
 3. **OCR notebook (L4 GPU).** Reads the queue (`page = 0` means every page
    of that report), re-downloads only those PDFs (memory only), renders
    queued pages at 200 dpi and OCRs them (PaddleOCR on CUDA when available,
