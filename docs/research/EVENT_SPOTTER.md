@@ -176,3 +176,22 @@ Recomputed exactly: PIT inputs (12 undated `sector_io` rows only; 43,600 undated
 3. The sign audit above prints node rows; the study scores collapsed entity scores (caveat 1).
 4. `commodity:crude_brent` exists in `nodes` with 0 edges; Brent events anchor through `commodity:crude`.
 5. The sector arm's 24m t +4.11 in 2024-2025 rests on 5 monthly points: indicative only.
+
+## Monthly sector event feature for W3 (T-315, built 2026-12-10)
+
+Code: `sector_event_feature(...)`, `monthly_sector_event_feature(...)` and the `feature` CLI subcommand in `reality_engine/research/event_spotter.py`; tests in `reality_engine/tests/test_event_spotter.py` (`test_feature_*`). Output: `D:/RealityEngine/ontology/w7_sector_event_feature.parquet` (columns `date`, `known_at`, `entity_id`, `isin`, `w7_sector_event_6m`, `w7_sector_event_12m`, `w7_sector_event_n12m`), keyed for `factor_loop --extra-feature` (see `docs/research/FACTOR_LOOP.md`). Build (954 s on the contended machine, 6 workers):
+
+```powershell
+python -m reality_engine.research.event_spotter feature --out D:/RealityEngine/ontology/w7_sector_event_feature.parquet --workers 6
+```
+
+Pre-declared rules (fixed 10 Dec 2026 before any W3 trial; no panel return column enters any feature value, and no return was computed for this build):
+
+1. **Events.** The round-2 study's deduped 2021-2025 representatives (policy + commodity/FX, same event dates) plus the 4 named black swans, plus 2019-2020 events from the same mechanical generators when the inputs allow (flagged by date only: months before 2021). Regeneration verified exact against `event_list.parquet` on (date, event_type, node_id): 22,565 generated (policy 22,455), 420 representatives. Extension: 2,408 generated in 2019-2020, 113 representatives (deduped within the extension range; calendar months are disjoint from 2021-2025, so this equals joint dedupe). Black swans scored 4 of 4. 519 of 537 representative/black-swan events carried sector scores into the windows.
+2. **Scores.** Per event: `spot()` at the event date (strict PIT as in the study), the study's entity collapse (last node row per company in spot order, i.e. the lowest node score — see caveat 1 of the non-author check above; that caveat carries over to this feature), the study's sector assignment (panel sector at the next panel date after the event, graph-slug fallback), then sector means over exposed companies. Only sector-level scores enter the feature; no company-level edge differentiates two companies in the same sector-month.
+3. **Monthly windows.** At each panel month-end `D` (2019-01-31..2025-12-31) a company takes its panel sector at `D`: `w7_sector_event_6m` sums that sector's event means over events dated in `(D - 6 months, D]`, `w7_sector_event_12m` over 12 months, `w7_sector_event_n12m` counts the 12-month events scoring that sector. **NaN-vs-0 rule:** a sector unscored in the window gives NaN for that window's values (never imputed to 0); a scored sector whose means sum to 0 gives 0.0. Windows reaching before 2019-01-01 sum only the events the generators produced from 2019-01-01.
+4. **Point in time.** `known_at` = `D` on every row; no event dated after `D` is used (unit-tested). Column names pass `factor_loop.reject_future_outcome_column` (unit-tested) and the file was join-checked through `pit_join_features` on five panel dates (2019-06-28, 2021-03-31, 2023-06-30, 2025-06-30, 2025-12-31; joined non-NaN share 76.2% on those dates). No strategy was run.
+
+Counts: 83,778 rows, 84 months, companies per month min/median/max 464 / 1,021.5 / 1,521; non-NaN share 75.38% (6m) and 75.40% (12m, count); 2019-2020 rows 13,643 with 72.18% non-NaN on the 12m sum. Sectors by largest absolute mean `w7_sector_event_12m` over all company-months (overall mean +1.83): fast_moving_consumer_goods +3.47, consumer_services +3.05, construction +3.01, capital_goods +2.71, services +2.45.
+
+Panel note: the brief named `rebuild_2026-12/panel_2026-12-11/forward_panel.parquet`, but `event_spotter.py`'s `DEFAULT_PANEL` and the study's recorded inputs both use `D:/RealityEngine/t260_v5/forward_panel.parquet`; the build used t260_v5 so the event list and scores reproduce the study exactly (verified above and by the 8-event sign-audit recheck, 0 mismatches). The rebuild panel differs by 3 rows (99,281 vs 99,284); switching panels means re-verifying reproduction first.
