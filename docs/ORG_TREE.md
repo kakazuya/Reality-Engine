@@ -28,16 +28,17 @@ Sonnet/Hydrogen one-off diff audit (~5-10k tokens): MATCH / DRIFT / BREAK
 Tickets and standing rules matter more than code tests: each was raised after a real failure. Ember drafts rule rows with Shivam's words and the incident; Neon xhigh curates them into boundaries, locked tests and blueprint constraints; scripts enforce them. Every child brief gets a `Rules:` block from `rules_for.py` (core hard limits always, then matching rules, each with its why). Policy-rule retirements wait for Shivam's ok. Store and flow: `docs/rulings/RULES_STORE.md`.
 
 ## Pieces and where they are documented
-| Piece | Ticket | Page |
-|---|---|---|
-| Locked merge gate `merge_main.py` | T-317 | `docs/ops/merge_main.md` |
-| Detached job runner `run_detached.py` | T-317 | `docs/ops/run_detached.md` |
-| Zero-token watchdog `tree_watch.py` (replaces the 55-min heartbeat, paused 11 Dec 03:25 IST) | T-318, T-320 | `docs/ops/tree_watch.md` |
-| Dumb Ember relay (`dispatch.json` -> `delegate_task`, no design authority) | T-318 | to come |
-| Rules store `rules.jsonl`, `rules_for.py`, `render_rulings.py` | T-321 | `docs/rulings/RULES_STORE.md` |
-| Front desk (tickets + Shivam's answers) `front_desk_intake.py` | T-319 | `docs/FRONT_DESK.md` |
-| Docs keeper (wakes on `docs_dirty.flag` + non-keeper commits) | T-320 | `docs/ops/tree_watch.md` |
-| Colab priorities + blind guard | T-322 | `docs/COLAB.md` |
+| Piece | Ticket | Page | Status (11 Dec) |
+|---|---|---|---|
+| Locked merge gate `merge_main.py` | T-317 | `docs/ops/merge_main.md` | merged 7811cca4; `--carry` for STATE.md in progress |
+| Detached job runner `run_detached.py` | T-317 | `docs/ops/run_detached.md` | merged 85d0ba5e; FAILED live test (killed at Muse session end); Task Scheduler launcher in progress |
+| Zero-token watchdog `tree_watch.py` (replaces the 55-min heartbeat, paused 11 Dec 03:25 IST) | T-318, T-320 | `docs/ops/tree_watch.md` | merged (dry-run; not yet scheduled) |
+| Neon quota reservation in `harness_quota.py` | T-317 | `docs/HEARTBEAT_MANAGER.md` | merged 39b0b1e5 |
+| Dumb Ember relay (`dispatch.json` -> `delegate_task`, no design authority) | T-318 | to come | not started |
+| Rules store `rules.jsonl`, `rules_for.py`, `render_rulings.py` | T-321 | `docs/rulings/RULES_STORE.md` | draft merged; Neon curation next |
+| Front desk (tickets + Shivam's answers) `front_desk_intake.py` | T-319 | `docs/FRONT_DESK.md` | merged b31e7a71; thread not started |
+| Docs keeper (wakes on `docs_dirty.flag` + non-keeper commits) | T-320 | `docs/ops/tree_watch.md` | gate merged; keeper thread not started |
+| Colab priorities + blind guard | T-322 | `docs/COLAB.md` | in progress |
 
 ## Quota
 - Gemini 4 Neon has no quota window of its own: it shares the Antigravity Neo `gemini-5h` / `gemini-weekly` windows with Neo Hydrogen. One xhigh consult measured about 0.5% of the week. `harness_quota` reserves the `neo_hydrogen` lane for Neon until 13 Dec 03:22 IST.

@@ -1,5 +1,7 @@
 # Heartbeat manager (Shivam, 8 Dec 2026)
 
+**11 Dec 2026: the 55-min model heartbeat is paused; detection is replaced by the zero-token `reality_engine/scripts/tree_watch.py` (see `docs/ops/tree_watch.md`).**
+
 Model: current pick in `tasks/RULINGS.md` (Models and keys), lane from `harness_quota.py` (`ember_chain`); effort options: skill `model-ladder`.
 
 The 55-minute scheduled task `heartbeat-55m` (T3, laptop `agavaibh`) keeps caches warm and acts as a maker-checker and task distributor. Its prompt in T3 is the exact instruction; this page states the rules.
