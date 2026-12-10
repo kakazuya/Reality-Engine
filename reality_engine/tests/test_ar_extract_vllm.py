@@ -68,12 +68,21 @@ def make_doc(doc_id="500001|2019|5000010319", *, priority=0, pages=None,
 def _row(measure, label, value, page, snippet, *, basis="standalone",
          period_kind="current_year", unit="Rs Lakhs", scale="in lakhs",
          period="Year ended 31-03-2019", segment="", entity="company",
-         basis_source="Standalone Statement of Profit and Loss"):
+         basis_source="Standalone Statement of Profit and Loss",
+         statement="pnl", table_or_text="table",
+         period_end_date="2019-03-31", fiscal_year_end="03-31"):
+    if period_kind == "previous_year":
+        period_end_date = "2018-03-31"
+    if period_kind in ("current_date", "previous_date"):
+        table_or_text = table_or_text
     return {"measure": measure, "printed_label": label, "value_text": value,
             "page": page, "snippet": snippet, "unit": unit, "scale": scale,
             "period": period, "period_kind": period_kind, "basis": basis,
             "basis_source": basis_source, "segment": segment,
-            "entity_scope": entity}
+            "entity_scope": entity, "statement": statement,
+            "period_end_date": period_end_date,
+            "period_end_date_reason": "" if period_end_date else "not_stated_on_page",
+            "fiscal_year_end": fiscal_year_end, "table_or_text": table_or_text}
 
 
 def good_model_rows(pat="75.00"):
@@ -97,27 +106,33 @@ def good_model_rows(pat="75.00"):
         _row("ebitda", "EBITDA", "150.00", 10, "EBITDA 150.00 100.00"),
         _row("total_equity", "Total equity", "500.00", 11, "Total equity 500.00 400.00",
              basis="consolidated", period_kind="current_date",
-             period="as at 31-03-2019", basis_source="Consolidated Balance Sheet"),
+             period="as at 31-03-2019", basis_source="Consolidated Balance Sheet",
+             statement="balance_sheet"),
         _row("total_borrowings", "Total borrowings", "200.00", 11,
              "Total borrowings 200.00 150.00", basis="consolidated",
              period_kind="current_date", period="as at 31-03-2019",
-             basis_source="Consolidated Balance Sheet"),
+             basis_source="Consolidated Balance Sheet", statement="balance_sheet"),
         _row("installed_capacity", "Installed capacity", "500", 20,
              "Installed capacity was 500 MW at year end.", unit="MW", scale="",
-             period_kind="current_date", basis="standalone", basis_source=""),
+             period_kind="current_date", basis="standalone", basis_source="",
+             statement="mdna", table_or_text="text"),
         _row("capacity_utilisation", "Capacity utilisation", "72%", 20,
              "Capacity utilisation was 72%.", unit="%", scale="",
-             period_kind="current_year", basis="standalone", basis_source=""),
+             period_kind="current_year", basis="standalone", basis_source="",
+             statement="mdna", table_or_text="text"),
         _row("order_book", "order book", "900", 20,
              "The order book stood at Rs 900 Lakhs.", unit="Rs Lakhs",
              scale="in lakhs", period_kind="current_date",
-             basis="standalone", basis_source=""),
+             basis="standalone", basis_source="",
+             statement="mdna", table_or_text="text"),
         _row("segment_revenue", "Segment revenue", "600", 20,
              "Segment revenue: Chemicals Rs 600 Lakhs.",
-             segment="Chemicals", basis="standalone", basis_source=""),
+             segment="Chemicals", basis="standalone", basis_source="",
+             statement="mdna", table_or_text="text"),
         _row("major_raw_material", "steel", "300", 20,
              "Raw material consumed: steel 300 MT.", unit="MT", scale="",
-             period_kind="current_year", basis="standalone", basis_source=""),
+             period_kind="current_year", basis="standalone", basis_source="",
+             statement="mdna", table_or_text="text"),
         # --- rows the gates must drop ---
         _row("revenue_from_operations", "Revenue from operations", "9,999.99", 10,
              "Revenue from operations 9,999.99 invented"),          # snippet not verbatim
@@ -185,6 +200,10 @@ def test_validate_rows_gates():
     assert rev[0]["prompt_fp"] == ext.prompt_fp()
     assert rev[0]["extracted_at"] == FIXED_TIME and rev[0]["run_id"] == "run-test"
     assert rev[0]["known_at"] == "2019-07-01"  # 10:15 IST, before 15:30
+    assert rev[0]["statement"] == "pnl" and rev[0]["table_or_text"] == "table"
+    assert rev[0]["period_end_date"] == "2019-03-31" and rev[1]["period_end_date"] == "2018-03-31"
+    assert rev[0]["fiscal_year_end"] == "03-31" and rev[0]["restated"] == ""
+    assert rev[0]["value_inr"] == 1234.56 * 1e5  # script-computed, lakhs
     seg = [r for r in rows if r["measure"] == "segment_revenue"][0]
     assert seg["segment"] == "Chemicals" and seg["is_total"] == 0
     assert seg["text_source"] == "ocr_rapidocr"
@@ -304,7 +323,18 @@ def test_grade_gate_helpers(tmp_path):
                                     author="sam", evidence="grades.csv")
     assert marker["verdict"] == "pass"
     ok, reason = ext.check_grade_marker(marker_path)
+    assert not ok and "RECALL" in reason  # v2: recall check is mandatory
+    marker = ext.write_grade_marker(marker_path, (48, 9, 2, 1), reviewer="pat",
+                                    author="sam", evidence="grades.csv",
+                                    recall_found=45, recall_total=50)
+    assert marker["recall_verdict"] == "pass"
+    ok, reason = ext.check_grade_marker(marker_path)
     assert ok and "pat" in reason
+    marker2 = ext.write_grade_marker(marker_path, (48, 9, 2, 1), reviewer="pat",
+                                     author="sam", evidence="grades.csv",
+                                     recall_found=40, recall_total=50)
+    ok, reason = ext.check_grade_marker(marker_path)
+    assert not ok and "recall" in reason.lower()
     marker["fingerprint"] = "deadbeefcafe"
     marker_path.write_text(json.dumps(marker), encoding="utf-8")
     ok2, reason2 = ext.check_grade_marker(marker_path)
@@ -383,6 +413,129 @@ def test_build_grade_pack(tmp_path):
     assert ext.main(["--grade-pack", str(tmp_path / "pack2.jsonl"),
                      "--extract-db", str(store), "--text-db", str(text_db),
                      "--seed", "7"]) == 0
+
+
+def test_v2_new_measure_and_gates():
+    doc = make_doc(pages={3: P3, 10: P10, 11: P11, 20: P20,
+                          21: "Statutory Auditors V. R. Renuka & Company, Chartered Accountants\n"})
+    rows_in = [
+        _row("NEW:crude_oil_production", "Crude oil production", "300", 20,
+             "Raw material consumed: steel 300 MT.", unit="MT", scale="",
+             statement="mdna", table_or_text="text"),
+        _row("NEW:", "X", "100", 20, "Raw material consumed: steel 300 MT.",
+             unit="MT", scale="", statement="mdna", table_or_text="text"),
+        _row("revenue_from_operations", "Revenue from operations", "1,234.56", 10,
+             "Revenue from operations 1,234.56 987.65", statement="bogus"),
+        _row("revenue_from_operations", "Revenue from operations", "1,234.56", 10,
+             "Revenue from operations 1,234.56 987.65", period_end_date="31-03-2019"),
+        _row("revenue_from_operations", "Revenue from operations", "1,234.56", 10,
+             "Revenue from operations 1,234.56 987.65", fiscal_year_end="2019"),
+        _row("auditor_name", "Statutory Auditors", "V. R. Renuka & Company", 21,
+             "Statutory Auditors V. R. Renuka & Company, Chartered Accountants", unit="", scale="",
+             statement="auditor_report", table_or_text="text", basis="not_stated",
+             period_end_date="", period_kind="not_stated"),
+    ]
+    rows_in[-1]["period_end_date_reason"] = "not_stated_on_page"
+    out, dropped = ext.validate_rows(rows_in, doc, model_version="v",
+                                     extract_run_id="r", extracted_at=FIXED_TIME)
+    measures = [r["measure"] for r in out]
+    assert "NEW:crude_oil_production" in measures
+    assert "auditor_name" in measures  # TEXT measure: unit "" allowed
+    assert dropped.get("unknown_measure") == 1
+    assert dropped.get("statement_unknown") == 1
+    assert dropped.get("period_end_date_bad") == 1
+    assert dropped.get("fiscal_year_end_bad") == 1
+
+
+def test_value_inr_and_restated():
+    assert ext.value_inr_for(10.0, "Rs Lakhs", "in lakhs") == 10.0 * 1e5
+    assert ext.value_inr_for(2.0, "Rs Crores", "") == 2.0 * 1e7
+    assert ext.value_inr_for(72.0, "%", "") is None
+    assert ext.value_inr_for(5.0, "USD million", "") is None
+    assert ext.value_inr_for(None, "Rs Lakhs", "") is None
+    prior = [{"isin": "INE1", "measure": "revenue_from_operations", "basis": "standalone",
+              "segment": "", "entity_scope": "company", "period_kind": "current_year",
+              "period_end_date": "2018-03-31", "value": 100.0}]
+    cur = [{"isin": "INE1", "measure": "revenue_from_operations", "basis": "standalone",
+            "segment": "", "entity_scope": "company", "period_kind": "previous_year",
+            "period_end_date": "2018-03-31", "value": 110.0, "restated": ""},
+           {"isin": "INE1", "measure": "other_income", "basis": "standalone",
+            "segment": "", "entity_scope": "company", "period_kind": "previous_year",
+            "period_end_date": "2018-03-31", "value": 5.0, "restated": ""}]
+    assert ext.apply_restated_flags(cur, prior) == 1
+    assert cur[0]["restated"] == "1" and cur[1]["restated"] == ""
+
+
+def test_atom_context_no_lookahead():
+    docs = [{"doc_id": "500001|2019|x", "isin": "INE1", "symbol": "AAA",
+             "published_date": "2019-07-01", "published_at": "2019-07-01T10:00:00"}]
+    prices = {"INE1": [("2019-06-27", 90.0, 1000, 900.0), ("2019-06-28", 95.0, 1100, 950.0),
+                       ("2019-07-05", 120.0, 1000, 1200.0)]}  # future row must be ignored
+    sectors = {"INE1": {"sector_own": "Banks", "sector_bse_coarse": "Financial Services",
+                        "basic_industry_bse": "Private Bank", "sector_source": "fixture",
+                        "price_source": "fixture_px"}}
+    rows = ext.build_atom_context_rows(
+        docs, price_lookup=prices, sector_lookup=sectors,
+        delisted_lookup={"INE1": ("1", "fixture_future")},
+        fiscal_year_end_by_doc={"500001|2019|x": "2019-03-31"})
+    r = rows[0]
+    assert r["close_on_known_at"] == 95.0 and r["close_date_used"] == "2019-06-28"
+    assert r["close_prev_trading_day"] == 90.0
+    assert r["context_asof_max_date"] <= r["known_at"]
+    assert r["days_fye_to_publication"] == 92 and r["filing_late_flag"] == "0"
+    assert r["delisted_after_known_at_uses_future"] == "1"  # separate future flag
+
+
+def test_two_reader_merge_and_confidence():
+    a = [{"doc_id": "d1", "page": 10, "measure": "revenue_from_operations", "basis": "standalone",
+          "period_kind": "current_year", "segment": "", "entity_scope": "company",
+          "isin": "INE1", "symbol": "AAA", "printed_label": "Revenue", "value": 100.0,
+          "value_text": "100", "unit": "Rs Lakhs", "read_model": "colab-vllm/Qwen4",
+          "check_flags": ""},
+         {"doc_id": "d1", "page": 10, "measure": "profit_after_tax", "basis": "standalone",
+          "period_kind": "current_year", "segment": "", "entity_scope": "company",
+          "isin": "INE1", "symbol": "AAA", "printed_label": "PAT", "value": 10.0,
+          "value_text": "10", "unit": "Rs Lakhs", "read_model": "colab-vllm/Qwen4", "check_flags": ""}]
+    b = [dict(a[0], value=100.4, value_text="100.4"),
+         dict(a[0], measure="profit_after_tax", printed_label="PAT", value=99.0,
+              value_text="99", read_model="opencode-go/muse-ember-1.1-free")]
+    b[1]["page"] = 10
+    atoms, queue = ext.merge_two_readers(a, b)
+    bym = {x["measure"]: x for x in atoms}
+    assert bym["revenue_from_operations"]["agreement"] == "agree"  # within 0.5%
+    assert bym["revenue_from_operations"]["reader_count"] == 2
+    assert bym["profit_after_tax"]["agreement"] == "disagree"
+    assert len(queue) == 1 and queue[0]["reason"] == "value_disagree"
+    assert ext.confidence_for("agree", exact=True) == 0.95
+    assert ext.confidence_for("disagree", check_flags="pbt_minus_tax_ne_pat") == 0.10
+    assert ext.confidence_for("single") == 0.45
+    assert ext.recall_verdict(45, 50) == "pass" and ext.recall_verdict(44, 50) == "fail"
+    assert ext.recall_verdict(0, 0) == "fail"
+
+
+def test_select_pages_widened_buckets():
+    pages = {1: "Contents only.\n",
+             5: "Statement of Profit and Loss Revenue from operations Total income Profit after tax\n",
+             9: "Cash Flow Statement Net cash from operating activities Capital expenditure\n",
+             12: "Auditors' Report Opinion Emphasis of matter Going concern Internal financial controls\n",
+             15: "Contingent liabilities Related party transactions Segment reporting Bank guarantees\n",
+             20: "Installed capacity 500 MW capacity utilisation order book\n"}
+    picked = ext.select_pages(pages)
+    assert {5, 9, 12, 15, 20} <= set(picked)
+
+
+def test_atom_context_callable_pit_lookups():
+    docs = [{"doc_id": "d1", "isin": "INE1", "symbol": "AAA",
+             "published_date": "2019-07-01", "published_at": "2019-07-01T10:00:00"}]
+    def sector(isin, known_at):
+        return {"sector_own": "Banks"} if known_at >= "2019-01-01" else {}
+    def delisted(isin, known_at):
+        return ("1", "fixture") if known_at < "2025-01-01" else ("", "")
+    rows = ext.build_atom_context_rows(docs, price_lookup={}, sector_lookup=sector,
+                                       delisted_lookup=delisted)
+    assert rows[0]["sector_own"] == "Banks"
+    assert rows[0]["delisted_after_known_at"] == "1"
+    assert rows[0]["delisted_after_known_at_uses_future"] == "1"
 
 
 def test_ssd_lint_clean():

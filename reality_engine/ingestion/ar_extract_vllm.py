@@ -28,6 +28,14 @@ sentinel constants):
   filed numbers, until an independent check matches them against filed
   results/XBRL within 1% (row contract).
 
+Contract v2 (T-313, ``docs/AR_ATOM_CONTRACT.md``): widened measures + NEW:
+codes, per-row statement/period_end_date/fiscal_year_end/table_or_text,
+script-computed value_inr and loader-stamped restated, widened page
+buckets, a script-built ``atom_context`` table, a RECALL grade check, and
+two-reader matching (``atoms``/``review_queue``) with a documented
+confidence formula. Reader model is config: Qwen4-35B-A3B-FP8 preferred,
+Qwen3-32B-AWQ fallback (``effective_model_id()``).
+
 Provenance on every row follows ``.claude/skills/read-provenance`` and
 ``.claude/skills/row-contract``: ``reader``, ``read_model``, ``read_gateway``,
 ``read_harness``, ``prompt_fp`` (``ar_vllm_extract:<12 hex>``, the same hash
@@ -57,15 +65,23 @@ from typing import Any
 from reality_engine.research.build_run import BuildRun
 
 __all__ = [
-    "NOTEBOOK_VERSION", "MODEL_ID", "READER", "READ_GATEWAY", "READ_HARNESS",
+    "NOTEBOOK_VERSION", "MODEL_ID", "PREFERRED_MODEL_ID", "FALLBACK_MODEL_ID",
+    "effective_model_id", "READER", "READ_GATEWAY", "READ_HARNESS",
     "PROMPT_VERSION", "GATE_DOC_TYPE", "MAX_MODEL_LEN", "MAX_TOKENS",
-    "TEMPERATURE", "ENABLE_THINKING", "FINANCIAL_MEASURES", "OPERATING_MEASURES",
-    "ALL_MEASURES", "SUPPORTING_MEASURES", "PERIOD_KINDS", "SHARD_COLUMNS",
+    "TEMPERATURE", "ENABLE_THINKING", "REASONING_EFFORT",
+    "FINANCIAL_MEASURES", "BALANCE_SHEET_MEASURES", "CASH_FLOW_MEASURES",
+    "PER_SHARE_MEASURES", "BANKING_MEASURES", "INSURANCE_MEASURES",
+    "OPERATING_MEASURES", "SEGMENT_MEASURES", "GOVERNANCE_MEASURES",
+    "RELATED_PARTY_MEASURES", "ALL_MEASURES", "TEXT_MEASURES", "STATEMENTS",
+    "SUPPORTING_MEASURES", "PERIOD_KINDS", "SHARD_COLUMNS", "CONTEXT_COLUMNS",
     "MANIFEST_COLUMNS", "STORE_COLUMNS", "REMOTE_EXTRACT", "REMOTE_TRIAL",
     "REMOTE_TEXT_SHARDS", "W4_ROOT", "STORE_CAP_GB",
     "prompt_fingerprint", "prompt_fp", "score_pages", "select_pages",
     "build_chunk", "build_messages", "parse_model_json", "parse_value",
     "norm_text", "known_at_for", "validate_rows", "apply_arithmetic_flags",
+    "value_inr_for", "apply_restated_flags", "build_atom_context_rows",
+    "atom_context_rows_from_shards", "fetch_atom_context_lookups",
+    "confidence_for", "merge_two_readers", "recall_verdict",
     "extract_documents", "order_documents", "load_text_shards",
     "docs_from_shards", "write_shard_pair", "discover_shards",
     "done_doc_ids", "grade_pass", "grade_verdict", "write_grade_marker",
@@ -73,17 +89,29 @@ __all__ = [
     "default_out", "pull_extract", "estimate_units", "main",
 ]
 
-NOTEBOOK_VERSION = "ar_extract_vllm-2026-12-10.1"
-MODEL_ID = "Qwen/Qwen3-32B-AWQ"
+NOTEBOOK_VERSION = "ar_extract_vllm-2026-12-10.2"
+# Reader model is a config (T-313 Addendum 1): Qwen4-35B-A3B-FP8 preferred,
+# Qwen3-32B-AWQ fallback. A switch changes the fingerprint, so the trial +
+# grade must be redone. Override only via env AR_EXTRACT_MODEL_ID.
+PREFERRED_MODEL_ID = "Qwen/Qwen4-35B-A3B-FP8"
+FALLBACK_MODEL_ID = "Qwen/Qwen3-32B-AWQ"
+MODEL_ID = PREFERRED_MODEL_ID
 READER = "ar-extract-vllm"
 READ_GATEWAY = "colab-vllm"
 READ_HARNESS = "colab/ar_extract_vllm.ipynb (vLLM offline LLM.chat)"
-PROMPT_VERSION = "ar_extract_v1.2026-12-10"
+PROMPT_VERSION = "ar_extract_v2.2026-12-10"
 GATE_DOC_TYPE = "ar_vllm_extract"
-MAX_MODEL_LEN = 16384
+MAX_MODEL_LEN = 32768
 MAX_TOKENS = 6144
 TEMPERATURE = 0.0
-ENABLE_THINKING = False  # Qwen3 non-thinking mode: direct JSON, no <think> spend
+ENABLE_THINKING = False  # non-thinking: direct JSON, no <think> spend
+REASONING_EFFORT = "none"  # Qwen4 recipe spelling; notebook tries both spellings
+
+
+def effective_model_id() -> str:
+    """The model that will actually serve this run (env override wins)."""
+    import os as _os
+    return (_os.environ.get("AR_EXTRACT_MODEL_ID") or MODEL_ID).strip()
 
 W4_ROOT = Path("D:/RealityEngine/w4_sources")
 REMOTE_EXTRACT = "gdrive:InfoDiffusion_archive/colab/outputs/ar_extract"
@@ -92,28 +120,89 @@ REMOTE_TEXT_SHARDS = "gdrive:InfoDiffusion_archive/colab/outputs/ar_text"
 REMOTE_OCR_SHARDS = "gdrive:InfoDiffusion_archive/colab/outputs/ar_ocr"
 STORE_CAP_GB = 300.0
 
-# Closed measure lists. other_income / tax_expense are supporting lines: the
-# brief's list has no tax line, but PBT - tax ~= PAT is the named arithmetic
-# gate example, so tax (and other income, for total income) are extracted too.
+# Measure lists (contract v2, docs/AR_ATOM_CONTRACT.md). other_income /
+# tax_expense are supporting lines for the arithmetic flags. Off-list printed
+# facts are kept ONLY as NEW:<words> codes (words from the printed label).
 FINANCIAL_MEASURES = (
     "revenue_from_operations", "other_income", "total_income", "ebitda",
     "finance_cost", "depreciation_amortisation", "profit_before_tax",
     "tax_expense", "profit_after_tax", "total_equity", "total_borrowings",
+    "exceptional_items",
 )
 SUPPORTING_MEASURES = ("other_income", "tax_expense")
+BALANCE_SHEET_MEASURES = (
+    "total_assets", "total_liabilities", "cash_and_cash_equivalents",
+    "total_current_assets", "total_current_liabilities", "trade_receivables",
+    "inventories", "trade_payables", "long_term_borrowings",
+    "short_term_borrowings", "net_worth", "deferred_tax_liability",
+    "deferred_tax_asset",
+)
+CASH_FLOW_MEASURES = (
+    "net_cash_from_operating_activities", "net_cash_from_investing_activities",
+    "net_cash_from_financing_activities", "capex",
+    "cash_generated_from_operations", "free_cash_flow_printed",
+)
+PER_SHARE_MEASURES = (
+    "eps_basic", "eps_diluted", "dividend_per_share", "dividend_total",
+    "shares_outstanding", "face_value", "book_value_per_share",
+)
+BANKING_MEASURES = (
+    "interest_earned", "interest_expended", "net_interest_income",
+    "deposits_total", "advances_total", "gnpa_pct", "nnpa_pct",
+    "provisions_contingencies", "casa_deposits", "car_pct", "tier1_car_pct",
+    "aum", "disbursements",
+)
+INSURANCE_MEASURES = (
+    "gross_written_premium", "net_written_premium", "combined_ratio_pct",
+    "solvency_ratio", "claims_paid",
+)
 OPERATING_MEASURES = (
     "installed_capacity", "production_volume", "sales_volume",
     "capacity_utilisation", "order_book", "segment_revenue",
-    "major_raw_material",
+    "major_raw_material", "branch_count", "employee_count",
+    "employee_benefits_expense", "raw_material_consumed", "rd_expense",
+    "rd_capex", "exports_value", "imports_value", "planned_capex",
 )
-ALL_MEASURES = FINANCIAL_MEASURES + OPERATING_MEASURES
-FLOW_MEASURES = frozenset(FINANCIAL_MEASURES) - {"total_equity", "total_borrowings"}
+SEGMENT_MEASURES = (
+    "segment_result", "segment_assets", "segment_liabilities",
+)
+GOVERNANCE_MEASURES = (
+    "auditor_name", "auditor_opinion", "emphasis_of_matter",
+    "going_concern_flag", "sick_company_flag",
+)
+RELATED_PARTY_MEASURES = (
+    "related_party_transaction", "contingent_liabilities",
+    "capital_commitments", "bank_guarantees_outstanding",
+    "promoter_pledge_shares", "guarantees_given",
+)
+ALL_MEASURES = (FINANCIAL_MEASURES + BALANCE_SHEET_MEASURES + CASH_FLOW_MEASURES
+                + PER_SHARE_MEASURES + BANKING_MEASURES + INSURANCE_MEASURES
+                + OPERATING_MEASURES + SEGMENT_MEASURES + GOVERNANCE_MEASURES
+                + RELATED_PARTY_MEASURES)
+# Text facts: printed words, not numbers; unit may be "" (gate exception).
+TEXT_MEASURES = frozenset(GOVERNANCE_MEASURES)
+STATEMENTS = (
+    "pnl", "balance_sheet", "cash_flow", "notes", "segment", "mdna",
+    "directors_report", "auditor_report", "other",
+)
+STATEMENT_MEASURES = frozenset(FINANCIAL_MEASURES + BALANCE_SHEET_MEASURES
+                               + CASH_FLOW_MEASURES)
+STOCK_MEASURES = frozenset(BALANCE_SHEET_MEASURES) | {
+    "total_equity", "total_borrowings", "shares_outstanding", "face_value",
+    "book_value_per_share", "installed_capacity", "order_book",
+    "employee_count", "branch_count", "contingent_liabilities",
+    "capital_commitments", "bank_guarantees_outstanding",
+    "promoter_pledge_shares", "guarantees_given", "aum", "deposits_total",
+    "advances_total", "segment_assets", "segment_liabilities",
+}
+FLOW_MEASURES = frozenset(ALL_MEASURES) - STOCK_MEASURES
 PERIOD_KINDS = (
     "current_year", "previous_year", "current_date", "previous_date", "not_stated",
 )
 MAX_PAGE_CHARS = 16000
-MAX_CHUNK_CHARS = 36000
-MAX_ROWS_PER_DOC = 80
+MAX_CHUNK_CHARS = 52000
+MAX_ROWS_PER_DOC = 120
+NEW_MEASURE_RE = re.compile(r"^NEW:[a-z0-9][a-z0-9_ ]{2,60}$")
 
 FIN_PATTERNS = (
     ("statement of profit and loss", 6), ("profit and loss statement", 6),
@@ -121,7 +210,31 @@ FIN_PATTERNS = (
     ("profit before tax", 4), ("profit after tax", 4), ("finance cost", 3),
     ("total equity", 3), ("shareholders' funds", 3), ("shareholders funds", 3),
     ("total borrowings", 4), ("ebitda", 3), ("net profit", 2),
-    ("depreciation", 2), ("borrowings", 2),
+    ("depreciation", 2), ("borrowings", 2), ("total assets", 3),
+    ("trade receivables", 3), ("inventories", 2), ("trade payables", 2),
+    ("earnings per share", 4), ("dividend per share", 3),
+    ("earnings per equity share", 3),
+)
+CF_PATTERNS = (
+    ("cash flow statement", 6), ("cash flows from operating activities", 5),
+    ("net cash from operating", 5), ("operating activities", 3),
+    ("investing activities", 3), ("financing activities", 3),
+    ("capital expenditure", 3), ("capex", 2),
+    ("cash and cash equivalents", 2),
+)
+NOTES_PATTERNS = (
+    ("contingent liabilities", 5), ("related party", 5),
+    ("related parties", 4), ("commitments", 3), ("segment reporting", 4),
+    ("segment revenue", 4), ("segment result", 4), ("segment assets", 3),
+    ("bank guarantees", 3), ("guarantees given", 3), ("pledge", 3),
+    ("auditors' remuneration", 3), ("payment to auditors", 2),
+)
+AUDIT_PATTERNS = (
+    ("auditors' report", 6), ("auditor's report", 6),
+    ("qualified opinion", 5), ("emphasis of matter", 5),
+    ("going concern", 4), ("unmodified opinion", 4),
+    ("internal financial controls", 4), ("we conducted our audit", 3),
+    ("opinion", 2),
 )
 OP_PATTERNS = (
     ("installed capacity", 5), ("capacity utilisation", 5),
@@ -129,41 +242,45 @@ OP_PATTERNS = (
     ("segment revenue", 4), ("sales volume", 4), ("order book", 4),
     ("order-book", 4), ("order intake", 3), ("raw material", 2),
     ("backlog", 2), ("capacity", 1), ("production", 1),
+    ("interest earned", 5), ("gross written premium", 5), ("gwp", 4),
+    ("gross npa", 5), ("net npa", 5), ("capital adequacy", 4),
+    ("disbursement", 3), ("deposits", 2), ("advances", 2),
+    ("solvency ratio", 4), ("combined ratio", 4), ("aum", 3),
+    ("assets under management", 3),
 )
 
 SYSTEM_PROMPT = (
-    "You extract printed numbers from annual-report pages. You copy values "
+    "You extract printed values from annual-report pages. You copy values "
     "exactly as printed. You never compute, convert, round, or guess. "
     "If a value is not certain, you omit it: unsure means no row."
 )
 USER_TEMPLATE_HEAD = """Extract printed values from the annual-report pages below.
 Pages are marked <<<PAGE n>>>. Output ONE JSON array and nothing else (no markdown, no prose). An empty array [] is correct when nothing is certain. If you are unsure about any value, omit that row: unsure means no row.
 
-MEASURES (use only these codes):
-Financial statement lines, standalone and consolidated separately, current year and previous (comparative) year separately:
-- revenue_from_operations: "Revenue from operations" line as printed
-- other_income: "Other income" line (supporting line)
-- total_income: "Total income" line as printed
-- ebitda: only when the page itself states EBITDA/PBDIT; never compute it
-- finance_cost: finance cost / finance costs / interest expense as printed
-- depreciation_amortisation: depreciation and amortisation as printed
-- profit_before_tax: profit before tax as printed
-- tax_expense: tax expense as printed (supporting line)
-- profit_after_tax: profit after tax / net profit as printed
-- total_equity: total equity / shareholders' funds total as printed; never add components yourself
-- total_borrowings: total borrowings as printed; never add components yourself
-Operating quantities (economy map):
-- installed_capacity, production_volume, sales_volume, capacity_utilisation (unit "%"), order_book, segment_revenue (segment name in the segment field), major_raw_material (printed_label = material name; value_text = printed quantity, or the material name alone when no quantity is printed)
+MEASURES (use only these codes, or NEW:<words> for a printed fact off the list):
+P&L (standalone and consolidated separately; current and previous year separately): revenue_from_operations, other_income, total_income, ebitda (only when the page itself states EBITDA/PBDIT; never compute it), finance_cost, depreciation_amortisation, profit_before_tax, tax_expense, profit_after_tax, exceptional_items.
+Balance sheet (as-at date, separately): total_equity (never add components), total_borrowings (never add components), total_assets, total_liabilities, cash_and_cash_equivalents, total_current_assets, total_current_liabilities, trade_receivables, inventories, trade_payables, long_term_borrowings, short_term_borrowings, net_worth, deferred_tax_liability, deferred_tax_asset.
+Cash flow: net_cash_from_operating_activities, net_cash_from_investing_activities, net_cash_from_financing_activities, capex (capital expenditure as printed), cash_generated_from_operations, free_cash_flow_printed (only when the page itself prints free cash flow; never compute it).
+Per-share/equity: eps_basic, eps_diluted, dividend_per_share, dividend_total, shares_outstanding, face_value, book_value_per_share.
+Banks/NBFCs: interest_earned, interest_expended, net_interest_income, deposits_total, advances_total, gnpa_pct, nnpa_pct, provisions_contingencies, casa_deposits, car_pct, tier1_car_pct, aum, disbursements.
+Insurers: gross_written_premium (GWP), net_written_premium, combined_ratio_pct, solvency_ratio, claims_paid.
+Operating/economy: installed_capacity, production_volume, sales_volume, capacity_utilisation (unit "%"), order_book, segment_revenue (segment name in segment field), major_raw_material (printed_label = material name; value_text = printed quantity, or material name alone when no quantity), branch_count, employee_count, employee_benefits_expense, raw_material_consumed, rd_expense, rd_capex, exports_value, imports_value, planned_capex (printed plan/allocation for capex).
+Segment detail: segment_result, segment_assets, segment_liabilities (named segment in segment field).
+Governance/audit (TEXT facts: value_text is the printed words, unit ""): auditor_name, auditor_opinion (unmodified/qualified/adverse/disclaimer as printed), emphasis_of_matter, going_concern_flag, sick_company_flag.
+Related party/contingent: related_party_transaction, contingent_liabilities, capital_commitments, bank_guarantees_outstanding, promoter_pledge_shares, guarantees_given.
+NEW:<words>: any other printed company fact a forecaster could use. Words come from the printed label, snake_case, e.g. NEW:crude_oil_production. Never invent a NEW code for an on-list fact.
 
 RULES:
-1. One object per printed value. Fields: measure, printed_label (label exactly as printed), value_text (value exactly as printed, keeping commas, signs and parentheses; never converted), page (the <<<PAGE n>>> number), snippet (a verbatim copy of at most 280 characters from THAT page containing the label and the value; copy character for character), unit (exactly as printed, e.g. "Rs Lakhs", "%", "MW", "MT"; "" only for a name-only major_raw_material), scale (the printed scale phrase, e.g. "in lakhs", or "" when none is printed), period (the printed column header, e.g. "Year ended 31-03-2019"), period_kind (current_year, previous_year, current_date, previous_date or not_stated), basis (standalone or consolidated, from the statement heading or section heading on the page), basis_source (short verbatim quote of that heading), segment (segment name or ""), entity_scope ("company" for the reporting company itself, or the named subsidiary/segment name).
+1. One object per printed value. Fields: measure, printed_label (label exactly as printed), value_text (value exactly as printed, keeping commas, signs and parentheses; never converted; for TEXT measures the printed words), page (the <<<PAGE n>>> number), snippet (verbatim copy of at most 280 characters from THAT page containing label and value; copy character for character), unit (exactly as printed, e.g. "Rs Lakhs", "%", "MW"; "" only for TEXT measures and name-only major_raw_material), scale (printed scale phrase e.g. "in lakhs", or "" when none), period (printed column header, e.g. "Year ended 31-03-2019"), period_kind (current_year, previous_year, current_date, previous_date or not_stated), period_end_date (ISO YYYY-MM-DD read from that printed column header when it states a date, else ""), period_end_date_reason ("" when period_end_date is filled; otherwise a short reason such as "not_stated_on_page"), fiscal_year_end (MM-DD as implied by the printed year-end header, e.g. "03-31", else ""), statement (pnl, balance_sheet, cash_flow, notes, segment, mdna, directors_report, auditor_report or other), table_or_text (table or text), basis (standalone or consolidated from the statement/section heading on the page; for mdna/directors_report/notes prose about the company itself use standalone with basis_source quoting the section heading), basis_source (short verbatim quote of that heading), segment (segment name or ""), entity_scope ("company" for the reporting company itself, or the named subsidiary/segment name).
 2. The comparative column is previous_year (or previous_date for balance-sheet items): a separate row, never merged into the current year.
-3. Basis must be stated on the page for that statement. When the heading does not state standalone or consolidated, omit the row.
+3. For pnl/balance_sheet/cash_flow/segment statements basis must be stated on the page; when the heading does not state standalone or consolidated, omit the row.
 4. Industry, market, peer or group-company figures are not the company's own: omit them unless entity_scope names that subsidiary/segment.
-5. Do not sum components, do not derive EBITDA, do not convert units or currency, do not fill a missing value from another page.
-6. Numbers in parentheses are negative: keep the parentheses in value_text.
+5. Do not sum components, do not derive EBITDA, do not compute free cash flow, do not convert units or currency, do not fill a missing value from another page. Never output value_inr or restated: those are computed by script later.
+6. Numbers in parentheses are negative: keep the parentheses in value_text. A printed "Nil" stays "Nil".
+7. Snippets must be character-for-character from the page. When the page text shows a corrupted character (�) inside the label, start the snippet after it so the snippet still copies exactly.
+8. A printed growth/change percentage for a named line (e.g. "turnover increased by 37%") is a fact: use NEW:<line>_growth_pct with the percentage exactly as printed. A dividend per share stated in paise (e.g. "20 paisa") keeps value_text exactly as printed.
 
-Example shape (values invented): {"measure":"revenue_from_operations","printed_label":"Revenue from operations","value_text":"1,234.56","page":42,"snippet":"Revenue from operations 1,234.56 987.65","unit":"Rs Lakhs","scale":"in lakhs","period":"Year ended 31-03-2019","period_kind":"current_year","basis":"standalone","basis_source":"Standalone Statement of Profit and Loss","segment":"","entity_scope":"company"}
+Example shape (values invented): {"measure":"revenue_from_operations","printed_label":"Revenue from operations","value_text":"1,234.56","page":42,"snippet":"Revenue from operations 1,234.56 987.65","unit":"Rs Lakhs","scale":"in lakhs","period":"Year ended 31-03-2019","period_kind":"current_year","period_end_date":"2019-03-31","period_end_date_reason":"","fiscal_year_end":"03-31","statement":"pnl","table_or_text":"table","basis":"standalone","basis_source":"Standalone Statement of Profit and Loss","segment":"","entity_scope":"company"}
 
 PAGES:
 """
@@ -174,8 +291,9 @@ PAGES:
 
 
 def _fingerprint_text() -> str:
-    return (f"{MODEL_ID}\n{NOTEBOOK_VERSION}\n{PROMPT_VERSION}\n"
-            f"enable_thinking={ENABLE_THINKING}\n"
+    return (f"{effective_model_id()}\n{NOTEBOOK_VERSION}\n{PROMPT_VERSION}\n"
+            f"enable_thinking={ENABLE_THINKING}\nreasoning_effort={REASONING_EFFORT}\n"
+            f"max_chunk_chars={MAX_CHUNK_CHARS}\nmax_model_len={MAX_MODEL_LEN}\n"
             f"{SYSTEM_PROMPT}\n{USER_TEMPLATE_HEAD}\n{','.join(ALL_MEASURES)}")
 
 
@@ -202,17 +320,21 @@ def _phrase_score(text_lower: str, patterns) -> int:
     return score
 
 
-def score_pages(pages: dict[int, str]) -> dict[int, tuple[int, int]]:
-    """Per-page (financial_score, operating_score) from keyword hits."""
-    out: dict[int, tuple[int, int]] = {}
+def score_pages(pages: dict[int, str]) -> dict[int, tuple[int, int, int, int, int]]:
+    """Per-page (financial, cash_flow, notes, audit, operating) scores."""
+    out: dict[int, tuple[int, int, int, int, int]] = {}
     for page, text in pages.items():
         low = text.lower()
         out[int(page)] = (_phrase_score(low, FIN_PATTERNS),
+                          _phrase_score(low, CF_PATTERNS),
+                          _phrase_score(low, NOTES_PATTERNS),
+                          _phrase_score(low, AUDIT_PATTERNS),
                           _phrase_score(low, OP_PATTERNS))
     return out
 
 
-def select_pages(pages: dict[int, str], *, fin_top: int = 6, op_top: int = 6,
+def select_pages(pages: dict[int, str], *, fin_top: int = 8, cf_top: int = 3,
+                 notes_top: int = 4, audit_top: int = 2, op_top: int = 8,
                  max_chars: int = MAX_CHUNK_CHARS) -> list[int]:
     """Top financial + operating pages, plus neighbours of the top 3 in each
     list (headings/unit lines often sit on the facing page), character-capped
@@ -220,23 +342,24 @@ def select_pages(pages: dict[int, str], *, fin_top: int = 6, op_top: int = 6,
     if not pages:
         return []
     scores = score_pages(pages)
-    fin_ranked = sorted((p for p in pages if scores[p][0] > 0),
-                        key=lambda p: (-scores[p][0], p))[:fin_top]
-    op_ranked = sorted((p for p in pages if scores[p][1] > 0),
-                       key=lambda p: (-scores[p][1], p))[:op_top]
-    chosen: set[int] = set(fin_ranked) | set(op_ranked)
-    for p in fin_ranked[:3] + op_ranked[:3]:
+    ranked_by_bucket = [sorted((p for p in pages if scores[p][i] > 0), key=lambda p: (-scores[p][i], p))[:t] for i, t in ((0, fin_top), (1, cf_top), (2, notes_top), (3, audit_top), (4, op_top))]
+    fin_ranked = ranked_by_bucket[0]
+    op_ranked = ranked_by_bucket[4]
+    chosen: set[int] = set()
+    for _rb in ranked_by_bucket:
+        chosen.update(_rb)
+    for p in [x for r in ranked_by_bucket for x in r[:2]]:
         for q in (p - 1, p + 1):
             if q in pages:
                 chosen.add(q)
-    protected = set(fin_ranked[:1]) | set(op_ranked[:1])
+    protected = set(x for r in ranked_by_bucket for x in r[:1])
 
     def total_chars() -> int:
         return sum(len(pages[p]) for p in chosen)
 
     while chosen and total_chars() > max_chars:
         droppable = [p for p in chosen if p not in protected] or list(chosen)
-        worst = min(droppable, key=lambda p: (scores[p][0] + scores[p][1], -p))
+        worst = min(droppable, key=lambda p: (sum(scores[p]), -p))
         chosen.discard(worst)
         if chosen == protected:
             break
@@ -250,7 +373,7 @@ def _window(text: str, max_chars: int = MAX_PAGE_CHARS) -> str:
         return text
     low = text.lower()
     best: int | None = None
-    for phrase, _w in FIN_PATTERNS + OP_PATTERNS:
+    for phrase, _w in FIN_PATTERNS + CF_PATTERNS + NOTES_PATTERNS + AUDIT_PATTERNS + OP_PATTERNS:
         i = low.find(phrase)
         if i >= 0 and (best is None or i < best):
             best = i
@@ -353,6 +476,62 @@ def known_at_for(published_at: Any, published_date: Any) -> str:
     return date_part
 
 
+def value_inr_for(value: float | None, unit: Any, scale: Any) -> float | None:
+    """Script-computed INR normalisation (never model-read): value x printed
+    scale when the printed unit/scale is INR-based; None for %, counts,
+    physical units and non-INR currencies."""
+    if value is None:
+        return None
+    u = norm_text(unit).lower()
+    s = norm_text(scale).lower()
+    if any(c in (u + " " + s) for c in ("usd", "eur", "gbp", "$", "€", "£")):
+        return None
+    if "%" in u or u in ("", "count", "x"):
+        return None
+    if not any(t in (u + " " + s) for t in ("rs", "inr", "rupee", "`", "₹")):
+        if not any(t in s for t in ("lakh", "crore", "million", "billion", "thousand")):
+            return None
+    mult = 1.0
+    text = s + " " + u
+    for word, m in (("billion", 1e9), ("crore", 1e7), ("million", 1e6), ("lakh", 1e5), ("lac", 1e5), ("thousand", 1e3)):
+        if word in text:
+            mult = m
+            break
+    return float(value) * mult
+
+
+def apply_restated_flags(rows: list[dict], prior_rows: Iterable[dict]) -> int:
+    """Script-stamped `restated` (contract 3a): a previous-period row is
+    restated=1 when the same company/measure/basis/segment in the earlier
+    report (current-period row, same period_end_date) differs by >0.5%.
+    0 when it matches, "" when no prior report/figure exists. Returns count."""
+    idx: dict[tuple, float] = {}
+    for r in prior_rows or []:
+        if r.get("value") is None or not r.get("period_end_date"):
+            continue
+        if str(r.get("period_kind") or "") not in ("current_year", "current_date", "not_stated"):
+            continue
+        k = (str(r.get("isin") or ""), str(r.get("measure") or ""), str(r.get("basis") or ""),
+             str(r.get("segment") or ""), str(r.get("entity_scope") or "company"),
+             str(r.get("period_end_date") or ""))
+        idx.setdefault(k, float(r["value"]))
+    n = 0
+    prev_kinds = ("previous_year", "previous_date")
+    for r in rows:
+        if str(r.get("period_kind") or "") not in prev_kinds or not r.get("period_end_date"):
+            continue
+        k = (str(r.get("isin") or ""), str(r.get("measure") or ""), str(r.get("basis") or ""),
+             str(r.get("segment") or ""), str(r.get("entity_scope") or "company"),
+             str(r.get("period_end_date") or ""))
+        if k not in idx or r.get("value") is None:
+            continue
+        old = idx[k]; new = float(r["value"])
+        tol = max(1.0, 0.005 * max(abs(old), abs(new)))
+        r["restated"] = "1" if abs(new - old) > tol else "0"
+        n += int(r["restated"] == "1")
+    return n
+
+
 def validate_rows(raw_rows: list, doc: dict, *, model_version: str,
                   extract_run_id: str, extracted_at: str) -> tuple[list[dict], dict[str, int]]:
     """The deterministic gate layer. A row survives only when its snippet is
@@ -376,8 +555,12 @@ def validate_rows(raw_rows: list, doc: dict, *, model_version: str,
             drop("invalid_item")
             continue
         measure = str(item.get("measure") or "").strip()
-        if measure not in ALL_MEASURES:
+        is_new = measure.startswith("NEW:")
+        if measure not in ALL_MEASURES and not (is_new and NEW_MEASURE_RE.match(measure)):
             drop("unknown_measure")
+            continue
+        if is_new and not norm_text(item.get("printed_label")):
+            drop("new_measure_without_label")
             continue
         try:
             page = int(item.get("page"))
@@ -395,18 +578,45 @@ def validate_rows(raw_rows: list, doc: dict, *, model_version: str,
         if not value_text or value_text not in norm_text(snippet):
             drop("value_not_in_snippet")
             continue
+        statement = str(item.get("statement") or "").strip().lower()
+        if statement not in STATEMENTS:
+            drop("statement_unknown")
+            continue
         basis = str(item.get("basis") or "").strip().lower()
         if basis not in ("standalone", "consolidated"):
-            drop("basis_unknown")
+            # Prose about the company itself (MD&A/directors/notes/audit/other)
+            # may carry not_stated basis; statements may not.
+            if not (basis == "not_stated" and statement in
+                    ("mdna", "directors_report", "notes", "auditor_report", "other")):
+                drop("basis_unknown")
+                continue
+        period_end_date = norm_text(item.get("period_end_date"))
+        if period_end_date:
+            try:
+                datetime.strptime(period_end_date, "%Y-%m-%d")
+            except ValueError:
+                drop("period_end_date_bad")
+                continue
+        elif not norm_text(item.get("period_end_date_reason")):
+            drop("period_end_date_reason_missing")
+            continue
+        fiscal_year_end = norm_text(item.get("fiscal_year_end"))
+        if fiscal_year_end and not re.match(r"^\d{2}-\d{2}$", fiscal_year_end):
+            drop("fiscal_year_end_bad")
+            continue
+        table_or_text = str(item.get("table_or_text") or "").strip().lower()
+        if table_or_text not in ("table", "text"):
+            drop("table_or_text_unknown")
             continue
         period_kind = str(item.get("period_kind") or "not_stated").strip().lower()
         if period_kind not in PERIOD_KINDS:
             drop("period_kind_unknown")
             continue
         unit = norm_text(item.get("unit"))
-        if not unit and measure != "major_raw_material":
+        if not unit and measure not in TEXT_MEASURES and measure != "major_raw_material" and not is_new:
             drop("unit_missing")
             continue
+        # NEW:<words> facts are kept even with unit "" (labelled, off-list).
         value = parse_value(value_text)
         if value is None and _NUM_RE.match(value_text.replace(" ", "")):
             drop("value_unparseable")
@@ -414,14 +624,18 @@ def validate_rows(raw_rows: list, doc: dict, *, model_version: str,
         segment = norm_text(item.get("segment"))
         entity_scope = norm_text(item.get("entity_scope")) or "company"
         printed_label = norm_text(item.get("printed_label"))
-        key = (measure, basis, period_kind, segment, entity_scope,
+        key = (measure, basis, period_kind, statement, segment, entity_scope,
                printed_label.lower(), value_text)
         if key in seen:
             drop("duplicate_in_doc")
             continue
         seen.add(key)
-        record_type = ("financial_statement" if measure in FINANCIAL_MEASURES
-                       else "operating_quantity")
+        if statement in ("pnl", "balance_sheet", "cash_flow", "segment"):
+            record_type = "financial_statement"
+        elif statement == "mdna":
+            record_type = "operating_quantity"
+        else:
+            record_type = "note_fact"
         is_total = 0 if (segment or entity_scope != "company") else 1
         rows.append({
             "doc_id": str(doc.get("doc_id") or ""),
@@ -444,7 +658,14 @@ def validate_rows(raw_rows: list, doc: dict, *, model_version: str,
             "entity_scope": entity_scope,
             "segment": segment,
             "is_total": is_total,
-            "value_kind": "flow" if measure in FLOW_MEASURES else "stock",
+            "value_kind": ("flow" if period_kind in ("current_year", "previous_year") else "stock") if is_new else ("stock" if measure in STOCK_MEASURES else "flow"),
+            "statement": statement,
+            "period_end_date": period_end_date,
+            "period_end_date_reason": norm_text(item.get("period_end_date_reason")),
+            "fiscal_year_end": fiscal_year_end,
+            "restated": "",
+            "table_or_text": table_or_text,
+            "value_inr": value_inr_for(value, unit, norm_text(item.get("scale"))),
             "record_type": record_type,
             "snippet": snippet,
             "known_at": known_at,
@@ -453,12 +674,12 @@ def validate_rows(raw_rows: list, doc: dict, *, model_version: str,
             "status_reason": "colab_vllm_read_unverified",
             "check_flags": "",
             "reader": READER,
-            "read_model": f"{READ_GATEWAY}/{MODEL_ID}",
+            "read_model": f"{READ_GATEWAY}/{effective_model_id()}",
             "read_gateway": READ_GATEWAY,
             "read_harness": READ_HARNESS,
             "prompt_fp": prompt_fp(),
             "prompt_version": PROMPT_VERSION,
-            "model_name": MODEL_ID,
+            "model_name": effective_model_id(),
             "model_version": model_version,
             "extracted_at": extracted_at,
             "read_at": extracted_at,
@@ -581,7 +802,7 @@ def extract_documents(docs: Iterable[dict], chat_batch: Callable,
             "pages_total": len(doc.get("pages") or {}),
             "pages_selected": 0, "prompt_chars": 0, "completion_chars": 0,
             "extract_run_id": extract_run_id, "extracted_at": clock(),
-            "model_name": MODEL_ID, "model_version": model_version,
+            "model_name": effective_model_id(), "model_version": model_version,
             "prompt_version": PROMPT_VERSION, "prompt_fp": prompt_fp(),
             "notebook_version": NOTEBOOK_VERSION, "error": "",
         }
@@ -658,7 +879,25 @@ SHARD_COLUMNS = (
     "reader", "read_model", "read_gateway", "read_harness", "prompt_fp",
     "prompt_version", "model_name", "model_version", "extracted_at",
     "read_at", "published_date", "published_at", "pdf_url", "priority",
+    "statement", "period_end_date", "period_end_date_reason",
+    "fiscal_year_end", "restated", "table_or_text", "value_inr",
     "run_id",
+)
+# Script-stamped context (contract 3b): one row per (isin, doc_id), built by
+# the loader from price/sector stores, never by the model. Every date column
+# except delisted_after_known_at is <= known_at (no look-ahead); the delisted
+# flag is a separate column group marked uses_future=1.
+CONTEXT_COLUMNS = (
+    "isin", "symbol", "doc_id", "known_at", "published_date", "published_at",
+    "sector_own", "sector_bse_coarse", "basic_industry_bse", "sector_source",
+    "close_on_known_at", "close_date_used", "close_prev_trading_day",
+    "close_prev_date", "market_cap_inr_cr_at_known_at", "price_source",
+    "adv60_shares", "adv60_window_start", "adv60_window_end",
+    "index_membership_at_known_at", "index_source",
+    "fiscal_year_end_date", "days_fye_to_publication", "filing_late_flag",
+    "context_asof_max_date",
+    "delisted_after_known_at", "delisted_after_known_at_source",
+    "delisted_after_known_at_uses_future",
 )
 MANIFEST_COLUMNS = (
     "doc_id", "scripcode", "year", "isin", "symbol", "priority", "outcome",
@@ -767,7 +1006,7 @@ def write_shard_pair(rows: list[dict], manifest_rows: list[dict], out_dir: str |
             v = r.get(c)
             if c in ("page", "is_total", "priority"):
                 columns[c].append(0 if v is None else int(v))
-            elif c == "value":
+            elif c in ("value", "value_inr"):
                 columns[c].append(v)
             else:
                 columns[c].append("" if v is None else str(v))
@@ -817,6 +1056,194 @@ def done_doc_ids(manifest_paths: Iterable[Path]) -> set[str]:
 
 
 # --------------------------------------------------------------------------- #
+# Script-stamped atom_context (contract 3b) and two-reader agreement (Add. 8)
+# --------------------------------------------------------------------------- #
+
+
+def build_atom_context_rows(docs: Iterable[dict], *, price_lookup: dict,
+                            sector_lookup: dict, index_lookup: dict | None = None,
+                            delisted_lookup: dict | None = None,
+                            fiscal_year_end_by_doc: dict | None = None) -> list[dict]:
+    """One context row per (isin, doc_id) from script lookups only.
+
+    ``price_lookup``: isin -> sorted [(trade_date_iso, close, volume, mcap_cr)]
+    (dates after the doc's known_at are never used). ``sector_lookup``: isin ->
+    {sector_own, sector_bse_coarse, basic_industry_bse, sector_source}.
+    ``delisted_lookup``: isin -> (flag, source); stored only in the separate
+    uses_future=1 columns. ``fiscal_year_end_by_doc``: doc_id -> ISO date.
+    ``context_asof_max_date`` is the newest source date actually used."""
+    index_lookup = index_lookup or {}
+    delisted_lookup = delisted_lookup or {}
+    fiscal_year_end_by_doc = fiscal_year_end_by_doc or {}
+    out: list[dict] = []
+    for doc in docs:
+        isin = str(doc.get("isin") or "")
+        doc_id = str(doc.get("doc_id") or "")
+        known_at = known_at_for(doc.get("published_at"), doc.get("published_date")) or str(doc.get("known_at") or "")
+        sec = sector_lookup(isin, known_at) if callable(sector_lookup) else (sector_lookup.get(isin) or {})
+        series = [r for r in (price_lookup.get(isin) or []) if str(r[0])[:10] <= known_at] if known_at else []
+        close = close_date = prev_close = prev_date = mcap = None
+        adv60 = adv_start = adv_end = ""
+        if series:
+            last = series[-1]
+            close, close_date = last[1], str(last[0])[:10]
+            mcap = last[3] if len(last) > 3 else None
+            if len(series) >= 2:
+                prev_close, prev_date = series[-2][1], str(series[-2][0])[:10]
+            win = series[-60:]
+            vols = [float(r[2]) for r in win if len(r) > 2 and r[2] is not None]
+            if vols:
+                adv60 = sum(vols) / len(vols)
+                adv_start, adv_end = str(win[0][0])[:10], str(win[-1][0])[:10]
+        fye = str(fiscal_year_end_by_doc.get(doc_id) or "")
+        pub = str(doc.get("published_date") or known_at or "")[:10]
+        days = ""
+        late = ""
+        if fye and pub and re.match(r"^\d{4}-\d{2}-\d{2}$", fye) and re.match(r"^\d{4}-\d{2}-\d{2}$", pub):
+            days = (datetime.strptime(pub, "%Y-%m-%d") - datetime.strptime(fye, "%Y-%m-%d")).days
+            late = "1" if days > 180 else "0"
+        if callable(delisted_lookup):
+            dflag, dsrc = delisted_lookup(isin, known_at)
+        else:
+            dflag, dsrc = delisted_lookup.get(isin, ("", ""))
+        used_dates = [d for d in (close_date, prev_date, adv_end, fye) if d]
+        out.append({
+            "isin": isin, "symbol": str(doc.get("symbol") or ""), "doc_id": doc_id,
+            "known_at": known_at, "published_date": pub,
+            "published_at": str(doc.get("published_at") or ""),
+            "sector_own": str(sec.get("sector_own") or ""),
+            "sector_bse_coarse": str(sec.get("sector_bse_coarse") or ""),
+            "basic_industry_bse": str(sec.get("basic_industry_bse") or ""),
+            "sector_source": str(sec.get("sector_source") or ""),
+            "close_on_known_at": close, "close_date_used": close_date or "",
+            "close_prev_trading_day": prev_close, "close_prev_date": prev_date or "",
+            "market_cap_inr_cr_at_known_at": mcap,
+            "price_source": str(sec.get("price_source") or ""),
+            "adv60_shares": adv60, "adv60_window_start": adv_start, "adv60_window_end": adv_end,
+            "index_membership_at_known_at": str(((index_lookup(isin, known_at) if callable(index_lookup) else (index_lookup.get(isin) or {})) or {}).get("membership") or ""),
+            "index_source": str(((index_lookup(isin, known_at) if callable(index_lookup) else (index_lookup.get(isin) or {})) or {}).get("source") or ""),
+            "fiscal_year_end_date": fye, "days_fye_to_publication": days,
+            "filing_late_flag": late,
+            "context_asof_max_date": max(used_dates) if used_dates else "",
+            "delisted_after_known_at": str(dflag or ""),
+            "delisted_after_known_at_source": str(dsrc or ""),
+            "delisted_after_known_at_uses_future": "1",
+        })
+    return out
+
+
+def _reader_match_key(r: dict) -> tuple:
+    return (str(r.get("doc_id") or ""), int(r.get("page") or 0), str(r.get("measure") or ""),
+            str(r.get("basis") or ""), str(r.get("period_kind") or ""),
+            str(r.get("segment") or ""), str(r.get("entity_scope") or "company"))
+
+
+def confidence_for(agreement: str, *, check_flags: str = "", exact: bool = False) -> float:
+    """Documented formula (contract Addendum 8): base by agreement
+    (agree .90 / single .45 / disagree .20), minus .10 per distinct
+    arithmetic flag type (max .20), plus .05 when both readers are
+    numerically exact-equal. Clamped [.05, .97], rounded 4dp. A model's
+    self-reported confidence never enters this score."""
+    base = {"agree": 0.90, "single": 0.45, "disagree": 0.20}.get(str(agreement), 0.45)
+    nflags = len([f for f in str(check_flags or "").split("|") if f])
+    score = base - 0.10 * min(2, nflags) + (0.05 if exact else 0.0)
+    return round(max(0.05, min(0.97, score)), 4)
+
+
+def merge_two_readers(rows_a: Iterable[dict], rows_b: Iterable[dict],
+                      *, tol: float = 0.005) -> tuple[list[dict], list[dict]]:
+    """Match two readers' rows on (doc_id, page, measure, basis, period_kind,
+    segment, entity_scope). Returns (atoms, review_queue). Both raw reads are
+    kept by the caller in extracted_rows; atoms are a derived view carrying
+    reader_count/readers_agree/agreement/confidence plus both values.
+    Disagreements (value or unit mismatch between readers) go to the queue."""
+    def index_of(rows):
+        d: dict[tuple, dict] = {}
+        for r in rows:
+            d.setdefault(_reader_match_key(r), r)
+        return d
+    A, B = index_of(rows_a), index_of(rows_b)
+    atoms: list[dict] = []
+    queue: list[dict] = []
+    for key in sorted(set(A) | set(B)):
+        a, b = A.get(key), B.get(key)
+        doc_id, page, measure, basis, period_kind, segment, entity_scope = key
+        if a is not None and b is not None:
+            va, vb = a.get("value"), b.get("value")
+            unit_same = norm_text(a.get("unit")) == norm_text(b.get("unit"))
+            if va is not None and vb is not None:
+                exact = float(va) == float(vb)
+                denom = max(abs(float(va)), abs(float(vb)), 1.0)
+                value_agree = abs(float(va) - float(vb)) <= tol * denom
+                agree = bool(value_agree and unit_same)
+                reason = "" if agree else ("unit_disagree" if not unit_same else "value_disagree")
+            else:
+                exact = False
+                agree = norm_text(a.get("value_text")) == norm_text(b.get("value_text")) and unit_same
+                reason = "" if agree else "text_disagree"
+            agreement = "agree" if agree else "disagree"
+            flags = "|".join(x for x in (str(a.get("check_flags") or ""),
+                                         str(b.get("check_flags") or "")) if x)
+            atom = {
+                "doc_id": doc_id, "page": page, "measure": measure, "basis": basis,
+                "period_kind": period_kind, "segment": segment, "entity_scope": entity_scope,
+                "isin": str(a.get("isin") or b.get("isin") or ""),
+                "symbol": str(a.get("symbol") or b.get("symbol") or ""),
+                "printed_label": str(a.get("printed_label") or ""),
+                "value_a": va, "value_b": vb,
+                "value_text_a": str(a.get("value_text") or ""), "value_text_b": str(b.get("value_text") or ""),
+                "unit_a": str(a.get("unit") or ""), "unit_b": str(b.get("unit") or ""),
+                "value": va, "value_text": str(a.get("value_text") or ""),
+                "unit": str(a.get("unit") or ""),
+                "reader_count": 2, "readers_agree": "1" if agree else "0",
+                "agreement": agreement,
+                "confidence": confidence_for(agreement, check_flags=flags, exact=exact),
+                "self_confidence_a": str(a.get("confidence") or ""), "self_confidence_b": str(b.get("confidence") or ""),
+                "check_flags": flags,
+                "readers": f"{a.get('read_model') or ''}|{b.get('read_model') or ''}",
+            }
+            atoms.append(atom)
+            if not agree:
+                queue.append({"doc_id": doc_id, "page": page, "measure": measure,
+                              "basis": basis, "period_kind": period_kind, "segment": segment,
+                              "entity_scope": entity_scope, "reason": reason,
+                              "value_a": va, "value_b": vb,
+                              "value_text_a": atom["value_text_a"], "value_text_b": atom["value_text_b"]})
+        else:
+            r = a if a is not None else b
+            atoms.append({
+                "doc_id": doc_id, "page": page, "measure": measure, "basis": basis,
+                "period_kind": period_kind, "segment": segment, "entity_scope": entity_scope,
+                "isin": str(r.get("isin") or ""), "symbol": str(r.get("symbol") or ""),
+                "printed_label": str(r.get("printed_label") or ""),
+                "value_a": r.get("value") if a is not None else None,
+                "value_b": r.get("value") if b is not None else None,
+                "value_text_a": str(r.get("value_text") or "") if a is not None else "",
+                "value_text_b": str(r.get("value_text") or "") if b is not None else "",
+                "unit_a": str(r.get("unit") or "") if a is not None else "",
+                "unit_b": str(r.get("unit") or "") if b is not None else "",
+                "value": r.get("value"), "value_text": str(r.get("value_text") or ""),
+                "unit": str(r.get("unit") or ""),
+                "reader_count": 1, "readers_agree": "", "agreement": "single",
+                "confidence": confidence_for("single", check_flags=str(r.get("check_flags") or "")),
+                "self_confidence_a": str(r.get("confidence") or "") if a is not None else "",
+                "self_confidence_b": str(r.get("confidence") or "") if b is not None else "",
+                "check_flags": str(r.get("check_flags") or ""),
+                "readers": str(r.get("read_model") or ""),
+            })
+    return atoms, queue
+
+
+def recall_verdict(found: int, total: int, *, bar: float = 0.90) -> str:
+    """RECALL gate (step 5): share of gold facts on selected pages that the
+    reader extracted. Pass needs total>0 and found/total >= bar."""
+    found, total = int(found), int(total)
+    if total <= 0:
+        return "fail"
+    return "pass" if found / total >= bar else "fail"
+
+
+# --------------------------------------------------------------------------- #
 # Quality gate (40-document trial, 60-row non-author grade)
 # --------------------------------------------------------------------------- #
 
@@ -838,7 +1265,8 @@ def grade_pass(counts: tuple[int, int, int, int]) -> bool:
 
 def write_grade_marker(path: str | Path, counts: tuple[int, int, int, int], *,
                        reviewer: str, author: str, evidence: str,
-                       reviewer_model: str = "") -> dict:
+                       reviewer_model: str = "", recall_found: int = 0,
+                       recall_total: int = 0) -> dict:
     """The Drive marker the bulk notebook checks before it may run. Refuses
     author==reviewer and a pass under 60 graded rows (checkpoint-grade)."""
     if reviewer.strip().lower() == author.strip().lower():
@@ -856,6 +1284,8 @@ def write_grade_marker(path: str | Path, counts: tuple[int, int, int, int], *,
         "reviewer": reviewer, "author": author,
         "reviewer_model": reviewer_model,
         "evidence": evidence, "rows_graded": n,
+        "recall_found": int(recall_found), "recall_total": int(recall_total),
+        "recall_verdict": recall_verdict(recall_found, recall_total),
         "graded_at": _utc_now_iso(),
         "notebook_version": NOTEBOOK_VERSION,
     }
@@ -886,6 +1316,11 @@ def check_grade_marker(path: str | Path) -> tuple[bool, str]:
     counts = tuple(int(x) for x in str(marker.get("counts_RPWJ") or "").split("/"))
     if len(counts) != 4 or not grade_pass(counts):  # type: ignore[arg-type]
         return False, f"grade counts {marker.get('counts_RPWJ')} do not pass (>=70% R, <=5% W+J)"
+    if not int(marker.get("recall_total") or 0):
+        return False, "grade marker has no RECALL check (gold facts found/total on selected pages, >=90% required)"
+    if recall_verdict(int(marker.get("recall_found") or 0), int(marker.get("recall_total") or 0)) != "pass":
+        return False, (f"recall check fails: {marker.get('recall_found')}/{marker.get('recall_total')} "
+                       "gold facts on selected pages (<90%)")
     return True, f"pass recorded by {marker.get('reviewer')} on {marker.get('graded_at')}"
 
 
@@ -1053,8 +1488,45 @@ _CREATE_ROWS = """CREATE TABLE extracted_rows (
     reader TEXT, read_model TEXT, read_gateway TEXT, read_harness TEXT,
     prompt_fp TEXT, prompt_version TEXT, model_name TEXT, model_version TEXT,
     extracted_at TEXT, read_at TEXT, published_date TEXT, published_at TEXT,
-    pdf_url TEXT, priority INTEGER, extract_run_id TEXT,
+    pdf_url TEXT, priority INTEGER,
+    statement TEXT, period_end_date TEXT, period_end_date_reason TEXT,
+    fiscal_year_end TEXT, restated TEXT, table_or_text TEXT, value_inr REAL,
+    extract_run_id TEXT,
     run_id TEXT NOT NULL, src_doc TEXT NOT NULL, src_row TEXT NOT NULL
+)"""
+
+_CREATE_CONTEXT = """CREATE TABLE atom_context (
+    isin TEXT NOT NULL, symbol TEXT, doc_id TEXT NOT NULL, known_at TEXT,
+    published_date TEXT, published_at TEXT,
+    sector_own TEXT, sector_bse_coarse TEXT, basic_industry_bse TEXT,
+    sector_source TEXT,
+    close_on_known_at REAL, close_date_used TEXT,
+    close_prev_trading_day REAL, close_prev_date TEXT,
+    market_cap_inr_cr_at_known_at REAL, price_source TEXT,
+    adv60_shares REAL, adv60_window_start TEXT, adv60_window_end TEXT,
+    index_membership_at_known_at TEXT, index_source TEXT,
+    fiscal_year_end_date TEXT, days_fye_to_publication INTEGER,
+    filing_late_flag TEXT, context_asof_max_date TEXT,
+    delisted_after_known_at TEXT, delisted_after_known_at_source TEXT,
+    delisted_after_known_at_uses_future TEXT
+)"""
+
+_CREATE_ATOMS = """CREATE TABLE atoms (
+    doc_id TEXT NOT NULL, page INTEGER NOT NULL, measure TEXT NOT NULL,
+    basis TEXT, period_kind TEXT, segment TEXT, entity_scope TEXT,
+    isin TEXT, symbol TEXT, printed_label TEXT,
+    value REAL, value_text TEXT, unit TEXT,
+    value_a REAL, value_b REAL, value_text_a TEXT, value_text_b TEXT,
+    unit_a TEXT, unit_b TEXT,
+    reader_count INTEGER, readers_agree TEXT, agreement TEXT,
+    confidence REAL, self_confidence_a TEXT, self_confidence_b TEXT,
+    check_flags TEXT, readers TEXT
+)"""
+
+_CREATE_REVIEW = """CREATE TABLE review_queue (
+    doc_id TEXT NOT NULL, page INTEGER, measure TEXT, basis TEXT,
+    period_kind TEXT, segment TEXT, entity_scope TEXT, reason TEXT,
+    value_a REAL, value_b REAL, value_text_a TEXT, value_text_b TEXT
 )"""
 
 _CREATE_OUTCOMES = """CREATE TABLE doc_outcomes (
@@ -1102,9 +1574,128 @@ def _read_shard_rows(shard_paths: list[Path]) -> list[dict]:
     return rows
 
 
+def fetch_atom_context_lookups(snapshot_path: str | Path, shard_paths: Iterable[Path]):
+    """Real lookups from a truth snapshot (read-only DuckDB): prices from
+    ``px_daily`` (isin, date<=known_at handled by the builder), PIT sector
+    from ``company_industry`` (sector_ours = decision-8 own label, bse_sector,
+    basic_industry; effective_from/to or known_at window), index membership
+    from ``index_membership_pit`` ONLY where the row is genuinely PIT for the
+    doc date (current-only rows stamp "" honestly), delisted flag (callable,
+    uses_future) from ``security_master_clean`` last_trade/status. Missing
+    snapshot/tables -> empty lookups, never invented values. Market cap is
+    left empty here (px_daily has no shares column); the builder accepts an
+    mcap 4th tuple element when a caller supplies shares."""
+    import duckdb
+    rows = _read_shard_rows([Path(p) for p in shard_paths])
+    docs: dict[str, dict] = {}
+    for r in rows:
+        did = str(r.get("doc_id") or "")
+        docs.setdefault(did, {"isin": str(r.get("isin") or "")})
+    isins = sorted({d["isin"] for d in docs.values() if d["isin"]})
+    price_lookup: dict[str, list] = {}
+    sector_rows: dict[str, list] = {}
+    index_rows: dict[str, list] = {}
+    delisted_rows: dict[str, tuple] = {}
+    if not isins or not Path(snapshot_path).is_file():
+        return price_lookup, sector_rows, index_rows, delisted_rows
+    con = duckdb.connect(str(snapshot_path), read_only=True)
+    try:
+        ph = ",".join("?" * len(isins))
+        for isin, dt, close, vol in con.execute(
+                f"SELECT isin, date, close, volume FROM px_daily WHERE isin IN ({ph}) ORDER BY isin, date",
+                isins).fetchall():
+            price_lookup.setdefault(str(isin), []).append(
+                (str(dt)[:10], close, vol, None))
+        for row in con.execute(
+                f"SELECT isin, sector_ours, bse_sector, basic_industry, effective_from, effective_to, known_at "
+                f"FROM company_industry WHERE isin IN ({ph})", isins).fetchall():
+            sector_rows.setdefault(str(row[0]), []).append(row[1:])
+        try:
+            for row in con.execute(
+                    f"SELECT isin, index_name, effective_from, effective_to, pit_guard, source "
+                    f"FROM index_membership_pit WHERE isin IN ({ph})", isins).fetchall():
+                index_rows.setdefault(str(row[0]), []).append(row[1:])
+        except Exception:  # noqa: BLE001 - table optional in older snapshots
+            index_rows = {}
+        for isin, status, last_trade in con.execute(
+                f"SELECT isin, bse_status, last_trade FROM security_master_clean WHERE isin IN ({ph})",
+                isins).fetchall():
+            delisted_rows[str(isin)] = (str(status or ""), str(last_trade or "")[:10])
+    finally:
+        con.close()
+    src = f"truth snapshot {Path(snapshot_path).name}: px_daily/company_industry/index_membership_pit/security_master_clean"
+
+    def sector_lookup(isin: str, known_at: str) -> dict:
+        best = None
+        for r in sector_rows.get(isin, []):
+            own, bse, basic, eff_from, eff_to, k_at = r
+            frm = str(eff_from or k_at or "")[:10]
+            to = str(eff_to or "")[:10]
+            if frm and known_at and frm > known_at:
+                continue
+            if to and known_at and to < known_at:
+                continue
+            best = r
+        if best is None:
+            return {"sector_own": "", "sector_bse_coarse": "", "basic_industry_bse": "",
+                    "sector_source": src, "price_source": src}
+        return {"sector_own": str(best[0] or ""), "sector_bse_coarse": str(best[1] or ""),
+                "basic_industry_bse": str(best[2] or ""), "sector_source": src, "price_source": src}
+
+    def index_lookup(isin: str, known_at: str) -> dict:
+        names = []
+        source = ""
+        for r in index_rows.get(isin, []):
+            name, eff_from, eff_to, guard, s = r
+            if "current_only" in str(guard or ""):
+                continue  # not PIT-historical: stamp nothing (honest gap)
+            frm = str(eff_from or "")[:10]; to = str(eff_to or "")[:10]
+            if frm and known_at and frm > known_at: continue
+            if to and known_at and to < known_at: continue
+            names.append(str(name)); source = str(s or src)
+        return {"membership": ",".join(sorted(names)), "source": source or src}
+
+    def delisted_lookup(isin: str, known_at: str) -> tuple:
+        status, last_trade = delisted_rows.get(isin, ("", ""))
+        if last_trade and known_at and last_trade > known_at and "delist" in status.lower():
+            return "1", f"security_master_clean last_trade={last_trade} status={status} ({src})"
+        return "", ""
+
+    return price_lookup, sector_lookup, index_lookup, delisted_lookup
+
+
+def atom_context_rows_from_shards(shard_paths: Iterable[Path], *, price_lookup: dict | None = None,
+                                  sector_lookup: dict | None = None, index_lookup: dict | None = None,
+                                  delisted_lookup: dict | None = None) -> list[dict]:
+    """Loader wiring for --atom-context: unique docs from the shards, fiscal
+    year-end = max current-period period_end_date per doc, then the pure
+    builder. Empty lookups yield honest empty context columns (source named
+    in the contract), never invented values."""
+    rows = _read_shard_rows([Path(p) for p in shard_paths])
+    docs: dict[str, dict] = {}
+    fye: dict[str, str] = {}
+    for r in rows:
+        did = str(r.get("doc_id") or "")
+        docs.setdefault(did, {"doc_id": did, "isin": r.get("isin") or "",
+                              "symbol": r.get("symbol") or "",
+                              "published_date": r.get("published_date") or "",
+                              "published_at": r.get("published_at") or ""})
+        ped = str(r.get("period_end_date") or "")
+        if ped and str(r.get("period_kind") or "").startswith("current"):
+            if ped > fye.get(did, ""):
+                fye[did] = ped
+    return build_atom_context_rows(docs.values(), price_lookup=price_lookup or {},
+                                   sector_lookup=sector_lookup or {},
+                                   index_lookup=index_lookup,
+                                   delisted_lookup=delisted_lookup,
+                                   fiscal_year_end_by_doc=fye)
+
+
 def build_extract_store(out: str | Path, shard_paths: Iterable[Path],
                         manifest_paths: Iterable[Path] = (), *,
-                        run: BuildRun | None = None, notes: str = "") -> dict:
+                        run: BuildRun | None = None, notes: str = "",
+                        second_reader_shard_paths: Iterable[Path] = (),
+                        atom_context_rows: Iterable[dict] | None = None) -> dict:
     """Protocol-A build of ``extracted_rows`` + ``doc_outcomes`` (+
     ``build_run``) from Colab extraction shards into a NEW file ``out``.
     Rows are sorted by (isin, doc_id, page, measure, basis, period_kind,
@@ -1124,13 +1715,20 @@ def build_extract_store(out: str | Path, shard_paths: Iterable[Path],
             reason=f"T-312 AR 2010-2020 vLLM extraction load, {len(shard_paths)} shards",
             input_files=shard_paths,
             model=MODEL_ID, gateway=READ_GATEWAY, harness="python")
-    raw_rows = _read_shard_rows(shard_paths)
+    rows_a = _read_shard_rows(shard_paths)
+    second_reader_shard_paths = [Path(p) for p in (second_reader_shard_paths or [])]
+    rows_b = _read_shard_rows(second_reader_shard_paths) if second_reader_shard_paths else []
+    raw_rows = rows_a + rows_b
     # Sort by the main index key, then dedupe identical extraction keys.
     raw_rows.sort(key=lambda r: (str(r.get("isin") or ""), str(r.get("doc_id") or ""),
                                  int(r.get("page") or 0), str(r.get("measure") or ""),
                                  str(r.get("basis") or ""), str(r.get("period_kind") or ""),
                                  str(r.get("segment") or "")))
-    stats = {"rows": 0, "duplicates_dropped": 0, "outcomes": 0}
+    if "restated" not in (raw_rows[0] if raw_rows else {}):
+        for _r in raw_rows:
+            _r.setdefault("restated", "")
+    stats = {"rows": 0, "duplicates_dropped": 0, "outcomes": 0, "restated": 0}
+    stats["restated"] = apply_restated_flags(raw_rows, raw_rows)
     tmp = Path(str(out) + ".tmp")
     _drop_sidecars(tmp)
     db = sqlite3.connect(str(tmp))
@@ -1141,6 +1739,9 @@ def build_extract_store(out: str | Path, shard_paths: Iterable[Path],
         db.execute("PRAGMA temp_store=MEMORY")
         db.execute(_CREATE_ROWS)
         db.execute(_CREATE_OUTCOMES)
+        db.execute(_CREATE_CONTEXT)
+        db.execute(_CREATE_ATOMS)
+        db.execute(_CREATE_REVIEW)
         batch: list[tuple] = []
         seen: set[tuple] = set()
 
@@ -1156,7 +1757,8 @@ def build_extract_store(out: str | Path, shard_paths: Iterable[Path],
             key = (str(r.get("doc_id") or ""), int(r.get("page") or 0),
                    str(r.get("measure") or ""), str(r.get("basis") or ""),
                    str(r.get("period_kind") or ""), str(r.get("segment") or ""),
-                   str(r.get("entity_scope") or ""), str(r.get("value_text") or ""))
+                   str(r.get("entity_scope") or ""), str(r.get("value_text") or ""),
+                   str(r.get("read_model") or ""), str(r.get("prompt_fp") or ""))
             if key in seen:
                 stats["duplicates_dropped"] += 1
                 continue
@@ -1182,7 +1784,7 @@ def build_extract_store(out: str | Path, shard_paths: Iterable[Path],
                 elif c in ("page", "is_total", "priority"):
                     v = r.get(c)
                     values.append(0 if v is None else int(v))
-                elif c == "value":
+                elif c in ("value", "value_inr"):
                     v = r.get(c)
                     values.append(None if v is None else float(v))
                 else:
@@ -1192,6 +1794,35 @@ def build_extract_store(out: str | Path, shard_paths: Iterable[Path],
             if len(batch) >= _BATCH_ROWS:
                 flush()
         flush()
+        # Script-stamped atom_context (never model-read) when supplied.
+        ctx_rows = list(atom_context_rows) if atom_context_rows is not None else []
+        if ctx_rows:
+            db.executemany(
+                f"INSERT INTO atom_context ({', '.join(CONTEXT_COLUMNS)}) VALUES ({', '.join('?' * len(CONTEXT_COLUMNS))})",
+                [tuple((None if r.get(c) in (None, "") and c in ("close_on_known_at", "close_prev_trading_day", "market_cap_inr_cr_at_known_at", "adv60_shares") else r.get(c, "")) for c in CONTEXT_COLUMNS) for r in ctx_rows])
+            db.commit()
+        stats["atom_context"] = len(ctx_rows)
+        # Two-reader atoms + review queue (both raw reads stay in extracted_rows).
+        stats["atoms"] = 0
+        stats["review_queue"] = 0
+        if rows_b:
+            atoms, queue = merge_two_readers(rows_a, rows_b)
+            acols = ("doc_id", "page", "measure", "basis", "period_kind", "segment",
+                     "entity_scope", "isin", "symbol", "printed_label", "value",
+                     "value_text", "unit", "value_a", "value_b", "value_text_a",
+                     "value_text_b", "unit_a", "unit_b", "reader_count",
+                     "readers_agree", "agreement", "confidence",
+                     "self_confidence_a", "self_confidence_b", "check_flags", "readers")
+            db.executemany(
+                f"INSERT INTO atoms ({', '.join(acols)}) VALUES ({', '.join('?' * len(acols))})",
+                [tuple(r.get(c) for c in acols) for r in atoms])
+            qcols = ("doc_id", "page", "measure", "basis", "period_kind", "segment",
+                     "entity_scope", "reason", "value_a", "value_b", "value_text_a", "value_text_b")
+            db.executemany(
+                f"INSERT INTO review_queue ({', '.join(qcols)}) VALUES ({', '.join('?' * len(qcols))})",
+                [tuple(r.get(c) for c in qcols) for r in queue])
+            db.commit()
+            stats["atoms"], stats["review_queue"] = len(atoms), len(queue)
         # Manifest outcomes (may be empty for a rows-only pull).
         import pyarrow.parquet as pq
 
@@ -1236,6 +1867,10 @@ def build_extract_store(out: str | Path, shard_paths: Iterable[Path],
         db.execute("CREATE INDEX idx_rows_symbol_measure ON extracted_rows (symbol, measure)")
         db.execute("CREATE INDEX idx_rows_status ON extracted_rows (status)")
         db.execute("CREATE UNIQUE INDEX ux_outcomes_doc ON doc_outcomes (doc_id, extract_run_id)")
+        db.execute("CREATE INDEX idx_context_isin ON atom_context (isin, known_at)")
+        db.execute("CREATE INDEX idx_atoms_doc ON atoms (doc_id, page, measure)")
+        db.execute("CREATE INDEX idx_atoms_agree ON atoms (agreement)")
+        db.execute("CREATE INDEX idx_review_doc ON review_queue (doc_id)")
         db.execute("ANALYZE")
         try:
             run.finish(db, bytes_written=tmp.stat().st_size, notes=meta)
@@ -1309,6 +1944,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--extract-db", default="", help="trial extraction store for --grade-pack")
     ap.add_argument("--text-db", default=str(W4_ROOT / "ar_2010_2020_text.db"))
     ap.add_argument("--seed", type=int, default=312)
+    ap.add_argument("--second-reader-dir", default="",
+                    help="folder of second-reader (Ember) extraction shards; loader writes atoms + review_queue")
+    ap.add_argument("--atom-context", action="store_true",
+                    help="stamp script atom_context rows from --truth-snapshot PIT tables")
+    ap.add_argument("--truth-snapshot", default="D:/RealityEngine/rebuild_2026-12/truth_2026-12-11.duckdb",
+                    help="truth DuckDB snapshot for atom_context lookups (px_daily, company_industry, ...)")
     args = ap.parse_args(argv)
 
     if args.export_seed_shards:
@@ -1340,7 +1981,19 @@ def main(argv: list[str] | None = None) -> int:
             shards = shards[:args.limit_shards]
         if not shards:
             raise ValueError("no shard_*.parquet found; run the Colab notebook first")
-        stats = build_extract_store(out, shards, manifests)
+        second_shards = discover_shards(args.second_reader_dir)[0] if args.second_reader_dir else []
+        ctx_rows = None
+        if args.atom_context:
+            try:
+                _pl, _sl, _il, _dl = fetch_atom_context_lookups(args.truth_snapshot, shards)
+            except Exception:  # noqa: BLE001 - honest empty lookups, named in contract
+                _pl, _sl, _il, _dl = {}, {}, {}, {}
+            ctx_rows = atom_context_rows_from_shards(shards, price_lookup=_pl,
+                                                     sector_lookup=_sl, index_lookup=_il,
+                                                     delisted_lookup=_dl)
+        stats = build_extract_store(out, shards, manifests,
+                                    second_reader_shard_paths=second_shards,
+                                    atom_context_rows=ctx_rows)
     finally:
         if tmp_holder is not None and not args.keep_shards:
             tmp_holder.cleanup()
