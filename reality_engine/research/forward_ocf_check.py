@@ -1,6 +1,6 @@
 """T-260: deterministic cross-check of OCF & Equity in ``results_facts`` vs ``ar_facts``.
 
-Read-only audit against ``truth_2026-12-05.duckdb`` across FY2021-FY2026:
+Read-only audit against ``truth_2026-12-10.duckdb`` across FY2021-FY2026:
 1. Compares ``results_facts`` (``CashFlowsFromUsedInOperatingActivities``, ``Equity``,
    ``ShareholdersFunds``) against ``ar_facts`` (``Net cash flow from operating activities``,
    ``Total equity``, plus canonical variants).
@@ -30,7 +30,7 @@ import duckdb
 import numpy as np
 import pandas as pd
 
-DEFAULT_SNAPSHOT_NAME = "truth_2026-12-05.duckdb"
+DEFAULT_SNAPSHOT_NAME = "truth_2026-12-10.duckdb"
 DEFAULT_OUT_DIR = Path("D:/RealityEngine/t260")
 
 OCF_CONCEPT = "CashFlowsFromUsedInOperatingActivities"
@@ -102,12 +102,13 @@ _DMY_NUM_RX = re.compile(r"\b(\d{1,2})[./-](\d{1,2})[./-](20\d{2})\b")
 
 
 def default_snapshot() -> Path:
-    """Locate ``truth_2026-12-05.duckdb`` without touching live stores."""
+    """Locate ``truth_2026-12-10.duckdb`` without touching live stores."""
     candidates: list[Path] = []
     if env_root := os.environ.get("REALITY_DATA_ROOT"):
         candidates.append(Path(env_root) / "snapshots" / DEFAULT_SNAPSHOT_NAME)
     repo_root = Path(__file__).resolve().parents[2]
     candidates.extend([
+        Path("D:/RealityEngine/rebuild_2026-12") / DEFAULT_SNAPSHOT_NAME,
         repo_root / "reality_engine" / "data" / "snapshots" / DEFAULT_SNAPSHOT_NAME,
         repo_root / "data" / "snapshots" / DEFAULT_SNAPSHOT_NAME,
         Path("C:/Users/warri/Downloads/Info_Diffusion_Model/reality_engine/data/snapshots") / DEFAULT_SNAPSHOT_NAME,

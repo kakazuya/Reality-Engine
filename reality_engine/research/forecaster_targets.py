@@ -15,8 +15,8 @@ Basis is chosen causally per (entity, date): Consolidated when at least four
 distinct Consolidated period_ends are public by then, else Standalone.
 
     python -m reality_engine.research.forecaster_targets \
-        --snapshot reality_engine/data/snapshots/truth_2026-12-08.duckdb \
-        --panel D:/RealityEngine/t260_v5/forward_panel.parquet \
+        --snapshot D:/RealityEngine/rebuild_2026-12/truth_2026-12-10.duckdb \
+        --panel D:/RealityEngine/rebuild_2026-12/panel_2026-12-10/forward_panel.parquet \
         --out D:/RealityEngine/t279/forward_targets.parquet
 """
 

@@ -73,8 +73,8 @@
     {
      "id": "rebuild",
      "name": "One rebuild",
-     "status": "waiting",
-     "note": "Fixes the audit findings in one rebuild. Waits for Shivam's OK.",
+     "status": "done",
+     "note": "Done 10 Dec 2026 (T-307): D:/RealityEngine/rebuild_2026-12/truth_2026-12-10.duckdb + D:/RealityEngine/rebuild_2026-12/panel_2026-12-10/forward_panel.parquet (99,281 rows). Runner defaults repointed; see docs/research/REBUILD_2026-12.md Differences.",
      "checked": true
     },
     {

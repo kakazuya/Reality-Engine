@@ -34,8 +34,8 @@ columns (``fwd_ey_1y*``, ``fwd_pe_1y``, ``fwd_ocf_yield_1y``,
 Usage::
 
     python -m reality_engine.research.factor_loop run specs.json \
-        --snapshot D:/.../truth_2026-12-08.duckdb \
-        --panel D:/RealityEngine/t260_v5/forward_panel.parquet
+        --snapshot D:/RealityEngine/rebuild_2026-12/truth_2026-12-10.duckdb \
+        --panel D:/RealityEngine/rebuild_2026-12/panel_2026-12-10/forward_panel.parquet
 """
 
 from __future__ import annotations

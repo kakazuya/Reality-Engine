@@ -1,7 +1,7 @@
 """T-260 v3-a: deterministic BSE Reg-30 event vetoes ($0 LLM tokens).
 
 Reads ``bse_ann`` (BSE corporate announcements, 2019-12-31 onward) from the read-only
-``truth_2026-12-05.duckdb`` snapshot and flags, for every ``forward_panel`` row
+``truth_2026-12-10.duckdb`` snapshot and flags, for every ``forward_panel`` row
 ``(entity_id, isin, date)``, whether a *strictly causal* high-precision Reg-30 event
 occurred in ``[date - 180d, date]``:
 
@@ -28,7 +28,7 @@ Never writes to live SQLite/DuckDB stores (read-only snapshot, parquet/json outp
 
 Usage::
 
-    python -m reality_engine.research.bse_reg30_vetoes --out D:/RealityEngine/t260_v3
+    python -m reality_engine.research.bse_reg30_vetoes --out D:/RealityEngine/rebuild_2026-12/panel_2026-12-10
 """
 
 from __future__ import annotations
@@ -56,8 +56,8 @@ CLOSE_IST_HOUR = 15
 CLOSE_IST_MINUTE = 30
 LOOKBACK_DAYS = 180
 
-DEFAULT_PANEL = Path("D:/RealityEngine/t260_v2/forward_panel.parquet")
-DEFAULT_OUT_DIR = Path("D:/RealityEngine/t260_v3")
+DEFAULT_PANEL = Path("D:/RealityEngine/rebuild_2026-12/panel_2026-12-10/forward_panel.parquet")
+DEFAULT_OUT_DIR = Path("D:/RealityEngine/rebuild_2026-12/panel_2026-12-10")
 DEFAULT_CASES_CSVS = (
     Path("D:/RealityEngine/t260/miss_audit_cases.csv"),
     Path("D:/RealityEngine/t260_v2/miss_audit_cases.csv"),
