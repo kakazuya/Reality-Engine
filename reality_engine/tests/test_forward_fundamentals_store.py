@@ -862,6 +862,32 @@ def test_load_insider_prefers_insider_trades_v2_and_respects_superseded():
     assert got == {("2024-04-30", "E1"): 600.0, ("2024-04-30", "E2"): 250.0}
 
 
+def test_load_insider_v2_handles_uppercase_buy_sell():
+    # audit_02 HIGH: BSE v2 sides are 'BUY'/'SELL'; an exact IN ('Buy','Sell')
+    # filter in load_insider dropped every BSE row (and mis-signed buys).
+    con = duckdb.connect(":memory:")
+    con.execute("CREATE TABLE t118_rebal (date DATE)")
+    con.execute("INSERT INTO t118_rebal VALUES (DATE '2024-04-30')")
+    con.execute(
+        "CREATE TABLE insider_trades_v2 (entity_id VARCHAR, known_at_utc TIMESTAMP, "
+        "transaction_type VARCHAR, securities_value_clean DOUBLE, is_superseded BOOLEAN)"
+    )
+    con.execute(
+        "INSERT INTO insider_trades_v2 VALUES "
+        "('E1', TIMESTAMP '2024-04-10 09:00:00', 'BUY', 1000.0, false), "
+        "('E1', TIMESTAMP '2024-04-11 09:00:00', 'SELL', 400.0, false), "
+        "('E1', TIMESTAMP '2024-04-12 09:00:00', 'buy', 100.0, false), "
+        "('E1', TIMESTAMP '2024-04-12 09:00:00', 'BUY', 999999.0, true), "
+        "('E1', NULL, 'BUY', 5000.0, false), "
+        "('E2', TIMESTAMP '2024-04-10 09:00:00', 'PLEDGE', 777.0, false)"
+    )
+    sessions = pd.bdate_range("2024-01-01", "2024-08-31")
+    out = ffs.load_insider(con, sessions)
+    got = {(str(d.date()), e): v for d, e, v in zip(out["date"], out["entity_id"], out["insider_net_3m"])}
+    # BUY 1000 - SELL 400 + buy 100 = 700; superseded/undated/PLEDGE excluded.
+    assert got == {("2024-04-30", "E1"): 700.0}
+
+
 # (f) T-307 follow-up fixes on the assembled snapshot/panel: F03, F19, F25 ----- #
 def test_trailing_extreme_yields_guard_even_without_a_forward_estimate():
     """F03: extreme trailing earnings/OCF yields guard (and blank) even when est_pat_1y is NaN."""
