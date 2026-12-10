@@ -190,3 +190,7 @@ Rule: OpenCode Go before Zen in both Muse Ember orders (tasks Meta > Go > Zen; e
 ## 2026-12-10 | Goal and scope
 Rule: The strategy's worst drawdown is compared with the indices that resemble the book (the shallower of Nifty Midcap 150 and Nifty Smallcap 250), not the Sensex. Decided after the v2 trials were seen, so the blind 2026 run stays decisive and the Sensex comparison is still reported.
 > compare with midcap and smallcap
+
+## 2026-12-10 | Goal and scope
+Rule: W7 economy ontology's purpose is fast event spotting: when a policy change, world event or black swan arrives, the graph names which stocks should gain or lose, quantifies the effect and the gain over 6 months to 2 years. It is not meant to improve monthly stock picking, so it is tested as an event study, not as an add-on to the W2 forecaster. (Given after T-298 rounds 1-2 found no monthly edge over W2.)
+> Gathering the supplier vendor ontology links will not directly help in picking up the stock, but when we get a news, let's say about a policy or a change in events of the world, we will have a knowledge graph or a ontology graph that will help us figure out quickly that which stocks are supposed to gain from this policy change and perhaps quantify it and then calculate the gains over 6 months to 2 years. So it is like a very quick initial spotting of the opportunities in the stocks based on the change of events happening in the world through policy changes or sudden erratic, uncertain black swan type of events.

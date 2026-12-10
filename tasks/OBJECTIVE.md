@@ -108,7 +108,9 @@ The work:
 - quantities where filings or official data state them (capacity, volumes, prices, order books, imports and exports);
 - tests showing that a shock travelling along these links (for example a policy change, an input price change or a demand surge) predicts the growth forecaster's errors or price moves on 2021-2025.
 
-**Acceptance:** the graph covers the companies in the strategy universe. Every link is traceable to its source. At least one propagation test beats the forecaster without the graph on both halves of the Prove period.
+Purpose (Shivam, 10 Dec, after T-298): fast event spotting. When a policy change, world event or black swan arrives, the graph names the stocks that should gain or lose, sizes the effect and the 6-month to 2-year gain. It is not a monthly add-on to the W2 forecaster: T-298 (`docs/research/ONTOLOGY_PROPAGATION.md`) found no monthly edge over W2 in two rounds.
+
+**Acceptance:** the graph covers the companies in the strategy universe. Every link is traceable to its source. An event study on dated 2021-2025 events (T-315, `event_spotter.py`) shows the graph's predicted winners beating its predicted losers in 6m-24m excess returns by more than a sector-only baseline and the shuffled-link and shifted-date placebos, on both 2021-2023 and 2024-2025 events. (Until 10 Dec: one propagation test beating the forecaster without the graph on both halves.)
 
 ## 9. W8. Colab compute units (Shivam, 10 Dec: "go for both")
 
