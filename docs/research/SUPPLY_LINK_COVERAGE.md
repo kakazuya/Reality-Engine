@@ -4,7 +4,7 @@
 **Builder changed:** `reality_engine/research/economy_graph.py` (company-to-company
 `company_entity_edges` rows are now `peer_analog`, never `supplier_customer`);
 **test changed:** `reality_engine/tests/test_economy_graph.py`.
-**Graph:** r2 at `D:/RealityEngine/ontology/economy_graph_r2.duckdb` (counts below).
+**Graph:** r2, live since 10 Dec 2026 as `D:/RealityEngine/ontology/economy_graph.duckdb` (built as `economy_graph_r2.duckdb`, renamed in place) (counts below).
 
 ## Why this exists
 
@@ -102,7 +102,7 @@ exclude. No bulk extraction was run and no model was called.
 (`tg_orders_customer`, `bse_ann_order_win_headline`, `ar_facts_counterparty`)
 are unchanged and are the only remaining writers.
 
-r2 (`D:/RealityEngine/ontology/economy_graph_r2.duckdb`, run
+r2 (`D:/RealityEngine/ontology/economy_graph.duckdb`, run
 `20261210T133038-9150e66a`) was rebuilt from the old build's exact inputs —
 snapshot `truth_2026-12-08.duckdb`, panel `t260_v5/forward_panel.parquet`,
 the live equity store, default W4 dir — because the code defaults rolled to

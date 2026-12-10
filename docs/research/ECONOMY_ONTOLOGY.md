@@ -3,8 +3,8 @@
 **Ticket:** `T-296`  
 **Builder / Script:** `reality_engine/research/economy_graph.py`  
 **Tests:** `reality_engine/tests/test_economy_graph.py` (`9 passed`, incl. the T-315 regression test `test_company_entity_edges_are_peer_analog_not_supplier`)  
-**Output Store:** `D:/RealityEngine/ontology/economy_graph.duckdb` (`52,965,376` bytes, ~`50.5 MiB`); T-315 r2 at `D:/RealityEngine/ontology/economy_graph_r2.duckdb` (`51,654,656` bytes, run `20261210T133038-9150e66a`)  
-**Summary JSON:** `D:/RealityEngine/ontology/economy_graph_summary.json` (r2: `economy_graph_r2_summary.json`)
+**Output Store:** `D:/RealityEngine/ontology/economy_graph.duckdb` = T-315 r2 since 10 Dec 2026 (`51,654,656` bytes, run `20261210T133038-9150e66a`, peer_analog relabel); pre-r2 build kept as `economy_graph_before_r2_2026-12-10.duckdb` (`52,965,376` bytes)  
+**Summary JSON:** `D:/RealityEngine/ontology/economy_graph_summary.json` (r2; pre-r2: `economy_graph_before_r2_summary_2026-12-10.json`)
 
 ## Overview & Design Rules
 
