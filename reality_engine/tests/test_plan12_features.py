@@ -9,7 +9,7 @@ import pytest
 from reality_engine.research.plan12_features import (
     apply_hygiene_mask, deal_sign, delivery_feature_values, event_window_sums,
     filter_keys_min_date, history_start, known_days,
-    price_feature_values, sast_sign, signed_deal_value,
+    price_feature_values, rule_d_row, sast_sign, signed_deal_value,
 )
 
 
@@ -229,6 +229,20 @@ def test_hygiene_d_null_factor_corp_row_trips():
     out3 = price_feature_values(dates, prices, dates[-1:], factors=factors,
                                 corp_dates=early, corp_null_dates=early)
     assert not out3["high52_prox"].isna().iloc[0]
+
+
+def test_rule_d_kinds_predicate():
+    # Amendment 2 correction: only consolidation/split/bonus with null factor trip (d).
+    assert rule_d_row("consolidation", None)
+    assert rule_d_row("split", float("nan"))
+    assert rule_d_row("bonus", None)
+    assert rule_d_row("Consolidation ", None)
+    assert not rule_d_row("dividend", None)
+    assert not rule_d_row("rights", None)
+    assert not rule_d_row("restructure", None)
+    assert not rule_d_row("consolidation", 0.1)
+    assert not rule_d_row("split", 2.0)
+    assert not rule_d_row(None, None)
 
 
 def test_hygiene_clamp_applies_to_short_history():

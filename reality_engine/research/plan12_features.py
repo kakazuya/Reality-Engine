@@ -43,8 +43,10 @@ observations exceeds 60 calendar days, (c') any ``cum_price_factor``
 change has no ``corp_action`` ex-date within 3 sessions either side of
 the change (sessions = snapshot market calendar; the change is dated
 at the first observation carrying the new factor), or (d) any
-``corp_action`` row (any kind) with a null ``factor`` has its ex-date
-inside the window. Windows (observation indices relative to the last
+``corp_action`` row of kind consolidation, split or bonus with a null
+``factor`` has its ex-date inside the window (amendment 2 correction:
+dividends/rights/restructures with null ``factor`` do not trip).
+Windows (observation indices relative to the last
 observation on/before the panel date): ``mom_12_1`` [t-252, t-21],
 ``neg_vol_252`` [t-252, t], ``high52_prox`` [t-251, t]; transitions are
 those strictly inside the window. Rows with fewer than 252 observations
@@ -103,6 +105,7 @@ HYGIENE_RETURN_DOWN = -0.90  # (a) single adjusted return below -90%
 HYGIENE_MAX_GAP_DAYS = 60   # (b) gap between consecutive observations
 HYGIENE_CORP_PROXIMITY = 3  # (c') corp ex-date within 3 sessions either side of a factor change
 HYGIENE_WINDOW_OBS = 252    # 252-session price window for px_hygiene_fail / S4-S6
+RULE_D_KINDS = {"consolidation", "split", "bonus"}  # (d) kinds whose null factor trips
 
 DEAL_WINDOW = 63
 SAST_WINDOW = 126
@@ -307,8 +310,9 @@ def price_feature_values(dates, prices, panel_dates, factors=None,
     (any order; non-positive or non-finite prices dropped); ``factors``,
     when given, is ``cum_price_factor`` aligned with ``dates``/``prices``
     before cleaning; ``corp_dates`` are all the entity's corp_action
-    ex-dates (for (c') proximity) and ``corp_null_dates`` the subset with
-    a null ``factor`` (for (d)); ``sessions`` is the market calendar for
+    ex-dates (for (c') proximity) and ``corp_null_dates`` the rule-(d)
+    subset (consolidation/split/bonus with null ``factor``);
+    ``sessions`` is the market calendar for
     (c') session distances (defaults to the entity's own observation
     dates). ``panel_dates`` are the signal dates. Returns one row per
     panel date (input order kept in the ``date`` column; dates must be
@@ -503,18 +507,37 @@ def load_factor_frame(con, entities: list, start: str, end: str) -> pd.DataFrame
         con.unregister("_p12_fac_ent")
 
 
-def load_corp_actions(con, entities: list) -> dict:
-    """Per entity: (all corp ex-dates, null-``factor`` corp ex-dates).
+def rule_d_row(kind, factor_value) -> bool:
+    """True when a corp_action row trips rule (d) (amendment 2 correction).
 
-    Panel entities only, ex-dates from HISTORY_FLOOR. "Null factor" for
-    rule (d) is the ``corp_action.factor`` column being NULL (any kind).
+    Kind is consolidation, split or bonus (case-insensitive) and the
+    ``factor`` value is null/missing. Dividends, rights and restructures
+    never trip (d) — their null ``factor`` is by design (dividends are
+    carried by ``div_factor``/``tr_factor``).
+    """
+    if kind is None or str(kind).strip().lower() not in RULE_D_KINDS:
+        return False
+    if factor_value is None:
+        return True
+    try:
+        return bool(pd.isna(factor_value))
+    except (TypeError, ValueError):
+        return False
+
+
+def load_corp_actions(con, entities: list) -> dict:
+    """Per entity: (all corp ex-dates, rule-(d) corp ex-dates).
+
+    Panel entities only, ex-dates from HISTORY_FLOOR. Rule-(d) rows are
+    :func:`rule_d_row` rows: kind consolidation/split/bonus with a null
+    ``corp_action.factor``.
     """
     if not entities:
         return {}
     con.register("_p12_corp_ent", pd.DataFrame({"entity_id": sorted(set(entities))}))
     try:
         d = con.execute(
-            """SELECT c.entity_id, CAST(c.ex_date AS DATE) AS ex_date, c.factor
+            """SELECT c.entity_id, CAST(c.ex_date AS DATE) AS ex_date, c.kind, c.factor
                FROM corp_action c
                JOIN _p12_corp_ent e ON c.entity_id = e.entity_id
                WHERE c.ex_date >= CAST(? AS TIMESTAMP)
@@ -526,10 +549,12 @@ def load_corp_actions(con, entities: list) -> dict:
     if len(d):
         d["ex_date"] = pd.to_datetime(d["ex_date"], errors="coerce").dt.normalize()
         d = d.dropna(subset=["ex_date"])
-        null_fac = d["factor"].isna() if "factor" in d.columns else pd.Series(True, index=d.index)
+        kinds = d["kind"] if "kind" in d.columns else pd.Series([None] * len(d), index=d.index)
+        facs = d["factor"] if "factor" in d.columns else pd.Series([None] * len(d), index=d.index)
+        d["_rule_d"] = [rule_d_row(k, f) for k, f in zip(kinds, facs)]
         for eid, grp in d.groupby("entity_id", sort=False):
             all_dates = pd.DatetimeIndex(sorted(grp["ex_date"].unique()))
-            null_dates = pd.DatetimeIndex(sorted(grp.loc[null_fac.loc[grp.index], "ex_date"].unique()))
+            null_dates = pd.DatetimeIndex(sorted(grp.loc[grp["_rule_d"], "ex_date"].unique()))
             out[str(eid)] = (all_dates, null_dates)
     return out
 
@@ -798,7 +823,8 @@ def build_features(snapshot: str | Path, panel_path: str | Path,
         corp_by_entity = load_corp_actions(con, panel_entities)
         stats["corp_action_entities"] = int(len(corp_by_entity))
         stats["corp_action_rows"] = int(sum(len(v[0]) for v in corp_by_entity.values()))
-        stats["corp_null_factor_rows"] = int(sum(len(v[1]) for v in corp_by_entity.values()))
+        stats["corp_rule_d_rows"] = int(sum(len(v[1]) for v in corp_by_entity.values()))
+        stats["corp_null_factor_rows"] = stats["corp_rule_d_rows"]
         # S1-S3: chunked price loads (factor_loop's loader, tr_close series).
         price_parts = []
         for i in range(0, len(panel_entities), PRICE_BATCH_ENTITIES):

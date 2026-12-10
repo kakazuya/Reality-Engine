@@ -9,11 +9,11 @@ separate, later step).
 Builder: `reality_engine/research/plan12_features.py`
 (CLI: `--snapshot --panel --out [--coverage] [--min-date]`, snapshot opened
 read-only, outputs written once unless `--overwrite`).
-Tests: `reality_engine/tests/test_plan12_features.py` (21 synthetic tests:
+Tests: `reality_engine/tests/test_plan12_features.py` (22 synthetic tests:
 hand-computed values per feature, point-in-time exclusion, deal sign,
-SAST sign mapping, blind-period row filter, hygiene (a)/(b)/(c')/(d),
-the short-history clamp, the S4-S6 hygiene mask, and the widened 2014
-lookback).
+SAST sign mapping, blind-period row filter, hygiene (a)/(b)/(c')/(d)
+including the rule-(d) kind predicate, the short-history clamp, the
+S4-S6 hygiene mask, and the widened 2014 lookback).
 
 Output keys match `insider_features_holdout_2015_2020.parquet` exactly:
 `entity_id` (string), `date` (`datetime64[us]`, the panel month-end),
@@ -45,8 +45,11 @@ exceeds 60 calendar days, (c') any `cum_price_factor` change has no
 `corp_action` ex-date within 3 sessions either side of the change
 (sessions are snapshot market sessions from `px_daily`; the change is
 dated at the first observation carrying the new factor), or (d) any
-`corp_action` row (any kind) with a null `factor` column has its
-ex-date inside the window. Windows (observation indices relative to
+`corp_action` row of kind consolidation, split or bonus with a null
+`factor` column has its ex-date inside the window (amendment 2
+correction: the first wording, any kind, also tripped on dividends,
+whose null `factor` is by design). Windows (observation indices
+relative to
 the last observation on/before D; transitions are those strictly
 inside the window): `mom_12_1` [t-252, t-21], `neg_vol_252` [t-252, t],
 `high52_prox` [t-251, t]. For `deliv_shift_20_120`,
@@ -133,22 +136,20 @@ Min/median/max per feature and period are in the coverage JSONs.
 
 | Build | Period | Panel months | mom_12_1 | neg_vol_252 | high52_prox | deliv_shift_20_120 | deal_net_63_to_adv | sast_net_126 | px_hygiene_fail |
 |---|---|---|---|---|---|---|---|---|---|
-| Holdout | 2016-07..2020-12 | 156,521 | 49.58% | 47.36% | 47.48% | 22.80% | 51.79% | 51.79% | 48.21% (75,458) |
+| Holdout | 2016-07..2020-12 | 156,521 | 88.59% | 88.22% | 88.25% | 52.78% | 93.39% | 93.39% | 6.61% (10,353) |
 | Holdout | 2021-23 / 2024-25 | 0 / 0 | — | — | — | — | — | — | — |
-| Recent | 2016-07..2020-12 | 13,645 | 23.42% | 20.80% | 20.84% | 20.26% | 20.85% | 20.85% | 79.15% (10,800) |
-| Recent | 2021-23 | 36,972 | 33.18% | 29.65% | 29.73% | 28.10% | 29.78% | 29.78% | 70.22% (25,962) |
-| Recent | 2024-25 | 33,158 | 32.65% | 29.15% | 29.21% | 25.47% | 29.27% | 29.27% | 70.73% (23,452) |
+| Recent | 2016-07..2020-12 | 13,645 | 99.88% | 99.88% | 99.88% | 98.60% | 99.91% | 99.91% | 0.09% (12) |
+| Recent | 2021-23 | 36,972 | 99.78% | 99.77% | 99.80% | 95.99% | 99.86% | 99.86% | 0.14% (51) |
+| Recent | 2024-25 | 33,158 | 99.77% | 99.76% | 99.81% | 92.19% | 99.89% | 99.89% | 0.11% (38) |
 
 Testability under the Plan 12 rule (under 60% in any period = not
-testable, not run): after amendment 2 every feature is under 60% in
-every period, so no Plan 12 member is testable from these files as
-built. The drop is rule (d) as written: `corp_action.factor` is null
-for most dividend rows (21,882 of 23,592 holdout corp rows from 2014),
-so any window containing a dividend ex-date trips. S5/S6 are true
-zeros when no event is in the window, and NaN where hygiene trips (or,
-for S5, when panel `adv_20d` is missing). Delivery covers 1,905 of
-4,636 holdout entities (2,055 of 2,305 recent): `px_nse` EQ delivery
-rows resolve only for those names.
+testable, not run): `deliv_shift_20_120` is 52.78% on the holdout grid,
+so S4 is not testable for 2016-20 from this file; it clears 60% in every
+recent-panel period. Every other feature clears 60% wherever its panel
+has rows. S5/S6 are true zeros when no event is in the window, and NaN
+where hygiene trips (or, for S5, when panel `adv_20d` is missing).
+Delivery covers 1,905 of 4,636 holdout entities (2,055 of 2,305
+recent): `px_nse` EQ delivery rows resolve only for those names.
 
 Load/mapping counts (coverage JSONs carry the full stats; deal loads
 start 2014-01-01). Holdout: NSE deals mapped 124,829 of 176,336 rows
@@ -160,20 +161,21 @@ they are excluded, never guessed. SAST mapped 48,057 of 52,454 rows
 (holdout; 1,887 entities) and 43,099 (recent; 1,714 entities); sign
 counts in both snapshots: +1 31,103, -1 18,623, 0 2,728. Corp actions
 loaded from 2014-01-01: 23,592 rows / 2,761 entities (holdout panel;
-21,882 with null `factor`), 19,006 / 1,907 (recent panel; 17,793 null).
+66 rule-(d) rows), 19,006 / 1,907 (recent panel; 17 rule-(d) rows).
 
-Hygiene effect (amendment 2): every checker-named defect series is NaN
-on its defect dates in the holdout file — amendment 1 names INE861A,
-INE655I, INE292A, INE213M, INE744I, INE533D, INE462D, INE551C, INE140C
-and amendment 2 names INE713D, INE365S, INE005D, INE414B, INE040F,
-INE647N, INE186Q, INE472B, INE529F, INE819A, INE255E, INE882C (spot
-checks verified per name/date at build time). Holdout `mom_12_1` max
-is now 21.34 (INE767B, 2019-05-31). No checker-named entity is ranked
-first by `mom_12_1` at any holdout month-end, and none appears in a
-monthly top-20 with `mom_12_1 > 9`; named entities do appear in some
-monthly top-20s after their defect has left the 252-session window,
-with values at most 8.0. Per-month top-20 detail is recomputable from
-the parquet; min/median/max per period are in the coverage JSONs.
+Hygiene effect (amendment 2 as corrected): every checker-named defect
+series is NaN on its defect dates in the holdout file — amendment 1
+names INE861A, INE655I, INE292A, INE213M, INE744I, INE533D, INE462D,
+INE551C, INE140C and amendment 2 names INE713D, INE365S, INE005D,
+INE414B, INE040F, INE647N, INE186Q, INE472B, INE529F, INE819A, INE255E,
+INE882C (spot checks verified per name/date at build time). Holdout
+`mom_12_1` max is 90.12 (INE377E, 2019-02-28). No checker-named entity
+is ranked first by `mom_12_1` at any holdout month-end, and none
+appears in a monthly top-20 with `mom_12_1 > 9`; named entities do
+appear in some monthly top-20s after their defect has left the
+252-session window, with values at most 8.0. Per-month top-20 detail
+is recomputable from the parquet; min/median/max per period are in
+the coverage JSONs.
 
 Run example:
 
