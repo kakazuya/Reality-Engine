@@ -90,6 +90,12 @@ phone hotspot 18-22 MB/s; direct Cat6 cable (4 Dec 2026): 1 Gbps link, 108-112 M
 laptop to PC). Fixed cable addresses (4 Dec, no gateway, no DNS): PC 10.77.0.1, laptop 10.77.0.2 (adapter
 "Ethernet" on both). Address the cable IP directly:
 Tailscale names may still route over Wi-Fi. Ping is blocked by the laptop's firewall; TCP works.
+Home Wi-Fi split by band (10 Dec 2026, router Airtel AOT5222ZY, Zyxel): `Airtel_vaib_8320_5G` = 5 GHz only, channel
+36 fixed; `Airtel_vaib_8320` = 2.4 GHz only, channel 1. Laptop and PC both join `_5G`; the PC has forgotten the
+2.4 GHz name, because its Intel 7265 card shares one radio with Bluetooth, and 2.4 GHz Wi-Fi made the earbud audio
+crackle. Wi-Fi fallback between the machines works (laptop to PC TCP 445/3389, PC at 192.168.1.7 by DHCP, which can
+change). The Wi-Fi and cable network profiles are Private on both machines. The router refuses the label admin
+password, so the current one is kept, written on a note by the router.
 
 ## OCR by device, 4 Dec 2026 (T-251)
 Report: `D:/RealityEngine/reports/2026-12-04_laptop_ocr_devices.html`. Harness `reality_engine/scripts/ocr_device_bench.py`
