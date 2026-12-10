@@ -256,3 +256,21 @@ Trials (all on `truth_2026-12-11`, `panel_2026-12-11`; decided on learn 2021-23,
 3. For every trial, log the decay ratio = 2024-25 CAGR / 2021-23 CAGR (level-of-growth books: about 0.3; v1: 0.48).
 4. The 2016-2020 holdout is run when W2 extends predictions back to 2016 (not possible now: predictions start 2021-01).
 No parameter is changed after a run; no sweeps.
+
+### Plan 8 results (10 Dec 2026; trials W3-0223 to W3-0226, all pre-registered above)
+
+| Trial | Book | 2021-23 / yr | 2024-25 / yr | 2021-25 / yr | Worst fall | Indices beaten (learn / check / prove) | Decay ratio |
+|---|---|---|---|---|---|---|---|
+| W3-0223 | R1 forecast revision | +11.2% | +9.4% | +10.7% | -27.6% | 0 / 1 / 0 | 0.84 |
+| W3-0224 | R2 growth / P/E | +40.7% | +13.9% | +29.4% | -19.1% | 4 / 3 / 3 | 0.34 |
+| W3-0225 | R3 surprise vs forecaster | +17.9% | +17.4% | +18.0% | -22.5% | 1 / 4 / 1 | 0.97 |
+| W3-0226 | R2 + E1 vol target | +34.8% | +10.7% | +24.7% | -15.8% | 4 / 2 / 1 | 0.31 |
+| v1 (W3-0205), reference | insider conviction | +38.3% | +18.2% | +29.9% | -14.2% | 5 / 5 / 5 | 0.48 |
+
+Findings:
+1. **Growth against price (R2) decays exactly like the level of growth** (0.34 vs about 0.30): cheap forecast growth paid in the 2021-23 rally and did not re-rate in 2024-25. Volatility targeting again fixed the drawdown (-15.8%) but not the 2024-25 return.
+2. **Forecast revisions (R1) carry no edge**: month-to-month changes of a monthly-refit model are mostly refit noise, consistent with the earlier decisive-trigger study.
+3. **Surprise against the forecaster (R3) is the only growth signal that does not fade** (decay 0.97; 2024 +31.7%), and in 2024-25 it beats four of five indices; it fails the 2021-23 decision half, so it is not promoted. Its pattern (weak in the broad 2021-23 rally, strong in the narrower 2024-25 market) is the opposite of level-of-growth, and like insider buying it held in 2024-25.
+4. No Plan 8 book beats locked v1; nothing replaces v1 and no new 2026 look is due.
+
+Proposed next family (to be pre-registered before running, decided on 2021-23): combine the two signals that held in 2024-25, insider conviction and R3 surprise (for example a 50/50 sleeve book), with and without E1; then the 2016-20 holdout once W2 extends history.
