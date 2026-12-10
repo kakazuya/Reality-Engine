@@ -240,3 +240,8 @@ Rule: Blind periods held back: 2010-15 and H1 2027; no outcome computed over the
 Rule: never OpenCode Zen; Ember runs on OpenCode Go (tasks Meta>Go, else Go>Meta). Replaces 'Meta>Go>Zen, else Go>Zen>Meta'.
 > Context: Zen free-limit refusals found from the deck reader, daily summary and backtest jobs (10 Dec ~22:45 IST).
 > madarchod terko opencode zen use krne kisne bola, jab opencode go ke through wo already available hai. Din se 75 baar smjha chuka samajh nhi aa rhi hai gaand k andhe
+
+## 2026-12-11 | Data and machines
+Rule: archive old build folders (tg_build 53.8 GB, t242, pilots) to Google Drive, verify, then delete them from the laptop; adopt a retention rule (current + previous snapshot only; raw copies and stage files deleted once a build passes its checks).
+> Context: laptop C: filled; audit D:/RealityEngine/reports/2026-12-10_disk_usage.md.
+> good to go, also let me know the SSD health

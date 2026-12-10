@@ -91,3 +91,9 @@ on the laptop `agavaibh` D: is the same SSD, so only the daily budget applies th
 ## Next steps (T-248)
 - Audit the builders and loaders for pattern A (index first, small batches, WAL) and the volatile-column pattern;
   convert the worst writers first, measured by rule 17.
+
+## Retention (Shivam, 11 Dec 2026)
+- Keep only the current and the previous `truth_<date>` snapshot; delete older ones after the newer one passes its audits (archive to `gdrive:InfoDiffusion_archive/` first if not already there).
+- Delete raw copies (`raw_<date>/`), stage silos and `*.building` files as soon as the build that used them passes its checks.
+- Finished build/work folders that no live code, MCP config or job references go to `gdrive:InfoDiffusion_archive/laptop_archive_<yyyy-mm>/` (rclone copy + `rclone check` clean) and are then deleted locally; log each in `D:/RealityEngine/reports/` and the control room. Anything over 50 GB without a verified Drive copy needs Shivam.
+- Clean T3 worktrees (no changes, branch merged or pushed, no live thread) and package caches are pruned weekly.
