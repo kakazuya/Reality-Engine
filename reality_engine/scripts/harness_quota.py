@@ -52,10 +52,12 @@ EMBER_ZEN = ("opencode", {"model": "opencode/muse-ember-1.1-free", "options": {"
 EMBER_GO = ("opencode", {"model": "opencode-go/muse-ember-1.1-free", "options": {"variant": "max"}})
 EMBER_META = ("muse", {"model": "muse-ember-1.1", "options": {"reasoningEffort": "max"}})
 # Shivam 10 Dec: OpenCode Go before Zen everywhere (Zen's free tier hit its cap twice on 10 Dec; Go never has).
-# Running tasks (workers): Meta first, then OpenCode Go, then OpenCode Zen.
-TASK_CHAIN = [EMBER_META, EMBER_GO, EMBER_ZEN]
-# Everything else on Ember (the heartbeat thread, short calls): Go, then Zen, then Meta.
-EMBER_CHAIN = [EMBER_GO, EMBER_ZEN, EMBER_META]
+# Shivam 10 Dec ~22:45 IST: never OpenCode Zen; the same Ember is on OpenCode Go. EMBER_ZEN stays defined
+# only so old rows/threads can be recognised; it is in no chain.
+# Running tasks (workers): Meta first, then OpenCode Go.
+TASK_CHAIN = [EMBER_META, EMBER_GO]
+# Everything else on Ember (the heartbeat thread, short calls): Go, then Meta.
+EMBER_CHAIN = [EMBER_GO, EMBER_META]
 MUSE_FREE_UNTIL = dt.datetime(2026, 12, 15, 18, 30, tzinfo=dt.timezone.utc)  # 16 Dec 00:00 IST
 # Shivam 9 Dec evening: new threads on Claude until the weekly reset. Superseded 10 Dec 03:30 IST: Claude quota is
 # kept for orchestrators (``orchestrator_budget``); workers stay on Ember. Kept off (CLAUDE_NEW_THREADS_ON False).

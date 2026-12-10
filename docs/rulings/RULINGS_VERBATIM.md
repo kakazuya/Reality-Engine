@@ -235,3 +235,8 @@ Rule: AR atoms (T-313, 10 Dec): Ember is the main reader; Colab A100 only supple
 Rule: Blind periods held back: 2010-15 and H1 2027; no outcome computed over them; one look per locked version after it passes 2016-20 + 2021-23 + 2024-25 (`docs/research/FACTOR_LOOP.md` multi-regime rule 7).
 > Context: Claude asked whether a fresh blind period should be held back (for example 2010-15, or the first half of 2027) before any further 2026 look, since 2026 has been seen three times.
 > yeah, held it back
+
+## 2026-12-10 | Models and keys
+Rule: never OpenCode Zen; Ember runs on OpenCode Go (tasks Meta>Go, else Go>Meta). Replaces 'Meta>Go>Zen, else Go>Zen>Meta'.
+> Context: Zen free-limit refusals found from the deck reader, daily summary and backtest jobs (10 Dec ~22:45 IST).
+> madarchod terko opencode zen use krne kisne bola, jab opencode go ke through wo already available hai. Din se 75 baar smjha chuka samajh nhi aa rhi hai gaand k andhe

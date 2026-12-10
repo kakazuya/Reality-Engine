@@ -4,14 +4,14 @@ Extract the figures printed on investor-presentation slides with OpenCode Go vis
 Pipeline (one pass per PDF page):
   1. Route locally with PyMuPDF: pages with no numbers in the text layer and little image area (dividers,
      disclaimers) are skipped; every other page is rendered (JPEG, longest side 1600 px) and sent to the model.
-  2. Primary reader (default Muse Ember 1.1 free on OpenCode Go, --primary to change; Zen lane as second/both-lane
+  2. Primary reader (default Muse Ember 1.1 free on OpenCode Go, --primary to change; never OpenCode Zen (10 Dec); second/both-lane
      also-primary; Ember week to 15 Dec 2026, always variant max). Earlier defaults: LongCat 2.5 Preview (withdrawn
      2026-12-10, HTTP 410) and Muse Spark 1.3 Contributor at minimal reasoning. The prompt carries the company, filing
      date and Indian fiscal-year convention, strict rules for label/period/unit, and the page's PDF text layer
      (to confirm digits; the image gives structure). Quality test 2026-10-09 on 40 pilot pages: 93.5% of figures
      identifiable (unique label+period+unit on the page) vs 64.9% for the first design (MiMo, image only), and
      zero junk rows (slide numbers, addresses) vs 50. Values matched the text layer equally well (no misreads).
-  3. Second reader (default Muse Ember 1.1 free on OpenCode Zen, the other Ember lane; a capped second reader such as
+  3. Second reader (default Muse Ember 1.1 free on OpenCode Go; a capped second reader such as
      Muse is skipped, not waited for, once its spend cap is reached), same prompt, only where
      the primary looks weak
      (recall vs the text layer < 0.4 on a page with 10+ numbers, under 70% of figures identifiable, or no figures on a page that clearly has
@@ -269,7 +269,7 @@ MODELS = {
                          "body": {"via": "Claude Code subagent, scripts/claude_page_queue.py"}},
 }
 CLAIM_HOURS = 24   # pages exported to the Claude queue are left to it this long before the extractor takes them back
-PRIMARY, SECOND = "muse-ember-1.1-free@go", "muse-ember-1.1-free@zen"   # Ember free week to 15 Dec 2026 (T-307); Go first (Zen free tier caps out, Go never has; 10 Dec); overridable with --primary / --second
+PRIMARY, SECOND = "muse-ember-1.1-free@go", "muse-ember-1.1-free@go"   # Ember free week to 15 Dec 2026 (T-307); OpenCode Go only, never Zen (Shivam 10 Dec 22:45 IST); overridable with --primary / --second
 # Paid overflow readers are off by default. The OpenCode Go limits are one budget for the whole account (rolling 5 h,
 # weekly, monthly; console screenshot 2026-10-09), not per model, and the same budget serves Shivam's own coding: the
 # first full run used 99% of the weekly and 93% of the monthly allowance. Opt in per run with --also-primary/--also-second.
