@@ -348,3 +348,15 @@ All 225 trials with full window tables were re-judged from their post-mortems (`
 | W3-0203 / 0204 | 12-10 | v1 + broad / narrow adverse veto | +37.7% / +35.7% | +17.5% / +19.1% | +29.2% / 1.63 / -14.7%; +28.8% / 1.63 / -13.9% | pass | pass |
 
 v2 candidate (rule logged before its run): **P10b-S (W3-0232)**, which passes both halves under both bars and beats v1 on 2021-25 return, Sharpe and worst fall. It is locked and gets its one blind 2026 run once the independent checker supports sleeve books. Whether the other new-bar passers also get a 2026 run is put to the orchestrator: several are v1 variants whose 2026 path is already partly known from v1's look, and each extra 2026 look weakens 2026 as a test.
+
+### Plan 10 results and the 2026 lock queue (10 Dec 2026)
+
+| Trial | Book | 2021-23 | 2024-25 | 2021-25 / Sharpe / worst fall | Both halves, old bar | Both halves, new bar | 2026 look |
+|---|---|---|---|---|---|---|---|
+| W3-0230 | P10b blend (12-10 R3) | +35.0% | +20.6% | +29.0% / 1.63 / -13.8% | pass | pass | no (superseded by P10b-S) |
+| W3-0231 | P10c blend + vol target | +34.3% | +16.7% | +26.9% / 1.62 / -13.3% | pass | pass | no (overlay not needed) |
+| **W3-0232** | **P10b-S blend, W2 stable surprise** | +37.8% | +21.1% | **+30.8% / 1.74 / -13.5%** | pass | pass | **yes: insider + surprise family** |
+| W3-0233 | 60/40 insider + W2 stable forecaster | +41.7% | +25.8% | +34.9% / 1.79 / -17.8% | fail (drawdown) | pass | **yes: insider + forecaster family** |
+| W3-0234 | P10a season-batch surprise sleeve | +41.1% | +17.3% | +30.9% / 1.69 / -14.0% | pass | pass | no (same family as P10b-S, chosen first; event sleeves cannot be independently recomputed yet) |
+
+Ranking each results season's surprises (P10a) fixed P9c's first-come fill (2024-25 +17.3% vs +11.7%). Two books are queued to lock, one per family (orchestrator decision): P10b-S and W3-0233. Both are sleeve books, so the lock waits for the independent checker's score-sleeve support. P10b-S's lock note will state that half of it is v1, whose 2026 path is already known (-9.9%); its 2026 result will be reported per sleeve as well as for the blend.
