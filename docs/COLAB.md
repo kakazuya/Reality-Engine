@@ -4,6 +4,28 @@ How-to for the Google Colab compute-unit runs (OBJECTIVE section 9, units
 expire 13 Dec 2026). Shivam presses **Run all** under the Neo account; every
 notebook is resumable and holds no secrets (the repo is public).
 
+## Drive folder: resolved in every notebook (T-312)
+
+All three notebooks (`forecaster_gpu.ipynb`, `ar_2010_2020_text.ipynb`,
+`ar_2010_2020_ocr.ipynb`) find the shared `InfoDiffusion_archive/colab`
+folder with the same resolver (the marked `COLAB DRIVE RESOLVER (T-312)`
+block in each notebook's config cell). The folder is shared from another
+Google account, so on some Colab sessions Drive mounts it under a
+shortcut-target path instead of `MyDrive`. Resolution order:
+
+1. `REALITY_COLAB_DIR` — points straight at the `colab` folder.
+2. `REALITY_COLAB_DRIVE_ROOT` — points at the Drive root; the colab folder
+   is `<root>/InfoDiffusion_archive/colab` (the forecaster notebook's
+   original env var, still honoured by all three).
+3. Auto-detect, in order: `/content/drive/MyDrive/InfoDiffusion_archive/colab`,
+   then
+   `/content/drive/.shortcut-targets-by-id/17bo9HqA30jsgPkdFkNNU6_X_FAEFmDeB/colab`.
+
+If none exists, the notebook stops with a `FileNotFoundError` listing every
+path tried. Every input/output path derives from the resolved folder
+(`inputs/`, `outputs/...`); the AR notebooks resolve right after their
+mount cell, the forecaster notebook in its config cell (after its mount).
+
 ## AR 2010-2020 annual-report text + OCR (T-308, W8 item 2)
 
 Code (laptop): `reality_engine/ingestion/ar_colab_loader.py`. Tests:
@@ -132,14 +154,24 @@ only `xgboost duckdb joblib`, copies inputs from Drive to local disk, and
 copies outputs back to Drive after each stage. Each stage prints elapsed
 minutes and an estimated units used (hours × 12).
 
-- **Stage 0 — panel + W7 join.** Merges `w7_quantity_features` (PIT monthly
-  quantities, T-297) into `panel_features.parquet` on `(date, entity_id)`.
-  The joined panel is what stages (a)/(b) read, so the `w7_quantities`
-  source group (added to `forecaster_sources.SOURCE_GROUPS` in T-309) is
-  really present there. The laptop `panel_features.parquet` itself does not
-  carry W7 columns; panels without them are unaffected (the feature matrix
-  only picks columns that exist, and the default engine on the current
-  panel is unchanged).
+- **Stage 0 — panel + W7 join.** Drops all-NaN W7 placeholder columns from
+  the panel first (T-312): the rebuilt `truth_2026-12-10` panel carries six
+  all-NaN placeholder W7 columns (`raw_material_to_rev, inventory_to_rev,
+  capacity_utilisation_pct, capacity_yoy_pct, volume_yoy_pct,
+  order_book_to_rev`, written because `SOURCE_GROUPS` gained a
+  `w7_quantities` group), and merging those would suffix-clash (`_x`/`_y`)
+  and hide the real W7 values. Present-and-all-NaN placeholders are dropped
+  (the dropped list is printed); a present W7 column holding real data
+  stops stage 0 with a clear error — real data is never silently
+  overwritten. After the merge it asserts no `_x`/`_y` column remains and
+  every W7 column is present exactly once. Then it merges
+  `w7_quantity_features` (PIT monthly quantities, T-297) into
+  `panel_features.parquet` on `(date, entity_id)`. The joined panel is what
+  stages (a)/(b) read, so the `w7_quantities` source group (added to
+  `forecaster_sources.SOURCE_GROUPS` in T-309) is really present there.
+  Panels without W7 placeholder columns (e.g. the 12-08 panel) are
+  unaffected (the feature matrix only picks columns that exist, and the
+  default engine on the current panel is unchanged).
 - **Stage (a) — forecaster walk-forward.** `python -m
   reality_engine.research.growth_forecaster --engine xgb-gpu --workers 1
   --start 2021-01-01` on the joined panel. XGBoost histogram trees on CUDA
@@ -288,5 +320,16 @@ notebook runs it with `--start 2010-01-01` (set `FORECASTER_START`).
   `export_frames` builds the frames dir from a snapshot + w3 px cache.
 - `colab/placebo_books.json` — the six book specs (hashes verified).
 - `colab/forecaster_gpu.ipynb` — the notebook above.
+- T-312: all three notebooks (`forecaster_gpu.ipynb`,
+  `ar_2010_2020_text.ipynb`, `ar_2010_2020_ocr.ipynb`) resolve the shared
+  Drive `colab` folder via `resolve_colab_dir` (env overrides
+  `REALITY_COLAB_DIR` / `REALITY_COLAB_DRIVE_ROOT`, then MyDrive, then the
+  shortcut-target path — see "Drive folder" above), and forecaster stage 0
+  drops all-NaN W7 placeholder columns before the merge (`drop_w7_placeholders`,
+  see the Stage 0 bullet). The forecaster pin stays `911be8e3`; no repo
+  forecaster code changed.
 - Tests: `reality_engine/tests/test_growth_forecaster_gpu.py`,
-  `reality_engine/tests/test_placebo_batch.py` (tiny synthetic, CPU only).
+  `reality_engine/tests/test_placebo_batch.py` (tiny synthetic, CPU only),
+  `reality_engine/tests/test_colab_notebooks.py` (T-312: execs the marked
+  resolver/stage-0 blocks from the notebook JSON against temp folders and
+  tiny parquets; offline, no Colab imports).
