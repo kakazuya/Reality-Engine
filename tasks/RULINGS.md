@@ -34,7 +34,7 @@
 - Move (5 Dec, to >=10 Jan 2027): laptop `agavaibh` main, PC helper, MSI optional; work only in `C:/Users/warri/Downloads/Info_Diffusion_Model` [check: load_context]; agents via T3 `delegate_task`; parallelise, no avoidable delay. PC: no big local LLM (4 Dec), RAM <=5 GB, no big DB builds on 91%-worn SSD (9 Dec); laptop use fully, no SSD cap while wear <1% (300 TBW; at 1% he decides) [check: ops_gate]. Speech/OCR (4, 17 Nov): Roman Hinglish; Kilo Dots else Haiku. No PostgreSQL. Stores on C: SSD (18 Nov). Never touch `Downloads\Telegram Desktop` or personal Downloads.
 
 ## Never
-- Ask Shivam only (9 Dec) for paid models beyond the ladder, or deleting >50 GB critical data not on Drive that takes >5 h to rebuild; queue intent questions for his desk time. Print or copy keys; never read `D:\Shivam_Private\Manual Dumps` or send it anywhere; put amounts in the repo or decision log. Paid models beyond an approved run: his OK.
+- Ask Shivam only (9 Dec) for paid models beyond the ladder, or deleting >50 GB critical data not on Drive that takes >5 h to rebuild; queue intent questions for his desk time. Never: print or copy keys; read `D:\Shivam_Private\Manual Dumps` or send it anywhere; put amounts in the repo or decision log; use paid models beyond an approved run without his OK.
 
 ## Telling Shivam
 - Replies: plain full sentences, proper Indian English, never Roman Hinglish/Devanagari (10 Nov) or caveman; explain before asking (8 Dec). Reports HTML; lists Excel/PDF; real questions not codes; failures with sample sizes. Ticket truth synced each change (8 Nov) [check: task_board + post-commit hook]. Answer runs: Excel+CSV. No spend reports. Progress: Drive control room hourly; 21:00 thread 'Summary for the project of <date>' (9 Dec).
