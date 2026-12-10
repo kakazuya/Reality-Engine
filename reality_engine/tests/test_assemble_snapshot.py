@@ -352,6 +352,43 @@ def test_isin_entity_segment_aware_a_wins_over_c_prefix(tmp_path):
     assert px_entities <= map_entities  # every px_daily entity has >= 1 isin_entity row
 
 
+def test_isin_entity_carries_px_segment_windows(tmp_path):
+    """T-307 r2: assembled isin_entity stamps valid_from/valid_to = Silo A px window per pair.
+
+    A reused ISIN keeps both segment rows with their own windows; a C-only (unpriced)
+    ISIN keeps NULL windows (open-ended).
+    """
+    w2 = world(tmp_path)
+    a_file = asm.resolve_silo_file(w2["A"], "A")
+    con = duckdb.connect(str(a_file))
+    try:
+        con.executemany("INSERT INTO isin_entity VALUES (?, ?, ?, ?)", [
+            ("INE117B01020", "OLDSEG", "run-a", "isin:INE117B01020:old"),
+            ("INE117B01020", "NEWSEG", "run-a", "isin:INE117B01020:new"),
+        ])
+        con.executemany("INSERT INTO px_daily VALUES (?, ?, ?, ?, ?, ?)", [
+            ("OLDSEG", "2020-01-02", "INE117B01020", 1.0, "run-a", "px:r1"),
+            ("OLDSEG", "2021-12-13", "INE117B01020", 1.0, "run-a", "px:r2"),
+            ("NEWSEG", "2025-03-24", "INE117B01020", 1.0, "run-a", "px:r3"),
+            ("NEWSEG", "2026-01-05", "INE117B01020", 1.0, "run-a", "px:r4"),
+        ])
+    finally:
+        con.close()
+    out = tmp_path / "truth_2026-12-10.duckdb"
+    assert _cli(w2, out) == 0
+    con = duckdb.connect(str(out), read_only=True)
+    try:
+        rows = con.execute(
+            "SELECT entity_id, CAST(valid_from AS VARCHAR), CAST(valid_to AS VARCHAR) "
+            "FROM isin_entity WHERE isin = 'INE117B01020' ORDER BY valid_from").fetchall()
+        rest = con.execute(
+            "SELECT valid_from, valid_to FROM isin_entity WHERE isin = 'INE000201001'").fetchall()
+    finally:
+        con.close()
+    assert rows == [("OLDSEG", "2020-01-02", "2021-12-13"), ("NEWSEG", "2025-03-24", "2026-01-05")]
+    assert rest == [(None, None)]  # C-only ISIN: open-ended windows
+
+
 def _add_old_index_tri(w2):
     con = duckdb.connect(str(w2["old"]))
     try:

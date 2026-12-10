@@ -72,6 +72,7 @@ from pathlib import Path
 
 import duckdb
 
+from reality_engine.identity import entity_for_isin, segment_windows
 from reality_engine.research.build_run import BuildRun
 from reality_engine.scripts.snapshot_research_tables import add_events, add_freshness
 
@@ -742,12 +743,36 @@ def _copy_duck_isin_entity(con, alias: str, cols: list[str]) -> None:
     con.execute(f'CREATE TABLE "isin_entity" AS SELECT * FROM {ref} WHERE {where} ORDER BY {sort_key(cols)}')
 
 
+def _stamp_isin_entity_windows(con) -> None:
+    """valid_from/valid_to on isin_entity = the Silo A px window of each (isin, entity_id) pair.
+
+    T-307 r2: panel merges pick the segment whose window holds the filing date
+    (identity.entity_for_isin), so the assembled map carries the windows. Pairs with no
+    Silo A px rows (C-only unpriced ISINs) stay NULL = open-ended.
+    """
+    cols = [r[0] for r in con.execute('DESCRIBE "isin_entity"').fetchall()]
+    for col in ("valid_from", "valid_to"):
+        if col not in cols:
+            con.execute(f'ALTER TABLE "isin_entity" ADD COLUMN "{col}" DATE')
+    a_tables = {r[0] for r in con.execute(
+        "SELECT table_name FROM information_schema.tables WHERE table_schema='main' "
+        "AND table_catalog='silo_a' AND table_name='px_daily'").fetchall()}
+    if a_tables:
+        con.execute(
+            'UPDATE "isin_entity" i SET valid_from = w.lo, valid_to = w.hi FROM ('
+            'SELECT isin, entity_id, min(CAST(date AS DATE)) AS lo, max(CAST(date AS DATE)) AS hi '
+            'FROM silo_a."px_daily" WHERE isin IS NOT NULL GROUP BY isin, entity_id) w '
+            'WHERE w.isin = i.isin AND w.entity_id = i.entity_id')
+
+
 def _build_merged_isin_entity(con) -> None:
     """Segment-aware isin_entity (F40): Silo A assignments win for priced ISINs, C keeps the rest.
 
     Both sides F15 equity-filtered. Reused ISINs (Silo A assigns two segment entities,
     disjoint px windows) keep both pairs; exact (isin, entity_id) duplicates collapse.
     Column universe = Silo C's; a priced row missing a column gets NULL there.
+    valid_from/valid_to (T-307 r2) stamp each pair's Silo A px window for the panel's
+    time-aware pick.
     """
     silo_tables_seen = {r[0] for r in con.execute(
         "SELECT table_name FROM information_schema.tables WHERE table_schema='main' "
@@ -755,6 +780,7 @@ def _build_merged_isin_entity(con) -> None:
     if "isin_entity" not in silo_tables_seen:
         cols = [r[0] for r in con.execute('DESCRIBE silo_c."isin_entity"').fetchall()]
         _copy_duck_isin_entity(con, "silo_c", cols)
+        _stamp_isin_entity_windows(con)
         return
     c_cols = [r[0] for r in con.execute('DESCRIBE silo_c."isin_entity"').fetchall()]
     a_cols = {r[0] for r in con.execute('DESCRIBE silo_a."isin_entity"').fetchall()}
@@ -769,6 +795,7 @@ def _build_merged_isin_entity(con) -> None:
         f'UNION ALL SELECT {sel_c} FROM silo_c."isin_entity" WHERE {cw} '
         f'AND isin NOT IN (SELECT isin FROM silo_a."isin_entity"))) '
         f'WHERE _rn = 1 ORDER BY {sort_key(c_cols)}')
+    _stamp_isin_entity_windows(con)
 
 
 INDEX_TRI_COLS = ["index_name", "date", "tri", "price", "source", "method", "fetched_at", "run_id", "src_row"]
@@ -807,14 +834,14 @@ def _copy_merged_index_tri(con, old_snapshot: Path, parquet: Path, run_id: str) 
 def _history_entity_maps(con):
     """Segment-aware ISIN -> entity maps for history rows, from the attached silos.
 
-    A side: px_daily (isin, entity_id) windows (reused ISINs keep both segment windows).
-    C side: equity-filtered isin_entity (unpriced ISINs). A wins where it assigns.
+    A side: px_daily (isin, entity_id) windows as identity.segment_windows (reused ISINs
+    keep both segment windows). C side: equity-filtered isin_entity (unpriced ISINs).
+    A wins where it assigns; the pick itself is the shared identity.entity_for_isin.
     """
-    a_windows: dict[str, list[tuple]] = {}
-    for isin, entity, first, last in con.execute(
-            'SELECT isin, entity_id, min(date), max(date) FROM silo_a."px_daily" '
-            'WHERE isin IS NOT NULL GROUP BY isin, entity_id').fetchall():
-        a_windows.setdefault(isin, []).append((entity, first, last))
+    a_rows = con.execute(
+        'SELECT isin, entity_id, min(CAST(date AS DATE)), max(CAST(date AS DATE)) FROM silo_a."px_daily" '
+        'WHERE isin IS NOT NULL GROUP BY isin, entity_id').fetchall()
+    a_windows = segment_windows(a_rows)
     c_map = dict(con.execute(
         'SELECT isin, entity_id FROM silo_c."isin_entity" WHERE '
         + equity_isin_where('silo_c."isin_entity"')).fetchall())
@@ -824,18 +851,9 @@ def _history_entity_maps(con):
 def _hist_entity_for(isin, known_date, a_windows, c_map):
     if not isin:
         return None
-    cands = a_windows.get(isin)
-    if cands:
-        if len(cands) == 1:
-            return cands[0][0]
-        if known_date is not None:
-            for entity, first, last in cands:
-                if first <= known_date <= last:
-                    return entity
-            past = [c for c in cands if c[2] <= known_date]
-            if past:
-                return max(past, key=lambda c: c[2])[0]
-        return max(cands, key=lambda c: c[2])[0]
+    picked = entity_for_isin(a_windows, isin, known_date)
+    if picked is not None:
+        return picked
     if isin in c_map:
         return c_map[isin]
     return f"isin:{isin}"

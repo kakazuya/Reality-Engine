@@ -28,7 +28,7 @@ import duckdb
 import numpy as np
 import pandas as pd
 
-from reality_engine.identity import isin_entity_sql
+from reality_engine.identity import entity_for_isin, isin_entity_sql, isin_entity_windows_sql, segment_windows
 
 IST = timezone(timedelta(hours=5, minutes=30))
 CLOSE_IST_SECONDS = 15 * 3600 + 30 * 60  # 15:30 IST; a filing after this counts next session
@@ -551,7 +551,34 @@ def connect(snapshot: Path, memory_limit: str = "2GB", threads: int = 2) -> duck
 
 
 def _isin_entity(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
+    """Date-blind (isin, entity_id) map. A reused ISIN has one row per segment entity here;
+    dated consumers must use ``_attach_entity`` instead so a filing lands on one segment."""
     return con.execute(isin_entity_sql(con)).df()
+
+
+def _isin_windows(con: duckdb.DuckDBPyConnection) -> dict:
+    """{isin: ((valid_from, valid_to, entity_id), ...)} segment windows (identity.segment_windows)."""
+    rows = con.execute(isin_entity_windows_sql(con)).df()
+    return segment_windows(zip(rows["isin"], rows["entity_id"], rows["valid_from"], rows["valid_to"]))
+
+
+def _attach_entity(df: pd.DataFrame, con: duckdb.DuckDBPyConnection, *, isin_col: str,
+                   date_col: str | None, how: str = "left", out_col: str = "entity_id") -> pd.DataFrame:
+    """Map each row to its segment entity by (isin, filing date) -- the T-307 r2 time-aware merge.
+
+    The day is the IST calendar date of ``date_col`` (known_at_utc values are UTC instants;
+    segment windows are IST trading dates). ``how='left'`` keeps unmapped rows with a NULL
+    entity; ``how='inner'`` drops them. Row count never fans out: a reused ISIN's filing
+    lands on exactly the segment whose window holds its date (identity.entity_for_isin).
+    """
+    windows = _isin_windows(con)
+    days = ist_date(df[date_col]) if date_col else pd.Series([None] * len(df), index=df.index)
+    picked = [entity_for_isin(windows, isin, day)
+              for isin, day in zip(df[isin_col], days)]
+    out = df.assign(**{out_col: picked})
+    if how == "inner":
+        out = out.loc[[e is not None for e in picked]].reset_index(drop=True)
+    return out
 
 
 def _init_price_tables(con: duckdb.DuckDBPyConnection, start: str, end: str) -> pd.DataFrame:
@@ -705,7 +732,7 @@ def build_facts(con: duckdb.DuckDBPyConnection, cal: pd.DataFrame) -> tuple[pd.D
                   r.PaidUpValueOfEquityShareCapital AS pu, r.FaceValueOfEquityShareCapital AS fv
            FROM results_key r WHERE r.period_end >= '2016-01-01'"""
     ).df()
-    raw = raw.merge(_isin_entity(con), left_on="trading_isin", right_on="isin", how="left")
+    raw = _attach_entity(raw, con, isin_col="trading_isin", date_col="known_at_utc", how="left")
     unmapped = int(raw["entity_id"].isna().sum())
     raw = raw.dropna(subset=["entity_id", "period_end", "known_at_utc"])
     raw["avail_date"] = pit_sessions(raw["known_at_utc"], pd.DatetimeIndex(cal["date"])).to_numpy()
@@ -777,7 +804,6 @@ def build_ownership(con: duckdb.DuckDBPyConnection, cal: pd.DataFrame) -> tuple[
     from reality_engine.research.silo_holdings import (
         normalize_person, resolve_insider_entities, validate_insider_values)
 
-    isin_map = _isin_entity(con)
     sessions = pd.DatetimeIndex(cal["date"])
     tables = {r[0] for r in con.execute("SELECT table_name FROM information_schema.tables").fetchall()}
     if "shp_index_clean" not in tables:
@@ -810,7 +836,7 @@ def build_ownership(con: duckdb.DuckDBPyConnection, cal: pd.DataFrame) -> tuple[
         ins["person_norm"] = ins["acquirer_name"].map(normalize_person)
         ins = ins.sort_values(["known_at_utc"], kind="mergesort").drop_duplicates(
             ["isin", "known_at_utc", "securities_value", "transaction_type", "person_norm"], keep="first")
-        ins = ins.merge(isin_map, on="isin", how="inner")
+        ins = _attach_entity(ins, con, isin_col="isin", date_col="known_at_utc", how="inner")
         ins["_day"] = ist_date(ins["known_at_utc"])
         keys = ins[["entity_id", "_day"]].drop_duplicates()
         con.register("_fw_ins_keys", keys)
