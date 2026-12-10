@@ -360,3 +360,7 @@ v2 candidate (rule logged before its run): **P10b-S (W3-0232)**, which passes bo
 | W3-0234 | P10a season-batch surprise sleeve | +41.1% | +17.3% | +30.9% / 1.69 / -14.0% | pass | pass | no (same family as P10b-S, chosen first; event sleeves cannot be independently recomputed yet) |
 
 Ranking each results season's surprises (P10a) fixed P9c's first-come fill (2024-25 +17.3% vs +11.7%). Two books are queued to lock, one per family (orchestrator decision): P10b-S and W3-0233. Both are sleeve books, so the lock waits for the independent checker's score-sleeve support. P10b-S's lock note will state that half of it is v1, whose 2026 path is already known (-9.9%); its 2026 result will be reported per sleeve as well as for the blend.
+
+### Pre-registered 10 Dec 2026 (before the run): smoothed forecaster score in the insider + forecaster family
+
+W2 merged 3-month smoothed scores (`40bf282f`; `score_*_smooth3` = mean of t, t-1, t-2 in `forecaster_scores_stable_truth_2026-12-11.parquet`; top-50 overlap 55% to about 71%). One counted trial: W3-0233's spec exactly, with `score_rev_4q` replaced by `score_rev_4q_smooth3`. It replaces W3-0233 in the lock queue only if, before W3-0233's 2026 look, it (a) passes both halves under the new bar and (b) beats W3-0233 on 2021-25 on CAGR and on Sharpe with a worst fall no deeper (W3-0233: +34.9% / 1.79 / -17.8%). Otherwise W3-0233 stays. The two queued lock specs (W3-0232, W3-0233) are not changed.
