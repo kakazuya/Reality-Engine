@@ -1,4 +1,4 @@
-# STATE: the one live state. Max 4,000 characters, overwrite in place. Last updated 2026-12-10 18:46 IST (Claude)
+# STATE: the one live state. Max 4,000 characters, overwrite in place. Last updated 2026-12-11 04:45 IST (Claude)
 History `docs/state_history/` (previous: `STATE_2026-12-06_1554.md`); method `docs/PILOT3_BLUEPRINT.md`; v2 `docs/V2_SCHEMA_CONTRACT.md`; run ledger `D:/RealityEngine/ledger/ledger.db`.
 
 ## Now
@@ -14,7 +14,7 @@ History `docs/state_history/` (previous: `STATE_2026-12-06_1554.md`); method `do
 2. Factor studies first (5 Dec): map `.scratch/promotable-trading-strategy/`; later T-239, T-229. Ticket 01 merged/pushed: `truth_2026-12-08` + `t260_v5/` (12-05 frozen); WF-08 `mcp:3a43092e` running Prove only; data audit (40 findings) -> W1 rebuild approved; `5741ec2b` -> 12-08. Open: T-264 BSE div, 2 `INE477B`.
 3. T-255: `conftest.py` blocks SQLite writes to live stores; full-suite check not run, open. T-248/W6 SSD: 67 findings; PC 9%/83.1G.
 4. Model pick in RULINGS (T-316). Objective (`tasks/OBJECTIVE.md`): W1: F40 prices, deck readers, ISIN map, 2010+ history merged; `truth_2026-12-12` released (defaults 12-11); W1 handover 11 Dec 03:24 in W1_log (AR bulk PID 26452, deck PID 13120), W2 (`T-279..282`, `T-305/306/314` merged; `T-310` PASS 12/12; `T-311` stable+smooth3), W3 (`factor_loop.py`, `strategy_check.py`, `strategy_cleanroom.py`, `insider_features.py`; `TRIAL_SYNTHESIS.md`), W4 (T-283..288, T-299..303), W5, W7 (`T-315`: round 3 `7c1afc37` unmerged, placebo irreproducible; W7_log HANDOVER).
-5. Heartbeat restarts paid-lane orchestrators by `harness_quota`, hand-over <15% 5h (10 Dec); `usage_report.py` (`docs/HEARTBEAT_MANAGER.md`). W8 Colab `docs/COLAB.md`: AR+forecaster (`T-308`,`T-309` pin `911be8e3`); `T-310`,`T-312`; Drive job queue `colab_jobs.py`; T-313 atoms (`docs/AR_ATOM_CONTRACT.md`): Ember bulk running (P0 first); L4 branch 41c3f99d unchecked.
+5. Orchestration = Blueprint + Tripwire (`docs/ORG_TREE.md`, 11 Dec): orchestrators settled, 55-min heartbeat paused; T-317..T-322 on Ember. W8 Colab `docs/COLAB.md`: AR+forecaster (`T-308`,`T-309` pin `911be8e3`); `T-310`,`T-312`; Drive job queue `colab_jobs.py`; T-313 atoms (`docs/AR_ATOM_CONTRACT.md`): Ember bulk running (P0 first); L4 branch 41c3f99d unchecked.
 
 ## Standing pointers
 Telegram T-214/218: `tasks/handoff/T-214_TG_BUILD_PLAN.md`. Run map `tasks/handoff/T-239_T-229_T-228_runmap_2026-12-05.md`.
