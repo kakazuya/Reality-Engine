@@ -1,6 +1,6 @@
 # Heartbeat manager (Shivam, 8 Dec 2026)
 
-Model: the heartbeat thread runs on Muse Ember 1.1 at max (`opencode/muse-ember-1.1-free`, variant max; Shivam 9 Dec, until 15 Dec).
+Model: current pick in `tasks/RULINGS.md` (Models and keys), lane from `harness_quota.py` (`ember_chain`); effort options: skill `model-ladder`.
 
 The 55-minute scheduled task `heartbeat-55m` (T3, laptop `agavaibh`) keeps caches warm and acts as a maker-checker and task distributor. Its prompt in T3 is the exact instruction; this page states the rules.
 

@@ -1,14 +1,13 @@
 ---
 name: worker-brief-merge
-description: Brief a code worker (T3 delegate_task; until 15 Dec 2026 free Muse Ember 1.1 only, then DeepSeek through OpenCode, Hydrogen through Antigravity, Claude) prescriptively, then review and merge its branch with docs, tests and the review log. Use whenever handing code work to a worker or when a delegated task reports back.
+description: Brief a code worker (T3 delegate_task; model per `tasks/RULINGS.md` Models and keys) prescriptively, then review and merge its branch with docs, tests and the review log. Use whenever handing code work to a worker or when a delegated task reports back.
 ---
 
 # Brief -> review -> merge
 
 ## Choose the worker
-**Free week override (Shivam, 9-10 Dec 2026): until 15 Dec every worker — code, reading, grading, vision — starts on
-free Muse Ember 1.1 at max effort (`harness_quota` `task_chain`: Meta -> OpenCode Go -> OpenCode Zen). No DeepSeek,
-no Hydrogen worker, no other free or paid model without asking Shivam. The ladder below applies again from 16 Dec.**
+**Current worker model: `tasks/RULINGS.md` (Models and keys); lane order: `harness_quota` `task_chain` in
+`reality_engine/scripts/harness_quota.py`. No other model without asking Shivam while RULINGS says so. The ladder below applies again when RULINGS says so.**
 
 Start every worker with T3 Code's `delegate_task` (Shivam 5 Dec 2026; dsh, agy-worker and gemini-worker are retired), with
 `isolation: "worktree"` for code. DeepSeek (`opencode`, `opencode-go/deepseek-v4-pro`) off-peak only (peak Mon-Fri

@@ -1,6 +1,6 @@
 ---
 name: model-ladder
-description: Which model gets a job (9-15 Dec 2026: Muse Ember 1.1 free for most work, no DeepSeek; otherwise Shivam's 26 Nov reasoning ladder, routed through T3 Code since 5 Dec) - free OpenCode Go models for errands, DeepSeek through OpenCode off-peak / Hydrogen through Antigravity in peak, Hydrogen on repeated fails, Opus medium for hard review; Neon medium when Hydrogen high does not finish the job. Use before starting any worker, grader or model call.
+description: Which model gets a job (current pick in `tasks/RULINGS.md` Models and keys; otherwise Shivam's 26 Nov reasoning ladder, routed through T3 Code since 5 Dec) - free OpenCode Go models for errands, DeepSeek through OpenCode off-peak / Hydrogen through Antigravity in peak, Hydrogen on repeated fails, Opus medium for hard review; Neon medium when Hydrogen high does not finish the job. Use before starting any worker, grader or model call.
 ---
 
 # Reasoning ladder (Shivam 26 Nov 2026; his words in `docs/rulings/RULINGS_VERBATIM.md`)
@@ -13,14 +13,10 @@ current sign-ins really have. Settings (model, effort) go in `target.options`.
 ## Free week: 9-15 Dec 2026 (Shivam 9 Dec) - overrides rungs 1-3 below until 15 Dec ends
 
 **Orchestrators (Shivam 10 Dec 03:30 IST):** paid lanes only, chosen by budget: `harness_quota` key `orchestrator` (Claude Sonnet high, Antigravity SV or Neo Hydrogen high, Antigravity Neo `claude-sonnet-5-5` thought_level high), each lane spending its weekly remainder evenly to its reset; hand over below 15% of a 5-hour window (`lanes[].handover`). No Ember orchestrators until Shivam decides. Workers stay on the Ember task chain (9 Dec evening's Claude-for-new-threads rule is superseded).
-- Most work (errands, code to a brief, extraction, grading, reading) goes to **Muse Ember 1.1, free**:
-  `opencode` / `opencode-go/muse-ember-1.1-free` (Go) first, then `opencode/muse-ember-1.1-free` (Zen), whose
-  free tier caps out (10 Dec). Both answered at cost 0 on 9 Dec and pass `free_model_check`. Kilo is not used (Shivam 9 Dec: direct providers only);
-  never the openrouter / tokenharbor / non-free ids. `variant` up to `max`. Also the Muse Code CLI: T3 provider `muse`, model `muse-ember-1.1`
-  (a custom model in T3, since Muse's own catalog comes back empty). Both machines passed a smoke test on 9 Dec: laptop
-  `%LOCALAPPDATA%\Programs\muse\muse.cmd`; PC the same path under `C:\Users\warri`, with a Bitdefender exception for
-  that folder and T3 variable `T3CODE_MUSE_PROBE_TIMEOUT_MS=15000` (Muse starts slowly there). Use it as a second
-  parallel lane beside OpenCode.
+- **Current pick:** `tasks/RULINGS.md` (Models and keys) — do not restate it here. Lane ids, the Muse Code
+  smoke-test paths (`%LOCALAPPDATA%\Programs\muse\muse.cmd` on the laptop, same path under `C:\Users\warri`
+  on the PC, Bitdefender exception, `T3CODE_MUSE_PROBE_TIMEOUT_MS=15000`) and the cost-0/`free_model_check`
+  notes below are how-to detail for whichever lanes `harness_quota.py` returns; never openrouter/tokenharbor ids.
 - **Effort is always max for Muse Ember** (Shivam 9 Dec), on every device, harness and gateway. Pass it explicitly
   on every start, never rely on a default (Muse Code defaults to high):
   - OpenCode Zen / Go ids: `target.options = {"variant": "max"}`
@@ -28,10 +24,9 @@ current sign-ins really have. Settings (model, effort) go in `target.options`.
   - direct CLI runs: `opencode run -m opencode/muse-ember-1.1-free#max ...`; `muse exec --model muse-ember-1.1
     --reasoning-effort max ...` (Muse also has `ultra`; Shivam said max)
   The picker (`harness_quota.py`) returns `maker` (OpenCode) and `maker_alt` (Muse Code), both at max.
-- **Ember fallback order** (Shivam 9 Dec), from `harness_quota.py`; move to the next lane only when one is unavailable:
-  - running tasks (workers): `task_chain` = Meta (Muse Code) -> OpenCode Go -> OpenCode Zen (Go before Zen since 10 Dec: Zen's free tier capped out twice, Go never)
-  - everything else on Ember (heartbeat thread, short calls): `ember_chain` = OpenCode Go -> OpenCode Zen -> Meta
-- **No DeepSeek** until after 15 Dec. No peak/off-peak split this week.
+- **Ember fallback order:** read it from `harness_quota.py` (`task_chain` for workers, `ember_chain` for
+  everything else); move to the next lane only when one is unavailable. Do not restate the order here.
+- **DeepSeek / peak-off-peak this week:** `tasks/RULINGS.md` (Models and keys).
 - **Orchestrator / reviewer** (Shivam 9 Dec correction): `gemini-4-hydrogen` at high through `antigravity_neo` or
   `antigravity` (SV), or `claudeAgent` `claude-sonnet-5-5` at high. No Opus and no Neon as orchestrator until 15 Dec.
 - RAM is free and usage unlimited this week: run independent workers in parallel instead of in sequence.

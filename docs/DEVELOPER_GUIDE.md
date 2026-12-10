@@ -2,7 +2,7 @@
 
 Moved from `AGENTS.md` on 1 Nov 2026 so agents do not load it at every start; checked against the code on 2 Nov (T-045). Look up code with grep/read, or `code-tools` `outline` for one file's symbols, first.
 
-> **Model pick this week (Shivam, 10 Dec 2026): until 15 Dec every worker, reader, grader and vision task runs on free Muse Ember 1.1 at max effort (`harness_quota` `task_chain`), no other free or paid model without asking. Sections below naming DeepSeek, Hydrogen, hy4, Gemini/Gemma or LongCat as a current reader/worker/grader are historical records or apply from 16 Dec, when the ladder in skill `model-ladder` resumes. Paused until 16 Dec.
+> **Model pick: `tasks/RULINGS.md` (Models and keys); lane order: `reality_engine/scripts/harness_quota.py`. Sections below naming older models are historical records or the ladder in skill `model-ladder` — never copy a current pick from them. Retired wording: `docs/rulings/RETIRED.md` (enforced by `doc_gate`); weekly stale proposals: `python -m reality_engine.scripts.stale_sweep`.**
 
 ## 0. Code-vs-doc facts checked at `c0a34a66` (T-263, 7 Dec 2026)
 
