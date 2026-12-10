@@ -115,9 +115,9 @@ def test_t4_fingerprint_env_override(monkeypatch):
 
 def test_unknown_profile_raises():
     with pytest.raises(ValueError):
-        ext.profile_config("l4")
+        ext.profile_config("l99")
     with pytest.raises(ValueError):
-        ext.fingerprint_for_profile("l4")
+        ext.fingerprint_for_profile("l99")
 
 
 # --- memory plan and GPU precondition -----------------------------------------

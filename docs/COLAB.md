@@ -462,6 +462,64 @@ python -m reality_engine.scripts.colab_jobs unassign
   (only env keys land in status files), and no personal details go in
   any request. The queue holds no keys.
 
+### AR extraction on L4 (queue job, T-313)
+
+`reality_engine/colab/jobs/ar_extract_l4.py` (`PROFILE = "l4"` in
+`reality_engine/ingestion/ar_extract_vllm.py`) runs the T-313 AR atom
+extraction end to end as a Drive-queue job on an **L4** runtime: the same
+selected pages and prompt as the Ember main read, chunked into requests
+the funded memory plan can serve. Ember (free) stays the main reader;
+L4 is a second reader only (gateway `colab-l4`, reader
+`ar-extract-vllm-l4`, its own prompt fingerprint, no `read_gate` entry).
+Code changes: `ar_extract_vllm.py` (`profile_config("l4")`,
+`l4_memory_plan`, `check_l4_gpu`, shared `_memory_plan` core also used by
+`t4_memory_plan`), the job script, tests
+`reality_engine/tests/test_ar_extract_l4_job.py`.
+
+- **GPU + memory**: preflight prints GPU name/capability/free memory and
+  refuses anything but an NVIDIA L4 (sm89). Model `Qwen/Qwen3-14B-AWQ`,
+  `dtype="half"`, `kv_cache_dtype="float16"` (fallback
+  `Qwen/Qwen3-8B-AWQ` via `AR_EXTRACT_L4_MODEL_ID`). The plan keeps
+  ~7 GiB free for the OCR process already on the card:
+  `budget = min(free − 0.5 GiB, total − 7 GiB)` becomes
+  `gpu_memory_utilization`; `max_model_len` is capped to the funded KV
+  pool (ceiling 32,768) and the per-request chunk shrinks to fit with the
+  6,144-token completion budget reserved. On a 23 GB card: 16 GB free →
+  pool 22,968 tokens, len 22,968, chunk 40,000, util 0.6723; 12 GB free →
+  14B refused (8B funded); 8 GB free → both refused. Refusal is honest:
+  free memory first (pause/restart OCR), then resubmit.
+- **Inputs/outputs**: input text is the Drive shards the notebook uses
+  (`outputs/ar_text/`, `outputs/ar_ocr/`, `inputs/ar_text_seed/`, found by
+  the content-aware `resolve_colab_dir`). Outputs land in
+  `<colab>/outputs/ar_extract_l4_trial/` (trial) or
+  `.../ar_extract_l4/` (bulk): `shard_*`/`manifest_*` pairs every 40 docs
+  in loader format, plus `heartbeat.json` and `run_log.txt`. Stop by
+  creating `STOP` in the output folder (honoured between chunks,
+  heartbeat → `stopped`) or `colab_jobs stop <job_id>` (SIGTERM); resume
+  by deleting `STOP` and resubmitting (terminal docs skipped). Bulk
+  requires `outputs/ar_extract_l4/GRADE_PASS_L4.json` at the L4
+  fingerprint (60-row non-author grade, R/P/W/J + RECALL bars;
+  `AR_EXTRACT_L4_SKIP_GRADE_GATE=1` overrides deliberately). Pairing:
+  load with `--second-reader-dir` beside the Ember main shards; use
+  `--reverse` (or `--doc-ids FILE`) for a slice disjoint from a
+  front-reading partner.
+- **Submit (Claude main only; this worker submits nothing)** — real CLI
+  syntax: `--base` is a global flag before the subcommand, script args go
+  through repeatable `--arg` (no trailing `--`):
+
+```
+python -m reality_engine.scripts.colab_jobs --base InfoDiffusion_archive/colab submit --script reality_engine/colab/jobs/ar_extract_l4.py@<sha> --job-id ar-l4-smoke --submitted-by claude-main --gpu heavy --pip "vllm>=0.8.5" --arg --mode --arg trial --arg --docs --arg 5
+python -m reality_engine.scripts.colab_jobs --base InfoDiffusion_archive/colab submit --script reality_engine/colab/jobs/ar_extract_l4.py@<sha> --job-id ar-l4-trial --submitted-by claude-main --gpu heavy --pip "vllm>=0.8.5" --arg --mode --arg trial --arg --docs --arg 40
+python -m reality_engine.scripts.colab_jobs --base InfoDiffusion_archive/colab submit --script reality_engine/colab/jobs/ar_extract_l4.py@<sha> --job-id ar-l4-bulk --submitted-by claude-main --gpu heavy --pip "vllm>=0.8.5" --arg --mode --arg bulk
+python -m reality_engine.scripts.colab_jobs --base InfoDiffusion_archive/colab status ar-l4-smoke
+python -m reality_engine.scripts.colab_jobs --base InfoDiffusion_archive/colab logs ar-l4-smoke --tail 100
+python -m reality_engine.scripts.colab_jobs --base InfoDiffusion_archive/colab stop ar-l4-smoke
+```
+
+`--gpu heavy` matters: at most one heavy job runs at a time, so the L4
+job waits behind OCR until the card is free — and the memory plan
+then measures whatever free memory remains.
+
 ### Optional SSH path (documented only — do not enable)
 
 If interactive access is ever needed while units remain: in Colab,

@@ -117,6 +117,11 @@ __all__ = [
     "fingerprint_for_profile", "prompt_fp_for", "t4_memory_plan",
     "check_t4_gpu", "chunk_selected_pages", "estimate_t4_units",
     "write_heartbeat", "stop_requested",
+    "L4_MODEL_ID", "L4_FALLBACK_MODEL_ID", "L4_READ_GATEWAY", "L4_READER",
+    "L4_READ_HARNESS", "L4_DTYPE", "L4_KV_CACHE_DTYPE", "L4_MAX_MODEL_LEN",
+    "L4_MAX_TOKENS", "L4_MAX_NUM_SEQS", "L4_MAX_REQUEST_CHARS",
+    "L4_OCR_RESERVE_BYTES", "L4_SAFETY_BYTES", "effective_l4_model_id",
+    "l4_memory_plan", "check_l4_gpu",
 ]
 
 NOTEBOOK_VERSION = "ar_extract_vllm-2026-12-10.3"
@@ -1680,12 +1685,34 @@ def profile_config(profile: str = "a100") -> dict:
             "model_name": model,
             "prompt_fp": f"{GATE_DOC_TYPE}:{fp}", "fingerprint": fp,
         }
-    raise ValueError(f"unknown profile {profile!r}; choices: 'a100', 't4'")
+    if profile == "l4":
+        model = effective_l4_model_id()
+        fp = fingerprint_for_profile("l4")
+        return {
+            "profile": "l4", "model_id": model, "dtype": L4_DTYPE,
+            "kv_cache_dtype": L4_KV_CACHE_DTYPE,
+            "max_model_len": L4_MAX_MODEL_LEN, "max_tokens": L4_MAX_TOKENS,
+            "max_num_seqs": L4_MAX_NUM_SEQS,
+            "max_request_chars": L4_MAX_REQUEST_CHARS, "reader": L4_READER,
+            "read_gateway": L4_READ_GATEWAY, "read_harness": L4_READ_HARNESS,
+            "model_name": model,
+            "prompt_fp": f"{GATE_DOC_TYPE}:{fp}", "fingerprint": fp,
+        }
+    raise ValueError(f"unknown profile {profile!r}; choices: 'a100', 't4', 'l4'")
 
 
 def _fingerprint_text_for(profile: str) -> str:
     if profile == "a100":
         return _fingerprint_text()
+    if profile == "l4":
+        cfg_model = effective_l4_model_id()
+        return (f"l4\n{cfg_model}\n{NOTEBOOK_VERSION}\n{PROMPT_VERSION}\n"
+                f"dtype={L4_DTYPE}\nkv={L4_KV_CACHE_DTYPE}\n"
+                f"enable_thinking={ENABLE_THINKING}\nreasoning_effort={REASONING_EFFORT}\n"
+                f"max_chunk_chars={MAX_CHUNK_CHARS}\nmax_request_chars={L4_MAX_REQUEST_CHARS}\n"
+                f"max_model_len={L4_MAX_MODEL_LEN}\nmax_tokens={L4_MAX_TOKENS}\n"
+                f"selector={DEFAULT_SELECTOR_CONFIG}:{SELECTOR_CONFIGS[DEFAULT_SELECTOR_CONFIG]}\n"
+                f"{SYSTEM_PROMPT}\n{USER_TEMPLATE_HEAD}\n{','.join(ALL_MEASURES)}")
     cfg_model = effective_t4_model_id()
     return (f"t4\n{cfg_model}\n{NOTEBOOK_VERSION}\n{PROMPT_VERSION}\n"
             f"dtype={T4_DTYPE}\nkv={T4_KV_CACHE_DTYPE}\n"
@@ -1702,13 +1729,72 @@ def fingerprint_for_profile(profile: str = "a100") -> str:
     hashes its own model/serving/chunking config so a grade for one
     profile never counts for the other. The T4 fingerprint is provenance
     only: it is deliberately not wired into read_gate (second reader)."""
-    if profile not in ("a100", "t4"):
-        raise ValueError(f"unknown profile {profile!r}; choices: 'a100', 't4'")
+    if profile not in ("a100", "t4", "l4"):
+        raise ValueError(f"unknown profile {profile!r}; choices: 'a100', 't4', 'l4'")
     return hashlib.sha256(_fingerprint_text_for(profile).encode("utf-8")).hexdigest()[:12]
 
 
 def prompt_fp_for(profile: str = "a100") -> str:
     return f"{GATE_DOC_TYPE}:{fingerprint_for_profile(profile)}"
+
+
+def _memory_plan(total_bytes: int, free_bytes: int, *, model: str,
+                 weights_map: dict, kv_map: dict, cap_bytes: int | None,
+                 reserve_bytes: int, safety_bytes: int, ceiling_len: int,
+                 max_tokens: int, max_chunk_chars: int, min_chunk_chars: int,
+                 chars_per_token: float, head_chars: int,
+                 fallback_model: str, fallback_env: str) -> dict:
+    """Shared funded-memory arithmetic for the T4 and L4 profiles: vLLM
+    budget from FREE memory, serving length capped to what the KV pool
+    funds, chunk shrunk to fit with the completion budget reserved,
+    honest refusal below the minimum viable config. Pure (no torch)."""
+    import math
+
+    weights = weights_map.get(model, max(weights_map.values()))
+    kv_bpt = kv_map.get(model, kv_map[T4_MODEL_ID])
+    caps = [int(free_bytes) - int(safety_bytes),
+            int(total_bytes) - int(reserve_bytes)]
+    if cap_bytes is not None:
+        caps.append(int(cap_bytes))
+    budget = min(caps)
+    kv_bytes = int(budget) - int(weights)
+    pool_tokens = kv_bytes // kv_bpt if kv_bytes > 0 else 0
+    capped_len = min(int(ceiling_len), pool_tokens)
+    head_tokens = math.ceil(head_chars / chars_per_token)
+    chunk_chars = int((capped_len - max_tokens) * chars_per_token
+                      - head_chars)
+    chunk_chars = min(chunk_chars, int(max_chunk_chars))
+    min_model_len = (int(max_tokens) + head_tokens
+                     + math.ceil(min_chunk_chars / chars_per_token))
+    ok = (kv_bytes > 0 and capped_len >= min_model_len
+          and chunk_chars >= int(min_chunk_chars))
+    util = (budget / float(total_bytes)) if total_bytes else 0.0
+    util = max(0.0, min(0.95, util))
+    reason = ""
+    if not ok:
+        fallback = (f"use {fallback_model} ({fallback_env})"
+                    if model != fallback_model
+                    else "free the OCR process, then retry")
+        reason = (f"free {int(free_bytes)/1e9:.2f} GB cannot fund {model} "
+                  f"(est. weights {weights/1e9:.1f} GB, vLLM budget "
+                  f"{max(budget, 0)/1e9:.2f} GB leaves a KV pool of "
+                  f"{pool_tokens} tokens; minimum viable serving needs "
+                  f"{min_model_len} tokens: {max_tokens} completion + "
+                  f"{head_tokens} head + {min_chunk_chars} chars of "
+                  f"chunk); {fallback}")
+    return {
+        "model_id": model, "ok": ok, "reason": reason,
+        "total_bytes": int(total_bytes), "free_bytes": int(free_bytes),
+        "weights_est_bytes": int(weights),
+        "budget_bytes": int(max(budget, 0)),
+        "kv_est_bytes": int(max(kv_bytes, 0)) if ok else 0,
+        "kv_bytes_per_token": int(kv_bpt),
+        "kv_pool_tokens": int(pool_tokens),
+        "max_model_len": int(capped_len),
+        "max_request_chars": int(chunk_chars),
+        "min_model_len": int(min_model_len),
+        "gpu_memory_utilization": round(util, 4) if ok else 0.0,
+    }
 
 
 def t4_memory_plan(total_bytes: int, free_bytes: int,
@@ -1733,54 +1819,16 @@ def t4_memory_plan(total_bytes: int, free_bytes: int,
     ``utilization`` is the value to pass as vLLM
     ``gpu_memory_utilization`` (fraction of TOTAL). ``max_model_len`` /
     ``max_request_chars`` are only valid when ``ok`` is true."""
-    import math
-
-    model = model_id or effective_t4_model_id()
-    weights = T4_WEIGHTS_EST_BYTES.get(
-        model, max(T4_WEIGHTS_EST_BYTES.values()))
-    kv_bpt = T4_KV_BYTES_PER_TOKEN.get(
-        model, T4_KV_BYTES_PER_TOKEN[T4_MODEL_ID])
-    budget = min(int(free_bytes) - T4_SAFETY_BYTES, T4_MAX_VLLM_BYTES,
-                 int(total_bytes) - T4_OCR_RESERVE_BYTES)
-    kv_bytes = int(budget) - int(weights)
-    pool_tokens = kv_bytes // kv_bpt if kv_bytes > 0 else 0
-    capped_len = min(T4_MAX_MODEL_LEN, pool_tokens)
-    head_chars = len(USER_TEMPLATE_HEAD)
-    head_tokens = math.ceil(head_chars / T4_CHARS_PER_TOKEN)
-    chunk_chars = int((capped_len - T4_MAX_TOKENS) * T4_CHARS_PER_TOKEN
-                      - head_chars)
-    chunk_chars = min(chunk_chars, T4_MAX_REQUEST_CHARS)
-    min_model_len = (T4_MAX_TOKENS + head_tokens
-                     + math.ceil(T4_MIN_CHUNK_CHARS / T4_CHARS_PER_TOKEN))
-    ok = (kv_bytes > 0 and capped_len >= min_model_len
-          and chunk_chars >= T4_MIN_CHUNK_CHARS)
-    util = (budget / float(total_bytes)) if total_bytes else 0.0
-    util = max(0.0, min(0.95, util))
-    reason = ""
-    if not ok:
-        fallback = (f"use {T4_FALLBACK_MODEL_ID} (AR_EXTRACT_T4_MODEL_ID)"
-                    if model != T4_FALLBACK_MODEL_ID
-                    else "free the OCR process, then retry")
-        reason = (f"free {int(free_bytes)/1e9:.2f} GB cannot fund {model} "
-                  f"(est. weights {weights/1e9:.1f} GB, vLLM budget "
-                  f"{max(budget, 0)/1e9:.2f} GB leaves a KV pool of "
-                  f"{pool_tokens} tokens; minimum viable serving needs "
-                  f"{min_model_len} tokens: {T4_MAX_TOKENS} completion + "
-                  f"{head_tokens} head + {T4_MIN_CHUNK_CHARS} chars of "
-                  f"chunk); {fallback}")
-    return {
-        "model_id": model, "ok": ok, "reason": reason,
-        "total_bytes": int(total_bytes), "free_bytes": int(free_bytes),
-        "weights_est_bytes": int(weights),
-        "budget_bytes": int(max(budget, 0)),
-        "kv_est_bytes": int(max(kv_bytes, 0)) if ok else 0,
-        "kv_bytes_per_token": int(kv_bpt),
-        "kv_pool_tokens": int(pool_tokens),
-        "max_model_len": int(capped_len),
-        "max_request_chars": int(chunk_chars),
-        "min_model_len": int(min_model_len),
-        "gpu_memory_utilization": round(util, 4) if ok else 0.0,
-    }
+    return _memory_plan(
+        total_bytes, free_bytes, model=model_id or effective_t4_model_id(),
+        weights_map=T4_WEIGHTS_EST_BYTES, kv_map=T4_KV_BYTES_PER_TOKEN,
+        cap_bytes=T4_MAX_VLLM_BYTES, reserve_bytes=T4_OCR_RESERVE_BYTES,
+        safety_bytes=T4_SAFETY_BYTES, ceiling_len=T4_MAX_MODEL_LEN,
+        max_tokens=T4_MAX_TOKENS, max_chunk_chars=T4_MAX_REQUEST_CHARS,
+        min_chunk_chars=T4_MIN_CHUNK_CHARS,
+        chars_per_token=T4_CHARS_PER_TOKEN, head_chars=len(USER_TEMPLATE_HEAD),
+        fallback_model=T4_FALLBACK_MODEL_ID,
+        fallback_env="AR_EXTRACT_T4_MODEL_ID")
 
 
 def check_t4_gpu(name: str, major: int, minor: int) -> tuple[bool, str]:
@@ -1854,6 +1902,72 @@ def write_heartbeat(path: str | Path, **fields: Any) -> dict:
 def stop_requested(stop_path: str | Path) -> bool:
     """True when the driver has dropped the stop file for the T4 runner."""
     return Path(stop_path).is_file()
+
+
+# --------------------------------------------------------------------------- #
+# L4 queue-job profile (T-313, 10 Dec 2026): the same second-reader machinery
+# as T4 over the Drive job queue. An L4 (sm89, ~23 GB) usually already runs
+# the OCR worker (~7 GB on the card), so the vLLM budget keeps a 7 GiB OCR
+# reserve: budget = min(free - 0.5 GiB safety, total - 7 GiB reserve) with
+# NO hard cap like the T4's 13.5 GB. Same model and conservative weights/KV
+# arithmetic as T4 (11.7 GB est. for 14B-AWQ incl. the measured T4 runtime
+# overhead; 163,840 B/token float16 KV) - the L4 simply funds a larger pool.
+# Serving length is capped to the funded pool and the per-request chunk
+# shrunk to fit, exactly as T4; below the minimum viable config the plan
+# refuses. Ember stays the main reader; L4 is a second reader (no
+# read_gate entry), reading the SAME selected pages chunked.
+# --------------------------------------------------------------------------- #
+
+L4_READER = "ar-extract-vllm-l4"
+L4_READ_GATEWAY = "colab-l4"
+L4_READ_HARNESS = "reality_engine/colab/jobs/ar_extract_l4.py (vLLM offline LLM.chat, Drive queue job)"
+L4_MODEL_ID = "Qwen/Qwen3-14B-AWQ"
+L4_FALLBACK_MODEL_ID = "Qwen/Qwen3-8B-AWQ"
+L4_DTYPE = "half"  # brief-mandated; matches the T4 serving config
+L4_KV_CACHE_DTYPE = "float16"  # vLLM 0.35 spelling; "fp16" is rejected at load
+L4_MAX_MODEL_LEN = 32768  # serving ceiling; l4_memory_plan caps per free memory
+L4_MAX_TOKENS = MAX_TOKENS
+L4_MAX_NUM_SEQS = 4
+L4_MAX_REQUEST_CHARS = 40000  # ceiling; the plan shrinks it to fit the cap
+L4_OCR_RESERVE_BYTES = 7 * 1024 ** 3  # ~7 GB stays free for the OCR process
+L4_SAFETY_BYTES = 512 * 1024 * 1024
+
+
+def effective_l4_model_id() -> str:
+    """L4 model that will serve (env AR_EXTRACT_L4_MODEL_ID wins)."""
+    return (os.environ.get("AR_EXTRACT_L4_MODEL_ID") or L4_MODEL_ID).strip()
+
+
+def l4_memory_plan(total_bytes: int, free_bytes: int,
+                   model_id: str | None = None) -> dict:
+    """Pure L4 memory arithmetic (no torch), via the shared ``_memory_plan``:
+    budget from FREE memory with total-7 GiB as the cap (no hard byte cap),
+    ``max_model_len = min(L4_MAX_MODEL_LEN, kv_pool_tokens)``, chunk shrunk
+    to fit with the completion budget reserved, honest refusal below the
+    minimum viable config. ``gpu_memory_utilization`` is the value to pass
+    to vLLM (fraction of TOTAL); len/chunk are valid only when ``ok``."""
+    return _memory_plan(
+        total_bytes, free_bytes, model=model_id or effective_l4_model_id(),
+        weights_map=T4_WEIGHTS_EST_BYTES, kv_map=T4_KV_BYTES_PER_TOKEN,
+        cap_bytes=None, reserve_bytes=L4_OCR_RESERVE_BYTES,
+        safety_bytes=L4_SAFETY_BYTES, ceiling_len=L4_MAX_MODEL_LEN,
+        max_tokens=L4_MAX_TOKENS, max_chunk_chars=L4_MAX_REQUEST_CHARS,
+        min_chunk_chars=T4_MIN_CHUNK_CHARS,
+        chars_per_token=T4_CHARS_PER_TOKEN, head_chars=len(USER_TEMPLATE_HEAD),
+        fallback_model=L4_FALLBACK_MODEL_ID,
+        fallback_env="AR_EXTRACT_L4_MODEL_ID")
+
+
+def check_l4_gpu(name: str, major: int, minor: int) -> tuple[bool, str]:
+    """L4 profile precondition: an NVIDIA L4 (sm89) and nothing else. The
+    job prints name/capability/free memory first, then aborts via this
+    check (the funded-memory assumptions above hold only there)."""
+    label = str(name or "")
+    if "l4" not in label.lower():
+        return False, f"profile l4 requires an L4 GPU, got {label!r}; pick the L4 runtime"
+    if (int(major), int(minor)) != (8, 9):
+        return False, f"profile l4 requires sm89, got sm{int(major)}{int(minor)} ({label}); pick the L4 runtime"
+    return True, f"{label} sm{major}{minor} ok for profile l4"
 
 
 # --------------------------------------------------------------------------- #

@@ -218,6 +218,42 @@ no `read_gate` entry. Runbook: `docs/COLAB.md` (T4 subsection).
   ~220 docs/h, P0 (~790) ~3.6 h / ~18 units at 5 units/h — trial
   measurement replaces both.
 
+## L4 queue-job second reader (T-313, 10 Dec 2026)
+
+Ember (free) is the main reader. The Colab **L4** profile
+(`PROFILE = "l4"` in `ar_extract_vllm.py`, run as the Drive-queue job
+`reality_engine/colab/jobs/ar_extract_l4.py`) is a second reader only,
+like T4 but submitted pinned by SHA through `colab_jobs.py` instead of
+driven from a notebook cell. Runbook: `docs/COLAB.md` (L4 subsection).
+
+- **Serving**: NVIDIA L4 (sm89, ~23 GB) only — preflight refuses
+  anything else. `Qwen/Qwen3-14B-AWQ` (fallback `Qwen/Qwen3-8B-AWQ` via
+  `AR_EXTRACT_L4_MODEL_ID`), `dtype="half"`, `kv_cache_dtype="float16"`,
+  `max_num_seqs=4`. `l4_memory_plan` keeps ~7 GiB free for the OCR
+  process on the same card (`budget = min(free − 0.5 GiB, total − 7 GiB)`),
+  caps `max_model_len` (ceiling 32,768) to the funded KV pool and shrinks
+  the per-request chunk to fit with the completion budget reserved;
+  below the minimum viable pool it refuses to start. The plan arithmetic
+  is the shared `_memory_plan` core the T4 plan also uses (T4 numbers
+  unchanged; A100 fingerprint byte-identical).
+- **Same pages, chunked requests**: selected pages are split into
+  plan-sized requests (`chunk_selected_pages` via
+  `extract_documents(max_request_chars=)`) and replies merged before the
+  gates run once per doc, so page delivery and two-reader pairing are
+  identical to the Ember read. Order is priority (P0 first) by default;
+  `--reverse` reads from the back for a slice disjoint from a
+  front-reading Ember, `--doc-ids FILE` restricts to listed docs.
+- **Provenance**: `reader=ar-extract-vllm-l4`, `read_gateway=colab-l4`,
+  `read_model=colab-l4/<model>`, prompt fingerprint
+  `fingerprint_for_profile("l4")` (separate from A100/T4; no `read_gate`
+  entry). Background-safe entry (`__main__` guard, vLLM spawn-safe);
+  outputs `outputs/ar_extract_l4_trial/` / `outputs/ar_extract_l4/` with
+  `heartbeat.json`, `run_log.txt`, loader-format shards/manifests every
+  40 docs, `STOP` honoured between chunks, resume skipping terminal
+  docs. Shards load as the second reader via `--second-reader-dir`.
+  Bulk requires `GRADE_PASS_L4.json` at the L4 fingerprint in the bulk
+  output folder (same R/P/W/J + RECALL bars as the grade gate below).
+
 ## Grade gate v2: precision **and** recall
 
 Bulk runs need the Drive marker at the current fingerprint with **both**:
