@@ -571,8 +571,11 @@ def attach_fy_features(grid: pd.DataFrame, fy_lines: pd.DataFrame,
     """Add FY features/targets (see module docstring) to every grid row.
 
     Rows are never dropped: an entity/date with no known FY line keeps NaN
-    FY features. `known_date_4q`/`known_date_8q` are the max known_at over
-    the metrics present for the realising FY (NaT when absent).
+    FY features. Fiscal years are keyed by their actual `fy_end` date; the
+    previous/next FY is the line ending ~1 year before/after (within 45
+    days), so March and December year-ends never collide. `known_date_4q`/
+    `known_date_8q` are the max known_at over the metrics present for the
+    realising FY (NaT when absent).
     """
     out = grid.reset_index(drop=True).copy()
     out["date"] = pd.to_datetime(out["date"]).dt.normalize()
@@ -581,41 +584,34 @@ def attach_fy_features(grid: pd.DataFrame, fy_lines: pd.DataFrame,
     cols = ["ttm_rev_yoy", "ttm_pat_yoy_rec", "rev_accel", "pat_accel",
             "pat_margin_rec", "pat_margin_chg", "log_ttm_rev",
             "fy_rev_g1", "fy_rev_g2", "fy_pat_g1", "fy_pat_g2",
-            "fy_rev0", "fy_pat0", "fy_end0_rev", "fy_end0_pat",
+            "fy_rev0", "fy_pat0",
             "target_rev_4q", "target_pat_4q", "target_rev_8q", "target_pat_8q",
             "naive_rev_4q", "naive_pat_4q", "naive_rev_8q", "naive_pat_8q"]
     for c in cols:
         out[c] = np.nan
-    out["known_date_4q"] = pd.NaT
-    out["known_date_8q"] = pd.NaT
-    out["known_date_4q_rev"] = pd.NaT
-    out["known_date_4q_pat"] = pd.NaT
-    out["known_date_8q_rev"] = pd.NaT
-    out["known_date_8q_pat"] = pd.NaT
+    for c in ("fy_end0_rev", "fy_end0_pat", "known_date_4q", "known_date_8q",
+              "known_date_4q_rev", "known_date_4q_pat", "known_date_8q_rev", "known_date_8q_pat"):
+        out[c] = pd.Series(pd.NaT, index=out.index, dtype="datetime64[ns]")
     out["basis_chosen"] = ""
-    for _dc in ("fy_end0_rev", "fy_end0_pat", "known_date_4q", "known_date_8q",
-                "known_date_4q_rev", "known_date_4q_pat", "known_date_8q_rev", "known_date_8q_pat"):
-        out[_dc] = pd.to_datetime(out[_dc])
     if fy_lines is None or fy_lines.empty or n == 0:
         return out.sort_values(["date", "entity_id"]).reset_index(drop=True)
 
     lines = fy_lines.copy()
     lines["known_at"] = pd.to_datetime(lines["known_at"]).dt.normalize()
-    lines["fy_year"] = pd.to_datetime(lines["fy_end"]).dt.year.astype(int)
+    lines["fy_end"] = pd.to_datetime(lines["fy_end"]).dt.normalize()
+    lines = lines.dropna(subset=["fy_end", "known_at"])
     series: dict[tuple[str, str], dict[str, dict]] = {}
     for (ent, basis), g in lines.groupby(["entity_id", "basis"], sort=False):
         ent_s = {}
         for metric in ("rev", "pat"):
-            gm = g[g["metric"] == metric].sort_values("fy_year")
+            gm = g[g["metric"] == metric].sort_values("fy_end")
+            by_end = {pd.Timestamp(fe): (float(v), pd.Timestamp(k)) for fe, v, k in
+                      zip(gm["fy_end"], pd.to_numeric(gm["value"], errors="coerce"), gm["known_at"])}
             ent_s[metric] = {
-                "years": gm["fy_year"].to_numpy(dtype=int),
+                "ends": gm["fy_end"].to_numpy(dtype="datetime64[ns]"),
                 "vals": pd.to_numeric(gm["value"], errors="coerce").to_numpy(dtype=float),
                 "known": gm["known_at"].to_numpy(dtype="datetime64[ns]"),
-                "by_year": {int(y): (float(v), pd.Timestamp(k)) for y, v, k in
-                            zip(gm["fy_year"], pd.to_numeric(gm["value"], errors="coerce"),
-                                gm["known_at"])},
-                "fy_end_by_year": {int(y): pd.Timestamp(fe) for y, fe in
-                                   zip(gm["fy_year"], pd.to_datetime(gm["fy_end"]))},
+                "by_end": by_end,
             }
         series[(str(ent), str(basis))] = ent_s
 
@@ -628,45 +624,53 @@ def attach_fy_features(grid: pd.DataFrame, fy_lines: pd.DataFrame,
     for lo, hi in zip(bounds[:-1], bounds[1:]):
         pos_by_ent[sorted_ents[lo]] = order[lo:hi]
 
-    def _last_known(s: dict, t_ns: int):
-        """(fy_year, value, known_at) of latest FY with known_at <= t, or None."""
-        known = s["known"]
-        if len(known) == 0:
-            return None
-        # known_at need not be monotone in fy_year; scan is fine (<= ~20 FYs)
+    def _offset_end(s: dict, fy_end: pd.Timestamp, years: int):
+        """(value, known_at) of the FY ending ~`years` after fy_end (within 45d), or None."""
+        target = fy_end + pd.DateOffset(years=int(years))
+        hit = s["by_end"].get(target)
+        if hit is not None:
+            return hit
         best = None
-        for y, v, k in zip(s["years"], s["vals"], known):
-            if int(k) <= t_ns and np.isfinite(v):
-                if best is None or int(y) > best[0]:
-                    best = (int(y), float(v), pd.Timestamp(int(k), unit="ns"))
-        return best
+        for end, hit in s["by_end"].items():
+            delta = abs((end - target).days)
+            if delta <= 45 and (best is None or delta < best[0]):
+                best = (delta, hit)
+        return best[1] if best else None
 
-    def _growth(s: dict, y0: int, kind: str):
-        """(g1, g2) for FY y0 vs y0-1 and y0-2 (consecutive years required)."""
-        by = s["by_year"]
-        if y0 not in by or (y0 - 1) not in by:
+    def _last_known(s: dict, t_ns: int):
+        """(fy_end, value, known_at) of latest-ending FY with known_at <= t, or None."""
+        best = None
+        for end_ns, v, k in zip(s["ends"], s["vals"], s["known"]):
+            if int(k) <= t_ns and np.isfinite(v):
+                if best is None or int(end_ns) > best[0]:
+                    best = (int(end_ns), float(v), pd.Timestamp(int(k), unit="ns"))
+        if best is None:
+            return None
+        return pd.Timestamp(best[0], unit="ns"), best[1], best[2]
+
+    def _growth(s: dict, fy0_end: pd.Timestamp, kind: str, rev_s: dict):
+        """(g1, g2): growth into fy0_end vs 1y/2y earlier FY (consecutive required)."""
+        cur = s["by_end"].get(fy0_end)
+        prev = _offset_end(s, fy0_end, -1)
+        if cur is None or prev is None:
             return np.nan, np.nan
-        v0, _ = by[y0]
-        v1, _ = by[y0 - 1]
+        v0, v1 = cur[0], prev[0]
+        prev2 = _offset_end(s, fy0_end, -2)
         if kind == "rev":
             g1 = v0 / v1 - 1.0 if v1 > 0 else np.nan
-            g2 = np.nan
-            if (y0 - 2) in by and by[y0 - 2][0] > 0:
-                g2 = v1 / by[y0 - 2][0] - 1.0
+            g2 = v1 / prev2[0] - 1.0 if (prev2 is not None and prev2[0] > 0 and np.isfinite(g1)) else np.nan
             return g1, g2
-        # pat growth needs the rev series of the earlier FY for the floor;
-        # caller passes rev by_year through closure variable _rev_by_year.
-        g1 = _pat_growth(v0, v1, _rev_by_year.get(y0 - 1, (np.nan, None))[0])
+        rev_prev = _offset_end(rev_s, fy0_end, -1)
+        g1 = _pat_growth(v0, v1, rev_prev[0] if rev_prev else np.nan)
         g2 = np.nan
-        if (y0 - 2) in by:
-            g2 = _pat_growth(v1, by[y0 - 2][0], _rev_by_year.get(y0 - 2, (np.nan, None))[0])
+        if prev2 is not None:
+            rev_prev2 = _offset_end(rev_s, fy0_end, -2)
+            g2 = _pat_growth(v1, prev2[0], rev_prev2[0] if rev_prev2 else np.nan)
         return g1, g2
 
-    _rev_by_year: dict = {}
     for ent, pos in pos_by_ent.items():
         sw = switch.get(ent)
-        ent_dates = dates[pos]
-        for row_i, t_ns in zip(pos, ent_dates):
+        for row_i, t_ns in zip(pos, dates[pos]):
             t = pd.Timestamp(int(t_ns), unit="ns")
             basis = "Consolidated" if (sw is not None and sw <= t) else "Standalone"
             out.at[row_i, "basis_chosen"] = basis
@@ -674,18 +678,15 @@ def attach_fy_features(grid: pd.DataFrame, fy_lines: pd.DataFrame,
             if ent_s is None:
                 continue
             rev_s, pat_s = ent_s["rev"], ent_s["pat"]
-            _rev_by_year.clear()
-            _rev_by_year.update(rev_s["by_year"])
             rev0 = _last_known(rev_s, int(t_ns))
             pat0 = _last_known(pat_s, int(t_ns))
             rev_stale = rev0 is None or (t - rev0[2]).days > STALE_DAYS
             pat_stale = pat0 is None or (t - pat0[2]).days > STALE_DAYS
             g1r = g2r = g1p = g2p = np.nan
             if rev0 is not None and not rev_stale:
-                y0 = rev0[0]
-                out.at[row_i, "fy_end0_rev"] = rev_s["fy_end_by_year"].get(y0, fy_end_ts(y0))
+                out.at[row_i, "fy_end0_rev"] = rev0[0]
                 out.at[row_i, "fy_rev0"] = rev0[1]
-                g1r, g2r = _growth(rev_s, y0, "rev")
+                g1r, g2r = _growth(rev_s, rev0[0], "rev", rev_s)
                 out.at[row_i, "ttm_rev_yoy"] = g1r
                 out.at[row_i, "fy_rev_g1"] = g1r
                 out.at[row_i, "fy_rev_g2"] = g2r
@@ -694,36 +695,33 @@ def attach_fy_features(grid: pd.DataFrame, fy_lines: pd.DataFrame,
                 if rev0[1] > 0:
                     out.at[row_i, "log_ttm_rev"] = float(np.log(rev0[1]))
             if pat0 is not None and not pat_stale:
-                y0 = pat0[0]
-                out.at[row_i, "fy_end0_pat"] = pat_s["fy_end_by_year"].get(y0, fy_end_ts(y0))
+                out.at[row_i, "fy_end0_pat"] = pat0[0]
                 out.at[row_i, "fy_pat0"] = pat0[1]
-                g1p, g2p = _growth(pat_s, y0, "pat")
+                g1p, g2p = _growth(pat_s, pat0[0], "pat", rev_s)
                 out.at[row_i, "ttm_pat_yoy_rec"] = g1p
                 out.at[row_i, "fy_pat_g1"] = g1p
                 out.at[row_i, "fy_pat_g2"] = g2p
                 if np.isfinite(g1p) and np.isfinite(g2p):
                     out.at[row_i, "pat_accel"] = g1p - g2p
-                rev_at_pat_fy = rev_s["by_year"].get(y0, (np.nan, None))[0]
-                rev_prev_at_pat_fy = rev_s["by_year"].get(y0 - 1, (np.nan, None))[0]
-                if np.isfinite(rev_at_pat_fy) and rev_at_pat_fy > 0:
-                    margin = pat0[1] / rev_at_pat_fy
+                rev_at_pat = rev_s["by_end"].get(pat0[0])
+                rev_prev_pat = _offset_end(rev_s, pat0[0], -1)
+                pat_prev = _offset_end(pat_s, pat0[0], -1)
+                if rev_at_pat is not None and rev_at_pat[0] > 0 and np.isfinite(rev_at_pat[0]):
+                    margin = pat0[1] / rev_at_pat[0]
                     out.at[row_i, "pat_margin_rec"] = margin
-                    if np.isfinite(rev_prev_at_pat_fy) and rev_prev_at_pat_fy > 0 \
-                            and (y0 - 1) in pat_s["by_year"]:
-                        prev_margin = pat_s["by_year"][y0 - 1][0] / rev_prev_at_pat_fy
-                        out.at[row_i, "pat_margin_chg"] = margin - prev_margin
-            # naive baselines (last FY growth carried forward)
+                    if rev_prev_pat is not None and pat_prev is not None \
+                            and rev_prev_pat[0] > 0 and np.isfinite(rev_prev_pat[0]):
+                        out.at[row_i, "pat_margin_chg"] = margin - pat_prev[0] / rev_prev_pat[0]
             if np.isfinite(g1r):
                 out.at[row_i, "naive_rev_4q"] = g1r
                 out.at[row_i, "naive_rev_8q"] = (1.0 + min(max(g1r, -0.8), 2.0)) ** 2 - 1.0
             if np.isfinite(g1p):
                 out.at[row_i, "naive_pat_4q"] = g1p
                 out.at[row_i, "naive_pat_8q"] = 2.0 * min(max(g1p, -1.0), 2.0)
-            # targets
             for horizon, step in (("4q", 1), ("8q", 2)):
                 knowns = []
                 if rev0 is not None and not rev_stale:
-                    tgt = rev_s["by_year"].get(rev0[0] + step)
+                    tgt = _offset_end(rev_s, rev0[0], step)
                     if tgt is not None and np.isfinite(tgt[0]):
                         kd = tgt[1]
                         out.at[row_i, f"known_date_{horizon}_rev"] = kd
@@ -731,12 +729,12 @@ def attach_fy_features(grid: pd.DataFrame, fy_lines: pd.DataFrame,
                         if kd > t and rev0[1] > 0:
                             out.at[row_i, f"target_rev_{horizon}"] = tgt[0] / rev0[1] - 1.0
                 if pat0 is not None and not pat_stale:
-                    tgt = pat_s["by_year"].get(pat0[0] + step)
+                    tgt = _offset_end(pat_s, pat0[0], step)
                     if tgt is not None and np.isfinite(tgt[0]):
                         kd = tgt[1]
                         out.at[row_i, f"known_date_{horizon}_pat"] = kd
                         knowns.append(kd)
-                        rev_at_pat0 = rev_s["by_year"].get(pat0[0], (np.nan, None))[0]
+                        rev_at_pat0 = rev_s["by_end"].get(pat0[0], (np.nan, None))[0]
                         if kd > t and np.isfinite(rev_at_pat0) and rev_at_pat0 > 0:
                             denom = max(abs(pat0[1]), PAT_FLOOR * rev_at_pat0)
                             if denom > 0:
