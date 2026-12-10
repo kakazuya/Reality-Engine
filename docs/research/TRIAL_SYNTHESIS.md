@@ -471,3 +471,20 @@ The re-check (task cdbe6eab) found amendment 1 implemented exactly but still lea
 
 ### Plan 12 amendment 2, correction (10 Dec 2026, before any Plan 12 run; only coverage counts seen, no outcome)
 Rule (d) as worded ("any kind") also trips on every dividend: `corp_action.factor` is null for all 22,408 dividends, 690 rights and 224 restructures since 2014, so it blanked 48% of holdout rows and 70-79% of recent rows. That was a wording error; the defect mechanism found was share-count actions never applied. Corrected (d): a `corp_action` row of kind `consolidation`, `split` or `bonus` with a null factor whose ex-date lies in the window trips (since 2014: 64 consolidations and 2 bonuses, 0 splits). Rule (c') still covers any unexplained factor step. Dividends are carried separately (`div_factor`) and are not price defects.
+
+## Synthesis 8: trials W3-0223 to W3-0242 (10 Dec 2026, every-20-trials review)
+
+**What ran.** Plan 8 (W3-0223..0226, growth-signal variants), Plan 9 (0227..0229, insider + surprise sleeves), Plan 10 (0230..0235, blends, season batches, smoothing), the two v2 locks and their blind 2026 looks (0236 v2a -11.2%, 0237 v2b -5.8%; both 0/5), Plan 11 (0238..0240, v3 gate family) and Plan 14 (0241..0242, W7 sector event feature).
+
+**Recurring strengths.**
+1. Insider conviction (`buy_to_prior_holding_3m`) is the only signal that keeps passing 2021-23 and 2024-25 in isolation (v1, P11b W3-0238: +38.4% / +14.9%, worst fall -12.4%).
+2. The checking chain works: every lock recomputed exactly by an independent checker, every engine change merged only after a non-author check; nine defects caught before any result depended on them today alone.
+
+**Recurring mistakes.**
+1. **Fitting to two regimes.** Everything that passed 2021-25 failed 2026 (v1, v2a, v2b) and, tested now, v1's signal fails 2016-20 (W3-0239 +2.6%, W3-0240 +5.0% a year vs indices +6.6% to +21.0%; worst falls -51% / -46%). The 2021-25 edge of the insider signal is regime-bound, not a law.
+2. **Combining before isolating.** Plans 8-10 and 14 stacked sleeves and overlays on one signal; adding W7's sector feature to insider cut returns by 10-16 points (W3-0242). Combinations of an unproven second signal only dilute.
+3. **Trusting the price series.** Plan 12's checks found broken adjusted prices in the small, illiquid tail (factors swinging by up to 1e12, unapplied consolidations, a 1.5:1 bonus stored as 5:1). Any top-N ranking on price features picks these first. Earlier price-feature trials on the 12-08 snapshot (W3-0001 `mom_12_1` and later momentum books) may have been affected; they are not relied on.
+
+**The flaw in the approach.** We searched for a strategy that beats indices in 2021-25 and only afterwards asked whether it survives other regimes. The multi-regime protocol (FACTOR_LOOP.md, 10 Dec) fixes the order: decide on 2016-20 and 2021-23 together, check on 2024-25, blind periods held back. The next family (Plan 12: momentum, low volatility, 52-week high, deals, SAST) is waiting only for W1's repaired price series; its features are built and verified.
+
+Counts: W3 trials 242; 2026 looked at 3 times by one family; blind periods 2010-15 and H1 2027 untouched.
