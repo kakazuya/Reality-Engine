@@ -441,6 +441,33 @@ def test_index_history_merges_official_else_parquet(tmp_path):
     assert proxied[5] == "tri" and proxied[6] == "NIFTY SMALLCAP 250"
 
 
+def test_index_history_with_raw_old_snapshot_without_run_id(tmp_path):
+    """A raw (unassembled) old snapshot's index_tri has no run_id/src_row; the merge stamps them (11 Dec build crash)."""
+    w2 = world(tmp_path)
+    con = duckdb.connect(str(w2["old"]))
+    try:
+        con.execute("CREATE TABLE index_tri (index_name VARCHAR, date VARCHAR, tri DOUBLE, price DOUBLE, "
+                    "source VARCHAR, method VARCHAR, fetched_at VARCHAR)")
+        con.execute("INSERT INTO index_tri VALUES ('NIFTY 500', '2019-01-02', 100.0, 90.0, 'official', 'official', '2026-01-01')")
+    finally:
+        con.close()
+    pq = tmp_path / "index_history.parquet"
+    _write_index_parquet(pq, [
+        ("NIFTY 500", "2019-01-02", 100.0, "tri", "niftyindices.com official TRI", None),
+        ("NIFTY 500", "2010-01-04", 50.0, "tri", "niftyindices.com official TRI", None),
+    ])
+    out = tmp_path / "truth_2026-12-12.duckdb"
+    assert _cli(w2, out, "--index-history", str(pq)) == 0
+    con = duckdb.connect(str(out), read_only=True)
+    try:
+        rows = con.execute("SELECT date, tri, run_id, src_row FROM index_tri ORDER BY date").fetchall()
+    finally:
+        con.close()
+    assert len(rows) == 2
+    assert all(r[2] for r in rows) and all(r[3] for r in rows)
+    assert rows[1][3] == "index_tri:NIFTY 500:2019-01-02"
+
+
 def test_index_history_overlap_disagreement_refused(tmp_path):
     w2 = world(tmp_path)
     _add_old_index_tri(w2)

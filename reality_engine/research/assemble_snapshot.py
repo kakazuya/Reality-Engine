@@ -806,11 +806,17 @@ def _copy_merged_index_tri(con, old_snapshot: Path, parquet: Path, run_id: str) 
     pq = f"read_parquet('{parquet.as_posix().replace(chr(39), chr(39) * 2)}')"
     old_cols = {c for c, _ in duck_tables(old_snapshot).get("index_tri", [])}
     if old_cols:
+        # A raw (unassembled) old snapshot carries no run_id/src_row: stamp the assembly run_id and a
+        # derived src_row, as every carried table gets (truth_2026-12-12 build, 11 Dec).
+        fill = {"run_id": f"'{run_id}'",
+                "src_row": "'index_tri:' || o.index_name || ':' || CAST(o.date AS VARCHAR)"}
         sel_old = ", ".join(
             (f'CAST(o."{c}" AS VARCHAR) AS "{c}"' if c == "date" else
              f'CAST(o."{c}" AS DOUBLE) AS "{c}"' if c in ("tri", "price") else f'o."{c}" AS "{c}"')
-            if c in old_cols else f"NULL AS \"{c}\"" for c in INDEX_TRI_COLS)
-        official = (f'SELECT {sel_old}, k.kind AS kind, NULL AS proxy, o.run_id AS _rk FROM old_snap."index_tri" o '
+            if c in old_cols else (f'{fill[c]} AS "{c}"' if c in fill else f"NULL AS \"{c}\"")
+            for c in INDEX_TRI_COLS)
+        rk = "o.run_id" if "run_id" in old_cols else "NULL"
+        official = (f'SELECT {sel_old}, k.kind AS kind, NULL AS proxy, {rk} AS _rk FROM old_snap."index_tri" o '
                     f'LEFT JOIN (SELECT index_name, any_value(kind) AS kind FROM {pq} GROUP BY index_name) k '
                     f'ON k.index_name = o.index_name')
         exists = ('EXISTS (SELECT 1 FROM old_snap."index_tri" o WHERE o.index_name = p.index_name '
