@@ -33,6 +33,7 @@ import argparse
 import json
 import os
 import shutil
+import zlib
 from pathlib import Path
 
 import numpy as np
@@ -67,6 +68,14 @@ _XGB_PARAMS = dict(n_estimators=100, max_depth=4, learning_rate=0.05,
                    colsample_bytree=1.0, tree_method="hist", random_state=42,
                    n_jobs=1)
 _XGB_STATE: dict = {"device": None, "cuda_failed": False}
+CORE_SOURCES = ("results_history_surprises", "price_momentum")
+# Signs stated in advance in docs/research/GROWTH_FORECASTER.md (T-311).
+MONOTONE_SIGNS: dict[str, int] = {
+    "ttm_rev_yoy": 1, "ttm_pat_yoy_rec": 1, "q_rev_yoy": 1, "q_pat_yoy_rec": 1,
+    "q2_rev_yoy": 1, "q2_pat_yoy_rec": 1, "rev_accel": 1, "pat_accel": 1,
+    "q_rev_surprise_yoy": 1, "q_pat_surprise_yoy": 1, "pead_car_5d": 1,
+    "mom_12_1": 1, "mom_6_1": 1, "mom_3_1": 1, "vol_12m": -1,
+}
 
 
 def _horizon(target: str) -> str:
@@ -113,13 +122,32 @@ def _xgb_device() -> str:
     return device
 
 
-def _fit_tree(engine: str, X_train: np.ndarray, y_rank: np.ndarray):
+def _monotone_array(feature_names) -> np.ndarray:
+    """Predeclared monotone signs (T-311) aligned to ``feature_names``; 0 = free."""
+    return np.array([MONOTONE_SIGNS.get(str(c), 0) for c in feature_names], dtype=int)
+
+
+def _fit_tree(engine: str, X_train: np.ndarray, y_rank: np.ndarray,
+              random_state=None, monotonic_cst=None):
     """Fit the tree learner for ``engine``; XGB failures degrade gracefully.
 
     ``xgb-gpu``: XGBoost on CUDA when usable, then CPU, then (if XGBoost is
     missing or both fits fail) the default HistGradientBoosting model.
     ``default``: HistGradientBoosting exactly as before.
+    With neither ``random_state`` nor ``monotonic_cst`` given, the original
+    parameter dicts are used unchanged (T-311 default path).
     """
+    hgb_params = dict(_HGB_PARAMS)
+    xgb_params = dict(_XGB_PARAMS)
+    if random_state is not None:
+        hgb_params["random_state"] = int(random_state)
+        xgb_params["random_state"] = int(random_state)
+    if monotonic_cst is not None:
+        hgb_params["monotonic_cst"] = np.asarray(monotonic_cst)
+        xgb_params["monotonic_constraints"] = tuple(int(v) for v in monotonic_cst)
+    elif random_state is None:
+        hgb_params = _HGB_PARAMS
+        xgb_params = _XGB_PARAMS
     if engine == "xgb-gpu":
         try:
             from xgboost import XGBRegressor
@@ -131,7 +159,7 @@ def _fit_tree(engine: str, X_train: np.ndarray, y_rank: np.ndarray):
                                          or _xgb_device() != "cuda"):
                     continue
                 try:
-                    model = XGBRegressor(device=device, **_XGB_PARAMS)
+                    model = XGBRegressor(device=device, **xgb_params)
                     model.fit(X_train, y_rank)
                     return model
                 except Exception:
@@ -139,7 +167,7 @@ def _fit_tree(engine: str, X_train: np.ndarray, y_rank: np.ndarray):
                         _XGB_STATE["cuda_failed"] = True
                         _XGB_STATE["device"] = "cpu"
                     continue
-    return HistGradientBoostingRegressor(**_HGB_PARAMS).fit(X_train, y_rank)
+    return HistGradientBoostingRegressor(**hgb_params).fit(X_train, y_rank)
 
 
 def _centered_ranks(values: np.ndarray) -> np.ndarray:
@@ -269,16 +297,72 @@ def _fit_one(ctx: dict, fit_t, target: str) -> dict:
     if not valid.any():
         return result
     Xtr = X_train[:, valid]
-    tree = _fit_tree(str(ctx.get("engine", "default")), Xtr, y_rank)
-    ridge = Ridge(alpha=200.0).fit(np.nan_to_num(Xtr), y_rank)
     dates = ctx["dates"]
-    for predict_t in ctx["predict_map"][fit_t]:
-        idx = np.flatnonzero(dates == predict_t)
-        if not len(idx):
+    engine = str(ctx.get("engine", "default"))
+    n_seeds = int(ctx.get("n_seeds", 1))
+    if n_seeds <= 1 and not ctx.get("monotone"):
+        tree = _fit_tree(engine, Xtr, y_rank)
+        ridge = Ridge(alpha=200.0).fit(np.nan_to_num(Xtr), y_rank)
+        for predict_t in ctx["predict_map"][fit_t]:
+            idx = np.flatnonzero(dates == predict_t)
+            if not len(idx):
+                continue
+            Xp = X[idx][:, valid]
+            scores = 0.7 * tree.predict(Xp) + 0.3 * ridge.predict(np.nan_to_num(Xp))
+            result["preds"][predict_t] = (idx, scores)
+        return result
+    # Opt-in stabilisers (T-311): monotone constraints and/or bagging.
+    feature_names = list(ctx.get("feature_names") or ())
+    valid_names = [feature_names[i] for i in np.flatnonzero(valid)] \
+        if len(feature_names) == X.shape[1] else []
+    mono = _monotone_array(valid_names) if ctx.get("monotone") and valid_names else None
+    accum: dict = {}
+    for s in range(max(1, n_seeds)):
+        if n_seeds <= 1:
+            sub = np.arange(n)
+            seed = None
+        else:
+            crc = zlib.crc32(f"{fit_t}|{target}|{s}".encode()) & 0x7FFFFFFF
+            rng = np.random.default_rng(crc)
+            sub = np.sort(rng.choice(n, size=max(1, int(0.8 * n)), replace=False))
+            seed = 42 + s
+        # A subsample can leave a sparse column single-valued (HGB binning
+        # crash); refilter columns per seed, keeping tree/ridge inputs matched.
+        X_sub = Xtr[sub]
+        finite_s = np.isfinite(X_sub)
+        with np.errstate(invalid="ignore"):
+            import warnings as _w
+
+            with _w.catch_warnings():
+                _w.simplefilter("ignore", RuntimeWarning)
+                min_s = np.nanmin(np.where(finite_s, X_sub, np.nan), axis=0)
+                max_s = np.nanmax(np.where(finite_s, X_sub, np.nan), axis=0)
+        valid_s = finite_s.any(axis=0) & (max_s > min_s)
+        if not valid_s.any():
+            for predict_t in ctx["predict_map"][fit_t]:
+                idx = np.flatnonzero(dates == predict_t)
+                if not len(idx):
+                    continue
+                zeros = np.zeros(len(idx))
+                accum[predict_t] = (idx, accum[predict_t][1] + zeros) \
+                    if predict_t in accum else (idx, zeros)
             continue
-        Xp = X[idx][:, valid]
-        scores = 0.7 * tree.predict(Xp) + 0.3 * ridge.predict(np.nan_to_num(Xp))
-        result["preds"][predict_t] = (idx, scores)
+        mono_s = mono[valid_s] if mono is not None else None
+        tree = _fit_tree(engine, X_sub[:, valid_s], y_rank[sub], random_state=seed,
+                         monotonic_cst=mono_s)
+        ridge = Ridge(alpha=200.0).fit(np.nan_to_num(X_sub[:, valid_s]), y_rank[sub])
+        for predict_t in ctx["predict_map"][fit_t]:
+            idx = np.flatnonzero(dates == predict_t)
+            if not len(idx):
+                continue
+            Xp = X[idx][:, valid][:, valid_s]
+            scores = 0.7 * tree.predict(Xp) + 0.3 * ridge.predict(np.nan_to_num(Xp))
+            if predict_t in accum:
+                accum[predict_t] = (idx, accum[predict_t][1] + scores)
+            else:
+                accum[predict_t] = (idx, scores.astype(float).copy())
+    for predict_t, (idx, total) in accum.items():
+        result["preds"][predict_t] = (idx, total / max(1, n_seeds))
     return result
 
 
@@ -317,6 +401,89 @@ def _run_fits(ctx: dict, tasks: list[tuple], workers: int) -> list:
                 os.environ[var] = value
 
 
+def smooth_scores(out: pd.DataFrame, score_smooth: int = 1,
+                  targets: tuple[str, ...] = TARGET_NAMES) -> pd.DataFrame:
+    """Mean of each entity's own last ``score_smooth`` monthly scores (T-311).
+
+    Past scores only, NaN-aware; a NaN current score stays NaN. Row order of
+    ``out`` is preserved. ``score_smooth <= 1`` returns ``out`` unchanged.
+    """
+    m = int(score_smooth)
+    if m <= 1 or not len(out):
+        return out
+    result = out.copy()
+    result["_ord"] = np.arange(len(result))
+    result["date"] = pd.to_datetime(result["date"]).dt.normalize()
+    ordered = result.sort_values(["entity_id", "date", "_ord"], kind="mergesort")
+    for tgt in targets:
+        col = f"score_{tgt}"
+        if col not in ordered.columns:
+            continue
+        vals = pd.to_numeric(ordered[col], errors="coerce").to_numpy(dtype=float)
+        smoothed = vals.copy()
+        ents = ordered["entity_id"].astype(str).to_numpy()
+        starts = np.flatnonzero(np.r_[True, ents[1:] != ents[:-1]])
+        ends = np.append(starts[1:], len(vals))
+        for a, b in zip(starts, ends):
+            seg = vals[a:b]
+            for i in range(len(seg)):
+                if not np.isfinite(seg[i]):
+                    smoothed[a + i] = np.nan
+                    continue
+                window = seg[max(0, i - m + 1): i + 1]
+                finite = window[np.isfinite(window)]
+                smoothed[a + i] = float(finite.mean()) if len(finite) else np.nan
+        ordered[col] = smoothed
+    ordered = ordered.sort_values("_ord", kind="mergesort")
+    return ordered.drop(columns=["_ord"]).reset_index(drop=True)
+
+
+def _min_history_keep(work: pd.DataFrame, min_filed_quarters: int = 4,
+                      min_price_months: int = 12) -> np.ndarray:
+    """Per-row keep mask for ``min_history`` (T-311), aligned to ``work`` rows.
+
+    Filed quarters = distinct non-null ``period_end`` values at/before the row
+    date for that entity. Price months = panel rows for that entity at/before
+    the date with a finite ``mom_12_1``/``vol_12m`` (either column, where
+    present; else every panel row counts). A criterion whose source column is
+    absent is skipped.
+    """
+    n = len(work)
+    keep = np.ones(n, dtype=bool)
+    if n == 0:
+        return keep
+    frame = pd.DataFrame({
+        "_pos": np.arange(n),
+        "entity_id": work["entity_id"].astype(str).to_numpy(),
+        "date": pd.to_datetime(work["date"]).dt.normalize().to_numpy(),
+    })
+    frame = frame.sort_values(["entity_id", "date", "_pos"], kind="mergesort")
+    if "period_end" in work.columns:
+        frame["period_end"] = pd.to_datetime(work["period_end"], errors="coerce") \
+            .dt.normalize().to_numpy()[frame["_pos"].to_numpy()]
+        filed_src = frame["period_end"].notna() & ~frame.duplicated(
+            subset=["entity_id", "period_end"], keep="first")
+        filed = filed_src.groupby(frame["entity_id"]).cumsum()
+        frame["_filed"] = filed.to_numpy()
+        keep_sorted = (frame["_filed"].to_numpy() >= int(min_filed_quarters))
+    else:
+        keep_sorted = np.ones(n, dtype=bool)
+    price_cols = [c for c in ("mom_12_1", "vol_12m") if c in work.columns]
+    if price_cols:
+        finite = np.zeros(n, dtype=bool)
+        for c in price_cols:
+            finite |= np.isfinite(pd.to_numeric(
+                work[c], errors="coerce").replace([np.inf, -np.inf], np.nan)
+                .to_numpy(dtype=float))
+        frame["_price"] = finite[frame["_pos"].to_numpy()].astype(float)
+    else:
+        frame["_price"] = 1.0
+    months = frame.groupby("entity_id")["_price"].cumsum().to_numpy()
+    keep_sorted = keep_sorted & (months >= int(min_price_months))
+    keep[frame["_pos"].to_numpy()] = keep_sorted
+    return keep
+
+
 def fit_predict_expanding(
     df: pd.DataFrame,
     targets: tuple[str, ...] = TARGET_NAMES,
@@ -326,6 +493,14 @@ def fit_predict_expanding(
     min_train: int = 200,
     workers: int = 1,
     engine: str = "default",
+    n_seeds: int = 1,
+    refit_avg: int = 1,
+    score_smooth: int = 1,
+    monotone: bool = False,
+    min_history: bool = False,
+    min_filed_quarters: int = 4,
+    min_price_months: int = 12,
+    core_only: bool = False,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Expanding-window ensemble scores/predictions per (date, entity_id).
 
@@ -337,12 +512,19 @@ def fit_predict_expanding(
 
     ``engine="xgb-gpu"`` (T-307) swaps only the tree learner (see module
     docstring) and forces ``workers=1``: GPU fits are serial by design.
+    Stabilisers (T-311, opt-in; defaults reproduce the original path exactly):
+    ``n_seeds`` bagging, ``refit_avg``, ``score_smooth``, ``monotone``,
+    ``min_history`` and ``core_only`` — see ``docs/research/GROWTH_FORECASTER.md``.
     ``start_date`` may precede the default 2021-01-01 (e.g. ``2010-01-01``)
     when the panel itself reaches back that far; predictions then start at
     the panel's earliest date at/after ``start_date``.
     """
     if engine not in ENGINES:
         raise ValueError(f"engine must be one of {ENGINES}, got {engine!r}")
+    if int(n_seeds) < 1 or int(refit_avg) < 1 or int(score_smooth) < 1:
+        raise ValueError("n_seeds, refit_avg and score_smooth must be >= 1")
+    if int(min_filed_quarters) < 1 or int(min_price_months) < 1:
+        raise ValueError("min_filed_quarters and min_price_months must be >= 1")
     if engine == "xgb-gpu" and int(workers) != 1:
         print("[forecaster] engine=xgb-gpu runs serial fits (workers=1)", flush=True)
         workers = 1
@@ -351,7 +533,10 @@ def fit_predict_expanding(
     work["entity_id"] = work["entity_id"].astype(str)
     cutoff = min(pd.Timestamp(fit_cutoff), pd.Timestamp(FIT_CUTOFF))
     start = pd.Timestamp(start_date)
-    X, _names = prepare_feature_matrix(work, exclude_sources=exclude_sources)
+    exclude = set(exclude_sources or ())
+    if core_only:
+        exclude |= set(ALL_SOURCES) - set(CORE_SOURCES)
+    X, _names = prepare_feature_matrix(work, exclude_sources=exclude or None)
     dates = work["date"].to_numpy(dtype="datetime64[ns]")
     uniq_dates, date_codes = np.unique(dates, return_inverse=True)
     date_codes = np.asarray(date_codes).reshape(-1)
@@ -360,10 +545,20 @@ def fit_predict_expanding(
     last_pre = pre_cutoff[-1] if pre_cutoff else cutoff - pd.Timedelta(nanoseconds=1)
     predict_map: dict = {}
     fit_of: dict = {}
+    window_of: dict = {}
+    uniq_sorted = [pd.Timestamp(d) for d in uniq_dates]
     for t in predict_dates:
         fit_t = t if t < cutoff else last_pre
         fit_of[t] = fit_t
-        predict_map.setdefault(fit_t, []).append(t)
+        if int(refit_avg) <= 1:
+            predict_map.setdefault(fit_t, []).append(t)
+            window_of[t] = [fit_t]
+        else:
+            eligible = [d for d in uniq_sorted if d <= t and d < cutoff]
+            window = eligible[-int(refit_avg):] if eligible else [fit_t]
+            window_of[t] = window
+            for f in window:
+                predict_map.setdefault(f, []).append(t)
     y_by_target, known_by_target = {}, {}
     for tgt in targets:
         tcol = _target_col(tgt)
@@ -376,6 +571,9 @@ def fit_predict_expanding(
     ctx = {"X": X.astype(np.float32), "y": y_by_target, "known": known_by_target,
            "dates": dates, "date_codes": date_codes, "cutoff": np.datetime64(cutoff, "ns"),
            "engine": str(engine),
+           "n_seeds": int(n_seeds),
+           "monotone": bool(monotone),
+           "feature_names": list(_names),
            "min_train": int(min_train),
            "predict_map": {np.datetime64(k, "ns"): [np.datetime64(v, "ns") for v in vs]
                            for k, vs in predict_map.items()}}
@@ -390,40 +588,56 @@ def fit_predict_expanding(
     for t in predict_dates:
         fit_t = fit_of[t]
         idx_t = np.flatnonzero(dates == np.datetime64(t, "ns"))
-        resolved: dict[str, tuple[np.ndarray, np.ndarray, bool]] = {}
+        resolved: dict = {}
 
-        def resolve(tgt: str):
-            if tgt in resolved:
-                return resolved[tgt]
-            r = by_fit_target[(fit_t, tgt)]
+        def resolve(tgt: str, use_fit):
+            key = (use_fit, tgt)
+            if key in resolved:
+                return resolved[key]
+            r = by_fit_target[(use_fit, tgt)]
             got = r["preds"].get(np.datetime64(t, "ns"))
             if got is not None:
                 idx, sc = got
                 pr = r["median_y"] + sc * r["iqr_y"]
-                resolved[tgt] = (sc, pr, False)
-                return resolved[tgt]
+                resolved[key] = (sc, pr, False)
+                return resolved[key]
             fb_h = _FALLBACK.get(_horizon(tgt))
             fb = f"{tgt.rsplit('_', 1)[0]}_{fb_h}" if fb_h else None
             if fb is not None and fb in targets:
-                fb_sc, fb_pr, _ = resolve(fb)
+                fb_sc, fb_pr, _ = resolve(fb, use_fit)
                 if np.isfinite(fb_sc).any():
                     if np.isfinite(r["median_y"]) and np.isfinite(r["iqr_y"]):
                         pr = r["median_y"] + fb_sc * r["iqr_y"]
                     else:
                         pr = fb_pr
-                    resolved[tgt] = (fb_sc, pr, True)
-                    return resolved[tgt]
+                    resolved[key] = (fb_sc, pr, True)
+                    return resolved[key]
             sc = np.zeros(len(idx_t))
             pr = np.full(len(idx_t), r["median_y"]) if np.isfinite(r["median_y"]) \
                 else np.full(len(idx_t), np.nan)
-            resolved[tgt] = (sc, pr, True)
-            return resolved[tgt]
+            resolved[key] = (sc, pr, True)
+            return resolved[key]
 
         for tgt in targets:
             r = by_fit_target[(fit_t, tgt)]
-            sc, pr, is_fb = resolve(tgt)
+            window = window_of.get(t, [fit_t])
+            parts = [resolve(tgt, f) for f in window]
+            if len(parts) == 1:
+                sc, pr, is_fb = parts[0]
+            else:
+                import warnings as _warnings
+
+                with _warnings.catch_warnings():
+                    _warnings.simplefilter("ignore", RuntimeWarning)
+                    sc = np.nanmean(np.vstack([p[0] for p in parts]), axis=0)
+                    pr_mean = np.nanmean(np.vstack([p[1] for p in parts]), axis=0)
+                if np.isfinite(r["median_y"]) and np.isfinite(r["iqr_y"]):
+                    pr = r["median_y"] + sc * r["iqr_y"]
+                else:
+                    pr = pr_mean
+                is_fb = parts[-1][2]
             got = r["preds"].get(np.datetime64(t, "ns"))
-            idx = got[0] if got is not None else idx_t
+            idx = got[0] if got is not None and len(parts) == 1 else idx_t
             scores[tgt][idx] = sc
             preds_out[tgt][idx] = pr
             max_known = pd.Timestamp(r["max_known"]) if pd.notna(r["max_known"]) else pd.NaT
@@ -436,6 +650,11 @@ def fit_predict_expanding(
                 "median_y": r["median_y"], "iqr_y": r["iqr_y"],
                 "is_fallback": bool(is_fb),
             })
+    if min_history:
+        keep_mask = _min_history_keep(work, int(min_filed_quarters), int(min_price_months))
+        for tgt in targets:
+            scores[tgt][~keep_mask] = np.nan
+            preds_out[tgt][~keep_mask] = np.nan
     keep = ["date", "entity_id"] + [c for c in ("isin", "sector", "size_bucket") if c in work.columns]
     for tgt in targets:
         for c in (_target_col(tgt), _naive_col(tgt)):
@@ -448,6 +667,8 @@ def fit_predict_expanding(
         if _naive_col(tgt) not in out.columns:
             out[_naive_col(tgt)] = np.nan
     out = out[out["date"] >= start].sort_values(["date", "entity_id"]).reset_index(drop=True)
+    if int(score_smooth) > 1:
+        out = smooth_scores(out, int(score_smooth), targets)
     fit_log = pd.DataFrame(log_rows).sort_values(["date", "target"]).reset_index(drop=True)
     return out, fit_log
 
@@ -590,6 +811,12 @@ def main(argv=None) -> int:
     ap.add_argument("--start", default="2021-01-01",
                     help="first prediction date (panel must reach back to it; "
                          "see docs/COLAB.md on the 2010-01-01 path)")
+    ap.add_argument("--n-seeds", type=int, default=1, help="T-311 bagging: fits averaged per (date, target)")
+    ap.add_argument("--refit-avg", type=int, default=1, help="T-311: average fits at t, t-1, ...")
+    ap.add_argument("--score-smooth", type=int, default=1, help="T-311: mean of last m monthly scores")
+    ap.add_argument("--monotone", action="store_true", help="T-311: predeclared monotone constraints")
+    ap.add_argument("--min-history", action="store_true", help="T-311: NaN score below history thresholds")
+    ap.add_argument("--core-only", action="store_true", help="T-311: only results + price_momentum sources")
     args = ap.parse_args(argv)
     if args.panel_features:
         df = pd.read_parquet(args.panel_features)
@@ -599,7 +826,10 @@ def main(argv=None) -> int:
         ap.error("give --panel-features, or --snapshot together with --panel")
         return 2
     predictions, fit_log = fit_predict_expanding(
-        df, workers=args.workers, engine=args.engine, start_date=args.start)
+        df, workers=args.workers, engine=args.engine, start_date=args.start,
+        n_seeds=args.n_seeds, refit_avg=args.refit_avg,
+        score_smooth=args.score_smooth, monotone=args.monotone,
+        min_history=args.min_history, core_only=args.core_only)
     scores = score_predictions(predictions)
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -611,7 +841,10 @@ def main(argv=None) -> int:
     fit_log.to_parquet(tmp_log, index=False)
     os.replace(tmp_log, out_dir / "fit_log.parquet")
     report = {
-        "ticket": "T-281/T-307",
+        "ticket": "T-281/T-307/T-311",
+        "stabilisers": {"n_seeds": args.n_seeds, "refit_avg": args.refit_avg,
+                        "score_smooth": args.score_smooth, "monotone": args.monotone,
+                        "min_history": args.min_history, "core_only": args.core_only},
         "engine": args.engine,
         "start": args.start,
         "xgb_device": (_xgb_device() if args.engine == "xgb-gpu" else None),
