@@ -69,7 +69,7 @@ chosen by the caller, and is excluded from the hash.
 | `cash_rule` | `none`, `regime` (NIFTY 500 vs 200-day mean, reuses `_causal_regime_scale_weight`), or `drawdown` (reuses `_causal_dd_brake_scale` at rebalance) |
 | `stop_rule` | Optional `{"pct": ...}` and/or `{"atr_mult": ...}` trailing stop (reuses `_compute_trailing_stop_dist`) |
 | `phase` | `learn`, `check`, or `prove` (one 2021-2025 path, sliced for the verdict); `live` needs `lock_id` |
-| `index_gate`, `breadth_gate`, `dd_brake_daily`, `vol_target`, `sector_cap`, `tax_aware_hold` | Engine v2 daily risk rules, all default off; see "Engine v2" below. `index_gate` takes an optional `reentry_sma_days` (int, `< sma_days`) for an asymmetric re-entry; absent/`None` is off and byte-identical |
+| `index_gate`, `breadth_gate`, `dd_brake_daily`, `vol_target`, `sector_cap`, `tax_aware_hold` | Engine v2 daily risk rules, all default off; see "Engine v2" below. `index_gate` takes an optional `reentry_sma_days` (int, `< sma_days`) for an asymmetric re-entry; absent/`None` is off and byte-identical. Its `index` may also be a list of 2–5 names (composite gate, see below); a single string (the default form) is unchanged |
 | `sleeves` | Engine v4 (T-292), default off (`None`): tuple of `{score, filters, vetoes, n_stocks, weight[, weighting, rank_buffer]}` dicts, weights summing to 1; when set, top-level `score` must be `()` and `n_stocks` must be `None` (top-level filters/vetoes must also be empty); see "Engine v4" below |
 | `corr_skip` | W3/W5 v2 engine option, default off (`None`, dropped from `spec_hash()`/`locked_signature()`): `{lookback, max_mean_corr, min_obs}` (missing keys default to 60 / 0.5 / 40); correlation-aware selection inside `_select` (and per sleeve), see "corr_skip" below |
 
@@ -223,7 +223,7 @@ Pending trailing stops still execute first at the open.
 
 | Field | Shape | Semantics |
 |---|---|---|
-| `index_gate` | `{index, sma_days, mode, confirm_days[, reentry_sma_days]}` | Index is one of `NIFTY 500`, `NIFTY SMALLCAP 250`, `NIFTY MIDCAP 150`, `BSE Sensex`, `BSE 250 SmallCap`, `BSE IPO` (any case accepted in spec). Off after `confirm_days` consecutive closes below the trailing `sma_days` mean (full window required), on again after that many closes at/above it — or, when `reentry_sma_days` is set, after that many closes at/above the shorter trailing `reentry_sma_days` mean instead (see the re-entry note below). Off scale: `mode="all_cash"` → 0, `"half"` → 0.5. On re-entry the book is re-bought at the next open into the most recent month-end target weights (stored pre-fold), re-checked at the prior close for ADV ≥ Rs 50 lakh with 15 sessions, price ≥ Rs 10, and no pending stop. |
+| `index_gate` | `{index, sma_days, mode, confirm_days[, reentry_sma_days]}` | `index` is one of `NIFTY 500`, `NIFTY SMALLCAP 250`, `NIFTY MIDCAP 150`, `BSE Sensex`, `BSE 250 SmallCap`, `BSE IPO` (any case accepted in spec) given as a single string, or a list of 2–5 distinct such names (order as given, never sorted) for the composite gate (see the composite note below). Off after `confirm_days` consecutive closes below the trailing `sma_days` mean (full window required), on again after that many closes at/above it — or, when `reentry_sma_days` is set, after that many closes at/above the shorter trailing `reentry_sma_days` mean instead (see the re-entry note below). Off scale: `mode="all_cash"` → 0, `"half"` → 0.5. On re-entry the book is re-bought at the next open into the most recent month-end target weights (stored pre-fold), re-checked at the prior close for ADV ≥ Rs 50 lakh with 15 sessions, price ≥ Rs 10, and no pending stop. |
 | `breadth_gate` | `{sma_days, off_below, on_above, mode}` | Daily share of names (full finite window in the close matrix) closing above their own trailing `sma_days` mean. Off when share `< off_below`, on when `> on_above`, holds state between (hysteresis); `mode` as above. |
 | `dd_brake_daily` | `{start, full, min_scale, power, recover_frac, cooldown_days}` | Daily scale from the existing convex `_causal_dd_brake_scale` on after-tax drawdown from the running peak. At `full` it latches at `min_scale` until drawdown recovers to `(1 - recover_frac)` of the worst latched drawdown or `cooldown_days` sessions pass (first wins), then returns to the convex scale. |
 | `vol_target` | annual vol float, or `{target_vol, lookback}` | Scale `min(1, target_vol / trailing realised vol)`, vol = std of the book's last `lookback` (default 20) daily after-tax NAV returns × √252. 1.0 until 5 returns exist. |
@@ -256,6 +256,53 @@ checker `spec_sha256`
 `bf2d6a91c77da1d0800904316124497bed6ea5cfe6cb7b5e2ff82280ccd91759`.
 This is an option for a future version (OBJECTIVE section 2: justified
 on 2021-2025 data only); it changes no locked spec on its own.
+
+Composite index (`index_gate.index` as a list, optional, default off):
+`index` may be a list of 2–5 distinct non-empty index names from the same
+set as a single gate (each entry canonicalised exactly like a single
+name; order is stored as given and never sorted — order is part of the
+spec and changes `spec_hash()`/`locked_signature()`; duplicates after
+canonicalisation, empty/non-string entries, lists outside 2–5 and unknown
+names are refused). The gate is then computed on a daily-rebalanced
+equal-weight composite of the members' TRI series, built by
+`_composite_index_series` from each member via `_index_series_for`
+(`EngineData.index_closes`):
+
+- Only dates on which **every** member has a value enter the composite,
+  in date order. The composite level is 1.0 on the first such date; each
+  later kept date multiplies the level by `1 + mean(member returns since
+  the previous kept date)` — the members' daily TRI returns averaged
+  equally that day (daily rebalancing of returns, not an average of
+  index levels).
+- A date where any member is missing is **dropped**: it contributes no
+  return, and the next kept date's return for every member is measured
+  from the previous kept date (spanning the gap). Members are never
+  averaged over a subset. The composite series is then aligned to trading
+  days exactly as a single index is (forward-filled, causal), so timing
+  is unchanged: `_index_gate_states` with the same `sma_days`, `mode`,
+  `confirm_days` and optional `reentry_sma_days`, the same legacy slice
+  from `LEGACY_MARKET_START` (or full history under `extended_warmup`),
+  evaluated at the close and traded at the next session's open, strictly
+  causal (a day's level uses member values up to that day only).
+
+A string `index` (the default form) takes today's path exactly — same
+alignment, same gate, byte-identical `spec_hash()`, `locked_signature()`,
+checker `spec_sha256` and NAVs (locked v1 keeps `a4f7ee96ceb7` /
+`e451befc97e3ff85` / `bf2d6a91c77da1d0800904316124497bed6ea5cfe6cb7b5e2ff82280ccd91759`).
+Every allowed member is already loaded wherever a single gate index is
+loaded today: `build_engine_data` loads all five benchmarks plus
+`NIFTY 500` via `forward_backtest.load_index_closes_from_duckdb` (the
+frames path takes `index_closes` as given), the fast placebo path loads
+no gate index at all (it reuses the observed daily scales, so it inherits
+the composite gate unchanged), and `strategy_check` loads all six series
+and mirrors this composite rule for list specs (its string specs and
+hashes are unchanged). Real-data check (10 Dec 2026, read-only
+`truth_2026-12-11`, `NIFTY SMALLCAP 250` + `NIFTY MIDCAP 150`): composite
+first date 2019-01-01 (both members start there, identical calendars,
+1,950 kept dates); the 200-day mean is first full at the 200th kept date,
+2019-10-25, on full history — under the legacy default warm-up slice it
+is first full at 2021-06-21; the 200-day/`confirm_days=1` composite gate
+is off on 191 days in 2021-2025 under either warm-up.
 
 Reporting: every result carries `result["v2"]` — days in cash (no
 holdings at close), days cash over half, turnover (traded value / mean
@@ -866,6 +913,7 @@ trials still get a row. Live stores under `reality_engine/data/*.db`
 are not touched; the snapshot is read-only.
 
 ## Fix log
+- 10 Dec 2026 (No-ticket, W3/W5 v2 engine option): `index_gate.index` may be a list of 2–5 distinct names for a daily-rebalanced equal-weight composite gate (dates with any member missing dropped, returns spanning the gap, same SMA/mode/confirm/re-entry logic and next-open timing; order stored as given). A string index is byte-identical, so locked v1 `spec_hash`/`engine_signature`/checker `spec_sha256` and NAVs are unchanged (see the composite note under Engine v2).
 - 10 Dec 2026 (No-ticket, W3/W5 v2 engine option): optional `corr_skip` correlation-aware selection (`{lookback, max_mean_corr, min_obs}`, defaults 60 / 0.5 / 40; default off, dropped from both hashes when unset, so locked v1 `spec_hash`/`engine_signature`/checker `spec_sha256` and NAVs are unchanged) — mean pairwise return correlation vs already-selected names in `_select`, sector cap first, per-sleeve application with sleeves, skip counts reported in the result (see "corr_skip" above).
 - 10 Dec 2026 (No-ticket, W3/W5 v2 engine option): optional `index_gate.reentry_sma_days` (int, `< sma_days`, default off) — symmetric off rule, asymmetric re-entry on the shorter mean, next-open timing, counters restart at each transition; key emitted only when set, so locked v1 `spec_hash`/`engine_signature`/checker `spec_sha256` and NAVs are unchanged (see the re-entry note under Engine v2).
 - 10 Dec 2026 (T-304, holdout): `phase="holdout"` (2016-07-29..2020-12-31, 2014-01-01 warm-up starts, verdict restricted to BSE Sensex/BSE IPO with BSE 250 SmallCap information-only) and `reality_engine/research/minimal_panel.py` (2015-2020 month-end grid from `px_daily` alone, own ADV20, no-mcap conviction proof) with insider features built on that grid with and without BSE-shard-only rows. Stored prove hashes/numbers unchanged (identity re-runs to the rupee). See "Holdout 2016-2020" above.

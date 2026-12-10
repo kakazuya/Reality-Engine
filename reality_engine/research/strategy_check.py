@@ -36,7 +36,9 @@ silently ignored):
 - optional daily ``index_gate`` (index TR vs trailing SMA over market
   sessions from 2020-09-01, confirm days, ``all_cash`` or ``half``), traded
   at the next open pro rata into the most recent month-end target weights,
-  folded into a monthly rebalance when it lands on one;
+  folded into a monthly rebalance when it lands on one; ``index`` may be a
+  list of 2..5 names, gated on the daily-rebalanced equal-weight composite
+  of the members' TRI returns (engine rule mirrored in ``_composite_series``);
 - optional staged ``execution={"participation": p, "max_sessions": m}``:
   slices at each open capped by ``p`` x the previous session's traded value
   (ADV20 fallback), unfilled buys dropped and sells force-sold after ``m``
@@ -236,6 +238,34 @@ def _canon_gate_index(name: Any) -> str:
     return _GATE_INDEX_BY_LOWER[key]
 
 
+def _norm_gate_index(v: Any) -> Any:
+    """Canonical gate index: one name (str) or a list of 2..5 names.
+
+    Mirrors the engine: a list keeps the caller's order, entries are
+    canonicalised and must be distinct; a str keeps today's path exactly.
+    """
+    if isinstance(v, str):
+        return _canon_gate_index(v)
+    if isinstance(v, (list, tuple)):
+        if not (2 <= len(v) <= 5):
+            raise ValueError(
+                f"index_gate index list must have 2..5 distinct non-empty "
+                f"index names, got {len(v)}: {list(v)!r}")
+        out: List[str] = []
+        for name in v:
+            if not isinstance(name, str) or not str(name).strip():
+                raise ValueError(
+                    "index_gate index list entries must be non-empty strings, "
+                    f"got {name!r}")
+            out.append(_canon_gate_index(name))
+        if len(set(out)) != len(out):
+            raise ValueError(
+                f"index_gate index list entries must be distinct, got {out!r}")
+        return out
+    raise ValueError(
+        f"index_gate index must be a string or a list of 2..5 index names, got {v!r}")
+
+
 def _norm_index_gate(v: Any) -> Optional[Dict[str, Any]]:
     if v is None:
         return None
@@ -252,7 +282,7 @@ def _norm_index_gate(v: Any) -> Optional[Dict[str, Any]]:
     sma, confirm = int(v.get("sma_days", 200)), int(v.get("confirm_days", 1))
     if sma < 1 or confirm < 1:
         raise ValueError("index_gate sma_days and confirm_days must be >= 1")
-    return {"index": _canon_gate_index(v["index"]), "sma_days": sma,
+    return {"index": _norm_gate_index(v["index"]), "sma_days": sma,
             "mode": mode, "confirm_days": confirm}
 
 
@@ -870,6 +900,50 @@ def _align_index(series: Sequence[Tuple[str, float]], days: Sequence[str]) -> np
     return out
 
 
+def _series_for_name(
+    index_series: Mapping[str, Sequence[Tuple[str, float]]], name: Any,
+) -> List[Tuple[str, float]]:
+    """Index TRI pairs for a name (case-insensitive fallback)."""
+    if name in index_series:
+        return list(index_series[name])
+    for k, v in index_series.items():
+        if str(k).strip().lower() == str(name).strip().lower():
+            return list(v)
+    return []
+
+
+def _composite_series(
+    member_series: Sequence[Sequence[Tuple[str, float]]],
+) -> List[Tuple[str, float]]:
+    """Equal-weight daily-rebalanced composite (engine rule, mirrored).
+
+    Only dates where every member has a value enter, in date order; the
+    level is 1.0 on the first such date and each later kept date multiplies
+    by ``1 + mean(member returns since the previous kept date)``.
+    """
+    dicts: List[Dict[str, float]] = []
+    for s in member_series or []:
+        by_date: Dict[str, float] = {}
+        for d, v in s or []:
+            if v is not None and math.isfinite(float(v)) and float(v) > 0:
+                by_date[str(d)[:10]] = float(v)
+        dicts.append(by_date)
+    if not dicts:
+        return []
+    common = sorted(set(dicts[0]).intersection(*(set(d) for d in dicts[1:])))
+    if not common:
+        return []
+    level = 1.0
+    out: List[Tuple[str, float]] = [(common[0], level)]
+    prev = common[0]
+    for day in common[1:]:
+        rets = [float(d[day]) / float(d[prev]) - 1.0 for d in dicts]
+        level *= 1.0 + sum(rets) / len(rets)
+        out.append((day, level))
+        prev = day
+    return out
+
+
 def _gate_states(vals: Sequence[float], sma_days: int, confirm_days: int) -> List[bool]:
     w, k = int(sma_days), int(confirm_days)
     arr = np.asarray(vals, dtype=np.float64)
@@ -1271,13 +1345,18 @@ def run_book(spec: CheckedSpec, panel: pd.DataFrame, market: Market,
     # Daily index gate state by market day (legacy warm-up from MARKET_START).
     index_on_by_day: Dict[str, bool] = {}
     if gate:
-        series = market.index_series.get(gate["index"])
-        if series is None:
-            for k, v in market.index_series.items():
-                if str(k).strip().lower() == str(gate["index"]).strip().lower():
-                    series = v
-                    break
-        vals = _align_index(series or [], market.days)
+        if isinstance(gate["index"], (list, tuple)):
+            members = [_series_for_name(market.index_series, n)
+                       for n in gate["index"]]
+            vals = _align_index(_composite_series(members), market.days)
+        else:
+            series = market.index_series.get(gate["index"])
+            if series is None:
+                for k, v in market.index_series.items():
+                    if str(k).strip().lower() == str(gate["index"]).strip().lower():
+                        series = v
+                        break
+            vals = _align_index(series or [], market.days)
         pos0 = bisect.bisect_left(market.days, MARKET_START)
         states = [True] * pos0 + _gate_states(
             vals[pos0:], int(gate["sma_days"]), int(gate["confirm_days"]))
