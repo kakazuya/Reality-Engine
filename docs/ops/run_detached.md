@@ -17,7 +17,7 @@ foreground process open.
 
 ```powershell
 # Launch (returns at once, prints one JSON line with job_id, pid, dir, log, status)
-python -m reality_engine.scripts.run_detached start --job-id <id> [--cwd <dir>] [--env K=V ...] [--jobs-root <dir>] -- <command...>
+python -m reality_engine.scripts.run_detached start --job-id <id> [--cwd <dir>] [--env K=V ...] [--launcher schtasks|popen] [--jobs-root <dir>] -- <command...>
 
 # State of one job (prints its status.json)
 python -m reality_engine.scripts.run_detached status --job-id <id> [--jobs-root <dir>]
@@ -28,6 +28,8 @@ python -m reality_engine.scripts.run_detached list [--jobs-root <dir>]
 
 - `--cwd` sets the command's working directory (default: the caller's).
 - `--env K=V` adds environment variables for the command; repeatable.
+- `--launcher schtasks|popen` chooses how the supervisor is started (default:
+  schtasks on Windows, popen elsewhere). See "Task Scheduler launcher" below.
 - Jobs root, first match wins: `--jobs-root` (before or after the subcommand),
   then `$RUN_DETACHED_ROOT`, then `D:/RealityEngine/jobs`.
 - `start` refuses a job id that is already running (exit 1, message on stderr).
@@ -51,13 +53,19 @@ One job id owns one directory, `<jobs-root>/<job-id>/`, holding:
 - `status.json` — the state contract below.
 
 The real command is wrapped by a supervisor: the same script under the hidden
-`_supervise` subcommand. `start` launches the supervisor detached — Windows:
-`DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW`, stdin from
-`DEVNULL`, stdout/stderr to `DEVNULL`, `close_fds`; POSIX: `start_new_session=True`.
+`_supervise` subcommand. On Windows the default launcher is schtasks (see
+"Task Scheduler launcher" below): `start` writes `launch.cmd` in the job
+directory, registers a one-shot interactive task `RE_job_<job-id>`, and runs
+it, so Task Scheduler — not the launching session — starts the supervisor
+outside the session's process tree. With `--launcher popen` (the default off
+Windows) `start` launches the supervisor directly detached — Windows:
+`DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW` (plus
+best-effort `CREATE_BREAKAWAY_FROM_JOB`), stdin from `DEVNULL`,
+stdout/stderr to `DEVNULL`, `close_fds`; POSIX: `start_new_session=True`.
 The supervisor runs the command with stdout+stderr redirected to `log.txt`,
 waits for it, and exits with the command's exit code. Because the supervisor —
 not the launcher — is the detached root, the job survives the launching
-session ending. Stdlib only; no extra files beyond the job directory.
+session ending. Stdlib only.
 
 ## status.json contract
 
@@ -70,7 +78,7 @@ the watchdog reads the same file, so do not rename fields:
 | `job_id` | string | The job id (directory name). |
 | `cmd` | array of strings | The real command argv, exactly as passed after `--`. |
 | `cwd` | string | Working directory the command runs in. |
-| `pid` | int or null | Supervisor process id. `null` only in the brief placeholder `start` writes before the supervisor boots; the supervisor's first write replaces it with its real pid. |
+| `pid` | int or null | Supervisor process id. `null` only in the brief placeholder `start` writes before the supervisor boots; the supervisor's first write replaces it with its real pid. Under the schtasks launcher `start` polls `status.json` for that pid and prints it in its own JSON line. |
 | `state` | `running` \| `done` \| `failed` | `done` only when the exit code is 0. |
 | `started_utc` | string (ISO 8601 UTC) | When the supervisor started (placeholder uses launch time). |
 | `ended_utc` | string or null | When the command exited; `null` while running. |
@@ -104,5 +112,47 @@ $env:REALITY_DATA_ROOT = "<empty temp dir>"
 python -m pytest reality_engine/tests/test_run_detached.py -q
 ```
 
-## Job-object breakaway (11 Dec, Claude at merge)
-On Windows the supervisor is also started with `CREATE_BREAKAWAY_FROM_JOB`, so it survives when an agent harness closes the job object its session ran in (the likely cause of the 3 dead runs on 10 Dec). If the job forbids breakaway, Popen raises and the start falls back to the plain detached flags; that case is not yet proven to survive a session end. Acceptance still open: a live test from a Muse worker whose turn ends while the job runs.
+The existing tests run with `--launcher popen`. The Windows-only
+`test_schtasks_launcher_completes_and_deletes_task` runs a 5 s job through
+real Task Scheduler and asserts `done`, exit code 0, and that the
+`RE_job_<job-id>` task is gone afterwards.
+
+## Task Scheduler launcher (Windows default, 11 Dec)
+
+Measured 11 Dec 2026 (~04:40 IST): starting the supervisor with
+`DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW |
+CREATE_BREAKAWAY_FROM_JOB` did NOT survive a Muse session end. A 420 s
+sleep job (`muse-survive-test-1`) started from a Muse Ember worker was gone
+within minutes of the turn ending — supervisor and child both dead,
+`status.json` still `running`, `log.txt` empty. The harness kills every
+process its session started, detached or not; breaking away from the job
+object does not escape it. That is the same failure that killed 3 long runs
+on 10 Dec, so breakaway is no longer relied on (the popen fallback still
+passes it as best-effort hardening).
+
+The Windows default is therefore `--launcher schtasks`:
+
+- `start` writes `launch.cmd` in the job directory. It `cd`s to the job's
+  working directory and runs `"<sys.executable>" -m
+  reality_engine.scripts.run_detached _supervise <args>`, preceded by `set`
+  lines carrying only the caller's `--env` values plus `PYTHONPATH` (this
+  repo first) and any `REALITY_*` variables — never any other variable, so
+  no secret can leak into the file.
+- It registers a one-shot interactive task (`schtasks /Create
+  /TN RE_job_<job-id> /TR "<launch.cmd>" /SC ONCE /ST 23:59 /F /IT`; `/IT`
+  runs as the current user with no password stored) and starts it at once
+  with `schtasks /Run`. Task Scheduler starts the supervisor outside the
+  launching session's process tree, so a session end cannot kill it.
+- The supervisor deletes its own task (`schtasks /Delete /TN ... /F`) once
+  running, and again at job end in case the first delete failed. Deleting
+  the definition does not stop the already-running instance — the schtasks
+  test's 5 s job completes after the delete.
+- `start` polls `status.json` briefly for the supervisor pid and prints it
+  in its JSON line as before. The `status.json` contract is unchanged.
+
+Fallback: if schtasks fails (access denied, policy, antivirus), `start`
+prints the error to stderr, falls back to the popen launcher, and the
+supervisor writes `launcher=popen (schtasks failed: <err>)` as the first
+line of `log.txt`. If security software blocks the launch (Bitdefender,
+Windows Defender), `start` prints the blocker's exact message and stops
+with exit 2 — never work around a security block.

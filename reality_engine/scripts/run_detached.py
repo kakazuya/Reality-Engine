@@ -20,13 +20,21 @@ a reader.
 
 Usage:
     python -m reality_engine.scripts.run_detached start --job-id <id> \
-        [--cwd <dir>] [--env K=V ...] [--jobs-root <dir>] -- <command...>
+        [--cwd <dir>] [--env K=V ...] [--launcher schtasks|popen] \
+        [--jobs-root <dir>] -- <command...>
     python -m reality_engine.scripts.run_detached status --job-id <id> [--jobs-root <dir>]
     python -m reality_engine.scripts.run_detached list [--jobs-root <dir>]
 
 The jobs root resolves as: --jobs-root, then $RUN_DETACHED_ROOT, then
 D:/RealityEngine/jobs. `start` refuses a job id that is already running.
 Stdlib only.
+
+Launchers: `--launcher schtasks|popen` (default schtasks on Windows, popen
+elsewhere). The schtasks launcher starts the supervisor from Windows Task
+Scheduler, outside the launching session's process tree: measured 11 Dec
+2026, job-object breakaway did NOT survive a Muse session end (supervisor
+and child both gone within minutes, status.json still "running", log empty).
+If schtasks fails, start falls back to popen and records it in log.txt.
 """
 
 from __future__ import annotations
@@ -39,6 +47,7 @@ import re
 import socket
 import subprocess
 import sys
+import time
 import traceback
 from datetime import datetime, timezone
 from pathlib import Path
@@ -51,8 +60,9 @@ _JOB_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.\-]*$")
 
 USAGE = """usage: python -m reality_engine.scripts.run_detached <start|status|list> ...
 
-  start    --job-id <id> [--cwd <dir>] [--env K=V ...] [--jobs-root <dir>] -- <command...>
+  start    --job-id <id> [--cwd <dir>] [--env K=V ...] [--launcher schtasks|popen] [--jobs-root <dir>] -- <command...>
            Launch <command...> detached under <jobs-root>/<id>/ and return at once.
+           --launcher defaults to schtasks on Windows, popen elsewhere.
   status   --job-id <id> [--jobs-root <dir>]
            Print the job's status.json ("lost" when its pid is gone).
   list     [--jobs-root <dir>]
@@ -193,9 +203,11 @@ def _detached_popen(cmd: list[str], cwd: str, env: dict) -> subprocess.Popen:
             | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
             | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
         )
-        # CREATE_BREAKAWAY_FROM_JOB: agent harnesses (Muse, T3) may run commands inside a
-        # Windows job object that kills every member when the session ends -- the cause of
-        # the 3 dead runs on 10 Dec. Break away when the job allows it; else fall back.
+        # CREATE_BREAKAWAY_FROM_JOB is kept only as best-effort hardening for this
+        # fallback path: measured 11 Dec 2026, breakaway did NOT survive a Muse
+        # session end (supervisor and child both gone within minutes). The default
+        # Windows launcher is schtasks (see _start_via_schtasks), which starts the
+        # supervisor outside the session's process tree entirely.
         breakaway = 0x01000000
         try:
             kwargs["creationflags"] = flags | breakaway
@@ -206,6 +218,153 @@ def _detached_popen(cmd: list[str], cwd: str, env: dict) -> subprocess.Popen:
     else:
         kwargs["start_new_session"] = True
     return subprocess.Popen(cmd, **kwargs)
+
+
+class _LauncherError(RuntimeError):
+    """The schtasks launcher could not start the supervisor."""
+
+
+class _SecurityBlockError(_LauncherError):
+    """Security software blocked the schtasks launch; never worked around."""
+
+
+_SECURITY_BLOCK_MARKERS = (
+    "bitdefender", "windows defender", "blocked by", "quarantined", "quarantine",
+)
+_ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _is_security_block(text: str) -> bool:
+    lowered = text.lower()
+    return any(marker in lowered for marker in _SECURITY_BLOCK_MARKERS)
+
+
+def _one_line(text: str) -> str:
+    return " ".join(str(text).split()) or "no output"
+
+
+def _scheduled_task_name(job_id: str) -> str:
+    return f"RE_job_{job_id}"
+
+
+def _run_schtasks(*args: str, timeout: float = 60) -> str:
+    """Run schtasks; return combined output, raise _LauncherError on failure."""
+    try:
+        proc = subprocess.run(
+            ["schtasks", *args], capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise _LauncherError(f"schtasks {args[0]} could not run: {exc}") from exc
+    output = ((proc.stdout or "") + (proc.stderr or "")).strip()
+    if proc.returncode != 0:
+        detail = output or f"exit code {proc.returncode}"
+        if _is_security_block(detail):
+            raise _SecurityBlockError(detail)
+        raise _LauncherError(detail)
+    return output
+
+
+def _delete_scheduled_task(job_id: str) -> None:
+    """Best-effort removal of the job's one-shot task; failures are ignored."""
+    if sys.platform != "win32":
+        return
+    try:
+        subprocess.run(
+            ["schtasks", "/Delete", "/TN", _scheduled_task_name(job_id), "/F"],
+            capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
+def _cmd_set_line(key: str, value: str) -> str:
+    if not _ENV_KEY_RE.match(key):
+        raise _LauncherError(
+            f"environment variable name {key!r} cannot be set from a .cmd file")
+    # %% is a literal % in a batch file; the quoted set form keeps spaces intact.
+    return f'set "{key}={value.replace("%", "%%")}"'
+
+
+def _poll_for_supervisor_pid(status_path: Path, timeout: float = 30) -> int | None:
+    """Wait until the supervisor publishes its pid in status.json."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            data = _load_status(status_path)
+        except (OSError, ValueError):
+            data = None
+        if data is not None and isinstance(data.get("pid"), int):
+            return data["pid"]
+        time.sleep(0.1)
+    return None
+
+
+def _discard_placeholder(status_path: Path, job_dir: Path) -> None:
+    try:
+        status_path.unlink(missing_ok=True)
+        job_dir.rmdir()
+    except OSError:
+        pass
+
+
+def _start_via_schtasks(*, job_id, job_dir: Path, cwd_path: Path, log_path: Path,
+                        command: list[str], child_env: dict, explicit_env: dict) -> int:
+    """Start the supervisor via Task Scheduler, outside this session's process tree.
+
+    Writes launch.cmd in the job dir (the supervisor invocation plus `set` lines
+    for the caller's --env values, PYTHONPATH and REALITY_* vars only -- never any
+    other variable, so no secret can leak into the file), registers a one-shot
+    interactive task (no password needed), runs it, and returns the supervisor
+    pid the supervisor publishes in status.json. The supervisor deletes its own
+    task once running.
+    """
+    task_name = _scheduled_task_name(job_id)
+    cmd_path = job_dir / "launch.cmd"
+    repo_root = Path(__file__).resolve().parents[2]
+
+    selected: dict[str, str] = {}
+    for key, value in child_env.items():
+        if key in explicit_env or key == "PYTHONPATH" or key.upper().startswith("REALITY_"):
+            selected[key] = value
+    existing_pythonpath = selected.get("PYTHONPATH", "")
+    selected["PYTHONPATH"] = (
+        str(repo_root) + (os.pathsep + existing_pythonpath if existing_pythonpath else ""))
+
+    lines = ["@echo off"]
+    for key in sorted(selected):
+        lines.append(_cmd_set_line(key, selected[key]))
+    lines.append(f'cd /d "{cwd_path}"')
+    supervisor_argv = [
+        sys.executable or "python", "-m", "reality_engine.scripts.run_detached", "_supervise",
+        "--job-id", job_id,
+        "--job-dir", str(job_dir),
+        "--cwd", str(cwd_path),
+        "--log", str(log_path),
+        "--launcher", "schtasks",
+        "--",
+        *command,
+    ]
+    lines.append(subprocess.list2cmdline(supervisor_argv).replace("%", "%%"))
+    try:
+        # mbcs matches the codepage cmd.exe reads the file with.
+        cmd_path.write_text("\r\n".join(lines) + "\r\n", encoding="mbcs")
+    except (OSError, UnicodeEncodeError) as exc:
+        raise _LauncherError(f"cannot write launcher file {cmd_path}: {exc}") from exc
+
+    try:
+        _run_schtasks("/Create", "/TN", task_name, "/TR", f'"{cmd_path}"',
+                      "/SC", "ONCE", "/ST", "23:59", "/F", "/IT")
+        _run_schtasks("/Run", "/TN", task_name)
+    except _SecurityBlockError:
+        raise
+    except _LauncherError:
+        _delete_scheduled_task(job_id)
+        raise
+
+    pid = _poll_for_supervisor_pid(job_dir / STATUS_FILENAME, timeout=30)
+    if pid is None:
+        _delete_scheduled_task(job_id)
+        raise _LauncherError(
+            "schtasks started the task but the supervisor never published a pid")
+    return pid
 
 
 def _split_command(args: list[str]) -> tuple[list[str], list[str]]:
@@ -223,6 +382,8 @@ def _cmd_start(argv: list[str], leading_root: str | None) -> int:
     parser.add_argument("--cwd", default=None, help="working directory for the command (default: here)")
     parser.add_argument("--env", action="append", default=[], metavar="K=V",
                         help="extra environment variable for the command; repeatable")
+    parser.add_argument("--launcher", choices=["schtasks", "popen"], default=None,
+                        help="how to start the supervisor (default: schtasks on Windows, popen elsewhere)")
     parser.add_argument("--jobs-root", default=None, help="jobs root (default: $RUN_DETACHED_ROOT or D:/RealityEngine/jobs)")
     args = parser.parse_args(head)
 
@@ -234,12 +395,19 @@ def _cmd_start(argv: list[str], leading_root: str | None) -> int:
         return 2
 
     child_env = dict(os.environ)
+    explicit_env: dict[str, str] = {}
     for pair in args.env:
         key, sep, value = pair.partition("=")
         if not sep or not key:
             print(f"error: --env expects K=V, got {pair!r}", file=sys.stderr)
             return 2
         child_env[key] = value
+        explicit_env[key] = value
+
+    launcher = args.launcher or ("schtasks" if sys.platform == "win32" else "popen")
+    if launcher == "schtasks" and sys.platform != "win32":
+        print("error: --launcher schtasks is only available on Windows", file=sys.stderr)
+        return 2
 
     cwd_path = Path(args.cwd).expanduser() if args.cwd else Path.cwd()
     if not cwd_path.is_absolute():
@@ -281,30 +449,55 @@ def _cmd_start(argv: list[str], leading_root: str | None) -> int:
         print(f"error: cannot write status file in {job_dir}: {exc}", file=sys.stderr)
         return 2
 
-    script_path = str(Path(__file__).resolve())
-    supervisor_cmd = [
-        sys.executable or "python", script_path, "_supervise",
-        "--job-id", args.job_id,
-        "--job-dir", str(job_dir),
-        "--cwd", str(cwd_path),
-        "--log", str(log_path),
-        "--",
-        *command,
-    ]
-    try:
-        proc = _detached_popen(supervisor_cmd, cwd=str(cwd_path), env=child_env)
-    except OSError as exc:
-        print(f"error: cannot launch detached supervisor for job {args.job_id!r}: {exc}", file=sys.stderr)
+    fallback_note: str | None = None
+    pid: int | None = None
+    if launcher == "schtasks":
         try:
-            status_path.unlink(missing_ok=True)
-            job_dir.rmdir()
-        except OSError:
-            pass
-        return 2
+            pid = _start_via_schtasks(
+                job_id=args.job_id, job_dir=job_dir, cwd_path=cwd_path,
+                log_path=log_path, command=command, child_env=child_env,
+                explicit_env=explicit_env)
+        except _SecurityBlockError as exc:
+            # Security software blocked the launch: report its exact words and
+            # stop. Never fall back or otherwise work around a security block.
+            print(f"error: security software blocked the schtasks launch: {exc}",
+                  file=sys.stderr)
+            try:
+                (job_dir / "launch.cmd").unlink(missing_ok=True)
+            except OSError:
+                pass
+            _discard_placeholder(status_path, job_dir)
+            return 2
+        except _LauncherError as exc:
+            err = _one_line(str(exc))
+            print(f"warning: schtasks launcher failed ({err}); falling back to popen",
+                  file=sys.stderr)
+            fallback_note = f"launcher=popen (schtasks failed: {err})"
+            launcher = "popen"
+
+    if launcher == "popen":
+        script_path = str(Path(__file__).resolve())
+        supervisor_cmd = [
+            sys.executable or "python", script_path, "_supervise",
+            "--job-id", args.job_id,
+            "--job-dir", str(job_dir),
+            "--cwd", str(cwd_path),
+            "--log", str(log_path),
+        ]
+        if fallback_note:
+            supervisor_cmd += ["--launcher-note", fallback_note]
+        supervisor_cmd += ["--", *command]
+        try:
+            proc = _detached_popen(supervisor_cmd, cwd=str(cwd_path), env=child_env)
+        except OSError as exc:
+            print(f"error: cannot launch detached supervisor for job {args.job_id!r}: {exc}", file=sys.stderr)
+            _discard_placeholder(status_path, job_dir)
+            return 2
+        pid = proc.pid
 
     print(json.dumps({
         "job_id": args.job_id,
-        "pid": proc.pid,
+        "pid": pid,
         "dir": str(job_dir),
         "log": str(log_path),
         "status": str(status_path),
@@ -321,6 +514,9 @@ def _cmd_supervise(argv: list[str]) -> int:
     parser.add_argument("--job-dir", required=True)
     parser.add_argument("--cwd", required=True)
     parser.add_argument("--log", required=True)
+    parser.add_argument("--launcher", choices=["schtasks", "popen"], default="popen")
+    parser.add_argument("--launcher-note", default=None,
+                        help="one line for start to write at the top of log.txt")
     args = parser.parse_args(head)
     if not command:
         return 2
@@ -345,9 +541,19 @@ def _cmd_supervise(argv: list[str]) -> int:
 
     write_status("running", None, None)
 
+    if args.launcher == "schtasks":
+        # The task has done its job (it started us); remove its definition now.
+        # Deleting a task does not stop the instance already running from it --
+        # the schtasks test in test_run_detached.py proves the job completes
+        # after this delete.
+        _delete_scheduled_task(args.job_id)
+
     exit_code: int | None = None
     try:
         with open(log_path, "wb") as log_fh:
+            if args.launcher_note:
+                log_fh.write((args.launcher_note + "\n").encode("utf-8", "replace"))
+                log_fh.flush()
             try:
                 proc = subprocess.Popen(
                     command,
@@ -372,6 +578,8 @@ def _cmd_supervise(argv: list[str]) -> int:
             exit_code = 1
 
     write_status("done" if exit_code == 0 else "failed", exit_code, _utcnow())
+    if args.launcher == "schtasks":
+        _delete_scheduled_task(args.job_id)  # in case the first delete failed
     if exit_code == 0:
         return 0
     return exit_code if isinstance(exit_code, int) and 0 < exit_code < 256 else 1
