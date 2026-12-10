@@ -25,6 +25,11 @@ its current 5-hour window, where the budget spreads the weekly remainder evenly 
 every lane with ``handover`` true below 15% of its 5-hour window. Each run logs the readings to ``QUOTA_LOG`` so the
 weekly cost of a 5-hour window is measured per lane. No Muse Ember orchestrators.
 
+Lane reservation (T-317, Shivam 11 Dec 2026): ``RESERVED_LANES`` below keeps ``neo_hydrogen`` out of every pick
+(``orchestrator``, and the worker/verifier ``pick``/``maker`` chain in ``choose``) until its ``reserved_until``
+time, while its quota readings are still read and logged; ``lanes[...]["reserved_until"]`` reports the reservation.
+After that time the lane is pickable again with no further change.
+
     python -m reality_engine.scripts.harness_quota     # JSON: pick, mode, note, all, maker..., orchestrator, lanes
 """
 from __future__ import annotations
@@ -64,10 +69,30 @@ MUSE_FREE_UNTIL = dt.datetime(2026, 12, 15, 18, 30, tzinfo=dt.timezone.utc)  # 1
 CLAUDE_NEW_THREADS = ("claudeAgent", {"model": "claude-sonnet-5-5", "options": {"effort": "high"}})
 CLAUDE_FIVE_HOUR_FLOOR = 10.0
 CLAUDE_NEW_THREADS_ON = False
+# T-317 (Shivam 11 Dec 2026): Gemini 4 Neon has no quota window of its own; it shares gemini-weekly with
+# neo_hydrogen, which was ~90.5% used, so the remaining ~9.5% is reserved for stateless Neon architect consults
+# (~0.5% each) until the gemini-weekly reset (13 Dec 03:22 IST). A reserved lane is never picked (orchestrator,
+# worker or verifier) before its time; readings/logging continue and picks resume automatically afterwards.
+# Lane id -> (reserved_until, reason). The CANDIDATES entry for antigravity_neo in ``_choose`` is this lane
+# (Gemini Hydrogen); the neo_claude lane on the same instance is a different lane and is not reserved.
+RESERVED_LANES: dict[str, tuple[dt.datetime, str]] = {
+    "neo_hydrogen": (dt.datetime(2026, 12, 12, 21, 52, 13, tzinfo=dt.timezone.utc),
+                     "reserved for Neon architect consults, T-317"),
+}
 
 
 def _time(text: str) -> dt.datetime:
     return dt.datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+def _active_reservation(lane: str, now: dt.datetime,
+                        reserved_lanes: dict[str, Any] | None) -> tuple[dt.datetime, str] | None:
+    """(reserved_until, reason) when ``lane`` is reserved at ``now``, else None. Accepts ISO strings or datetimes."""
+    if not reserved_lanes or lane not in reserved_lanes:
+        return None
+    until_raw, reason = reserved_lanes[lane]
+    until = _time(until_raw) if isinstance(until_raw, str) else until_raw
+    return (until, str(reason)) if now < until else None
 
 
 def quota_left(cache: dict[str, Any], prefix: str, now: dt.datetime,
@@ -98,11 +123,14 @@ def _lane_on(caches: Path, instance: str) -> bool:
 
 
 def choose(caches: Path, now: dt.datetime, claude_first_until: dt.datetime | None = CLAUDE_FIRST_UNTIL,
-           muse_free_until: dt.datetime | None = MUSE_FREE_UNTIL) -> dict[str, Any]:
+           muse_free_until: dt.datetime | None = MUSE_FREE_UNTIL,
+           reserved_lanes: dict[str, Any] | None = None) -> dict[str, Any]:
     """Verifier ``pick``; while Muse Ember is free, ``task_chain`` (workers: Meta, Go, Zen) and ``ember_chain``
     (other Ember use: Go, Zen, Meta), each holding only lanes whose provider is on. Try them in order and move to the
-    next when one is unavailable. ``maker`` / ``maker_alt`` are the first two of ``task_chain``."""
-    out = _choose(caches, now, claude_first_until)
+    next when one is unavailable. ``maker`` / ``maker_alt`` are the first two of ``task_chain``. A lane in
+    ``RESERVED_LANES`` (default; pass ``{}`` for none) is never picked while its reservation is active."""
+    reserved = RESERVED_LANES if reserved_lanes is None else reserved_lanes
+    out = _choose(caches, now, claude_first_until, reserved)
     out["maker"] = out["pick"]
     if muse_free_until is not None and now < muse_free_until:
         on = {i: _lane_on(caches, i) for i in ("opencode", "muse")}
@@ -138,7 +166,11 @@ def _claude_lane(caches: Path, now: dt.datetime, until: dt.datetime | None) -> d
             "why": "Claude first for new threads until 11 Dec 23:30 IST"}
 
 
-def _choose(caches: Path, now: dt.datetime, claude_first_until: dt.datetime | None) -> dict[str, Any]:
+def _choose(caches: Path, now: dt.datetime, claude_first_until: dt.datetime | None,
+            reserved_lanes: dict[str, Any] | None = None) -> dict[str, Any]:
+    reserved = RESERVED_LANES if reserved_lanes is None else reserved_lanes
+    # The antigravity_neo CANDIDATES entry is the neo_hydrogen lane (Gemini Hydrogen); reserve that entry only.
+    neo = _active_reservation("neo_hydrogen", now, reserved)
     rows: dict[str, dict[str, Any]] = {}
     data: dict[str, tuple[dict[str, Any], str]] = {}
     for instance, prefix, selection in [*CANDIDATES, LAST_RESORT]:
@@ -149,8 +181,11 @@ def _choose(caches: Path, now: dt.datetime, claude_first_until: dt.datetime | No
         except (OSError, ValueError):
             left, why = None, "unreadable"
         rows[instance] = {"instanceId": instance, **selection,
-                          "left": None if left is None else round(left, 1), "why": why}
-    usable = [rows[i] for i, _, _ in CANDIDATES if rows[i]["left"] is not None and rows[i]["left"] >= FLOOR_PCT]
+                          "left": None if left is None else round(left, 1), "why": why,
+                          "reserved_until": neo[0].isoformat() if instance == "antigravity_neo" and neo else None}
+    usable = [rows[i] for i, _, _ in CANDIDATES
+              if rows[i]["left"] is not None and rows[i]["left"] >= FLOOR_PCT
+              and not (i == "antigravity_neo" and neo)]
     best = max(usable, key=lambda r: r["left"]) if usable else None
     out = {"pick": best, "mode": "most-quota", "note": "", "all": list(rows.values())}
     if claude_first_until is None or now >= claude_first_until:
@@ -164,6 +199,9 @@ def _choose(caches: Path, now: dt.datetime, claude_first_until: dt.datetime | No
         return out
     skipped = []
     for instance in PRIORITY:
+        if instance == "antigravity_neo" and neo:
+            skipped.append(f"{instance} reserved until {neo[0].isoformat()}: {neo[1]}")
+            continue
         cache, prefix = data.get(instance, ({}, ""))
         left, why = quota_left(cache, prefix, now, None)
         if left is not None and left >= GONE_PCT:
@@ -236,11 +274,14 @@ def weekly_per_window(log_rows: list[dict[str, Any]], lane: str) -> float:
     return 100.0 * dw / d5 if d5 >= 20 else LANE_WEEKLY_PER_WINDOW.get(lane, DEFAULT_WEEKLY_PER_WINDOW)
 
 
-def orchestrator_budget(caches: Path, now: dt.datetime, log_rows: list[dict[str, Any]] | None = None
-                        ) -> dict[str, Any]:
+def orchestrator_budget(caches: Path, now: dt.datetime, log_rows: list[dict[str, Any]] | None = None,
+                        reserved_lanes: dict[str, Any] | None = None) -> dict[str, Any]:
     """Per lane: the share of each 5h window it may use (``allowed_pct``), what is left of that in the current
     window (``allowance``), and ``handover`` when its 5h window is under 15%. ``orchestrator`` = the eligible lane
-    with the largest allowance (at least 15 points), else None with the earliest reset in ``note``."""
+    with the largest allowance (at least 15 points), else None with the earliest reset in ``note``. A lane in
+    ``RESERVED_LANES`` (default; pass ``{}`` for none) is ineligible while reserved; its ``reserved_until`` is
+    reported in ``lanes`` and its readings are still returned (and logged by the caller)."""
+    reserved = RESERVED_LANES if reserved_lanes is None else reserved_lanes
     log_rows = log_rows or []
     lanes = []
     for r in lane_readings(caches, now):
@@ -251,15 +292,22 @@ def orchestrator_budget(caches: Path, now: dt.datetime, log_rows: list[dict[str,
         per_window = weekly_per_window(log_rows, r["lane"])
         allowed = min(100.0, 100.0 * week_left / (windows_left * per_window))
         allowance = max(0.0, min(five_left, allowed - r["five_used"]))
+        active = _active_reservation(r["lane"], now, reserved)
         lanes.append({**r, "five_left": round(five_left, 1), "week_left": round(week_left, 1),
                       "weekly_per_window": round(per_window, 1), "allowed_pct": round(allowed, 1),
-                      "allowance": round(allowance, 1), "handover": five_left < HANDOVER_PCT})
-    ok = [l for l in lanes if l["allowance"] >= HANDOVER_PCT and not l["handover"] and l["week_left"] >= GONE_PCT]
+                      "allowance": round(allowance, 1), "handover": five_left < HANDOVER_PCT,
+                      "reserved_until": active[0].isoformat() if active else None})
+    ok = [l for l in lanes if l["allowance"] >= HANDOVER_PCT and not l["handover"]
+          and l["week_left"] >= GONE_PCT and l["reserved_until"] is None]
     best = max(ok, key=lambda l: l["allowance"]) if ok else None
     note = ""
     if best is None:
         resets = sorted(l["five_reset"] for l in lanes if l["five_reset"])
         note = f"no paid lane has headroom; earliest 5h reset {resets[0] if resets else 'unknown'}"
+        held = [l for l in lanes if l["reserved_until"] and l["allowance"] >= HANDOVER_PCT
+                and not l["handover"] and l["week_left"] >= GONE_PCT]
+        if held:
+            note += "; reserved: " + ", ".join(f"{l['lane']} until {l['reserved_until']}" for l in held)
     pick = None if best is None else {k: best[k] for k in ("lane", "instanceId", "model", "options", "allowance")}
     return {"orchestrator": pick, "orchestrator_note": note, "lanes": lanes}
 
