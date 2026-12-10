@@ -410,3 +410,9 @@ notebook runs it with `--start 2010-01-01` (set `FORECASTER_START`).
 - `colab/forecaster_gpu.ipynb` — the notebook above.
 - Tests: `reality_engine/tests/test_growth_forecaster_gpu.py`,
   `reality_engine/tests/test_placebo_batch.py` (tiny synthetic, CPU only).
+
+## Colab is driven from the PC (Shivam, 10 Dec 2026, about 13:00 IST)
+
+The laptop's lid stays closed, so Colab jobs are driven from the PC (Perfect_Machine): `colab-mcp` is registered there for T3 agents (`C:/Users/warri/AppData/Roaming/Python/Python314/Scripts/uvx.exe`, same pinned commit), and switched off on the laptop. The Colab tab opens in the PC's default browser, which must be signed in to the Neo Google account. Notebooks write their results to the shared Drive folder; the laptop pulls them from Drive and builds its stores. Nothing is stored on the PC's SSD.
+
+Every MCP connection opens the same Colab "scratchpad" notebook, so all drivers share one notebook and one runtime: run one Colab job at a time, and change the runtime type only between jobs. On 10 Dec a runtime switch for one job stopped another job running in the same scratchpad.
