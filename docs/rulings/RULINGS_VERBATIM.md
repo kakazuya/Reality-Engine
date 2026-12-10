@@ -186,3 +186,7 @@ Rule: Use the 200 Colab compute units (Antigravity Neo account, reset 13 Dec) fo
 ## 2026-12-10 | Models and keys
 Rule: OpenCode Go before Zen in both Muse Ember orders (tasks Meta > Go > Zen; else Go > Zen > Meta): Zen's free tier capped out twice on 10 Dec, Go never.
 > agreed (to: put Go first in both Ember orders. For running tasks that would be Meta (Muse Code), then Go, then Zen.)
+
+## 2026-12-10 | Goal and scope
+Rule: The strategy's worst drawdown is compared with the indices that resemble the book (the shallower of Nifty Midcap 150 and Nifty Smallcap 250), not the Sensex. Decided after the v2 trials were seen, so the blind 2026 run stays decisive and the Sensex comparison is still reported.
+> compare with midcap and smallcap

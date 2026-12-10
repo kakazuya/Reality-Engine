@@ -14,7 +14,7 @@ The source is Shivam's answers on 9 Dec 2026, from about 11:30 to 12:30 IST. His
 
 **At least one promotable strategy, v1**, which:
 1. beats **each** of the five FRAMEWORK §3 indices separately (Nifty Smallcap 250, BSE 250 SmallCap, Nifty Midcap 150, BSE Sensex, BSE IPO) over **2021-01-01 to 2025-12-31**, after 0.30% round-trip cost and after tax, on raw return **and** on return per unit of risk;
-2. has a worst drawdown no deeper than the worst drawdown of each index it beats over the same period (8% is a reported target, not a kill switch);
+2. has a worst drawdown no deeper than the worst drawdown of the indices that resemble the book, Nifty Midcap 150 and Nifty Smallcap 250 (the shallower of the two), over the same period. This replaced the Sensex limit on 10 Dec 2026 (Shivam). It was decided after the v2 trials had been seen, so the blind 2026 run stays the deciding test, and every trial is still reported against the Sensex too. 8% is a reported target, not a kill switch;
 3. works on **both** halves of the Prove period: learn on 2021-2023, check on 2024-2025;
 4. survives the multiple-testing control with **every** trial ever run counted (ledger, BH, deflated Sharpe, placebo/shuffled-date);
 5. then runs **once, blind**, day by day through all of 2026 after its rules are locked, and beats the indices there too.

@@ -8,7 +8,7 @@
 
 ## 9 Dec 2026 amendments (Shivam; these override the sections below; plan `tasks/OBJECTIVE.md`)
 - Rules here are a rule book, not physics: cash in bear turns and the 8% drawdown are principles ("never lose money"), with exceptions where evidence supports them.
-- Pass bar: beat **each** of the five §3 indices separately (not only the one chosen in advance) on 2021-2025 and on blind 2026, after cost and tax, on raw and risk-adjusted return; worst drawdown no deeper than that of the index beaten over the same period. 8% is a reported target, not a kill switch.
+- Pass bar: beat **each** of the five §3 indices separately (not only the one chosen in advance) on 2021-2025 and on blind 2026, after cost and tax, on raw and risk-adjusted return; worst drawdown no deeper than the shallower of Nifty Midcap 150 and Nifty Smallcap 250 over the same period (10 Dec, Shivam; was: each index beaten, i.e. the Sensex). 8% is a reported target, not a kill switch.
 - Prove split: learn on 2021-2023, check on 2024-2025; older point-in-time data (2015-2020) may be used for learning. 2026 is looked at once per locked version.
 - Universe for the week: ADV at least ₹50 lakh; a position at most 2% of a day's traded volume; 15-30 stocks, monthly review, long only, cash allowed.
 - No cap on trials; every trial is counted in the multiple-testing control and gets a post-mortem.
