@@ -6,7 +6,14 @@ requests funded by ``l4_memory_plan`` (a ~7 GiB OCR reserve stays free).
 ``--model bonsai`` (profile ``bonsai``): Ternary Bonsai 2.5 27B Q2_0
 GGUF under stock llama-server (pinned tag in ``ar_extract_vllm``),
 funded by ``bonsai_memory_plan`` slot/KV arithmetic with the same OCR
-reserve; the job ensures the llama.cpp binary (one GitHub-API-listed
+reserve. Both models default to structured JSON output against the
+atom schema (``atom_json_schema``: vLLM ``structured_outputs`` on
+newer installs, ``guided_json`` on older; llama.cpp json_schema
+response_format; ``--no-structured-output`` turns it off) and replies
+are salvage-parsed per chunk/atom in ``ar_extract_vllm`` with
+per-chunk token/finish logging into the manifest (parse fix; see
+``extract_documents``). The job ensures the llama.cpp binary (one
+GitHub-API-listed
 prebuilt release asset, else a timed CUDA cmake build at bounded
 ``-j4``: llama-server target only, UI provisioning off - every
 declared UI option pinned OFF (``LLAMA_BUILD_UI`` and
@@ -243,6 +250,12 @@ def build_parser():
                         help="cmake parallel jobs for the llama.cpp source "
                              "build (bonsai only; default 4 - unbounded -j "
                              "OOM-kills nvcc beside the OCR workers)")
+    parser.add_argument("--no-structured-output", action="store_true",
+                        help="disable structured JSON output against the "
+                             "atom schema (default on: qwen14b vLLM "
+                             "structured_outputs/guided_json, bonsai "
+                             "llama.cpp json_schema response_format); "
+                             "salvage parsing still applies")
     return parser
 
 
@@ -786,12 +799,28 @@ def stop_llama_server(proc, log=lambda message: None):  # noqa: E731
     log("llama-server stopped")
 
 
-def _bonsai_chat_one(base_url: str, messages, *, max_tokens: int,
-                     timeout_s: int = 1800) -> str:
+def _bonsai_payload(messages, max_tokens: int, structured: bool = True) -> dict:
+    """One llama-server chat payload (pure). Structured output uses
+    the OpenAI-compatible json_schema response_format against the
+    atom schema (llama.cpp converts it to a grammar server-side)."""
     payload = {"model": ext.BONSAI_MODEL_ID, "messages": messages,
                "temperature": ext.TEMPERATURE, "max_tokens": int(max_tokens),
                "stream": False,
                "chat_template_kwargs": {"enable_thinking": False}}
+    if structured:
+        payload["response_format"] = {
+            "type": "json_schema",
+            "json_schema": {"name": "ar_atoms",
+                            "schema": ext.atom_json_schema(),
+                            "strict": True}}
+    return payload
+
+
+def _bonsai_chat_one(base_url: str, messages, *, max_tokens: int,
+                     timeout_s: int = 1800, structured: bool = True) -> dict:
+    """One HTTP chat call -> reply dict for ``extract_documents``
+    (text + usage/finish metadata for the per-chunk manifest log)."""
+    payload = _bonsai_payload(messages, max_tokens, structured=structured)
     req = urllib.request.Request(
         base_url.rstrip("/") + "/v1/chat/completions",
         data=json.dumps(payload).encode("utf-8"),
@@ -800,23 +829,58 @@ def _bonsai_chat_one(base_url: str, messages, *, max_tokens: int,
         body = json.loads(resp.read().decode("utf-8", "replace"))
     choice = (body.get("choices") or [{}])[0]
     text = (choice.get("message") or {}).get("content") or choice.get("text") or ""
-    return str(text)
+    usage = body.get("usage") if isinstance(body.get("usage"), dict) else {}
+    return {"text": str(text),
+            "completion_tokens": usage.get("completion_tokens"),
+            "max_tokens": int(max_tokens),
+            "finish_reason": str(choice.get("finish_reason") or "")}
 
 
-def make_bonsai_chat_batch(base_url: str, *, slots: int, max_tokens: int):
+def make_bonsai_chat_batch(base_url: str, *, slots: int, max_tokens: int,
+                           structured: bool = True):
     """``extract_documents``-shaped chat_batch over HTTP: replies stay
     position-aligned; up to ``slots`` requests run concurrently (the
     server's parallel slots), like vLLM's batched chat."""
     def chat_batch(prompts):
         prompts = list(prompts)
         if int(slots) <= 1 or len(prompts) <= 1:
-            return [_bonsai_chat_one(base_url, m, max_tokens=max_tokens)
+            return [_bonsai_chat_one(base_url, m, max_tokens=max_tokens,
+                                     structured=structured)
                     for m in prompts]
         with ThreadPoolExecutor(max_workers=int(slots)) as pool:
             return list(pool.map(
-                lambda m: _bonsai_chat_one(base_url, m, max_tokens=max_tokens),
+                lambda m: _bonsai_chat_one(base_url, m,
+                                           max_tokens=max_tokens,
+                                           structured=structured),
                 prompts))
     return chat_batch
+
+
+def build_sampling_params(structured: bool = True):
+    """vLLM SamplingParams for qwen14b, plus which structured-output
+    binding took effect. The job installs ``vllm>=0.8.5`` (open upper
+    bound, so the resolved version varies): vLLM >=0.9 takes
+    ``structured_outputs=StructuredOutputsParams(json=...)``; <=0.8.x
+    takes ``guided_json=...``. Try modern first, then legacy, then
+    plain (logged by the caller - never silently assumed)."""
+    from vllm import SamplingParams
+
+    base = {"temperature": ext.TEMPERATURE,
+            "max_tokens": ext.L4_MAX_TOKENS, "seed": 17}
+    if not structured:
+        return SamplingParams(**base), "off"
+    schema = ext.atom_json_schema()
+    try:
+        from vllm.sampling_params import StructuredOutputsParams
+        return (SamplingParams(
+            structured_outputs=StructuredOutputsParams(json=schema),
+            **base), "structured_outputs")
+    except Exception:  # noqa: BLE001 - older vLLM spelling below
+        pass
+    try:
+        return SamplingParams(guided_json=schema, **base), "guided_json"
+    except Exception:  # noqa: BLE001 - caller logs the plain fallback
+        return SamplingParams(**base), "unavailable-plain"
 
 
 # --- shard index: doc_id -> shard(s), built once, reused until a shard changes ---
@@ -1154,7 +1218,10 @@ def main(argv=None) -> int:
         except (ValueError, OSError):
             pass  # not main thread; finally + atexit still stop it
         chat_batch = make_bonsai_chat_batch(
-            base_url, slots=plan["slots"], max_tokens=ext.BONSAI_MAX_TOKENS)
+            base_url, slots=plan["slots"], max_tokens=ext.BONSAI_MAX_TOKENS,
+            structured=not args.no_structured_output)
+        log(f"structured output (bonsai json_schema): "
+            f"{'off (--no-structured-output)' if args.no_structured_output else 'on'}")
         batch_size = int(plan["slots"])
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
         run_id = f"llama-bonsai-q2_0-{stamp}-{args.mode}"
@@ -1168,15 +1235,16 @@ def main(argv=None) -> int:
             model_version = f"unresolved ({exc.__class__.__name__})"
         log(f"model: {cfg['model_id']} @ {model_version}")
 
-        from vllm import LLM, SamplingParams
+        from vllm import LLM
 
         heartbeat(state="loading_model", model=cfg["model_id"], model_version=model_version)
         llm = LLM(model=cfg["model_id"], gpu_memory_utilization=plan["gpu_memory_utilization"],
                   max_model_len=plan["max_model_len"], max_num_seqs=ext.L4_MAX_NUM_SEQS,
                   enable_prefix_caching=True, dtype=ext.L4_DTYPE,
                   kv_cache_dtype=ext.L4_KV_CACHE_DTYPE)
-        sampling = SamplingParams(temperature=ext.TEMPERATURE,
-                                  max_tokens=ext.L4_MAX_TOKENS, seed=17)
+        sampling, binding = build_sampling_params(
+            structured=not args.no_structured_output)
+        log(f"vLLM structured output binding: {binding}")
 
         def chat_batch(prompts):
             try:
@@ -1186,7 +1254,11 @@ def main(argv=None) -> int:
                                     "reasoning_effort": ext.REASONING_EFFORT})
             except TypeError:
                 outs = llm.chat(prompts, sampling, use_tqdm=False)
-            return [o.outputs[0].text for o in outs]
+            return [{"text": o.outputs[0].text,
+                     "completion_tokens": len(o.outputs[0].token_ids),
+                     "max_tokens": ext.L4_MAX_TOKENS,
+                     "finish_reason": o.outputs[0].finish_reason or ""}
+                    for o in outs]
 
         batch_size = 4
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")

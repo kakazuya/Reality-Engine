@@ -103,7 +103,9 @@ __all__ = [
     "REMOTE_TEXT_SHARDS", "W4_ROOT", "STORE_CAP_GB",
     "prompt_fingerprint", "prompt_fp", "score_pages", "select_pages",
     "SELECTOR_CONFIGS", "DEFAULT_SELECTOR_CONFIG", "PROSE_PATTERNS",
-    "build_chunk", "build_messages", "parse_model_json", "parse_value",
+    "build_chunk", "build_messages", "parse_model_json",
+    "parse_model_json_salvage", "ATOM_FIELDS", "atom_json_schema",
+    "parse_value",
     "norm_text", "known_at_for", "validate_rows", "apply_arithmetic_flags",
     "value_inr_for", "apply_restated_flags", "build_atom_context_rows",
     "atom_context_rows_from_shards", "fetch_atom_context_lookups",
@@ -537,13 +539,18 @@ def parse_value(value_text: Any) -> float | None:
     return -abs(v) if negative else v
 
 
+def _clean_reply_text(text: str) -> str:
+    s = str(text or "")
+    s = re.sub(r"<think>.*?</think>", "", s, flags=re.S)
+    s = re.sub(r"```(?:json)?", "", s).strip()
+    return s
+
+
 def parse_model_json(text: str) -> list:
     """Model reply -> list of row objects. Tolerates a <think> block (off by
     design), code fences, and a {"rows": [...]} wrapper. Raises ValueError on
     anything else; the caller records parse_error and retries next run."""
-    s = str(text or "")
-    s = re.sub(r"<think>.*?</think>", "", s, flags=re.S)
-    s = re.sub(r"```(?:json)?", "", s).strip()
+    s = _clean_reply_text(text)
     start = s.find("[")
     obj_start = s.find("{")
     if obj_start >= 0 and (start < 0 or obj_start < start):
@@ -562,6 +569,115 @@ def parse_model_json(text: str) -> list:
     if isinstance(data, list):
         return data
     raise ValueError(f"unexpected JSON type {type(data).__name__}")
+
+
+def _salvage_scan_start(s: str) -> int:
+    m = re.search(r'"(?:rows|extractions)"\s*:\s*\[', s)
+    if m:
+        return m.end()
+    cands = [p for p in (s.find("["), s.find("{")) if p >= 0]
+    if not cands:
+        return len(s)
+    first = min(cands)
+    return first + 1 if s[first] == "[" else first
+
+
+def parse_model_json_salvage(text: str) -> tuple[list, int, str]:
+    """Model reply -> (rows, dropped_atoms, error), never raising.
+
+    Strict ``parse_model_json`` first (dropped=0, error=""). On any
+    strict failure, resync-scan with a streaming JSON decoder: every
+    complete ``{...}`` atom object decodable from an atom-start
+    position is salvaged, before AND after a break (the qwen14b
+    smoke failure: one bad token at ~char 12.6k of a 47-89k reply
+    discarded the whole doc). Atoms are flat (no nested objects), so
+    each ``{`` is an atom-start candidate; a candidate that fails to
+    decode counts as one dropped atom and the scan resyncs at the
+    next ``{``. A truncated final atom therefore counts once (plus
+    any stray ``{`` inside a broken snippet, a rare overcount).
+    JSON-lines replies are read the same way. ``error`` carries the
+    strict-parse message when salvage was needed, else ""."""
+    s = _clean_reply_text(text)
+    try:
+        return parse_model_json(s), 0, ""
+    except Exception as exc:  # noqa: BLE001 - salvage below
+        strict_error = str(exc)
+    decoder = json.JSONDecoder()
+    rows: list = []
+    dropped = 0
+    i = _salvage_scan_start(s)
+    n = len(s)
+    while i < n:
+        j = s.find("{", i)
+        if j < 0:
+            break
+        try:
+            obj, end = decoder.raw_decode(s, j)
+        except json.JSONDecodeError:
+            dropped += 1
+            i = j + 1
+            continue
+        if isinstance(obj, dict):
+            rows.append(obj)
+        i = end
+    return rows, dropped, strict_error
+
+
+# Atom object fields exactly as the prompt's Rule 1 lists them (the
+# example shape in USER_TEMPLATE_HEAD). Structured-output schemas for
+# the L4 serving paths are built from this list; the deterministic
+# gates in validate_rows remain the semantic authority.
+ATOM_FIELDS = (
+    "measure", "printed_label", "value_text", "page", "snippet", "unit",
+    "scale", "period", "period_kind", "period_end_date",
+    "period_end_date_reason", "fiscal_year_end", "statement",
+    "table_or_text", "basis", "basis_source", "segment", "entity_scope",
+)
+
+
+def atom_json_schema() -> dict:
+    """JSON Schema for one reply: an array of atom objects (the prompt
+    contract). Closed enums mirror the gate lists; ``measure`` allows
+    on-list codes or NEW:<words> by pattern (the gates still enforce
+    the closed list)."""
+    s = {"type": "string"}
+    atom = {
+        "type": "object",
+        "additionalProperties": False,
+        "required": list(ATOM_FIELDS),
+        "properties": {
+            "measure": {"type": "string",
+                        "pattern": r"^(NEW:[a-z0-9][a-z0-9_ ]{2,60}|[a-z][a-z0-9_]*)$"},
+            "printed_label": s, "value_text": s,
+            "page": {"type": "integer", "minimum": 1},
+            "snippet": s, "unit": s, "scale": s, "period": s,
+            "period_kind": {"type": "string", "enum": list(PERIOD_KINDS)},
+            "period_end_date": s, "period_end_date_reason": s,
+            "fiscal_year_end": s,
+            "statement": {"type": "string", "enum": list(STATEMENTS)},
+            "table_or_text": {"type": "string", "enum": ["table", "text"]},
+            "basis": {"type": "string",
+                      "enum": ["standalone", "consolidated", "not_stated"]},
+            "basis_source": s, "segment": s, "entity_scope": s,
+        },
+    }
+    return {"type": "array", "items": atom}
+
+
+def _reply_parts(reply) -> tuple[str, int | None, int | None, str]:
+    """One chat_batch reply -> (text, completion_tokens, max_tokens,
+    finish_reason). Plain strings carry no token metadata (None);
+    serving wrappers may return dicts with text/content plus
+    completion_tokens/max_tokens/finish_reason (parse-fix logging)."""
+    if isinstance(reply, dict):
+        text = reply.get("text") or reply.get("content") or ""
+        c_tokens = reply.get("completion_tokens")
+        c_max = reply.get("max_tokens")
+        return (str(text),
+                None if c_tokens is None else int(c_tokens),
+                None if c_max is None else int(c_max),
+                str(reply.get("finish_reason") or ""))
+    return str(reply or ""), None, None, ""
 
 
 def known_at_for(published_at: Any, published_date: Any) -> str:
@@ -905,10 +1021,18 @@ def extract_documents(docs: Iterable[dict], chat_batch: Callable,
     """Run extraction over ``docs`` (each with ``pages``/``page_methods``).
 
     ``chat_batch(prompts)`` takes a list of message lists and returns one
-    reply string per prompt (vLLM ``LLM.chat`` in the notebook; a mock in
-    tests). Returns (extracted rows, per-document manifest rows). Docs in
-    ``done_ids`` are skipped without a manifest row (resume); parse/model
-    errors get manifest outcomes that the next run retries.
+    reply per prompt (vLLM ``LLM.chat`` in the notebook; a mock in
+    tests): a plain string, or a dict with text/content plus optional
+    completion_tokens/max_tokens/finish_reason (logged per chunk into
+    the manifest). Returns (extracted rows, per-document manifest
+    rows). Docs in ``done_ids`` are skipped without a manifest row
+    (resume); parse/model errors get manifest outcomes that the next
+    run retries. Replies are parsed per chunk with atom salvage
+    (``parse_model_json_salvage``): a chunk with some dropped atoms
+    still contributes its salvaged atoms and lands outcome
+    ``partial`` (retryable, not terminal - a rerun can recover the
+    dropped atoms; the loader dedups identical rows), never a
+    whole-doc parse_error for one bad token.
 
     ``max_request_chars`` (T4 profile) splits a doc's selected pages into
     several requests of at most that many chunk characters and merges the
@@ -938,6 +1062,8 @@ def extract_documents(docs: Iterable[dict], chat_batch: Callable,
             "priority": int(doc.get("priority") or (1 if doc.get("isin") else 2)),
             "outcome": outcome,
             "rows_extracted": 0, "rows_dropped": 0, "drop_reasons": "",
+            "atoms_salvaged": 0, "atoms_dropped_parse": 0,
+            "completion_tokens": 0, "chunk_details": "",
             "pages_total": len(doc.get("pages") or {}),
             "pages_selected": 0, "prompt_chars": 0, "completion_chars": 0,
             "extract_run_id": extract_run_id, "extracted_at": clock(),
@@ -975,20 +1101,42 @@ def extract_documents(docs: Iterable[dict], chat_batch: Callable,
         for g in groups.values():
             doc = g["doc"]
             doc_replies = [replies[i] for i in pos[id(doc)]]
-            comp_chars = sum(len(str(r or "")) for r in doc_replies)
             raw_all: list = []
-            parse_error = ""
+            atoms_salvaged = 0
+            atoms_dropped_parse = 0
+            completion_tokens = 0
+            comp_chars = 0
+            chunk_details: list[dict] = []
+            first_error = ""
             for reply in doc_replies:
-                try:
-                    raw_all.extend(parse_model_json(str(reply or "")))
-                except Exception as exc:  # noqa: BLE001
-                    parse_error = str(exc)[:300]
-                    break
-            if parse_error:
+                text, c_tokens, c_max, c_finish = _reply_parts(reply)
+                comp_chars += len(text)
+                rows_c, dropped_c, err_c = parse_model_json_salvage(text)
+                raw_all.extend(rows_c)
+                atoms_salvaged += len(rows_c)
+                atoms_dropped_parse += dropped_c
+                if c_tokens is not None:
+                    completion_tokens += c_tokens
+                if err_c and not first_error:
+                    first_error = err_c
+                chunk_details.append({
+                    "atoms_salvaged": len(rows_c),
+                    "atoms_dropped_parse": dropped_c,
+                    "completion_tokens": c_tokens,
+                    "max_tokens": c_max,
+                    "finish_reason": c_finish,
+                    "completion_chars": len(text),
+                    "parse_error": err_c[:300],
+                })
+            details_json = json.dumps(chunk_details, sort_keys=True)
+            if atoms_salvaged == 0 and first_error:
                 manifest.append(manifest_row(
                     doc, "parse_error", pages_selected=g["n_selected"],
                     prompt_chars=g["prompt_chars"], completion_chars=comp_chars,
-                    error=parse_error))
+                    atoms_salvaged=0,
+                    atoms_dropped_parse=atoms_dropped_parse,
+                    completion_tokens=completion_tokens,
+                    chunk_details=details_json, error=first_error[:300]))
                 continue
             extracted_at = clock()
             doc_rows, dropped = validate_rows(
@@ -999,10 +1147,21 @@ def extract_documents(docs: Iterable[dict], chat_batch: Callable,
                 fp_override=fp_override)
             n_flags = apply_arithmetic_flags(doc_rows)
             rows.extend(doc_rows)
+            outcome = "ok" if doc_rows else "no_rows"
+            if atoms_dropped_parse:
+                # Salvaged rows are kept, but dropped atoms may be
+                # recoverable on rerun: partial is retryable (not in
+                # TERMINAL_OUTCOMES), unlike parse_error which keeps
+                # no rows at all.
+                outcome = "partial"
             manifest.append(manifest_row(
-                doc, "ok" if doc_rows else "no_rows",
+                doc, outcome,
                 rows_extracted=len(doc_rows), rows_dropped=sum(dropped.values()),
                 drop_reasons=json.dumps(dropped, sort_keys=True),
+                atoms_salvaged=atoms_salvaged,
+                atoms_dropped_parse=atoms_dropped_parse,
+                completion_tokens=completion_tokens,
+                chunk_details=details_json,
                 pages_selected=g["n_selected"], prompt_chars=g["prompt_chars"],
                 completion_chars=comp_chars, arithmetic_flags=n_flags,
                 extracted_at=extracted_at))
@@ -1068,6 +1227,11 @@ MANIFEST_COLUMNS = (
     "pages_selected", "prompt_chars", "completion_chars", "arithmetic_flags",
     "extract_run_id", "extracted_at", "model_name", "model_version",
     "prompt_version", "prompt_fp", "notebook_version", "error",
+    # Parse-fix accounting: salvaged vs parse-dropped atoms, summed
+    # known completion tokens, and per-chunk JSON detail (salvage
+    # counts, completion_tokens vs max_tokens, finish_reason).
+    "atoms_salvaged", "atoms_dropped_parse", "completion_tokens",
+    "chunk_details",
 )
 # Loader store: shard columns with run_id (the extraction run) renamed to
 # extract_run_id, plus the loader build run_id and the W1 audit pair.
@@ -1193,7 +1357,8 @@ def write_shard_pair(rows: list[dict], manifest_rows: list[dict], out_dir: str |
             v = r.get(c)
             if c in ("priority", "rows_extracted", "rows_dropped", "pages_total",
                      "pages_selected", "prompt_chars", "completion_chars",
-                     "arithmetic_flags"):
+                     "arithmetic_flags", "atoms_salvaged",
+                     "atoms_dropped_parse", "completion_tokens"):
                 m_columns[c].append(0 if v is None else int(v))
             else:
                 m_columns[c].append("" if v is None else str(v))
@@ -2331,6 +2496,8 @@ _CREATE_OUTCOMES = """CREATE TABLE doc_outcomes (
     prompt_chars INTEGER, completion_chars INTEGER, arithmetic_flags INTEGER,
     extract_run_id TEXT, extracted_at TEXT, model_name TEXT, model_version TEXT,
     prompt_version TEXT, prompt_fp TEXT, notebook_version TEXT, error TEXT,
+    atoms_salvaged INTEGER, atoms_dropped_parse INTEGER,
+    completion_tokens INTEGER, chunk_details TEXT,
     run_id TEXT NOT NULL, src_doc TEXT NOT NULL, src_row TEXT NOT NULL
 )"""
 
@@ -2635,7 +2802,9 @@ def build_extract_store(out: str | Path, shard_paths: Iterable[Path],
                             vals.append(str(r.get("doc_id") or ""))
                         elif c in ("priority", "rows_extracted", "rows_dropped",
                                    "pages_total", "pages_selected", "prompt_chars",
-                                   "completion_chars", "arithmetic_flags"):
+                                   "completion_chars", "arithmetic_flags",
+                                   "atoms_salvaged", "atoms_dropped_parse",
+                                   "completion_tokens"):
                             v = r.get(c)
                             vals.append(0 if v is None else int(v))
                         else:

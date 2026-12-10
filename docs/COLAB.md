@@ -564,7 +564,18 @@ lifecycle in `ar_extract_l4.py`), tests
   folders `<colab>/outputs/ar_extract_l4_trial/<model>/` (trial) or
   `.../ar_extract_l4/<model>/` (bulk), so the two smoke runs never mix:
   `shard_*`/`manifest_*` pairs every 40 docs in loader format, plus
-  `heartbeat.json` and `run_log.txt`. Stop by creating `STOP` in the
+  `heartbeat.json` and `run_log.txt`. Replies are structured output
+  by default against `atom_json_schema` (vLLM `structured_outputs`
+  / `guided_json` by installed version; llama.cpp json_schema
+  response_format; `--no-structured-output` turns it off) and
+  salvage-parsed per chunk/atom (`parse_model_json_salvage` in the
+  shared `ar_extract_vllm` module — the T4 notebook core and the
+  Ember runner use it too): complete atoms around a JSON break
+  survive, a chunk with dropped atoms lands retryable outcome
+  `partial` instead of whole-doc `parse_error`, and the manifest
+  carries `atoms_salvaged` / `atoms_dropped_parse` /
+  `completion_tokens` plus per-chunk `chunk_details` (tokens vs
+  max_tokens, finish_reason, parse_error). Stop by creating `STOP` in the
   output folder (honoured between chunks, heartbeat → `stopped`) or
   `colab_jobs stop <job_id>` (SIGTERM); resume by deleting `STOP` and
   resubmitting (terminal docs skipped). Bulk requires

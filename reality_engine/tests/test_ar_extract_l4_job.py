@@ -683,6 +683,63 @@ def test_job_build_jobs_flag_parsing():
         job.parse_args(["--build-jobs", "-1"])
 
 
+def test_job_structured_output_flag_parsing():
+    assert job.parse_args([]).no_structured_output is False
+    assert job.parse_args(["--no-structured-output"]).no_structured_output is True
+
+
+def test_bonsai_payload_structured_schema_on_and_off():
+    msgs = [{"role": "user", "content": "x"}]
+    on = job._bonsai_payload(msgs, 6144, structured=True)
+    rf = on["response_format"]
+    assert rf["type"] == "json_schema"
+    assert rf["json_schema"]["name"] == "ar_atoms"
+    assert rf["json_schema"]["schema"] == ext.atom_json_schema()
+    assert rf["json_schema"]["strict"] is True
+    off = job._bonsai_payload(msgs, 6144, structured=False)
+    assert "response_format" not in off
+    assert off["max_tokens"] == 6144
+
+
+def test_build_sampling_params_binding_fallbacks(monkeypatch):
+    import types
+
+    class FakeSP:
+        def __init__(self, **kw):
+            self.kw = kw
+
+    class SOP:
+        def __init__(self, json=None):
+            self.json = json
+
+    def install(with_sop):
+        vllm_mod = types.ModuleType("vllm")
+        vllm_mod.SamplingParams = FakeSP
+        sp_mod = types.ModuleType("vllm.sampling_params")
+        if with_sop:
+            sp_mod.StructuredOutputsParams = SOP
+        monkeypatch.setitem(sys.modules, "vllm", vllm_mod)
+        monkeypatch.setitem(sys.modules, "vllm.sampling_params", sp_mod)
+
+    # Modern vLLM (>=0.9): structured_outputs binding wins.
+    install(with_sop=True)
+    params, binding = job.build_sampling_params(structured=True)
+    assert binding == "structured_outputs"
+    assert isinstance(params.kw["structured_outputs"], SOP)
+    assert params.kw["structured_outputs"].json == ext.atom_json_schema()
+    assert params.kw["max_tokens"] == ext.L4_MAX_TOKENS
+    # Legacy vLLM (<=0.8.x): no StructuredOutputsParams -> guided_json.
+    install(with_sop=False)
+    params2, binding2 = job.build_sampling_params(structured=True)
+    assert binding2 == "guided_json"
+    assert params2.kw["guided_json"] == ext.atom_json_schema()
+    # Off: plain params, no schema anywhere.
+    params3, binding3 = job.build_sampling_params(structured=False)
+    assert binding3 == "off"
+    assert params3.kw == {"temperature": ext.TEMPERATURE,
+                         "max_tokens": ext.L4_MAX_TOKENS, "seed": 17}
+
+
 def test_extract_error_lines_first20_in_order():
     lines = ["build started", "ERROR: bad thing", "progress 52%"]
     lines += [f"filler {i}" for i in range(5)]

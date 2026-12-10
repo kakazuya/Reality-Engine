@@ -146,6 +146,10 @@ its units cover, free Muse Ember 1.1 reads the rest (free until 15 Dec).
   calls per lane. Resumable: terminal outcomes already in the shards-dir
   manifests are skipped; shard writing is incremental per chunk, and
   rotations/timings append to `ember_run_log.jsonl` in the shards dir.
+  Replies are salvage-parsed (`parse_model_json_salvage`, shared with
+  the Colab paths): complete atoms around a JSON break survive with
+  retryable outcome `partial` and per-chunk counts in the manifest —
+  prompt bytes and the Ember fingerprint are unchanged.
 - **Transports** are injectable `(lane, messages, doc) -> reply`:
   `OpencodeCliTransport` (one `opencode run -m <provider/model#max` per
   doc, prompt file attached with `-f`, no tools, stdout is the reply —
@@ -357,7 +361,7 @@ Generation drift found and fixed by the generator: the committed notebook's
 core carried the old PAT-weighted prose patterns; it now matches the module
 (narrative-only prose bucket).
 L4 queue job + bonsai: `reality_engine/tests/test_ar_extract_l4_job.py`
-(46 tests: l4/bonsai profile config + fingerprints incl. the qwen14b pin,
+(49 tests: l4/bonsai profile config + fingerprints incl. the qwen14b pin,
 funded memory plans, bonsai slot/KV math + server argv, validated-row
 provenance for both models, per-model output/marker paths, arg parsing
 incl. `--model`, todo/resume/STOP, smoke doc-ids file, dry refusal,
@@ -366,4 +370,6 @@ heartbeat, KV-margin measured cases, chunk-fit at funded/15,000,
 max-model-len cap/flag, llama cmake/UI-detection + Drive-cache
 version gate, bonsai build fix 2 (-j flag, build_log capture +
 error extraction, API asset selection, failure memory report,
-bonsai build fix 3 (both UI switches pinned OFF, stale-dist clean)).
+bonsai build fix 3 (both UI switches pinned OFF, stale-dist clean),
+parse fix (atom salvage + partial outcome, structured-output binding
+fallbacks, bonsai payload schema, per-chunk token logging)).

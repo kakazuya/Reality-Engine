@@ -200,6 +200,45 @@ def test_runner_rotates_on_free_limit(tmp_path):
     assert entry["lane"] == "zen" and entry["rotations"][0]["reason"] == "free_limit"
 
 
+def test_runner_salvages_partial_reply_instead_of_parse_error(tmp_path):
+    # Parse fix on the shared parser: one broken atom (missing comma)
+    # no longer discards the whole Ember doc; salvaged rows land
+    # with retryable outcome "partial" and per-chunk counts.
+    doc = make_doc()
+    rows = json.loads(good_reply())
+    second = dict(rows[0])
+    second["measure"] = "revenue_from_operations"
+    second["printed_label"] = "Revenue from operations"
+    second["value_text"] = "1,234.56"
+    second["snippet"] = "Revenue from operations 1,234.56 987.65"
+    # Break ONLY the second atom (missing comma): strict parse fails
+    # for the whole reply, salvage keeps the first atom's row.
+    second_broken = json.dumps(second).replace(
+        '"unit": "Rs Lakhs", "scale"', '"unit": "Rs Lakhs" "scale"')
+    assert second_broken != json.dumps(second)
+    reply = "[" + json.dumps(rows[0]) + ", " + second_broken + "]"
+
+    def broken(lane, messages, d):
+        return reply
+
+    stats = ember.run_ember_extraction(
+        [doc], shards_dir=tmp_path / "shards",
+        transports={lane.name: broken for lane in ember.LANES},
+        workers=1, per_lane_ceiling=2, extract_run_id="ember-partial")
+    assert stats["rows"] == 1
+    assert stats["outcomes"] == {"partial": 1}
+    mans = tmp_path / "shards"
+    import pyarrow.parquet as pq
+    _shards, mpaths = ext.discover_shards(mans)
+    man = pq.read_table(mpaths[0]).to_pylist()[0]
+    assert man["outcome"] == "partial"
+    assert man["atoms_salvaged"] == 1
+    assert man["atoms_dropped_parse"] == 1
+    details = json.loads(man["chunk_details"])
+    assert details[0]["atoms_dropped_parse"] == 1
+    assert details[0]["completion_tokens"] is None
+
+
 def test_runner_all_lanes_limited_is_retryable_model_error(tmp_path):
     doc = make_doc()
 

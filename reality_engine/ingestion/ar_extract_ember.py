@@ -450,6 +450,8 @@ def _manifest_row(doc: dict, outcome: str, *, extract_run_id: str,
         "priority": int(doc.get("priority") or (1 if doc.get("isin") else 2)),
         "outcome": outcome,
         "rows_extracted": 0, "rows_dropped": 0, "drop_reasons": "",
+        "atoms_salvaged": 0, "atoms_dropped_parse": 0,
+        "completion_tokens": 0, "chunk_details": "",
         "pages_total": len(doc.get("pages") or {}),
         "pages_selected": 0, "prompt_chars": 0, "completion_chars": 0,
         "extract_run_id": extract_run_id, "extracted_at": clock(),
@@ -548,15 +550,30 @@ def run_ember_extraction(docs: Iterable[dict], *, shards_dir: str | Path,
             finally:
                 sem.release()
             # Lane answered: parse + gate with Ember provenance.
-            try:
-                raw = ext.parse_model_json(str(reply or ""))
-            except Exception as exc:  # noqa: BLE001
+            # Salvage parse (shared with the Colab paths): complete
+            # atoms before/after a break survive; a doc with dropped
+            # atoms lands retryable "partial" instead of losing every
+            # row to parse_error. Prompt bytes unchanged, so the
+            # Ember fingerprint is unaffected.
+            reply_text = str(reply or "")
+            raw, dropped_parse, parse_err = ext.parse_model_json_salvage(reply_text)
+            chunk_details = json.dumps([{
+                "atoms_salvaged": len(raw),
+                "atoms_dropped_parse": dropped_parse,
+                "completion_tokens": None, "max_tokens": None,
+                "finish_reason": "",
+                "completion_chars": len(reply_text),
+                "parse_error": parse_err[:300],
+            }], sort_keys=True)
+            if not raw and parse_err:
                 man = _manifest_row(
                     doc, "parse_error", extract_run_id=extract_run_id,
                     model_version=model_version, clock=clock,
                     pages_selected=len(selected), prompt_chars=prompt_chars,
-                    completion_chars=len(str(reply or "")),
-                    model_name=lane.model_short, error=str(exc)[:300])
+                    completion_chars=len(reply_text),
+                    atoms_salvaged=0, atoms_dropped_parse=dropped_parse,
+                    chunk_details=chunk_details,
+                    model_name=lane.model_short, error=parse_err[:300])
                 return {"rows": [], "manifest": man, "lane": lane.name,
                         "rotations": rotations,
                         "elapsed_s": time.monotonic() - t0,
@@ -568,14 +585,19 @@ def run_ember_extraction(docs: Iterable[dict], *, shards_dir: str | Path,
                 reader=EMBER_READER, read_gateway=lane.gateway,
                 read_harness=lane.harness, model_name=lane.model_short)
             n_flags = ext.apply_arithmetic_flags(doc_rows)
+            outcome = "ok" if doc_rows else "no_rows"
+            if dropped_parse:
+                outcome = "partial"
             man = _manifest_row(
-                doc, "ok" if doc_rows else "no_rows",
+                doc, outcome,
                 extract_run_id=extract_run_id, model_version=model_version,
                 clock=clock, rows_extracted=len(doc_rows),
                 rows_dropped=sum(dropped.values()),
                 drop_reasons=json.dumps(dropped, sort_keys=True),
+                atoms_salvaged=len(raw), atoms_dropped_parse=dropped_parse,
+                chunk_details=chunk_details,
                 pages_selected=len(selected), prompt_chars=prompt_chars,
-                completion_chars=len(str(reply or "")),
+                completion_chars=len(reply_text),
                 arithmetic_flags=n_flags, model_name=lane.model_short,
                 extracted_at=extracted_at)
             return {"rows": doc_rows, "manifest": man, "lane": lane.name,

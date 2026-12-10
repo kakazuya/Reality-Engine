@@ -263,6 +263,114 @@ def test_parse_and_model_errors_become_retryable_manifest_rows():
     assert man2[0]["outcome"] == "model_error" and "cuda exploded" in man2[0]["error"]
 
 
+def _broken_payload(rows, needle='"unit": "Rs Lakhs", "scale"'):
+    """Real-looking break (the qwen14b smoke failure shape): one
+    missing comma mid-array -> 'Expecting ',' delimiter'."""
+    payload = json.dumps(rows)
+    broken = payload.replace(needle, '"unit": "Rs Lakhs" "scale"', 1)
+    assert broken != payload
+    return broken
+
+
+def test_parse_salvage_recovers_atoms_around_break():
+    rows = good_model_rows()
+    salvaged, dropped, err = ext.parse_model_json_salvage(_broken_payload(rows))
+    assert len(salvaged) == len(rows) - 1
+    assert dropped == 1
+    assert "Expecting ',' delimiter" in err
+    # Atoms after the break are recovered, not just before it.
+    assert salvaged[-1]["measure"] == rows[-1]["measure"]
+    # Wrapper form: the outer object is not counted as dropped.
+    wrapped = json.dumps({"rows": rows}).replace(
+        '"unit": "Rs Lakhs", "scale"', '"unit": "Rs Lakhs" "scale"', 1)
+    salvaged2, dropped2, _ = ext.parse_model_json_salvage(wrapped)
+    assert len(salvaged2) == len(rows) - 1 and dropped2 == 1
+    # Truncated tail: complete atoms survive, the partial one drops.
+    payload = json.dumps(rows)
+    salvaged3, dropped3, err3 = ext.parse_model_json_salvage(payload[:len(payload) // 2])
+    assert salvaged3 and dropped3 >= 1 and err3
+    # JSON-lines replies read the same way.
+    lines = "\n".join(json.dumps(r) for r in rows[:3])
+    salvaged4, dropped4, _ = ext.parse_model_json_salvage(lines)
+    assert len(salvaged4) == 3 and dropped4 == 0
+    # Clean strict parse: nothing dropped, no error.
+    salvaged5, dropped5, err5 = ext.parse_model_json_salvage(payload)
+    assert len(salvaged5) == len(rows) and dropped5 == 0 and err5 == ""
+
+
+def test_extract_documents_partial_salvage_and_chunk_logging():
+    doc = make_doc()
+    rows = good_model_rows()
+    broken = _broken_payload(rows)
+
+    def chat(prompts):
+        return [{"text": broken, "completion_tokens": 1234,
+                 "max_tokens": 6144, "finish_reason": "stop"}
+                for _ in prompts]
+
+    out_rows, man = ext.extract_documents(
+        [doc], chat, extract_run_id="r", model_version="v",
+        clock=lambda: FIXED_TIME)
+    # 17 gate-valid fixture rows minus the corrupted first atom.
+    assert len(out_rows) == 16
+    assert man[0]["outcome"] == "partial"
+    assert man[0]["doc_id"] not in ext.TERMINAL_OUTCOMES  # retryable
+    assert man[0]["atoms_salvaged"] == len(rows) - 1
+    assert man[0]["atoms_dropped_parse"] == 1
+    assert man[0]["completion_tokens"] == 1234
+    details = json.loads(man[0]["chunk_details"])
+    assert len(details) == 1
+    assert details[0]["atoms_salvaged"] == len(rows) - 1
+    assert details[0]["atoms_dropped_parse"] == 1
+    assert details[0]["completion_tokens"] == 1234
+    assert details[0]["max_tokens"] == 6144
+    assert details[0]["finish_reason"] == "stop"
+    assert "Expecting ',' delimiter" in details[0]["parse_error"]
+
+
+def test_extract_documents_chunked_partial_counts_per_chunk():
+    doc = make_doc()
+    rows = good_model_rows()
+    broken = _broken_payload(rows)
+    clean = json.dumps(rows)
+    seen = {"n": 0}
+
+    def chat(prompts):
+        out = []
+        for _ in prompts:
+            seen["n"] += 1
+            out.append(broken if seen["n"] == 1 else clean)
+        return out
+
+    _, man = ext.extract_documents(
+        [doc], chat, extract_run_id="r", model_version="v",
+        clock=lambda: FIXED_TIME, max_request_chars=400)
+    assert man[0]["outcome"] == "partial"
+    assert man[0]["atoms_dropped_parse"] == 1
+    details = json.loads(man[0]["chunk_details"])
+    assert len(details) >= 2
+    assert details[0]["atoms_dropped_parse"] == 1
+    assert all(d["atoms_dropped_parse"] == 0 for d in details[1:])
+    assert man[0]["atoms_salvaged"] == sum(d["atoms_salvaged"] for d in details)
+
+
+def test_atom_json_schema_matches_prompt_fields():
+    schema = ext.atom_json_schema()
+    atom = schema["items"]
+    assert schema["type"] == "array"
+    assert atom["required"] == list(ext.ATOM_FIELDS)
+    assert atom["additionalProperties"] is False
+    assert set(atom["properties"]) == set(ext.ATOM_FIELDS)
+    assert atom["properties"]["page"] == {"type": "integer", "minimum": 1}
+    assert atom["properties"]["basis"]["enum"] == [
+        "standalone", "consolidated", "not_stated"]
+    assert atom["properties"]["period_kind"]["enum"] == list(ext.PERIOD_KINDS)
+    assert atom["properties"]["statement"]["enum"] == list(ext.STATEMENTS)
+    # Every fixture atom carries exactly the schema fields.
+    for r in good_model_rows():
+        assert set(r) == set(ext.ATOM_FIELDS)
+
+
 def test_parse_value_and_known_at():
     assert ext.parse_value("(1,234.56)") == -1234.56
     assert ext.parse_value("72%") == 72.0
