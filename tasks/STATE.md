@@ -7,7 +7,7 @@ History `docs/state_history/` (previous: `STATE_2026-12-06_1554.md`); method `do
 - T-260 v3 store `D:/RealityEngine/t260_v3/`. T-261 v4 store `D:/RealityEngine/t260_v4/`: `value_mom_rank` IC `+0.106`, in-sample (features picked on Prove). Runner still reads v3. Detail `docs/research/T-260_forward_store.md`.
 - Results gates: laptop r3h; fix loop `docs/FIX_LOOP.md`. 5 Dec: results, fund_raise PASS; AR r7 merged.
 - Readers (T-234 r3): Kilo revoked (401); OpenRouter `:free` 50/day (`OPS_PAUSED.txt`); OpenCode Go one key works (8 Dec). read_gate: transcript BLOCKED; deck/AR/results pass.
-- T-275 `factor_loop.py` (`FACTOR_LOOP.md`): T-289/291/292/293/295/304+clean-room merged; 180 W3 trials (`TRIAL_SYNTHESIS.md` #5): v1 W3-0115 (+30.2%/-14.2%), 16 D3/3-sleeve pass 5/5 (13-src 0169 +34.45%/-15.95%, MC150 0170, SC250 0171, W7 order-book 0180 +32.9%); -size 0/5; T-277 r5 running; T-307 Colab ready (`docs/COLAB.md`).
+- T-275 `factor_loop.py` (`FACTOR_LOOP.md`): T-289/291/292/293/295/304+clean-room merged; 193 trials. On `truth_2026-12-10`: v1 W3-0190 +29.9%/-14.2% 5/5 (recompute agrees); v2 forecaster books fail DD, not promoted. v1 lock + 2026 look wait for W1 F20 (`V1_LOCK_RUNBOOK.md`). T-277 merged (`announcement_features.py`).
 
 ## Next action
 1. T-242 swapped 6 Dec: `obs_results_fy27.db` <- r4, `obs_ar_fy27.db` <- r8 (0 broken); backups `*_before_r4/r8_2026-12-06.db`; reload 636/636 ok (`C:/RealityEngine/t242/load_2026-12-06/load.log`).
