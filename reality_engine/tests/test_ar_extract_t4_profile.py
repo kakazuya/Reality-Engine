@@ -134,7 +134,7 @@ def test_t4_memory_plan_ok_and_capped(monkeypatch):
     assert 0 < plan["gpu_memory_utilization"] <= 0.95
     # Funded KV (KV margin fix): activation reserve subtracted, then
     # 0.9x the raw pool rounded down to 256; kv_est is funded bytes.
-    assert plan["activation_bytes"] == ext.T4_ACTIVATION_BYTES
+    assert plan["activation_bytes"] == ext.T4_ACTIVATION_GRAPH_BYTES == 2 * 1024 ** 3
     assert plan["kv_est_bytes"] == plan["kv_pool_tokens"] * plan["kv_bytes_per_token"] > 0
     assert plan["kv_pool_tokens"] % 256 == 0
     # Capped serving config is always funded by the KV pool (fix round 1).
@@ -158,11 +158,12 @@ def test_t4_weights_rederived_from_measurement():
 # high = 14.8 GB free, mid = 11 GB, low = 9 GB (T4 total 15.84 GB).
 MEMORY_LEVELS = [14_800_000_000, 11_000_000_000, 9 * GB]
 # (model, per-level ok flags at MEMORY_LEVELS)
-# KV margin fix: 14B funds at NO T4 free level now (funded pool 6,912 <
-# minimum viable 8,710 even at full free) - honest refusal; 8B serves.
+# KV margin fixes: 14B funds at NO T4 free level (raw KV pool already
+# negative at the 13.5 GB cap under the 2.0 GiB reserve); 8B funds at
+# full free memory only. Both honest refusals otherwise.
 MEMORY_EXPECTED = [
     ("Qwen/Qwen3-14B-AWQ", [False, False, False]),
-    ("Qwen/Qwen3-8B-AWQ", [True, True, False]),
+    ("Qwen/Qwen3-8B-AWQ", [True, False, False]),
 ]
 
 
@@ -192,30 +193,28 @@ def test_t4_memory_plan_both_models_three_levels(model, expected_ok):
 
 def test_t4_memory_plan_caps_shrink_chunk(monkeypatch):
     monkeypatch.delenv("AR_EXTRACT_T4_MODEL_ID", raising=False)
-    # KV margin fix: 14B no longer funds on a T4 even at full free memory
-    # (funded pool 6,912 < minimum viable 8,710) - honest refusal.
+    # KV margin fix 2 (2.0 GiB reserve): 14B raw KV pool is negative at
+    # the 13.5 GB cap even at full free memory - honest refusal.
     p14 = ext.t4_memory_plan(T4_TOTAL, 14_800_000_000,
                              model_id="Qwen/Qwen3-14B-AWQ")
-    assert not p14["ok"] and p14["kv_pool_tokens"] == 6912
+    assert not p14["ok"] and p14["kv_pool_tokens"] == 0
     assert p14["max_request_chars"] == 0
-    # 8B at full free memory: funded 32,000 (below ceiling after the
-    # 0.9x margin), chunk at ceiling.
+    # 8B at full free memory: funded 22,272, chunk at ceiling.
     p8 = ext.t4_memory_plan(T4_TOTAL, 14_800_000_000,
                             model_id="Qwen/Qwen3-8B-AWQ")
-    assert p8["ok"] and p8["max_model_len"] == 32000
+    assert p8["ok"] and p8["max_model_len"] == 22272
     assert p8["max_request_chars"] == ext.T4_MAX_REQUEST_CHARS
-    # 8B at mid free memory: funded length caps below that.
+    # 8B at mid free memory: funded pool 3,584 < minimum viable - refused.
     p8m = ext.t4_memory_plan(T4_TOTAL, 11_000_000_000,
                              model_id="Qwen/Qwen3-8B-AWQ")
-    assert p8m["ok"] and p8m["max_model_len"] == 13568
-    assert p8m["max_model_len"] < p8["max_model_len"]
+    assert not p8m["ok"] and p8m["kv_pool_tokens"] == 3584
 
 
 def test_t4_memory_plan_refuses_low_free():
     low = ext.t4_memory_plan(T4_TOTAL, 6 * GB)
     assert not low["ok"] and low["gpu_memory_utilization"] == 0.0
     assert "Qwen/Qwen3-8B-AWQ" in low["reason"]
-    # 9 GB free funds neither model (8B funded pool 1,280 < minimum viable).
+    # 9 GB free funds neither model (8B raw KV pool <= 0 < minimum viable).
     assert not ext.t4_memory_plan(T4_TOTAL, 9 * GB)["ok"]
     assert not ext.t4_memory_plan(T4_TOTAL, 9 * GB,
                                   model_id="Qwen/Qwen3-8B-AWQ")["ok"]

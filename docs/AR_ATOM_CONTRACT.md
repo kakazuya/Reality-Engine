@@ -191,8 +191,8 @@ no `read_gate` entry. Runbook: `docs/COLAB.md` (T4 subsection).
   `T4_MODEL_ID`/`AR_EXTRACT_T4_MODEL_ID`) with `dtype="half"` + fp16 KV
   on sm75; `gpu_memory_utilization` computed from free memory at start
   (`t4_memory_plan`, <= ~13.5 GB, OCR keeps ~1 GB, refuse when free
-  memory cannot hold weights + min KV; under the KV margin fix the 14B
-  refuses at every T4 level and the 8B serves); preflight aborts on any GPU
+  memory cannot hold weights + min KV; under the KV margin fixes the 14B
+  refuses at every T4 level, 8B serves at full free memory only); preflight aborts on any GPU
   other than T4/sm75 (`check_t4_gpu`). Model pick + memory math:
   `docs/COLAB.md`.
 - **Same pages, chunked requests**: the wide selector's single prompt
@@ -237,11 +237,14 @@ instead of driven from a notebook cell. Runbook: `docs/COLAB.md`
   caps `max_model_len` (ceiling 32,768) to the funded KV pool and shrinks
   the per-request chunk to fit with the completion budget reserved;
   below the minimum viable pool it refuses to start. Funded KV is 0.9x
-  the raw pool rounded down to 256 tokens after a 0.5 GiB activation
-  reserve (KV margin fix, 10 Dec 2026: the L4 smoke failed engine
-  start — 24,393 tokens needed 3.73 GiB KV, 3.52 GiB available,
-  ceiling 23,040; at those inputs the plan now funds 18,944, chunk
-  40,000. Measured 14B kernel weights 9.44 GiB are recorded in the
+  the raw pool rounded down to 256 tokens after a 2.0 GiB
+  activation+graph reserve (KV margin fixes, 10 Dec 2026: two L4
+  engine-start failures — 24,393 tokens needed 3.73 GiB KV / 3.52 GiB
+  available, then 18,944 needed 2.89 GiB / 2.49 GiB available, vLLM
+  keeping 1.6 GiB for transient activations + CUDA graphs after
+  warmup, graphs on; at those inputs the plan now funds 9,984 ≤
+  16,320, chunk 9,096, head+chunk+completion fitting exactly.
+  Measured 14B kernel weights 9.44 GiB are recorded in the
   `T4_WEIGHTS_EST_BYTES` comment; the plan keeps the conservative
   total-footprint estimate. `--max-model-len N` caps the funded
   length, never raises it.) The plan arithmetic
@@ -344,10 +347,11 @@ Generation drift found and fixed by the generator: the committed notebook's
 core carried the old PAT-weighted prose patterns; it now matches the module
 (narrative-only prose bucket).
 L4 queue job + bonsai: `reality_engine/tests/test_ar_extract_l4_job.py`
-(38 tests: l4/bonsai profile config + fingerprints incl. the qwen14b pin,
+(39 tests: l4/bonsai profile config + fingerprints incl. the qwen14b pin,
 funded memory plans, bonsai slot/KV math + server argv, validated-row
 provenance for both models, per-model output/marker paths, arg parsing
 incl. `--model`, todo/resume/STOP, smoke doc-ids file, dry refusal,
 shard-index build/reuse/invalidation, scoped-load filter, missing-doc
-heartbeat, KV-margin measured case, max-model-len cap/flag, llama
-cmake/UI-detection + Drive-cache version gate).
+heartbeat, KV-margin measured cases, chunk-fit at funded/15,000,
+max-model-len cap/flag, llama cmake/UI-detection + Drive-cache
+version gate).

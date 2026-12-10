@@ -116,7 +116,7 @@ __all__ = [
     "T4_MODEL_ID", "T4_FALLBACK_MODEL_ID", "T4_READ_GATEWAY", "T4_READER",
     "T4_READ_HARNESS", "T4_DTYPE", "T4_KV_CACHE_DTYPE", "T4_MAX_MODEL_LEN",
     "T4_MAX_TOKENS", "T4_MAX_NUM_SEQS", "T4_MAX_REQUEST_CHARS",
-    "T4_OCR_RESERVE_BYTES", "T4_SAFETY_BYTES", "T4_ACTIVATION_BYTES",
+    "T4_OCR_RESERVE_BYTES", "T4_SAFETY_BYTES", "T4_ACTIVATION_GRAPH_BYTES",
     "KV_POOL_MARGIN_NUM", "KV_POOL_MARGIN_DEN", "KV_POOL_ROUND_TOKENS",
     "T4_WEIGHTS_EST_BYTES",
     "T4_KV_BYTES_PER_TOKEN", "T4_CHARS_PER_TOKEN", "T4_MIN_CHUNK_CHARS",
@@ -128,7 +128,7 @@ __all__ = [
     "L4_MODEL_ID", "L4_FALLBACK_MODEL_ID", "L4_READ_GATEWAY", "L4_READER",
     "L4_READ_HARNESS", "L4_DTYPE", "L4_KV_CACHE_DTYPE", "L4_MAX_MODEL_LEN",
     "L4_MAX_TOKENS", "L4_MAX_NUM_SEQS", "L4_MAX_REQUEST_CHARS",
-    "L4_OCR_RESERVE_BYTES", "L4_SAFETY_BYTES", "L4_ACTIVATION_BYTES",
+    "L4_OCR_RESERVE_BYTES", "L4_SAFETY_BYTES", "L4_ACTIVATION_GRAPH_BYTES",
     "effective_l4_model_id",
     "l4_memory_plan", "check_l4_gpu",
     "BONSAI_REPO_ID", "BONSAI_QUANT", "BONSAI_MODEL_ID", "BONSAI_READER",
@@ -1642,6 +1642,10 @@ T4_READ_HARNESS = "colab/ar_extract_vllm.ipynb T4 profile (vLLM offline LLM.chat
 # the bare 9.44 GiB would overfund KV and fail engine start again
 # (funded 27,392 > vLLM's measured 23,040-token ceiling at those
 # inputs, vs 18,944 with the activation reserve + 0.9x margin below).
+# Fix 2 (same day): the reserve rose to 2.0 GiB after the second
+# engine-start failure (18,944 needed 2.89 GiB, 2.49 GiB available;
+# vLLM keeps 1.6 GiB for transient activations + CUDA graphs after
+# warmup) - funded 9,984 tokens at those inputs.
 # KV bytes/token (float16): layers x KV heads x head dim x 2 (K+V) x 2 B:
 # 14B = 40 x 8 x 128 x 2 x 2 = 163,840; 8B = 36 x 8 x 128 x 2 x 2 = 147,456.
 # The trial measured the 8B beside OCR capping at 12,352 tokens; the plan
@@ -1666,7 +1670,10 @@ T4_CHARS_PER_TOKEN = 4.0  # planning divisor, same convention as estimate_units
 T4_MIN_CHUNK_CHARS = 4000  # smallest useful request chunk (~1,000 tokens)
 T4_OCR_RESERVE_BYTES = 1024 ** 3
 T4_SAFETY_BYTES = 512 * 1024 * 1024
-T4_ACTIVATION_BYTES = 512 * 1024 * 1024  # vLLM activation/CUDA-graph reserve (KV margin fix)
+# vLLM activation+graph reserve: measured 1.6 GiB transient activations
+# + CUDA graphs kept after warmup (L4 smoke log, 10 Dec 2026); 2.0 GiB
+# = measured + margin (KV margin fix 2; CUDA graphs stay ON).
+T4_ACTIVATION_GRAPH_BYTES = 2 * 1024 ** 3
 T4_MAX_VLLM_BYTES = 13_500_000_000
 T4_WEIGHTS_EST_BYTES = {
     "Qwen/Qwen3-14B-AWQ": 11_700_000_000,  # total-footprint est.; measured kernel weights 9.44 GiB (block comment)
@@ -1798,9 +1805,10 @@ def prompt_fp_for(profile: str = "a100") -> str:
 
 # KV margin fix (T-313, 10 Dec 2026): funded KV tokens are 0.9x the raw
 # pool, rounded DOWN to a multiple of 256, on top of the explicit
-# activation reserve - vLLM's own accounting (activations, CUDA graphs,
-# fragmentation) leaves less KV than budget-minus-weights, which failed
-# the L4 smoke at engine start (needed 3.73 GiB, available 3.52 GiB).
+# activation+graph reserve (2.0 GiB: vLLM keeps 1.6 GiB for transient
+# activations + CUDA graphs after warmup; graphs stay ON, no eager) -
+# vLLM's own accounting leaves less KV than budget-minus-weights,
+# which failed the L4 smoke twice at engine start.
 KV_POOL_MARGIN_NUM = 9
 KV_POOL_MARGIN_DEN = 10
 KV_POOL_ROUND_TOKENS = 256
@@ -1909,7 +1917,7 @@ def t4_memory_plan(total_bytes: int, free_bytes: int,
         total_bytes, free_bytes, model=model_id or effective_t4_model_id(),
         weights_map=T4_WEIGHTS_EST_BYTES, kv_map=T4_KV_BYTES_PER_TOKEN,
         cap_bytes=T4_MAX_VLLM_BYTES, reserve_bytes=T4_OCR_RESERVE_BYTES,
-        safety_bytes=T4_SAFETY_BYTES, activation_bytes=T4_ACTIVATION_BYTES,
+        safety_bytes=T4_SAFETY_BYTES, activation_bytes=T4_ACTIVATION_GRAPH_BYTES,
         ceiling_len=T4_MAX_MODEL_LEN,
         max_tokens=T4_MAX_TOKENS, max_chunk_chars=T4_MAX_REQUEST_CHARS,
         min_chunk_chars=T4_MIN_CHUNK_CHARS,
@@ -2019,7 +2027,7 @@ L4_MAX_NUM_SEQS = 4
 L4_MAX_REQUEST_CHARS = 40000  # ceiling; the plan shrinks it to fit the cap
 L4_OCR_RESERVE_BYTES = 7 * 1024 ** 3  # ~7 GB stays free for the OCR process
 L4_SAFETY_BYTES = 512 * 1024 * 1024
-L4_ACTIVATION_BYTES = 512 * 1024 * 1024  # vLLM activation/CUDA-graph reserve (KV margin fix)
+L4_ACTIVATION_GRAPH_BYTES = 2 * 1024 ** 3  # measured 1.6 GiB + margin (see T4_ACTIVATION_GRAPH_BYTES)
 
 
 def effective_l4_model_id() -> str:
@@ -2043,7 +2051,7 @@ def l4_memory_plan(total_bytes: int, free_bytes: int,
         total_bytes, free_bytes, model=model_id or effective_l4_model_id(),
         weights_map=T4_WEIGHTS_EST_BYTES, kv_map=T4_KV_BYTES_PER_TOKEN,
         cap_bytes=None, reserve_bytes=L4_OCR_RESERVE_BYTES,
-        safety_bytes=L4_SAFETY_BYTES, activation_bytes=L4_ACTIVATION_BYTES,
+        safety_bytes=L4_SAFETY_BYTES, activation_bytes=L4_ACTIVATION_GRAPH_BYTES,
         ceiling_len=L4_MAX_MODEL_LEN,
         max_tokens=L4_MAX_TOKENS, max_chunk_chars=L4_MAX_REQUEST_CHARS,
         min_chunk_chars=T4_MIN_CHUNK_CHARS,

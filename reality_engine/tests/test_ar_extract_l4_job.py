@@ -78,22 +78,31 @@ def _head_tokens():
     return math.ceil(len(ext.USER_TEMPLATE_HEAD) / ext.T4_CHARS_PER_TOKEN)
 
 
-def test_l4_memory_plan_16gb_free_ok_and_funded(monkeypatch):
+def test_l4_memory_plan_16gb_free_14b_refuses_8b_funds(monkeypatch):
+    # KV margin fix 2 (2.0 GiB reserve): at the 23 GB test convention
+    # 16 GB free funds only 8,704 tokens for the 14B (< 8,710 minimum)
+    # so it refuses honestly; the 8B funds the full ceiling. (The real
+    # card's larger total funds the 14B - see the measured-case test.)
     monkeypatch.delenv("AR_EXTRACT_L4_MODEL_ID", raising=False)
     plan = ext.l4_memory_plan(L4_TOTAL, 16 * GB)
-    assert plan["ok"] and plan["reason"] == ""
+    assert not plan["ok"] and "cannot fund" in plan["reason"]
+    assert "AR_EXTRACT_L4_MODEL_ID" in plan["reason"]
+    assert plan["kv_pool_tokens"] == 8704
+    small = ext.l4_memory_plan(L4_TOTAL, 16 * GB,
+                               model_id="Qwen/Qwen3-8B-AWQ")
+    assert small["ok"] and small["reason"] == ""
     # ~7 GiB stays free for OCR above the vLLM budget.
-    assert plan["budget_bytes"] <= L4_TOTAL - ext.L4_OCR_RESERVE_BYTES
+    assert small["budget_bytes"] <= L4_TOTAL - ext.L4_OCR_RESERVE_BYTES
     assert ext.L4_OCR_RESERVE_BYTES == 7 * 1024 ** 3
-    assert 0 < plan["gpu_memory_utilization"] <= 0.95
+    assert 0 < small["gpu_memory_utilization"] <= 0.95
     # Serving length is what the funded pool holds, never more.
-    assert plan["max_model_len"] <= plan["kv_pool_tokens"]
-    assert plan["max_model_len"] <= ext.L4_MAX_MODEL_LEN
+    assert small["max_model_len"] <= small["kv_pool_tokens"]
+    assert small["max_model_len"] <= ext.L4_MAX_MODEL_LEN
     # Chunk + head + completion fit the capped length.
     need = (_head_tokens() + ext.L4_MAX_TOKENS
-            + plan["max_request_chars"] / ext.T4_CHARS_PER_TOKEN)
-    assert need <= plan["max_model_len"] + 1
-    assert plan["max_request_chars"] <= ext.L4_MAX_REQUEST_CHARS
+            + small["max_request_chars"] / ext.T4_CHARS_PER_TOKEN)
+    assert need <= small["max_model_len"] + 1
+    assert small["max_request_chars"] <= ext.L4_MAX_REQUEST_CHARS
 
 
 def test_l4_memory_plan_12gb_free_refuses_14b_funds_8b(monkeypatch):
@@ -556,20 +565,22 @@ def test_job_scoped_run_reports_missing_docs_in_heartbeat(tmp_path):
 # --- KV margin fix + --max-model-len + llama build (T-313 follow-up 3) ----------
 
 def test_l4_plan_measured_failure_case_funds_under_vllm_ceiling(monkeypatch):
-    # The failed smoke inputs: free 16.23 GB, util 0.6634 (total chosen
-    # so budget/total reproduces it). vLLM measured weights 9.44 GiB and
-    # available KV 3.52 GiB = a 23,040-token ceiling; the old plan funded
-    # ~24.4k and died at engine start. New plan must fund <= 23,040.
+    # The twice-failed smoke inputs: free 16.23 GB, util 0.6634 (total
+    # chosen so budget/total reproduces it). Round 1 funded 24,393
+    # (needed 3.73 GiB, 3.52 GiB available, ceiling 23,040); round 2
+    # funded 18,944 (needed 2.89 GiB, 2.49 GiB available, vLLM estimate
+    # 16,320 after keeping 1.6 GiB for activations + CUDA graphs).
+    # With the 2.0 GiB reserve the plan must fund <= 16,320.
     monkeypatch.delenv("AR_EXTRACT_L4_MODEL_ID", raising=False)
     plan = ext.l4_memory_plan(23_650_000_000, 16_230_000_000)
     assert plan["ok"]
     assert plan["gpu_memory_utilization"] == pytest.approx(0.6634, abs=0.001)
-    assert plan["activation_bytes"] == 512 * 1024 * 1024
-    assert plan["kv_pool_raw_tokens"] == 21095
-    assert plan["kv_pool_tokens"] == 18944 <= 23040
-    assert plan["max_model_len"] == 18944 <= 23040
-    assert plan["max_request_chars"] == 40000
-    assert plan["kv_est_bytes"] == 18944 * 163840
+    assert plan["activation_bytes"] == 2 * 1024 ** 3
+    assert plan["kv_pool_raw_tokens"] == 11264
+    assert plan["kv_pool_tokens"] == 9984 <= 16320
+    assert plan["max_model_len"] == 9984 <= 16320
+    assert plan["max_request_chars"] == 9096
+    assert plan["kv_est_bytes"] == 9984 * 163840
 
 
 def test_l4_max_model_len_cap_only_lowers_never_raises(monkeypatch):
@@ -577,16 +588,49 @@ def test_l4_max_model_len_cap_only_lowers_never_raises(monkeypatch):
     total, free = 23_650_000_000, 16_230_000_000
     # Cap above funded: funded length stands (never raised).
     assert ext.l4_memory_plan(total, free,
-                              max_model_len_cap=23040)["max_model_len"] == 18944
+                              max_model_len_cap=23040)["max_model_len"] == 9984
+    assert ext.l4_memory_plan(total, free,
+                              max_model_len_cap=16384)["max_model_len"] == 9984
     # Cap below funded: length drops to the cap and chunk follows.
-    capped = ext.l4_memory_plan(total, free, max_model_len_cap=16384)
-    assert capped["ok"] and capped["max_model_len"] == 16384
-    assert capped["max_request_chars"] == 34696
+    capped = ext.l4_memory_plan(total, free, max_model_len_cap=9216)
+    assert capped["ok"] and capped["max_model_len"] == 9216
+    assert capped["max_request_chars"] == 6024
     # Cap below minimum viable: honest refusal.
     below = ext.l4_memory_plan(total, free, max_model_len_cap=8000)
     assert not below["ok"] and below["gpu_memory_utilization"] == 0.0
     with pytest.raises(ValueError):
         ext.l4_memory_plan(total, free, max_model_len_cap=0)
+
+
+def test_chunk_head_completion_fit_at_funded_and_15000(monkeypatch):
+    # Orchestrator check: chunk chars + prompt head + completion
+    # budget fit inside max_model_len at the new funded value
+    # (9,984 -> chunk 9,096 chars) and at 15,000 (chunk would be
+    # 29,160 chars; a 15,000 cap still binds at the funded 9,984).
+    import math
+
+    monkeypatch.delenv("AR_EXTRACT_L4_MODEL_ID", raising=False)
+    total, free = 23_650_000_000, 16_230_000_000
+    head_chars = len(ext.USER_TEMPLATE_HEAD)
+
+    def chunk_for(length):
+        return min(int((length - ext.L4_MAX_TOKENS)
+                       * ext.T4_CHARS_PER_TOKEN - head_chars),
+                   ext.L4_MAX_REQUEST_CHARS)
+
+    def fits(length, chunk):
+        return (_head_tokens() + ext.L4_MAX_TOKENS
+                + math.ceil(chunk / ext.T4_CHARS_PER_TOKEN) <= length)
+
+    plan = ext.l4_memory_plan(total, free)
+    assert plan["ok"] and plan["max_model_len"] == 9984
+    assert plan["max_request_chars"] == 9096 == chunk_for(9984)
+    assert fits(plan["max_model_len"], plan["max_request_chars"])
+    capped = ext.l4_memory_plan(total, free, max_model_len_cap=15000)
+    assert capped["max_model_len"] == 9984  # cap never raises above funded
+    assert capped["max_request_chars"] == 9096
+    assert chunk_for(15000) == 29160
+    assert fits(15000, chunk_for(15000))
 
 
 def test_job_max_model_len_flag_parsing():

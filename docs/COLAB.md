@@ -490,19 +490,23 @@ lifecycle in `ar_extract_l4.py`), tests
   `budget = min(free − 0.5 GiB, total − 7 GiB)` becomes
   `gpu_memory_utilization`; `max_model_len` is capped to the funded KV
   pool (ceiling 32,768) and the per-request chunk shrinks to fit with the
-  6,144-token completion budget reserved. On a 23 GB card: 16 GB free →
-  funded pool 17,664 tokens, len 17,664, chunk 39,816, util 0.6723;
-  12 GB free → 14B refused (8B funded, len 19,456); 8 GB free → both
-  refused. Refusal is honest: free memory first (pause/restart OCR),
-  then resubmit. KV margin fix (10 Dec 2026, after the L4 smoke died
-  at engine start — max seq len 24,393 needed 3.73 GiB KV, 3.52 GiB
-  available): the shared plan (T4+L4) subtracts a 0.5 GiB activation
-  reserve and funds only 0.9× the raw pool rounded down to 256 tokens;
-  measured 14B kernel weights 9.44 GiB are recorded in
-  `T4_WEIGHTS_EST_BYTES` (the plan keeps its conservative
-  total-footprint estimate — bare measured weights would overfund).
-  At the failed smoke's inputs (free 16.23 GB, util 0.6634) the plan
-  now funds 18,944 ≤ vLLM's measured 23,040 ceiling, chunk 40,000.
+  6,144-token completion budget reserved. At the real card's measured
+  inputs (total 23.65 GB, free 16.23 GB, util 0.6634): funded 9,984
+  tokens, len 9,984, chunk 9,096. (At the 23 GB test convention
+  16 GB free funds 8,704 for the 14B — just under the 8,710 minimum,
+  so it refuses and the 8B serves at the ceiling.) 12 GB free →
+  14B refused (8B funded, len 9,728); 8 GB free → both refused.
+  Refusal is honest: free memory first (pause/restart OCR), then
+  resubmit. KV margin fixes (10 Dec 2026, two engine-start failures:
+  24,393 needed 3.73 GiB KV / 3.52 GiB available, then 18,944 needed
+  2.89 GiB / 2.49 GiB available): the shared plan (T4+L4) subtracts a
+  2.0 GiB activation+graph reserve (vLLM keeps 1.6 GiB for transient
+  activations + CUDA graphs after warmup; graphs stay on) and funds
+  only 0.9× the raw pool rounded down to 256 tokens; measured 14B
+  kernel weights 9.44 GiB are recorded in `T4_WEIGHTS_EST_BYTES`
+  (plan keeps its conservative total-footprint estimate). At the
+  smoke inputs the plan now funds 9,984 ≤ vLLM's measured 16,320
+  ceiling, chunk 9,096 (head + chunk + completion fit exactly).
   `--max-model-len N` (job flag, qwen14b only) caps the funded
   length, never raises it; chunk follows. Bonsai
   (`--model bonsai`) spends the same budget/reserve on llama-server
