@@ -134,12 +134,12 @@ def test_depth_alerts_beyond_two(tmp_path):
 
 
 def test_rate_limited_recent_only_and_no_payload_leak(tmp_path):
-    secret = "PRV-MARKER-TXT"
+    payload_marker = "PRV-MARKER-TXT"
     db = _make_db(
         tmp_path / "statev2.sqlite",
         threads=[_thread("th1")],
         turn_items=[("th1", "error", "failed", _ago(5),
-                     json.dumps({"text": f"Error 429: rate limit, quota exceeded {secret}"})),
+                     json.dumps({"text": f"Error 429: rate limit, quota exceeded {payload_marker}"})),
                     ("th1", "assistant_message", "completed", _ago(5),
                      json.dumps({"text": "discussing quota policy for the week"})),
                     ("th1", "assistant_message", "completed", _ago(5),
@@ -154,7 +154,7 @@ def test_rate_limited_recent_only_and_no_payload_leak(tmp_path):
     _pass(tmp_path, root, db)
     assert sorted(_kinds(root)) == ["rate_limited", "rate_limited"]
     assert {a["source"] for a in _alerts(root)} == {"turn_item", "message"}
-    assert secret not in (root / "watch" / "alerts.jsonl").read_text(encoding="utf-8")
+    assert payload_marker not in (root / "watch" / "alerts.jsonl").read_text(encoding="utf-8")
 
 
 def test_zen_used_alerts_but_opencode_go_does_not(tmp_path):

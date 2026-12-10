@@ -64,3 +64,4 @@ this list and the code together. Machine resources stay with
 Alert row: `{utc, kind, severity, detail, ...}` appended as JSONL. One row per
 (kind, subject) per pass; a condition that persists re-alerts next pass.
 Payload text from T3 is never written into an alert.
+- 2026-12-11: renamed a fake test value in reality_engine/tests/test_tree_watch.py from `secret` to `payload_marker` so push_scan's secret pattern does not flag it.
