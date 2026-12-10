@@ -18,10 +18,10 @@ ISINs, ``PHASE5_*``/``TEST_*`` fixtures and the ``__NO_POLICY_TEMPLATE__``
 sentinel never enter the graph.
 
     python -m reality_engine.research.economy_graph \
-        --snapshot reality_engine/data/snapshots/truth_2026-12-08.duckdb \
+        --snapshot D:/RealityEngine/rebuild_2026-12/truth_2026-12-10.duckdb \
         --equity-db reality_engine/data/equity_intelligence.db \
         --w4-dir D:/RealityEngine/w4_sources \
-        --panel D:/RealityEngine/t260_v5/forward_panel.parquet \
+        --panel D:/RealityEngine/rebuild_2026-12/panel_2026-12-10/forward_panel.parquet \
         --out D:/RealityEngine/ontology/economy_graph.duckdb [--limit-entities N]
 
 The build writes ``<out>.tmp`` first and renames atomically on success
@@ -1412,10 +1412,10 @@ def build_economy_graph(snapshot, equity_db, w4_dir, panel_path, out,
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Build the W7 PIT economy graph (T-296).")
-    ap.add_argument("--snapshot", default="reality_engine/data/snapshots/truth_2026-12-08.duckdb")
+    ap.add_argument("--snapshot", default="D:/RealityEngine/rebuild_2026-12/truth_2026-12-10.duckdb")
     ap.add_argument("--equity-db", default="reality_engine/data/equity_intelligence.db")
     ap.add_argument("--w4-dir", default="D:/RealityEngine/w4_sources")
-    ap.add_argument("--panel", default="D:/RealityEngine/t260_v5/forward_panel.parquet")
+    ap.add_argument("--panel", default="D:/RealityEngine/rebuild_2026-12/panel_2026-12-10/forward_panel.parquet")
     ap.add_argument("--out", default="D:/RealityEngine/ontology/economy_graph.duckdb")
     ap.add_argument("--limit-entities", type=int, default=None)
     ap.add_argument("--summarize-only", action="store_true",

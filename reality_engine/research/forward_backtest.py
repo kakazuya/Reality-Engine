@@ -6,11 +6,11 @@ zero look-ahead, Benjamini-Hochberg FDR (q=0.10), Newey-West t-statistics,
 20-draw same-date cross-sectional placebos, and Bailey-Lopez de Prado deflated Sharpe.
 
 Usage:
-    # Standalone technicals right now on truth_2026-12-05.duckdb:
+    # Standalone technicals right now on truth_2026-12-10.duckdb:
     python -m reality_engine.research.forward_backtest --technicals-only
 
     # Full Two-Stage + Stage-3 FRAMEWORK book backtest on forward_panel.parquet:
-    python -m reality_engine.research.forward_backtest --panel D:/RealityEngine/t260/forward_panel.parquet
+    python -m reality_engine.research.forward_backtest --panel D:/RealityEngine/rebuild_2026-12/panel_2026-12-10/forward_panel.parquet
 """
 
 from __future__ import annotations
@@ -45,9 +45,9 @@ from reality_engine.research.factor_weights import (
     spearman_ic,
 )
 
-SNAPSHOT_NAME = "truth_2026-12-05.duckdb"
+SNAPSHOT_NAME = "truth_2026-12-10.duckdb"
 DEFAULT_OUT_DIR = Path("D:/RealityEngine/t260/backtest")
-DEFAULT_PANEL_PATH = Path("D:/RealityEngine/t260/forward_panel.parquet")
+DEFAULT_PANEL_PATH = Path("D:/RealityEngine/rebuild_2026-12/panel_2026-12-10/forward_panel.parquet")
 
 HORIZONS: Dict[str, int] = {"6m": 126, "12m": 252}
 NW_LAGS: Dict[str, int] = {"6m": 5, "12m": 11}
@@ -129,12 +129,13 @@ FINANCIAL_SECTOR_NAMES = frozenset({
 
 
 def default_snapshot() -> Path:
-    """Resolve truth_2026-12-05.duckdb read-only without hardcoding a single root."""
+    """Resolve truth_2026-12-10.duckdb read-only without hardcoding a single root."""
     root = os.environ.get("REALITY_DATA_ROOT")
     candidates = []
     if root:
         candidates.append(Path(root) / "snapshots" / SNAPSHOT_NAME)
     candidates.extend([
+        Path("D:/RealityEngine/rebuild_2026-12") / SNAPSHOT_NAME,
         Path(__file__).resolve().parents[1] / "data" / "snapshots" / SNAPSHOT_NAME,
         Path(r"C:/Users/warri/Downloads/Info_Diffusion_Model/reality_engine/data/snapshots") / SNAPSHOT_NAME,
     ])

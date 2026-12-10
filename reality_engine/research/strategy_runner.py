@@ -51,11 +51,12 @@ from reality_engine.research.forward_backtest import BookSpec
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SNAPSHOT_GLOB = "truth_*.duckdb"
 DEFAULT_SNAPSHOT_DIRS: Tuple[Path, ...] = (
+    Path("D:/RealityEngine/rebuild_2026-12"),
     REPO_ROOT / "reality_engine" / "data" / "snapshots",
     Path("C:/Users/warri/Downloads/Info_Diffusion_Model/reality_engine/data/snapshots"),
 )
-DEFAULT_PANEL = Path("D:/RealityEngine/t260_v3/forward_panel.parquet")
-DEFAULT_REG30 = Path("D:/RealityEngine/t260_v3/bse_reg30_vetoes.parquet")
+DEFAULT_PANEL = Path("D:/RealityEngine/rebuild_2026-12/panel_2026-12-10/forward_panel.parquet")
+DEFAULT_REG30 = Path("D:/RealityEngine/rebuild_2026-12/panel_2026-12-10/bse_reg30_vetoes.parquet")
 DEFAULT_LEDGER_DIR = Path("D:/RealityEngine/backtest_ledger")
 PHASES: Tuple[str, ...] = ("prove", "live")
 CLI_DEFAULT_WORKERS = 6
