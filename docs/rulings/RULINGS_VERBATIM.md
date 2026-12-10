@@ -225,3 +225,8 @@ Rule: Caps stay (10 Dec): RULINGS 8,000, STATE 4,000 chars; shorten by moving hi
 Rule: AR atoms (T-313, 10 Dec): Colab first, Ember once units run out.
 > Context: T-313 AR atom extraction page budget (80% page delivery ~350 Colab units at Qwen3-32B rates, ~120 left).
 > you can use muse ember 1.1 if colab compute units are used up
+
+## 2026-12-10 | Models and keys
+Rule: AR atoms (T-313, 10 Dec): Ember is the main reader; Colab A100 only supplements, never holds reading (replaces 'Colab first, Ember once units run out').
+> Context: A100/L4/G4 unavailable on Colab; Claude said extraction waits for a free A100.
+> you can do the extraction on muse ember 1.1 as well, A100 was always meant to be supplementary and not a substitute for reading
