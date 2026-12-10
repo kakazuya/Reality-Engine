@@ -17,6 +17,8 @@ import sys
 import time
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 EXPECTED_FIELDS = {
     "job_id", "cmd", "cwd", "pid", "state",
@@ -42,10 +44,13 @@ def _cli(tmp_path, *args, env_extra=None):
     )
 
 
-def _start(tmp_path, root, job_id, code, extra_args=(), env_extra=None, use_root_flag=True):
+def _start(tmp_path, root, job_id, code, extra_args=(), env_extra=None, use_root_flag=True,
+           launcher="popen"):
     args = ["start", "--job-id", job_id]
     if use_root_flag:
         args += ["--jobs-root", str(root)]
+    if launcher is not None:
+        args += ["--launcher", launcher]
     args += list(extra_args)
     args += ["--", sys.executable, "-c", code]
     return _cli(tmp_path, *args, env_extra=env_extra)
@@ -245,3 +250,45 @@ def test_env_and_cwd_are_passed_to_the_command(tmp_path):
     log_text = (root / "envcwd-job" / "log.txt").read_text(encoding="utf-8")
     assert "hello317" in log_text
     assert str(work) in log_text
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="schtasks launcher is Windows-only")
+def test_schtasks_launcher_completes_and_deletes_task(tmp_path):
+    """schtasks starts the supervisor outside the launching session's process tree.
+
+    The supervisor deletes its own scheduled task once running; this test also
+    proves deleting the task does not stop the already-running instance: the
+    5 s job runs to completion after the delete.
+    """
+    root = tmp_path / "jobs"
+    res = _start(
+        tmp_path, root, "schtasks-job",
+        "import time;time.sleep(5);print('schtasks-ok')",
+        launcher="schtasks",
+    )
+    assert res.returncode == 0, res.stderr
+    lines = [line for line in res.stdout.splitlines() if line.strip()]
+    assert len(lines) == 1, f"start must print exactly one JSON line, got: {res.stdout!r}"
+    started = json.loads(lines[0])
+    assert started["job_id"] == "schtasks-job"
+    assert started["state"] == "running"
+    assert isinstance(started["pid"], int) and started["pid"] > 0
+    assert (root / "schtasks-job" / "launch.cmd").is_file()
+
+    data = _poll_until(root, "schtasks-job", {"done"}, timeout=60)
+    assert data["exit_code"] == 0
+    assert set(data) == EXPECTED_FIELDS
+    assert data["pid"] == started["pid"]
+    assert "schtasks-ok" in (root / "schtasks-job" / "log.txt").read_text(encoding="utf-8")
+
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        query = subprocess.run(
+            ["schtasks", "/Query", "/TN", "RE_job_schtasks-job"],
+            capture_output=True, text=True, timeout=30,
+        )
+        if query.returncode != 0:
+            break
+        time.sleep(0.5)
+    else:
+        raise AssertionError("scheduled task RE_job_schtasks-job still exists after job done")
