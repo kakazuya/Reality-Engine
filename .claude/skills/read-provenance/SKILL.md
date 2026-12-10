@@ -5,6 +5,10 @@ description: Every stored row records which model, gateway, harness and prompt r
 
 # Read provenance (Shivam 26 Nov 2026)
 
+Reader pick this week (Shivam 9-10 Dec 2026): until 15 Dec, new reads (including vision/deck re-reads) run on free
+Muse Ember 1.1 at max effort; provenance columns below are unchanged, and the `hy4-flash-free` examples are historical.
+From 16 Dec the reader is chosen per skill `model-ladder` / `free-model-bakeoff`.
+
 Why: models get better and cheaper; we must know exactly which rows a model/gateway/harness/prompt produced, compare
 them with a new read, and discard or replace them. Raw documents stay on Drive (`gdrive:InfoDiffusion_archive`) so any
 part can be re-read.

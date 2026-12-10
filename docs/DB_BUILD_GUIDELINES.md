@@ -94,6 +94,7 @@ Change a rule only with a measurement that supports the change, and note it in `
   list. Hand-read only a random sample per sector. The pilot's hand-read grade stays the reference.
 
 ## 11. Workers
+- **Paused until 16 Dec 2026 (Shivam, 10 Dec):** workers this week are free Muse Ember 1.1 at max effort (skill `model-ladder`), briefed exactly as below. No DeepSeek worker until 16 Dec without asking Shivam.
 - Brief a DeepSeek worker only with its evidence gathered: defect rows and ids, file / function / line, table columns,
   fast check command (project rule, `tasks/RULINGS.md`). One long-lived worker per track; parallel workers only on
   disjoint files.
