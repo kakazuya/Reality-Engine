@@ -70,6 +70,8 @@ import pandas as pd
 from reality_engine.identity import isin_entity_sql
 from reality_engine.research.factor_weights import (
     IST,
+    _attach_entity,
+    build_sectors as _fw_build_sectors,
     connect,
     default_snapshot,
     ist_date,
@@ -312,7 +314,8 @@ def load_shares(con: duckdb.DuckDBPyConnection, cal: pd.DataFrame) -> pd.DataFra
            WHERE known_at_utc IS NOT NULL AND PaidUpValueOfEquityShareCapital > 0
              AND FaceValueOfEquityShareCapital > 0"""
     ).df()
-    raw = raw.merge(isin_entity_map(con), left_on="trading_isin", right_on="isin", how="inner")
+    # Time-aware (T-307 r3): segment whose window holds known_at_utc; no fan-out.
+    raw = _attach_entity(raw, con, isin_col="trading_isin", date_col="known_at_utc", how="inner")
     raw["avail_date"] = pit_sessions(raw["known_at_utc"], pd.DatetimeIndex(cal["date"])).to_numpy()
     raw["shares"] = raw["pu"] / raw["fv"]
     raw = raw.dropna(subset=["entity_id", "avail_date", "shares"])
@@ -323,9 +326,8 @@ def load_shares(con: duckdb.DuckDBPyConnection, cal: pd.DataFrame) -> pd.DataFra
 
 
 def load_sectors(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
-    ind = con.execute("SELECT isin, sector FROM company_industry WHERE sector IS NOT NULL").df()
-    out = ind.merge(isin_entity_map(con), on="isin", how="inner").drop_duplicates("entity_id")
-    return out[["entity_id", "sector"]].rename(columns={"entity_id": "company"}).reset_index(drop=True)
+    # Dateless labels (T-307 r3): fw.build_sectors applies the source-date-or-latest rule.
+    return _fw_build_sectors(con).rename(columns={"entity_id": "company"}).reset_index(drop=True)
 
 
 def load_symbols(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
@@ -474,7 +476,7 @@ def insider_events(con: duckdb.DuckDBPyConnection, cal: pd.DataFrame) -> pd.Data
         ["n_days", "symbol", "known_at_utc", "transaction_type", "securities_value"],
         ascending=[False, True, True, True, True],
     ).drop_duplicates(["symbol", "known_at_utc", "securities_value"])
-    ins = ins.merge(isin_entity_map(con), on="isin", how="inner")
+    ins = _attach_entity(ins, con, isin_col="isin", date_col="known_at_utc", how="inner")
     if ins.empty:
         return pd.DataFrame(columns=[*_COLUMNS, "i"])
     ins["avail"] = pit_sessions(ins["known_at_utc"], pd.DatetimeIndex(cal["date"])).to_numpy()
@@ -560,8 +562,8 @@ def deal_events(con: duckdb.DuckDBPyConnection, cal: pd.DataFrame) -> pd.DataFra
     nse = nse.merge(hist, on="symbol", how="inner")
     nse = nse[(nse["deal_date"] >= nse["first_date"]) & (nse["deal_date"] <= nse["last_date"])]
     nse = nse.sort_values(["n_days", "symbol", "known_at_utc"], ascending=[False, True, True])
-    nse = nse.drop_duplicates(["symbol", "deal_date", "client_name", "buy_sell"]).merge(
-        isin_entity_map(con), on="isin", how="inner")
+    nse = _attach_entity(nse.drop_duplicates(["symbol", "deal_date", "client_name", "buy_sell"]),
+                         con, isin_col="isin", date_col="known_at_utc", how="inner")
 
     bse = con.execute(
         """SELECT TRY_CAST(d.date AS DATE) AS deal_date, d.sc_code, d.client_name, d.buy_sell,
@@ -572,8 +574,8 @@ def deal_events(con: duckdb.DuckDBPyConnection, cal: pd.DataFrame) -> pd.DataFra
                               AND TRY_CAST(d.date AS DATE) <= TRY_CAST(b.last_date AS DATE)
            WHERE d.known_at_utc IS NOT NULL"""
     ).df()
-    bse = bse.drop_duplicates(["sc_code", "deal_date", "client_name", "buy_sell"]).merge(
-        isin_entity_map(con), on="isin", how="inner")
+    bse = _attach_entity(bse.drop_duplicates(["sc_code", "deal_date", "client_name", "buy_sell"]),
+                         con, isin_col="isin", date_col="known_at_utc", how="inner")
 
     frames = [part for part in (nse, bse) if not part.empty]
     if not frames:
@@ -650,7 +652,8 @@ def promoter_events(con: duckdb.DuckDBPyConnection, cal: pd.DataFrame) -> pd.Dat
     if shp.empty:
         return pd.DataFrame(columns=[*_COLUMNS, "i"])
     shp = _quarterly_changes(shp, "promoter_pct", "isin", "known_at_utc")
-    shp = shp[shp["chg"].abs() >= PROMOTER_CHANGE_PP].merge(isin_entity_map(con), on="isin", how="inner")
+    shp = _attach_entity(shp[shp["chg"].abs() >= PROMOTER_CHANGE_PP],
+                         con, isin_col="isin", date_col="known_at_utc", how="inner")
     if shp.empty:
         return pd.DataFrame(columns=[*_COLUMNS, "i"])
     shp["avail"] = pit_sessions(shp["known_at_utc"], pd.DatetimeIndex(cal["date"])).to_numpy()
@@ -703,7 +706,7 @@ def category_events(con: duckdb.DuckDBPyConnection, cal: pd.DataFrame,
         part = part[part["chg"].abs() >= CATEGORY_CHANGE_PP]
         if part.empty:
             continue
-        part = part.merge(isin_entity_map(con), on="isin", how="inner")
+        part = _attach_entity(part, con, isin_col="isin", date_col="known_at", how="inner")
         if part.empty:
             continue
         part["avail"] = pit_sessions(part["known_at"], pd.DatetimeIndex(cal["date"])).to_numpy()
@@ -745,7 +748,7 @@ def results_events(con: duckdb.DuckDBPyConnection, cal: pd.DataFrame, start: str
            FROM results_key r WHERE TRY_CAST(r.period_end AS DATE) >= CAST(? AS DATE)""",
         [floor],
     ).df()
-    raw = raw.merge(isin_entity_map(con), left_on="trading_isin", right_on="isin", how="left")
+    raw = _attach_entity(raw, con, isin_col="trading_isin", date_col="known_at_utc", how="left")
     raw = raw.dropna(subset=["entity_id", "period_end", "known_at_utc"]).copy()
     raw["avail_date"] = pit_sessions(raw["known_at_utc"], pd.DatetimeIndex(cal["date"])).to_numpy()
     raw["fy_start"] = raw["fy_start"].astype(str)
@@ -1035,7 +1038,8 @@ def symbol_windows(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
                FROM symbol_isin_history WHERE isin IS NOT NULL"""
         ).df()
         if not hist.empty:
-            hist = hist.merge(isin_entity_map(con), on="isin", how="inner")
+            # Window rows are dated by first_date: segment whose window holds it (r3).
+            hist = _attach_entity(hist, con, isin_col="isin", date_col="first_date", how="inner")
         parts.append(hist)
     except duckdb.Error:
         pass

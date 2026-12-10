@@ -2,9 +2,9 @@
 
 **Ticket:** `T-296`  
 **Builder / Script:** `reality_engine/research/economy_graph.py`  
-**Tests:** `reality_engine/tests/test_economy_graph.py` (`8 passed`)  
-**Output Store:** `D:/RealityEngine/ontology/economy_graph.duckdb` (`52,965,376` bytes, ~`50.5 MiB`)  
-**Summary JSON:** `D:/RealityEngine/ontology/economy_graph_summary.json`
+**Tests:** `reality_engine/tests/test_economy_graph.py` (`9 passed`, incl. the T-315 regression test `test_company_entity_edges_are_peer_analog_not_supplier`)  
+**Output Store:** `D:/RealityEngine/ontology/economy_graph.duckdb` = T-315 r2 since 10 Dec 2026 (`51,654,656` bytes, run `20261210T133038-9150e66a`, peer_analog relabel); pre-r2 build kept as `economy_graph_before_r2_2026-12-10.duckdb` (`52,965,376` bytes)  
+**Summary JSON:** `D:/RealityEngine/ontology/economy_graph_summary.json` (r2; pre-r2: `economy_graph_before_r2_summary_2026-12-10.json`)
 
 ## Overview & Design Rules
 
@@ -46,6 +46,42 @@
   - `audit_missing_run_or_source_nodes`: `0`
   - `quarantine_fixture_nodes`: `0`, `quarantine_fixture_edges`: `0`
   - `pit_null_unflagged_edges`: `0`
+
+## T-315 relabel: text-similarity peers are not supply links (2026-12-10, r2)
+
+`reality_engine/research/economy_graph.py` no longer writes
+company-to-company `company_entity_edges` rows as `supplier_customer`. Those
+rows are transcript text-similarity analogs (`business_analog` /
+`financial_analog`; evidence shows cosine similarity over shared words such
+as "question" and "moderator"), so they are now edge type **`peer_analog`**,
+undated, with derivation `company_entity_edges_<edge_family>_static_undated`.
+`supplier_customer` is written only by the three dated supply sources:
+`tg_orders_customer`, `bse_ann_order_win_headline`, and
+`ar_facts_counterparty`. Regression test:
+`test_company_entity_edges_are_peer_analog_not_supplier` in
+`reality_engine/tests/test_economy_graph.py` (fails on the old code). Edge
+type lists in `ontology_propagation.py` and `event_spotter.py` deliberately
+do not include `peer_analog`; both consumers keep dated edges only, so all
+relabelled (undated) rows were already excluded from 2021-2025 results.
+Coverage measurement: `docs/research/SUPPLY_LINK_COVERAGE.md`.
+
+r2 was rebuilt from the old build's exact inputs (snapshot
+`truth_2026-12-08.duckdb`, panel `t260_v5/forward_panel.parquet`, live equity
+store by explicit path, default W4 dir) because the code defaults rolled to
+the 2026-12-11 snapshot/panel after the old build (T-307). Counts by edge
+type: `supplier_customer` 49,697 -> 5,159 (drop of exactly 44,538);
+`peer_analog` 0 -> 44,538 (9,370 `business_analog` + 35,168
+`financial_analog`); every other type unchanged except `input_output_commodity`
+30,019 -> 30,020 and `sector_membership` 3,976 -> 3,977. Nodes identical
+(76,609); total edges 290,476 -> 290,478. The +2 net edge difference is input
+drift, not the code change: 4 old-only and 6 new-only `company_industry`
+sector-label edges for three ISINs, because
+`bse_industry_master_2026-12-09.csv` was rewritten at 2026-12-09 21:36, after
+the old build finished at 18:06. Economic-link coverage 2,086 -> 2,085
+entities (99.48% -> 99.43%) because `peer_analog` is not an economic link;
+sector coverage unchanged; `pit_null_unflagged_edges = 0`. Changed code files
+for T-315: `reality_engine/research/economy_graph.py` and
+`reality_engine/tests/test_economy_graph.py`.
 
 ## CLI
 

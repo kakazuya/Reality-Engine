@@ -536,6 +536,32 @@ def test_2026_window_without_live_refused(tmp_path, capsys):
     assert "touches 2026" in capsys.readouterr().err
 
 
+def test_blind_window_refused_outright(tmp_path, capsys):
+    # D2: the cleanroom never takes a blind look; blind windows refuse
+    # outright (rule 7), before any data file is touched.
+    with pytest.raises(LiveGuardError, match="blind period"):
+        run_cleanroom("nope.duckdb", "nope.parquet", "nope.parquet",
+                      window_start="2015-06-01", window_end="2016-12-31")
+    with pytest.raises(LiveGuardError, match="blind period"):
+        run_cleanroom("nope.duckdb", "nope.parquet", "nope.parquet",
+                      window_start="2027-03-01", window_end="2027-03-31")
+    rc = main(["run", "--snapshot", "s", "--panel", "p", "--features", "f",
+               "--window-start", "2015-06-01", "--window-end", "2016-12-31"])
+    assert rc == 2
+    assert "blind period" in capsys.readouterr().err
+    # D1 (cleanroom counter): a blind look never satisfies the live gate,
+    # and blind+live still counts exactly the one live look.
+    from reality_engine.research.strategy_cleanroom import validate_live_looks
+    only_blind = _write_looks(tmp_path, [
+        {"lock_id": "v1", "blind_period": "2010-01-01..2015-12-31"}])
+    with pytest.raises(LiveGuardError, match="exactly one"):
+        validate_live_looks(str(only_blind), "v1")
+    mixed = _write_looks(tmp_path, [
+        {"lock_id": "v1", "blind_period": "2010-01-01..2015-12-31"},
+        {"lock_id": "v1", "phase": "live"}], name="mixed_looks.jsonl")
+    assert validate_live_looks(str(mixed), "v1") == 1
+
+
 def test_live_cli_refusals_exit_2(tmp_path, capsys):
     snap, panel, feats = _tiny_live_files(tmp_path)
     base = ["run", "--snapshot", str(snap), "--panel", str(panel),

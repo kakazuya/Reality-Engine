@@ -78,13 +78,13 @@ def test_ember_chains_until_15_dec(tmp_path):
     assert out["maker"] == out["pick"] and out["task_chain"] == []  # no Ember provider on: verifier pick
     _cache(tmp_path, "opencode", [])
     out = hq.choose(tmp_path, NOW, claude_first_until=None)
-    assert [l["model"] for l in out["task_chain"]] == ["opencode-go/muse-ember-1.1-free", "opencode/muse-ember-1.1-free"]
+    assert [l["model"] for l in out["task_chain"]] == ["opencode-go/muse-ember-1.1-free"]  # never Zen (10 Dec)
     assert out["pick"]["instanceId"] == "antigravity"  # verifiers unchanged
     _cache(tmp_path, "muse", [])
     out = hq.choose(tmp_path, NOW, claude_first_until=None)
-    assert [l["instanceId"] for l in out["task_chain"]] == ["muse", "opencode", "opencode"]
-    assert [l["model"] for l in out["ember_chain"]] == ["opencode-go/muse-ember-1.1-free",
-                                                       "opencode/muse-ember-1.1-free", "muse-ember-1.1"]
+    assert [l["instanceId"] for l in out["task_chain"]] == ["muse", "opencode"]
+    assert [l["model"] for l in out["ember_chain"]] == ["opencode-go/muse-ember-1.1-free", "muse-ember-1.1"]
+    assert not any(l["model"].startswith("opencode/") for l in out["task_chain"] + out["ember_chain"])
     assert out["maker"]["options"] == {"reasoningEffort": "max"} and out["maker_alt"]["options"] == {"variant": "max"}
     assert all(l["options"] in ({"variant": "max"}, {"reasoningEffort": "max"}) for l in out["ember_chain"])
     after = dt.datetime(2026, 12, 16, 0, 0, tzinfo=dt.timezone.utc)
@@ -101,7 +101,7 @@ def test_new_threads_on_claude_until_reset(tmp_path, monkeypatch):
     out = hq.choose(tmp_path, NOW, claude_first_until=until)
     assert out["new_thread"]["instanceId"] == "claudeAgent" and out["new_thread"]["options"] == {"effort": "high"}
     assert out["maker"] == out["maker_alt"] == out["task_chain"][0] == out["new_thread"]
-    assert [l["instanceId"] for l in out["task_chain"][1:]] == ["muse", "opencode", "opencode"]
+    assert [l["instanceId"] for l in out["task_chain"][1:]] == ["muse", "opencode"]
     _cache(tmp_path, "claudeAgent", [_w("five_hour", 95), _w("seven_day", 30)])  # 5% left: back to Ember
     out = hq.choose(tmp_path, NOW, claude_first_until=until)
     assert out["new_thread"]["instanceId"] == "muse" and out["maker_alt"]["instanceId"] == "opencode"

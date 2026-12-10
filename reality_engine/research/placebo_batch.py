@@ -100,7 +100,8 @@ def build_data_frames(frames_dir, panel_path, extra_paths) -> fl.EngineData:
     isin_map = fl._isin_entity_map(prep)
     for xp in extra_paths or ():
         prep = fl.pit_join_features(prep, pd.read_parquet(Path(xp)),
-                                    isin_to_entity=isin_map)
+                                    isin_to_entity=isin_map,
+                                    isin_windows=fl._panel_isin_windows(prep))
         prep = fl._normalize_panel(prep)
     daily = pd.read_parquet(frames / "px_cache.parquet")
     idx_df = pd.read_parquet(frames / "index_closes.parquet")

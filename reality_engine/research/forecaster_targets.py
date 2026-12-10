@@ -31,7 +31,7 @@ import duckdb
 import numpy as np
 import pandas as pd
 
-from reality_engine.identity import isin_entity_sql
+from reality_engine.identity import entity_for_isin
 from reality_engine.research import factor_weights as fw
 from reality_engine.research.forward_fundamentals_store import (
     NONRECURRING_CONCEPTS,
@@ -155,9 +155,12 @@ def _sector_maps(con) -> tuple[dict, dict]:
         ).df()
         if len(ind):
             by_isin = dict(zip(ind["isin"].astype(str), ind["sector"]))
-            mapped = ind.merge(con.execute(isin_entity_sql(con)).df(), on="isin", how="inner")
-            for entity, sector in zip(mapped["entity_id"], mapped["sector"]):
-                by_entity.setdefault(str(entity), sector)
+            # Dateless labels (T-307 r3): latest segment per ISIN, never merge order.
+            windows = fw._isin_windows(con)
+            for isin, sector in zip(ind["isin"].astype(str), ind["sector"]):
+                entity = entity_for_isin(windows, isin, None, dateless="latest")
+                if entity is not None:
+                    by_entity.setdefault(str(entity), sector)
     return by_isin, by_entity
 
 
@@ -168,9 +171,12 @@ def _extra_sector_maps(con) -> tuple[dict, dict]:
     extra = extra[extra["sector"].notna() & (extra["sector"].str.strip() != "")]
     by_isin = dict(zip(extra["isin"], extra["sector"]))
     by_entity: dict = {}
-    mapped = extra.merge(con.execute(isin_entity_sql(con)).df(), on="isin", how="inner")
-    for entity, sector in zip(mapped["entity_id"], mapped["sector"]):
-        by_entity.setdefault(str(entity), sector)
+    # Dateless labels (T-307 r3): latest segment per ISIN, never merge order.
+    windows = fw._isin_windows(con)
+    for isin, sector in zip(extra["isin"].astype(str), extra["sector"]):
+        entity = entity_for_isin(windows, isin, None, dateless="latest")
+        if entity is not None:
+            by_entity.setdefault(str(entity), sector)
     return by_isin, by_entity
 
 
@@ -237,7 +243,8 @@ def _load_filings(con, sessions: pd.DatetimeIndex) -> pd.DataFrame:
         wide = facts.pivot_table(index="file", columns="col", values="value", aggfunc="max").reset_index()
         wide = wide.drop(columns=[c for c in ("excbt_q",) if c in wide])
         raw = raw.merge(wide, on="file", how="left")
-    raw = raw.merge(con.execute(isin_entity_sql(con)).df(), left_on="trading_isin", right_on="isin", how="left")
+    # Time-aware (T-307 r3): segment whose window holds known_at_utc; no fan-out.
+    raw = fw._attach_entity(raw, con, isin_col="trading_isin", date_col="known_at_utc", how="left")
     raw = raw.dropna(subset=["entity_id", "period_end", "known_at_utc"]).copy()
     raw["entity_id"] = raw["entity_id"].astype(str)
     raw["rev"] = raw["rev"].fillna(raw["interest"])

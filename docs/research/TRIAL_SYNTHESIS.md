@@ -393,3 +393,98 @@ Gate off on 273 of 1,096 sessions in 2016-07-29..2020-12-31, 199 in 2021-25 and 
 3. These are properties of a slow trend filter in fast regimes; any gate change for v3 must be justified on 2016-20 and 2021-25 under the multi-regime protocol (`FACTOR_LOOP.md`), never on 2026.
 
 Next (for v3, pre-register before running): engine holdout runs need the 2016-20 indices in the snapshot `index_tri` (requested from W1) or a `factor_loop --index-history` override; then test, on 2016-20 + 2021-23 + 2024-25 together, a small/mid-segment gate (composite of Midcap 150 + Smallcap 250, already an engine option) against the NIFTY 500 gate with v1's signal and with price / delivery / NSE insider / SAST signals.
+
+## Plan 11 (pre-registered 10 Dec 2026 18:45 IST, before any run): v3 gate family under the multi-regime protocol
+
+Rules: `FACTOR_LOOP.md` "Multi-regime protocol for v3 and later". Signal and economics fixed to v1 (`D:/RealityEngine/w3/specs/v1_final_20261211_single.json`: `buy_to_prior_holding_3m` top 20, equal weight, staged 2% / 10 sessions); only the gate differs.
+
+| Member | Gate (`index_gate`, all_cash, confirm 1) |
+|---|---|
+| P11a | NIFTY 500, 200-day SMA (v1 as locked) |
+| P11b | composite [NIFTY MIDCAP 150, NIFTY SMALLCAP 250], 200-day SMA |
+
+Periods, all three required to pass the 10 Dec bar (CAGR and Sharpe above all five indices after cost and tax; worst fall no deeper than the shallower of Midcap 150 / Smallcap 250):
+1. Holdout 2016-07-29..2020-12-31 (`phase="holdout"`): snapshot `truth_2026-12-08`, panel `D:/RealityEngine/w3/features/minimal_panel_2015_2020.parquet`, features `insider_features_holdout_2015_2020.parquet`, indices from `--index-history D:/RealityEngine/w3/indices/index_history_2010_2026.parquet` (or the snapshot `index_tri` if W1 has ingested it first; the verdict names which). Proxies and price-only series labelled as in `INDEX_HISTORY.md`. Sub-periods 2018-01-01..2019-08-31 and 2020 reported, not bars.
+2. Learn 2021-23 and check 2024-25: snapshot `truth_2026-12-11`, panel `panel_2026-12-11`, insider features `insider_features_truth_2026-12-11.parquet`.
+
+Decision: a member is a v3 candidate only if it passes all three. If both pass, take P11a (base) unless P11b beats it on CAGR and Sharpe in both 2016-20 and 2021-23 with no deeper worst fall. If neither passes, the gate family is closed for v1's signal and the next family is price / delivery / deal / NSE insider + SAST signals on 2016-20 (fundamentals pre-2021 = survivor-only). No 2026 look unless all three pass; any 2026 look states that 2026 has been seen three times by this family. Each run counts as one trial.
+
+### Plan 11 results so far (10 Dec 2026)
+| Member | Trial | Learn 2021-23 (CAGR / Sharpe / worst fall) | Check 2024-25 | Prove 2021-25 | 2016-20 holdout |
+|---|---|---|---|---|---|
+| P11a NIFTY 500/200 | W3-0205 (2021-25, existing run, same spec and data); W3-0239 (holdout) | +38.3% | +18.2% | +29.9% / 1.68 / -14.2% | +2.6% / 0.24 / -51.1%, 0/5 |
+| P11b Midcap150+Smallcap250/200 | W3-0238 (2021-25); W3-0240 (holdout) | +38.4% / 2.10 / -12.3%, 5/5 | +14.9% / 0.93 / -12.4%, 5/5 (Midcap 150 +14.5%) | +28.5% / 1.63 / -12.4% | +5.0% / 0.41 / -46.2%, 0/5 |
+
+Holdout indices 2016-07-29..2020-12-31 (from `index_history_2010_2026.parquet`, sha256 e8bb58c6…; BSE 250 SmallCap spliced to NIFTY Smallcap 250 before 2017-12-01): Smallcap 250 +6.6% / -59.8%, BSE 250 SC +7.2%, Midcap 150 +12.5% / -43.1%, Sensex +13.9%, BSE IPO +21.0%. Bar for the worst fall: -43.1% (Midcap 150); both books are deeper.
+
+Sub-periods (after cost and tax, return / worst fall):
+| Period | P11a | P11b | Smallcap 250 | Midcap 150 | Sensex |
+|---|---|---|---|---|---|
+| 2018-01..2019-08 small-cap fall | -42.0% / -46.9% | -26.7% / -32.7% | -37.4% / -42.0% | -20.5% / -24.4% | +12.2% / -14.1% |
+| 2020 crash and recovery | +22.2% / -15.6% | +13.0% / -20.6% | +25.5% / -43.5% | +25.1% / -38.5% | +16.6% / -38.0% |
+
+**Decision (pre-registered rule): Plan 11 CLOSED, no v3 candidate.** Neither gate passes 2016-20 (0/5 each). The segment gate cuts the 2018-19 loss by 15 points but still loses more than Midcap 150 and misses part of the 2020 rebound. The binding problem in 2016-20 is v1's insider signal itself, not the gate: with either gate it earns +2.6% to +5.0% a year against +6.6% to +21.0% for the indices. The gate family is closed for v1's signal; next, per the pre-registration, is price / delivery / deal / NSE insider + SAST signals tested on 2016-20 first (fundamentals before 2021 = survivor-only). No 2026 look.
+
+## Plan 12 (pre-registered 10 Dec 2026 19:30 IST, before features are built or any run): non-fundamental signals, 2016-20 first
+
+Why: Plan 11 showed v1's insider signal fails 2016-20 under either gate. Rules: `FACTOR_LOOP.md` multi-regime protocol. Data held from 2010 (checked on `truth_2026-12-08`): NSE delivery % 2010-2026 (7.1M rows), NSE deals 2010-2026 (214k), BSE deals 2010-2026 (285k), NSE SAST from 2015-04 (52k). No fundamentals (survivor-only before 2021).
+
+Features, one value per (entity, panel date), using only data known on or before that date (`known_at_utc` where the table has it, else the trade date), same code on both snapshots:
+| Member | Feature | Definition (sessions) |
+|---|---|---|
+| S1 | `mom_12_1` | adjusted close return from t-252 to t-21 |
+| S2 | `neg_vol_252` | minus the standard deviation of daily adjusted returns over 252 (low volatility scores high) |
+| S3 | `high52_prox` | adjusted close / max adjusted close over 252 |
+| S4 | `deliv_shift_20_120` | mean NSE delivery % over 20 minus mean over 120 (EQ series) |
+| S5 | `deal_net_63_to_adv` | (bulk + block buy value minus sell value, NSE + BSE, by ISIN) over 63, divided by 63 x `adv_20d` |
+| S6 | `sast_net_126` | count of NSE SAST acquisition disclosures minus disposal disclosures over 126 |
+
+Book for every member: v1 economics (top 20, equal weight, staged 2% / 10 sessions, cost and tax), direction +1, gate = composite [NIFTY MIDCAP 150, NIFTY SMALLCAP 250] 200d all-cash (the Plan 11 gate with the smaller 2016-20 worst fall; fixed now, not tuned per member). Periods: holdout 2016-07-29..2020-12-31 (`truth_2026-12-08`, `minimal_panel_2015_2020`, `--index-history`), learn 2021-23 and check 2024-25 (`truth_2026-12-11`, `panel_2026-12-11`).
+
+Decision: a member is a v3 candidate only if it passes all three periods under the 10 Dec bar. If several pass, take the highest of min(2016-20 Sharpe, 2021-23 Sharpe); 2024-25 only checks. A feature with under 60% coverage of panel entity-months in any period is reported as not testable, not run. Six trials, counted in the family-wise BH test. No combination trials until single signals are read; no 2026 look unless all three periods pass.
+
+### Plan 12 amendment (10 Dec 2026 20:45 IST, before any Plan 12 run; no outcome seen)
+The independent feature check (task c6a040a4) found broken adjusted prices in the source series: six holdout entities with `cum_price_factor` swinging up to 12 orders of magnitude with no corporate action (INE861A, INE655I, INE292A, INE213M, INE744I, INE533D; INE861A, INE292A, INE224E also in `truth_2026-12-11`), an unapplied consolidation (INE462D, 2019-02-21) and relisting splices after 379-396-day gaps (INE551C, INE140C). A top-20 `mom_12_1` list would hold such a name on 35-58 of 60 holdout month-ends. Data-hygiene rule added to all six features (not a tuning choice; same for every member): a feature value is NaN (so the name cannot be picked) when, inside that feature's lookback window, (a) any single observation-to-observation adjusted return is above +900% or below -90%, (b) any gap between observations exceeds 60 calendar days, or (c) the entity's `cum_price_factor` changes more than 3 times in the window with no `corp_action` row. Names whose prices break after purchase remain a residual risk, reported in each post-mortem. W1 is asked to fix the series in the next snapshot.
+
+## Plan 14 (pre-registered 10 Dec 2026 21:50 IST, before any run): W7 sector event feature (Shivam approved the trial)
+
+Feature: `D:/RealityEngine/ontology/w7_sector_event_feature.parquet` (merged 1e39ef04, PIT check 2 PASS; `EVENT_SPOTTER.md`), column `w7_sector_event_12m`, 2019-01..2025-12. It has no 2016-18 rows, so the multi-regime protocol's 2016-20 period cannot be tested: these are research trials, **not v3 candidates**, and no 2026 look follows whatever the result. Book: v1 economics (top 20, equal weight, staged 2% / 10 sessions, cost and tax), composite [NIFTY MIDCAP 150, NIFTY SMALLCAP 250] 200d gate, snapshot `truth_2026-12-11`, panel `panel_2026-12-11`.
+| Member | Score |
+|---|---|
+| P14a | `w7_sector_event_12m` alone (+1) |
+| P14b | composite of `w7_sector_event_12m` (+1, weight 1) and `buy_to_prior_holding_3m` (+1, weight 1) |
+Read: learn 2021-23 and check 2024-25 against the 10 Dec bar; P14b is compared with P11b (W3-0238, same gate and insider signal alone). Two trials, counted.
+
+Timing note: the Plan 14 text above was written to this file at 21:50 IST before the runs, but its commit collided with W7's staged Plan 13 merge (b8ecd9ae carries the Plan 14 message but W7's merge content), so the text is committed only now, after the runs. Spec file `D:/RealityEngine/w3/specs/plan14_w7_sector.json` matches it.
+
+### Plan 14 results (10 Dec 2026)
+| Member | Trial | Learn 2021-23 (CAGR / Sharpe / worst fall) | Check 2024-25 | Prove 2021-25 | Placebo p |
+|---|---|---|---|---|---|
+| P14a sector event 12m alone | W3-0241 | +16.0% / 0.92 / -16.5%, 0/5 | -2.4% / -0.05 / -17.0%, 0/5 | +8.5% / 0.55 / -17.0% | 0.95 |
+| P14b sector event + insider | W3-0242 | +22.6% / 1.43 / -12.8%, 0/5 | +5.0% / 0.39 / -14.5%, 0/5 | +15.2% / 1.00 / -17.7% | 0.38 |
+| reference P11b insider alone | W3-0238 | +38.4% / 2.10 / -12.3% | +14.9% / 0.93 / -12.4% | +28.5% / 1.63 / -12.4% | 0.05 |
+
+Both fail: the W7 sector event exposure does not make a monthly top-20 book (P14a loses to every index; placebo p 0.95), and adding it to the insider signal cuts the insider book's return by about 16 points in 2021-23 and 10 in 2024-25. W7's event-study edge (24-month neutralised returns) does not carry into this book format. Closed; no further trials on this feature without a new pre-registered design from W7.
+
+### Plan 12 amendment 2 (10 Dec 2026, before any Plan 12 run; no outcome seen)
+The re-check (task cdbe6eab) found amendment 1 implemented exactly but still leaky: defect names led the holdout top-20 `mom_12_1` on 25 of 60 month-ends through two mechanisms below its thresholds: consolidations recorded in `corp_action` with no factor and never applied (a +450% to +900% one-print jump, e.g. INE713D, INE365S), and one to three factor steps with no corporate action (e.g. INE005D x4 then x5, INE414B x2). Rule (c) is replaced and a rule (d) added, both by mechanism, not by tuning a threshold: (c') any `cum_price_factor` change with no `corp_action` ex-date within 3 sessions either side trips; (d) any `corp_action` row (any kind) with a null or missing factor whose ex-date lies in the window trips. (a) and (b) unchanged. Rows with fewer than 252 observations apply the rules to the observations they have (stated in `PLAN12_FEATURES.md`). If a re-check still finds a defect name leading top-20 picks on more than 5 of 60 month-ends, Plan 12 waits for W1's fixed price series instead of a third rule change.
+
+### Plan 12 amendment 2, correction (10 Dec 2026, before any Plan 12 run; only coverage counts seen, no outcome)
+Rule (d) as worded ("any kind") also trips on every dividend: `corp_action.factor` is null for all 22,408 dividends, 690 rights and 224 restructures since 2014, so it blanked 48% of holdout rows and 70-79% of recent rows. That was a wording error; the defect mechanism found was share-count actions never applied. Corrected (d): a `corp_action` row of kind `consolidation`, `split` or `bonus` with a null factor whose ex-date lies in the window trips (since 2014: 64 consolidations and 2 bonuses, 0 splits). Rule (c') still covers any unexplained factor step. Dividends are carried separately (`div_factor`) and are not price defects.
+
+## Synthesis 8: trials W3-0223 to W3-0242 (10 Dec 2026, every-20-trials review)
+
+**What ran.** Plan 8 (W3-0223..0226, growth-signal variants), Plan 9 (0227..0229, insider + surprise sleeves), Plan 10 (0230..0235, blends, season batches, smoothing), the two v2 locks and their blind 2026 looks (0236 v2a -11.2%, 0237 v2b -5.8%; both 0/5), Plan 11 (0238..0240, v3 gate family) and Plan 14 (0241..0242, W7 sector event feature).
+
+**Recurring strengths.**
+1. Insider conviction (`buy_to_prior_holding_3m`) is the only signal that keeps passing 2021-23 and 2024-25 in isolation (v1, P11b W3-0238: +38.4% / +14.9%, worst fall -12.4%).
+2. The checking chain works: every lock recomputed exactly by an independent checker, every engine change merged only after a non-author check; nine defects caught before any result depended on them today alone.
+
+**Recurring mistakes.**
+1. **Fitting to two regimes.** Everything that passed 2021-25 failed 2026 (v1, v2a, v2b) and, tested now, v1's signal fails 2016-20 (W3-0239 +2.6%, W3-0240 +5.0% a year vs indices +6.6% to +21.0%; worst falls -51% / -46%). The 2021-25 edge of the insider signal is regime-bound, not a law.
+2. **Combining before isolating.** Plans 8-10 and 14 stacked sleeves and overlays on one signal; adding W7's sector feature to insider cut returns by 10-16 points (W3-0242). Combinations of an unproven second signal only dilute.
+3. **Trusting the price series.** Plan 12's checks found broken adjusted prices in the small, illiquid tail (factors swinging by up to 1e12, unapplied consolidations, a 1.5:1 bonus stored as 5:1). Any top-N ranking on price features picks these first. Earlier price-feature trials on the 12-08 snapshot (W3-0001 `mom_12_1` and later momentum books) may have been affected; they are not relied on.
+
+**The flaw in the approach.** We searched for a strategy that beats indices in 2021-25 and only afterwards asked whether it survives other regimes. The multi-regime protocol (FACTOR_LOOP.md, 10 Dec) fixes the order: decide on 2016-20 and 2021-23 together, check on 2024-25, blind periods held back. The next family (Plan 12: momentum, low volatility, 52-week high, deals, SAST) is waiting only for W1's repaired price series; its features are built and verified.
+
+Counts: W3 trials 242; 2026 looked at 3 times by one family; blind periods 2010-15 and H1 2027 untouched.

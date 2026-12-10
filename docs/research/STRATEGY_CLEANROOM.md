@@ -390,7 +390,12 @@ A real lock record (as written by `factor_loop lock` /
 ```
 
 Any window touching 2026 without `--window live` is refused
-(exit 2). `--window live` cannot be combined with
+(exit 2), as is any window overlapping a blind period (2010-2015,
+H1 2027; `blind_periods.py`, rule 7) — the cleanroom never takes a
+blind look, so custom blind windows refuse outright, and `--window live`
+loads prices only to 2026-12-31 (`LIVE_YEAR` end), so a live run can never
+reach the 2027 blind period; blind looks in the
+looks file never count toward the one live look. `--window live` cannot be combined with
 `--window-start/--window-end`, and `--lock-file`/`--live-looks`
 without `--window live` are refused. Past windows need no lock.
 The snapshot is opened read-only; the lock and looks files are

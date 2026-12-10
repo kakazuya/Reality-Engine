@@ -14,8 +14,13 @@ $env:PYTHONPATH = '.'
 python -m reality_engine.research.factor_loop run specs.json `
   --snapshot D:/.../truth_2026-12-08.duckdb `
   --panel D:/RealityEngine/t260_v5/forward_panel.parquet `
-  --extra-feature extra.parquet   # optional, repeatable
+  --extra-feature extra.parquet `
+  --index-history D:/RealityEngine/w3/indices/index_history_2010_2026.parquet   # optional
 ```
+
+`--index-history` is **default off**; with it off, spec hashes, the engine
+fingerprint, ledger rows/schema, locks and NAVs are unchanged (see
+"Index-history override" under the multi-regime protocol below).
 
 `specs.json` is a list of trial objects (or `{"specs": [...]}`). In Python:
 
@@ -30,7 +35,11 @@ Inputs are explicit: snapshot (read-only DuckDB), panel parquet, optional
 extra feature parquets keyed `(date, entity_id)` or `(date, isin)`. Extra
 features join point-in-time: the latest row with `known_at <= signal date`
 (`date` when `known_at` is absent) is used, so a value known after the
-month-end signal never leaks into that month's selection.
+month-end signal never leaks into that month's selection. Available extra
+feature: the W7 sector event feature
+(`D:/RealityEngine/ontology/w7_sector_event_feature.parquet`, columns
+`w7_sector_event_6m`, `w7_sector_event_12m`, `w7_sector_event_n12m`; see
+`docs/research/EVENT_SPOTTER.md`, "Monthly sector event feature for W3").
 
 Future-outcome columns are refused everywhere a signal input is taken
 (`TrialSpec` construction, signal preparation, filter/veto masks and
@@ -166,6 +175,69 @@ Rules for any v3 candidate:
 4. **Data honesty**: fundamentals before 2021 are survivor-biased until W1 joins W4's `results_2010_2020.db` / `shp_2015_2020.db` with delisted ISINs into a truth snapshot (W2 T-314: FY coverage 3-7%, delisted coverage 0). Any 2016-20 result that uses fundamentals on today's data is labelled "survivor-only, not a pass". Price, volume, delivery, deal, corporate-action and NSE insider / SAST signals (insider from 2015-11) are usable now.
 5. **2026 is no longer fully blind for this family**: it has been looked at three times (v1, v2a, v2b). A v3 that passes 1-3 gets one 2026 run; its report states that discount, and the family-wise BH test counts all 2026 looks.
 6. **The NIFTY 500 200-day gate** (the shared element of the three 2026 failures, which held cash through both 2026 rebounds) is studied on 2016-20 only; it is never tuned on 2026.
+7. **Blind periods held back (Shivam, 10 Dec 2026: "yeah, held it back")**: (a) historical blind 2010-01-01..2015-12-31 and (b) forward blind 2027-01-01..2027-06-30. No factor-loop trial or checker/cleanroom recomputation computes returns, ICs, spreads or any other outcome over them, and no rule is chosen by looking at them. Features may read 2010-15 data only as warm-up for dates from 2016 (e.g. 12-1 momentum on 2016-07-29, the existing 2014-01-01 holdout warm-up). Each locked version gets one look per blind period, only after passing rules 1-3, logged in `D:/RealityEngine/objective/live_looks.jsonl` with the count of earlier looks; the 2027 look waits until the period has ended. The report states the survivorship of the 2010-15 data used. Enforcement lives in `factor_loop` (periods defined once in `reality_engine/research/blind_periods.py`, imported by `factor_loop`, `strategy_check` and `strategy_cleanroom`, never copied): `check_blind_guard` (called in `_run_book` after cheap window validation but before any outcome is computed, the check+append held under the looks `.lock`, so `run_trial`/`run_trials`/CLI `run` and `run_rolling` all refuse first) refuses an outcome window overlapping a blind period unless the spec's `lock_id` record exists with a matching `engine_signature` and no earlier look for that lock in that period is logged; the allowed look is logged by `log_blind_look` in `live_looks.jsonl` with its `blind_period` and `earlier_looks` count, and the 2027 look refuses while today is on or before 2027-06-30. A blind look never covers a window overlapping the 2026 live year. Warm-up reads (e.g. the 2014-01-01 holdout starts) are unaffected. The 2026 live look is also re-checked and logged under the same looks `.lock` in `run_trial`, and the live counter fails closed on a malformed looks file, like the blind counter. Known limits: an entry with an empty `blind_period` counts as a live look, and a lock holder older than 600 s can be stolen. `forward_backtest` and `strategy_runner` carry no blind guard (their fixed internal windows make blind windows unreachable there), so enforcement is the factor loop and its checker/cleanroom recompute paths only, not system-wide.
+
+### Index-history override (`--index-history`, optional, default off)
+
+`factor_loop run --index-history <parquet>` (Python: `run_trials(...,
+index_history_path=...)` / `run_trial(...)` / `build_engine_data(...,
+index_history_path=...)`; `run_grid` forwards it) reads every index series
+the engine loads — the five FRAMEWORK indices plus NIFTY 500 (the gate) —
+from the parquet instead of the snapshot's `index_tri`. The parquet
+(`index_name, date, value, kind, source, proxy`; names `NIFTY 500`,
+`NIFTY MIDCAP 150`, `NIFTY SMALLCAP 250`, `BSE Sensex`, `BSE 250 SmallCap`,
+`BSE IPO`; shipped file
+`D:/RealityEngine/w3/indices/index_history_2010_2026.parquet`, see
+`docs/research/INDEX_HISTORY.md`) is loaded in full; the legacy warm-up
+slices downstream still apply to non-extended specs.
+
+Overlap is asserted at build time and fails loudly: on dates both sources
+cover in 2019-01-01..2026-12-04 the parquet must equal `index_tri` exactly
+(no tolerance; the parquet may fill snapshot gaps, e.g. the NIFTY
+2026-10-16..11-11 gap). Non-TRI rows, unknown/duplicate/missing series
+also raise. With the override off, spec hashes (locked v1 keeps
+`a4f7ee96ceb7` / `e451befc97e3ff85`), the engine fingerprint, ledger
+rows/schema, the locks `v1.json`/`v2a.json`/`v2b.json` and NAVs are
+unchanged.
+
+**Holdout verdict (5 indices when covered).** For `phase="holdout"` the
+verdict counts all five indices when every one has data for the whole
+2016-07-29..2020-12-31 window (series starts on/before 2016-07-29, ends
+on/after 2020-12-31, no gap over 31 days measured from the last date
+on/before the window start through the first date on/after its end — true for the shipped
+parquet, false for legacy snapshot coverage). Otherwise the legacy rule
+stands: only BSE SENSEX and BSE IPO count (`n_indices=2`, BSE 250 SmallCap
+information only), and `n_indices` always states how many were assessed.
+Proxy rows are recorded in the verdict (`index_proxies`) and the
+post-mortem: BSE 250 SmallCap before 2017-12-01 is the stated
+`NIFTY SMALLCAP 250` proxy (1,967 rows in the shipped file), with its
+first/last proxy dates and row count.
+
+**Sub-periods (information only).** Every holdout verdict also carries
+`sub_periods` — 2018-01-01..2019-08-31 and 2020-01-01..2020-12-31, book vs
+each of the five indices (total return and worst fall) — mirrored as a
+"Holdout sub-periods (information only, not pass bars)" table in the
+post-mortem. They never count toward `n_beaten`/`passes_all_five`.
+
+**Binding the file.** When the override is used, its sha256 is recorded in
+the trial fingerprint parts (hence the ledger fingerprint and the
+`runs.jsonl` components), in the ledger row (`index_history_path`,
+`index_history_sha256` columns, added only when used), in the verdict and
+post-mortem, and — for `factor_loop lock --index-history <parquet>` — as an
+`index_history` file record sealed into the lock's `record_sha256`
+(`strategy_check verify` then also checks that file's hash/size; legacy
+locks without the field keep their exact sealed payload). At a live run
+the guard binds the file the same way — `check_live_guard(...,
+index_history_path=...)` in the engine and `strategy_check check
+--window live --index-history <parquet>` in the checker: a lock made
+with the override refuses a run with no file, an absent file, or a
+different-hash file (a same-hash copy at another path passes), and a
+lock made without the override refuses a run that passes one; a lock
+whose `index_history` entry has no sha256 is refused as a broken seal, and
+a directory passed as the file is refused as a guard error; legacy
+locks plus no-override runs are unchanged. Passing
+`index_history_path` together with pre-built `data` raises instead of
+being silently ignored.
 
 ## Speed and cache
 
@@ -1270,6 +1342,8 @@ trials still get a row. Live stores under `reality_engine/data/*.db`
 are not touched; the snapshot is read-only.
 
 ## Fix log
+- 10 Dec 2026 (No-ticket, W3/W5 merge of the lock-guard round, check PASS with 5 minor findings fixed in the merge): engine guard refuses an `index_history` lock entry without sha256 and a directory as the file (checker too); `_index_covers_window` also measures a gap straddling the window end; the checker's live recomputation is bind-only for `--index-history` (reads snapshot `index_tri`), now stated in its docstring; the code comment's unscoped "byte-identically" claim scoped like the docs.
+- 10 Dec 2026 (No-ticket, W3/W5 multi-regime fix round, D1-D3): `factor_loop --index-history` lock guard — `check_live_guard` and `strategy_check.check_live_lock` bind the override parquet's sha256 to the lock at live runs (`strategy_check check --index-history`, honoured only with `--window live`): a lock made with the override refuses no file / absent file / different hash (same-hash copy at another path passes), a lock made without it refuses a run that passes one; `_index_covers_window` seeds its gap check from the last index date on/before the window start, so a gap at the window start no longer passes as covered; the default-off identity claim is scoped to spec hashes, the engine fingerprint, ledger rows/schema, locks and NAVs. Locked v1/v2a/v2b still verify PASS, unchanged.
 - 10 Dec 2026 (No-ticket, W3/W5 v2 lock): independent checker (`strategy_check`) score-sleeve support (equal-weight sleeves only; summed `sleeve_weight x within` contributions, under-15 fill from the largest sleeve, over-30 trim/rescale, one ADV cap, then its own gate/staged/cost/tax book; event/`inv_vol`/`rank_buffer`/`corr_skip` sleeves refused, as before for plain specs). Checker `spec_hash`/`locked_signature` mirror equals the engine's for sleeve and plain specs, and sleeves serialise exactly as `TrialSpec.to_dict()`, so `factor_loop lock` + checker `verify` work for sleeve specs (the v2 lock). Locked v1 byte-identical (`verify --recompute` PASS, `numbers_sha256` `a9502e95…ec7dd8` before and after). P10b/W3-0230 and W3-0191 recomputed to the engine's displayed rounding in every compared window (see "Independent check of sleeve books"). See `docs/research/STRATEGY_CHECK.md`.
 - 10 Dec 2026 (No-ticket, W3/W5 v2 engine option): optional event-sleeve `"mode": "season_batch"` for pre-registered trial P10a — ranked results-season batches (`season_days` by quarter-end month, defaults 60/45/45/45), one ranked name per company, eligibility strictly before the batch entry session, previous batch exited at the next batch entry, hold-expiry vs replacement exits counted, gate-off batch skipped; absent `mode` is the P9c first-come mode byte-identical (locked v1 hashes unchanged). See "`season_batch` mode (P10a option)" above.
 - 10 Dec 2026 (No-ticket, W3/W5 v2 engine option): `index_gate.index` may be a list of 2–5 distinct names for a daily-rebalanced equal-weight composite gate (dates with any member missing dropped, returns spanning the gap, same SMA/mode/confirm/re-entry logic and next-open timing; order stored as given). A string index is byte-identical, so locked v1 `spec_hash`/`engine_signature`/checker `spec_sha256` and NAVs are unchanged (see the composite note under Engine v2).
@@ -1291,7 +1365,7 @@ The clean-room reimplementation (`strategy_cleanroom.py`, written from the rules
 `reality_engine/research/placebo_batch.py` runs N same-date-shuffle replications per spec from `colab/placebo_books.json` (W3-0115, W3-0169/0170/0171, W3-0180, W3-0184) and writes one parquet per book plus `placebo_summary.json`. Each replication is one `compute_placebos(draws=1, seed=...)` call on this engine's fast cost-only path (observed exec scales reused, `placebo_basis=pre_tax_cost_only`, staged execution not re-simulated in the null — same basis/caveats as the ledger placebo above), so batch p-values are the ledger placebo test with more draws. Parallel via joblib (fork shares EngineData; loky fallback), resumable per wave (existing reps skipped), no ledger or post-mortem writes, `phase="live"` and any window ending in 2026 refused. EngineData comes from a duckdb snapshot (`--snapshot`, laptop) or exported frames (`--frames-dir`: px cache + index closes + tax rules, built by `placebo_batch.export_frames`) for Colab, where the snapshot is not uploaded. Runbook: `docs/COLAB.md`.
 
 ## Locking a strategy and the one 2026 look (T-275, 10 Dec 2026)
-`python -m reality_engine.research.factor_loop lock SPEC.json --version v1 --snapshot ... --panel ... [--extra-feature ...]` runs the independent checker's lock command (`strategy_check lock`: spec hash, input file hashes, recomputed learn/check/prove numbers) and adds `engine_signature`, a hash of the spec's economic fields (text, phase, lock id and trial id are excluded), to the record `D:/RealityEngine/w3/locks/<version>.json`. The 2026 guard (`check_live_guard`) refuses a live run unless that record exists, carries an `engine_signature` equal to the live spec's, and no live look has been logged for the lock id in `D:/RealityEngine/objective/live_looks.jsonl`; a second look at 2026 needs a new locked version. `phase="live"` runs also write the usual ledger row. Score-sleeve specs
+`python -m reality_engine.research.factor_loop lock SPEC.json --version v1 --snapshot ... --panel ... [--extra-feature ...]` runs the independent checker's lock command (`strategy_check lock`: spec hash, input file hashes, recomputed learn/check/prove numbers) and adds `engine_signature`, a hash of the spec's economic fields (text, phase, lock id and trial id are excluded), to the record `D:/RealityEngine/w3/locks/<version>.json`. The 2026 guard (`check_live_guard`) refuses a live run unless that record exists, carries an `engine_signature` equal to the live spec's, no live look has been logged for the lock id in `D:/RealityEngine/objective/live_looks.jsonl`, and — for a lock made with `--index-history` — the run passes that parquet with its sha256 equal to the locked `index_history` sha256 (a lock made without the override refuses a run that passes one); a second look at 2026 needs a new locked version. `phase="live"` runs also write the usual ledger row. Score-sleeve specs
 lock the same way (the v2 candidate P10b/W3-0230): the checker
 recomputes the sleeve book (`spec_sha256` over its canonical spec,
 sleeves serialised exactly as in `TrialSpec.to_dict()`), and its
@@ -1299,3 +1373,21 @@ sleeves serialised exactly as in `TrialSpec.to_dict()`), and its
 spec, so the `engine_signature` this command adds is the signature a
 checker-only computation would produce (see "Independent check of
 sleeve books").
+
+## Plan 12 feature builder (10 Dec 2026, no trial run)
+
+`reality_engine/research/plan12_features.py` builds the six pre-registered
+Plan 12 signals (`mom_12_1`, `neg_vol_252`, `high52_prox`,
+`deliv_shift_20_120`, `deal_net_63_to_adv`, `sast_net_126`) as one
+extra-feature parquet per snapshot/panel pair, point-in-time as of each
+panel date, with a coverage JSON beside it. Definitions, sources,
+entity mapping, blind-period guard (no holdout rows before 2016-01-01),
+output paths and coverage numbers: `docs/research/PLAN12_FEATURES.md`.
+No `factor_loop run` was made by the builder. Fix rounds (Plan 12
+amendments 1-2): the builder applies the price-hygiene NaN rules
+(single returns beyond +900%/-90%, gaps over 60 days, unexplained
+`cum_price_factor` changes with no `corp_action` ex-date within 3
+sessions, and null-`factor` consolidation/split/bonus corp_action rows
+in the window) to all six
+features, adds `px_hygiene_fail`, and loads prices/delivery from
+2014-01-01; both parquets were rebuilt in place at the same paths.
