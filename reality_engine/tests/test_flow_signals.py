@@ -560,7 +560,7 @@ def test_load_flow_veto_lookup_caches_the_build(monkeypatch, tmp_path):
 def _truth_snapshot():
     from reality_engine.research.factor_weights import default_snapshot
 
-    preferred = "D:/RealityEngine/rebuild_2026-12/truth_2026-12-10.duckdb"
+    preferred = "D:/RealityEngine/rebuild_2026-12/truth_2026-12-11.duckdb"
     for candidate in (os.environ.get("REALITY_FLOW_SNAPSHOT"), preferred):
         if candidate and os.path.exists(candidate):
             return candidate

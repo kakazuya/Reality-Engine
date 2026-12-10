@@ -32,7 +32,7 @@ from reality_engine.identity import isin_entity_sql
 
 IST = timezone(timedelta(hours=5, minutes=30))
 CLOSE_IST_SECONDS = 15 * 3600 + 30 * 60  # 15:30 IST; a filing after this counts next session
-SNAPSHOT_NAME = "truth_2026-12-10.duckdb"
+SNAPSHOT_NAME = "truth_2026-12-11.duckdb"
 BENCHMARK = "NIFTY 500"
 MIN_VALUE_CRORE = 1.0
 MIN_HISTORY_SESSIONS = 250

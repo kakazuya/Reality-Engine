@@ -745,7 +745,7 @@ def write_features_parquet(features: pd.DataFrame, path: Path,
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--snapshot", required=True, help="DuckDB snapshot (explicit; no default)")
-    ap.add_argument("--panel", default="D:/RealityEngine/rebuild_2026-12/panel_2026-12-10/forward_panel.parquet")
+    ap.add_argument("--panel", default="D:/RealityEngine/rebuild_2026-12/panel_2026-12-11/forward_panel.parquet")
     ap.add_argument("--out-dir", default="D:/RealityEngine/w3/features")
     ap.add_argument("--start", default=None)
     ap.add_argument("--end", default=None)

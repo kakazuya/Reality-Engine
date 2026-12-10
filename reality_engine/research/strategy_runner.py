@@ -55,8 +55,8 @@ DEFAULT_SNAPSHOT_DIRS: Tuple[Path, ...] = (
     REPO_ROOT / "reality_engine" / "data" / "snapshots",
     Path("C:/Users/warri/Downloads/Info_Diffusion_Model/reality_engine/data/snapshots"),
 )
-DEFAULT_PANEL = Path("D:/RealityEngine/rebuild_2026-12/panel_2026-12-10/forward_panel.parquet")
-DEFAULT_REG30 = Path("D:/RealityEngine/rebuild_2026-12/panel_2026-12-10/bse_reg30_vetoes.parquet")
+DEFAULT_PANEL = Path("D:/RealityEngine/rebuild_2026-12/panel_2026-12-11/forward_panel.parquet")
+DEFAULT_REG30 = Path("D:/RealityEngine/rebuild_2026-12/panel_2026-12-11/bse_reg30_vetoes.parquet")
 DEFAULT_LEDGER_DIR = Path("D:/RealityEngine/backtest_ledger")
 PHASES: Tuple[str, ...] = ("prove", "live")
 CLI_DEFAULT_WORKERS = 6

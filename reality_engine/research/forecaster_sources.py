@@ -26,9 +26,9 @@ Read-only on the snapshot; writes only the optional ``out_parquet``.
 Run::
 
     python -m reality_engine.research.forecaster_sources \
-        --snapshot D:/RealityEngine/rebuild_2026-12/truth_2026-12-10.duckdb \
-        --panel D:/RealityEngine/rebuild_2026-12/panel_2026-12-10/forward_panel.parquet \
-        --out D:/RealityEngine/rebuild_2026-12/panel_2026-12-10/source_features.parquet
+        --snapshot D:/RealityEngine/rebuild_2026-12/truth_2026-12-11.duckdb \
+        --panel D:/RealityEngine/rebuild_2026-12/panel_2026-12-11/forward_panel.parquet \
+        --out D:/RealityEngine/rebuild_2026-12/panel_2026-12-11/source_features.parquet
 """
 
 from __future__ import annotations

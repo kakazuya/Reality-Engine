@@ -49,7 +49,7 @@ import psutil
 from reality_engine.research import factor_weights as fw
 
 VERSION = "v4"
-SNAPSHOT_NAME = "truth_2026-12-10.duckdb"
+SNAPSHOT_NAME = "truth_2026-12-11.duckdb"
 PANEL_START = "2019-01-01"  # earliest XBRL known_at in the snapshot is 2019-01-11
 PANEL_END = "2026-11-30"  # last complete month-end in the snapshot
 EST_START = "2021-01-01"

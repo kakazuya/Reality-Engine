@@ -11,9 +11,9 @@ Every row carries ``run_id``, ``src_table``, ``src_doc``, ``src_page`` (or
 live stores under ``reality_engine/data`` are never written.
 
     python -m reality_engine.research.economy_quantities \
-        --snapshot D:/RealityEngine/rebuild_2026-12/truth_2026-12-10.duckdb \
+        --snapshot D:/RealityEngine/rebuild_2026-12/truth_2026-12-11.duckdb \
         --equity-db reality_engine/data/equity_intelligence.db \
-        --panel D:/RealityEngine/rebuild_2026-12/panel_2026-12-10/forward_panel.parquet \
+        --panel D:/RealityEngine/rebuild_2026-12/panel_2026-12-11/forward_panel.parquet \
         --out D:/RealityEngine/ontology/economy_quantities.duckdb
 """
 from __future__ import annotations
@@ -1005,7 +1005,7 @@ SCHEMAS = {
 
 def _guard_out(out: Path) -> None:
     p = str(out).replace("\\", "/").lower()
-    if "/reality_engine/data/" in p or p.endswith(("truth_2026-12-08.duckdb", "truth_2026-12-10.duckdb")):
+    if "/reality_engine/data/" in p or p.endswith(("truth_2026-12-08.duckdb", "truth_2026-12-10.duckdb", "truth_2026-12-11.duckdb")):
         raise ValueError(f"refusing to write live store path: {out}")
 
 
@@ -1134,9 +1134,9 @@ def build(snapshot: Path, equity_db: Path, panel_path: Path, commodity_dir: Path
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--snapshot", default="D:/RealityEngine/rebuild_2026-12/truth_2026-12-10.duckdb")
+    ap.add_argument("--snapshot", default="D:/RealityEngine/rebuild_2026-12/truth_2026-12-11.duckdb")
     ap.add_argument("--equity-db", default="reality_engine/data/equity_intelligence.db")
-    ap.add_argument("--panel", default="D:/RealityEngine/rebuild_2026-12/panel_2026-12-10/forward_panel.parquet")
+    ap.add_argument("--panel", default="D:/RealityEngine/rebuild_2026-12/panel_2026-12-11/forward_panel.parquet")
     ap.add_argument("--commodity-dir", default="D:/RealityEngine/raw/commodity_series")
     ap.add_argument("--out", default="D:/RealityEngine/ontology/economy_quantities.duckdb")
     ap.add_argument("--fetch-official", action=argparse.BooleanOptionalAction, default=True)
