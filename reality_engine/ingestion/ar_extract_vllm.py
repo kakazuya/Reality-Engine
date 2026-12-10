@@ -108,7 +108,7 @@ MODEL_ID = PREFERRED_MODEL_ID
 READER = "ar-extract-vllm"
 READ_GATEWAY = "colab-vllm"
 READ_HARNESS = "colab/ar_extract_vllm.ipynb (vLLM offline LLM.chat)"
-PROMPT_VERSION = "ar_extract_v2.2026-12-10"
+PROMPT_VERSION = "ar_extract_v3.2026-12-10"
 GATE_DOC_TYPE = "ar_vllm_extract"
 MAX_MODEL_LEN = 32768
 MAX_TOKENS = 6144
@@ -226,7 +226,7 @@ SELECTOR_CONFIGS = {
            "op_top": 8, "prose_top": 0, "max_chars": MAX_CHUNK_CHARS_V2},
 }
 DEFAULT_SELECTOR_CONFIG = "wide"
-MAX_ROWS_PER_DOC = 120
+MAX_ROWS_PER_DOC = 250  # T-313 r3: completeness prompt emits whole statements (~340/doc seen)
 NEW_MEASURE_RE = re.compile(r"^NEW:[a-z0-9][a-z0-9_ ]{2,60}$")
 
 FIN_PATTERNS = (
@@ -317,14 +317,14 @@ Related party/contingent: related_party_transaction, contingent_liabilities, cap
 NEW:<words>: any other printed company fact a forecaster could use. Words come from the printed label, snake_case, e.g. NEW:crude_oil_production. Never invent a NEW code for an on-list fact.
 
 RULES:
-1. One object per printed value. Fields: measure, printed_label (label exactly as printed), value_text (value exactly as printed, keeping commas, signs and parentheses; never converted; for TEXT measures the printed words), page (the <<<PAGE n>>> number), snippet (verbatim copy of at most 280 characters from THAT page containing label and value; copy character for character), unit (exactly as printed, e.g. "Rs Lakhs", "%", "MW"; "" only for TEXT measures and name-only major_raw_material), scale (printed scale phrase e.g. "in lakhs", or "" when none), period (printed column header, e.g. "Year ended 31-03-2019"), period_kind (current_year, previous_year, current_date, previous_date or not_stated), period_end_date (ISO YYYY-MM-DD read from that printed column header when it states a date, else ""), period_end_date_reason ("" when period_end_date is filled; otherwise a short reason such as "not_stated_on_page"), fiscal_year_end (MM-DD as implied by the printed year-end header, e.g. "03-31", else ""), statement (pnl, balance_sheet, cash_flow, notes, segment, mdna, directors_report, auditor_report or other), table_or_text (table or text), basis (standalone or consolidated from the statement/section heading on the page; for mdna/directors_report/notes prose about the company itself use standalone with basis_source quoting the section heading), basis_source (short verbatim quote of that heading), segment (segment name or ""), entity_scope ("company" for the reporting company itself, or the named subsidiary/segment name).
+1. One object per printed value. Fields: measure, printed_label (label exactly as printed), value_text (value exactly as printed, keeping commas, signs and parentheses; never converted; for TEXT measures the printed words), page (the <<<PAGE n>>> number), snippet (verbatim copy of at most 280 characters from THAT page containing label and value; copy character for character), unit (exactly as printed, e.g. "Rs Lakhs", "%", "MW"; "" only for TEXT measures and name-only major_raw_material), scale (printed scale phrase e.g. "in lakhs", or "" when none), period (printed column header, e.g. "Year ended 31-03-2019"), period_kind (current_year, previous_year, current_date, previous_date or not_stated), period_end_date (ISO YYYY-MM-DD read from that printed column header when it states a date, else ""), period_end_date_reason ("" when period_end_date is filled; otherwise a short reason such as "not_stated_on_page"), fiscal_year_end (MM-DD as implied by the printed year-end header, e.g. "03-31", else ""), statement (pnl, balance_sheet, cash_flow, notes, segment, mdna, directors_report, auditor_report or other), table_or_text (table or text), basis (standalone or consolidated as stated for that statement set on the page or elsewhere in these pages, quoting the heading in basis_source; for mdna/directors_report/notes prose about the company itself use standalone with basis_source quoting the section heading; when the pages never state standalone or consolidated, use not_stated and quote the statement heading in basis_source — never omit a statement row for missing basis), basis_source (short verbatim quote of that heading), segment (segment name or ""), entity_scope ("company" for the reporting company itself, or the named subsidiary/segment name).
 2. The comparative column is previous_year (or previous_date for balance-sheet items): a separate row, never merged into the current year.
-3. For pnl/balance_sheet/cash_flow/segment statements basis must be stated on the page; when the heading does not state standalone or consolidated, omit the row.
+3. Statement completeness: on pnl/balance_sheet/cash_flow pages emit one row for EVERY numeric line item in EACH period column (current and previous separately), subtotals and totals included as printed; never skip a line because the page is dense. Basis comes from the statement-set heading on the page or elsewhere in these pages; only when that page states neither word use not_stated (rule 1) — a script drops not_stated rows when the page itself prints standalone/consolidated, so always copy a printed page basis. Unit comes from the printed header line above the table: copy that phrase exactly as printed even when characters look garbled; never leave unit empty for a numeric statement fact.
 4. Industry, market, peer or group-company figures are not the company's own: omit them unless entity_scope names that subsidiary/segment.
 5. Do not sum components, do not derive EBITDA, do not compute free cash flow, do not convert units or currency, do not fill a missing value from another page. Never output value_inr or restated: those are computed by script later.
 6. Numbers in parentheses are negative: keep the parentheses in value_text. A printed "Nil" stays "Nil".
 7. Snippets must be character-for-character from the page. When the page text shows a corrupted character (�) inside the label, start the snippet after it so the snippet still copies exactly.
-8. A printed growth/change percentage for a named line (e.g. "turnover increased by 37%") is a fact: use NEW:<line>_growth_pct with the percentage exactly as printed. A dividend per share stated in paise (e.g. "20 paisa") keeps value_text exactly as printed.
+8. A printed growth/change percentage for a named line (e.g. "turnover increased by 37%") is a fact: use NEW:<line>_growth_pct with the percentage exactly as printed. Prose numbers under a table are facts too (occupancy %, room rates, growth/decreases): emit them as NEW: rows. Opening/closing balance lines on statement pages are line items: emit them too. A dividend per share stated in paise (e.g. "20 paisa") keeps value_text exactly as printed.
 
 Example shape (values invented): {"measure":"revenue_from_operations","printed_label":"Revenue from operations","value_text":"1,234.56","page":42,"snippet":"Revenue from operations 1,234.56 987.65","unit":"Rs Lakhs","scale":"in lakhs","period":"Year ended 31-03-2019","period_kind":"current_year","period_end_date":"2019-03-31","period_end_date_reason":"","fiscal_year_end":"03-31","statement":"pnl","table_or_text":"table","basis":"standalone","basis_source":"Standalone Statement of Profit and Loss","segment":"","entity_scope":"company"}
 
@@ -608,8 +608,10 @@ def validate_rows(raw_rows: list, doc: dict, *, model_version: str,
                   model_name: str | None = None) -> tuple[list[dict], dict[str, int]]:
     """The deterministic gate layer. A row survives only when its snippet is
     verbatim on the cited page, its value text sits inside the snippet, the
-    measure is on the closed list, basis is standalone/consolidated, and a
-    unit is printed (name-only major_raw_material excepted). Dropped counts
+    measure is on the closed list, basis is standalone/consolidated (or
+    script-verified ``not_stated``: a statement row whose cited page
+    nowhere states a basis, T-313 round 3), and a unit is printed
+    (name-only major_raw_material excepted). Dropped counts
     by reason are returned for the manifest.
 
     Provenance is parameterised (T-313 r2) so the free Muse Ember runner
@@ -620,6 +622,8 @@ def validate_rows(raw_rows: list, doc: dict, *, model_version: str,
     pages: dict[int, str] = {int(k): v for k, v in (doc.get("pages") or {}).items()}
     methods: dict[int, str] = {int(k): v for k, v in (doc.get("page_methods") or {}).items()}
     norm_pages = {p: norm_text(t) for p, t in pages.items()}
+    page_states_basis = {p: bool(re.search(r"standalone|consolidated", t, re.I))
+                         for p, t in pages.items()}
     dropped: dict[str, int] = {}
 
     def drop(reason: str) -> None:
@@ -663,9 +667,22 @@ def validate_rows(raw_rows: list, doc: dict, *, model_version: str,
         basis = str(item.get("basis") or "").strip().lower()
         if basis not in ("standalone", "consolidated"):
             # Prose about the company itself (MD&A/directors/notes/audit/other)
-            # may carry not_stated basis; statements may not.
-            if not (basis == "not_stated" and statement in
-                    ("mdna", "directors_report", "notes", "auditor_report", "other")):
+            # may carry not_stated basis. Statement rows may also carry
+            # not_stated, but only when the CITED PAGE nowhere states a
+            # basis (script scan, T-313 round 3: many statement pages print
+            # no standalone/consolidated heading; the old omit-the-row rule
+            # then silenced whole statements, and a doc-wide scan in probe B
+            # dropped hundreds of honest not_stated rows from basis-free
+            # pages of docs that state a basis elsewhere). When the page
+            # itself states a basis, not_stated is dropped so a reader
+            # cannot dodge the printed heading.
+            prose_ok = (basis == "not_stated" and statement in
+                        ("mdna", "directors_report", "notes",
+                         "auditor_report", "other"))
+            stmt_ok = (basis == "not_stated" and statement in
+                       ("pnl", "balance_sheet", "cash_flow", "segment")
+                       and not page_states_basis.get(page, False))
+            if not (prose_ok or stmt_ok):
                 drop("basis_unknown")
                 continue
         period_end_date = norm_text(item.get("period_end_date"))

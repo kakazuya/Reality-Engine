@@ -173,6 +173,16 @@ def test_pick_trial_docs_seed23_excludes_and_available_only():
 
 # ------------------------------------------------------------------ runner #
 
+def test_lanes_are_go_then_muse_code_never_zen():
+    # Shivam ruling 10 Dec 2026 (main 9a7c5508): NEVER OpenCode Zen
+    # (opencode/...), not even as a fallback. The r2 Zen lane is gone.
+    assert [lane.name for lane in ember.LANES] == ["go", "muse-code"]
+    assert all(not lane.cli_model.startswith("opencode/")
+               for lane in ember.LANES)
+    assert all(lane.gateway != "opencode-zen" for lane in ember.LANES)
+    assert set(ember.default_transports()) == {"go", "muse-code"}
+
+
 def test_runner_rotates_on_free_limit(tmp_path):
     doc = make_doc()
     calls = []
@@ -181,23 +191,23 @@ def test_runner_rotates_on_free_limit(tmp_path):
         calls.append("go")
         raise ember.FreeLimitError("Free usage limit reached")
 
-    def zen(lane, messages, d):
-        calls.append("zen")
+    def muse_code(lane, messages, d):
+        calls.append("muse-code")
         return good_reply()
 
     stats = ember.run_ember_extraction(
         [doc], shards_dir=tmp_path / "shards",
-        transports={"go": go, "zen": zen, "muse-code": zen},
+        transports={"go": go, "muse-code": muse_code},
         workers=1, per_lane_ceiling=2, extract_run_id="ember-rot")
-    assert calls == ["go", "zen"]
+    assert calls == ["go", "muse-code"]
     assert stats["free_limit_errors"] == 1
     assert stats["rotations"] == 1
     assert stats["rows"] == 1
-    assert stats["by_lane"] == {"zen": 1}
+    assert stats["by_lane"] == {"muse-code": 1}
     assert stats["outcomes"] == {"ok": 1}
     log = (tmp_path / "shards" / "ember_run_log.jsonl").read_text(encoding="utf-8")
     entry = json.loads(log.splitlines()[0])
-    assert entry["lane"] == "zen" and entry["rotations"][0]["reason"] == "free_limit"
+    assert entry["lane"] == "muse-code" and entry["rotations"][0]["reason"] == "free_limit"
 
 
 def test_runner_all_lanes_limited_is_retryable_model_error(tmp_path):
@@ -211,7 +221,8 @@ def test_runner_all_lanes_limited_is_retryable_model_error(tmp_path):
         transports={lane.name: limited for lane in ember.LANES},
         workers=1, per_lane_ceiling=2, extract_run_id="ember-x")
     assert stats["outcomes"] == {"model_error": 1}
-    assert stats["free_limit_errors"] == 3
+    # Go + Muse Code only (Zen removed 10 Dec 2026): one refusal per lane.
+    assert stats["free_limit_errors"] == 2 == len(ember.LANES)
     assert stats["rows"] == 0
     _s, mans = ext.discover_shards(tmp_path / "shards")
     assert doc["doc_id"] not in ext.done_doc_ids(mans)  # retried next run

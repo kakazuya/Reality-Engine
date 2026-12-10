@@ -8,9 +8,11 @@ rest. This module is the Ember half (docs/AR_ATOM_CONTRACT.md):
   worklist order, P0 first; the first ``colab_docs`` go to Colab, the rest
   to Ember);
 - a resumable runner (``run_ember_extraction``) that reads the selected
-  pages of Ember-assigned docs through three lanes in rotation order
-  Go -> Zen -> Muse Code, rotating to the next lane only on a free-limit
-  error, with ``--workers N`` threads and a per-lane concurrency ceiling;
+  pages of Ember-assigned docs through two lanes in rotation order
+  Go -> Muse Code, rotating to the next lane only on a free-limit
+  error, with ``--workers N`` threads and a per-lane concurrency ceiling.
+  OpenCode Zen (``opencode/...``) lanes are never used (Shivam ruling
+  10 Dec 2026, main 9a7c5508: NEVER OpenCode Zen, not even as fallback);
 - the same shard format the loader takes (``write_shard_pair`` from
   ``ar_extract_vllm``), so Ember shards load with ``--shards-dir`` (or as
   the ``--second-reader-dir`` two-reader merge). Every row carries Ember
@@ -79,12 +81,11 @@ class Lane:
     model_short: str
 
 
-# Rotation order Go -> Zen -> Muse Code (brief T-313 r2; harness_quota
-# EMBER_CHAIN is the same order for non-task Ember use).
+# Rotation order Go -> Muse Code only. NEVER an OpenCode Zen
+# (opencode/...) lane, not even as a fallback (Shivam ruling 10 Dec
+# 2026, main 9a7c5508; the Zen lane here in r2 was removed in r3).
 LANES = (
     Lane("go", "opencode-go/muse-ember-1.1-free#max", "opencode-go",
-         "opencode", "muse-ember-1.1-free"),
-    Lane("zen", "opencode/muse-ember-1.1-free#max", "opencode-zen",
          "opencode", "muse-ember-1.1-free"),
     Lane("muse-code", "muse/muse-ember-1.1#max", "muse-code",
          "muse", "muse-ember-1.1"),
@@ -246,12 +247,11 @@ def default_transports(*, reply_dir: str | Path | None = None,
                        work_dir: str | Path | None = None) -> dict[str, Callable]:
     """Lane transports for a CLI run: reply files when ``reply_dir`` is
     given (agent trial mode, all lanes read the same files), else the
-    ``opencode run`` CLI for Go/Zen and the Muse CLI probe for Muse Code."""
+    ``opencode run`` CLI for Go and the Muse CLI probe for Muse Code."""
     if reply_dir:
         return {lane.name: ReplyFileTransport(reply_dir) for lane in LANES}
     return {
         "go": OpencodeCliTransport(timeout_s=timeout_s, work_dir=work_dir),
-        "zen": OpencodeCliTransport(timeout_s=timeout_s, work_dir=work_dir),
         "muse-code": MuseCliTransport(timeout_s=timeout_s),
     }
 
@@ -468,17 +468,51 @@ def _guard_shards_dir(shards_dir: Path) -> None:
         raise ValueError(f"refusing to write Ember shards into the live data dir: {shards_dir}")
 
 
+def _layout_rebuilt_doc(doc: dict, pdf_dir: str | Path) -> dict:
+    """Swap stored page texts for layout-rebuilt ones (T-313 round 3).
+
+    Finds ``<pdf_dir>/<file_key>.pdf``; when present, rebuilds every
+    page the doc already has by word coordinates (``ar_layout_text``)
+    and stamps those pages ``text_layer_layout`` in ``page_methods``
+    (the row-level ``text_source`` provenance). Pages whose rebuild is
+    empty keep their stored text. Missing/unreadable PDF = stored text
+    unchanged (pre-fix behaviour), never an error."""
+    from reality_engine.ingestion import ar_layout_text as layout
+
+    pdf_path = Path(pdf_dir) / f"{doc.get('file_key') or ''}.pdf"
+    if not pdf_path.is_file():
+        return doc
+    pages = {int(k): str(v) for k, v in (doc.get("pages") or {}).items()}
+    if not pages:
+        return doc
+    try:
+        rebuilt = layout.rebuild_pdf_pages(pdf_path, sorted(pages))
+    except Exception:  # noqa: BLE001 - fallback is the stored text
+        return doc
+    out = dict(doc)
+    merged = dict(pages)
+    methods = {int(k): str(v) for k, v in (doc.get("page_methods") or {}).items()}
+    for page_no, text in rebuilt.items():
+        if text.strip():
+            merged[page_no] = text
+            methods[page_no] = layout.LAYOUT_METHOD
+    out["pages"] = merged
+    out["page_methods"] = methods
+    return out
+
+
 def run_ember_extraction(docs: Iterable[dict], *, shards_dir: str | Path,
                          transports: dict[str, Callable], workers: int = 3,
                          per_lane_ceiling: int = 3, selector: str | None = None,
                          extract_run_id: str, model_version: str = "ember-cli",
                          done_ids: set[str] | None = None,
                          clock: Callable[[], str] = _utc_now_iso,
-                         chunk_docs: int = 25) -> dict:
+                         chunk_docs: int = 25,
+                         layout_pdf_dir: str | Path | None = None) -> dict:
     """Read Ember-assigned docs and write loader shards incrementally.
 
     Per doc: select pages (named selector), build the standard prompt,
-    call lanes in Go -> Zen -> Muse Code order until one answers or a
+    call lanes in Go -> Muse Code order until one answers or a
     non-limit error occurs (a free-limit error rotates to the next lane
     and is counted; exhausting every lane on free limits is a retryable
     model_error). Validate through the standard gates with Ember
@@ -501,6 +535,8 @@ def run_ember_extraction(docs: Iterable[dict], *, shards_dir: str | Path,
 
     def process(doc: dict) -> dict:
         t0 = time.monotonic()
+        if layout_pdf_dir:
+            doc = _layout_rebuilt_doc(doc, layout_pdf_dir)
         doc_id = str(doc.get("doc_id") or "")
         pages = {int(k): str(v) for k, v in (doc.get("pages") or {}).items()}
         selected = ext.select_pages(pages, selector=selector)
@@ -660,6 +696,7 @@ def run_ember_extraction(docs: Iterable[dict], *, shards_dir: str | Path,
         "shards_dir": str(shards_dir),
         "workers": int(workers), "per_lane_ceiling": int(per_lane_ceiling),
         "selector": selector or ext.DEFAULT_SELECTOR_CONFIG,
+        "layout_pdf_dir": str(layout_pdf_dir) if layout_pdf_dir else "",
         "extract_run_id": extract_run_id,
     }
 
@@ -702,6 +739,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--limit", type=int, default=0, help="read at most N docs this run")
     ap.add_argument("--extract-run-id", default="ember-t313")
     ap.add_argument("--timeout-s", type=int, default=1200)
+    ap.add_argument("--layout-pdf-dir", default="",
+                    help="dir of <file_key>.pdf annual reports; selected page texts are layout-rebuilt from word coordinates before reading (T-313 r3). Missing PDF keeps stored text.")
     args = ap.parse_args(argv)
 
     if args.make_assignment:
@@ -783,7 +822,8 @@ def main(argv: list[str] | None = None) -> int:
         docs, shards_dir=args.shards_dir, transports=transports,
         workers=args.workers, per_lane_ceiling=args.per_lane_ceiling,
         selector=args.selector or None,
-        extract_run_id=args.extract_run_id)
+        extract_run_id=args.extract_run_id,
+        layout_pdf_dir=args.layout_pdf_dir or None)
     print(json.dumps(stats, indent=1, ensure_ascii=False, default=str))
     return 0
 

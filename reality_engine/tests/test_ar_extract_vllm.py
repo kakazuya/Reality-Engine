@@ -541,6 +541,31 @@ def test_atom_context_callable_pit_lookups():
     assert rows[0]["delisted_after_known_at_uses_future"] == "1"
 
 
+def test_statement_not_stated_basis_only_when_doc_states_none():
+    # T-313 round 3: statement pages printing no basis anywhere must not
+    # be silenced; but not_stated is dropped when the doc does state one.
+    raw = [_row("revenue_from_operations", "Revenue from operations", "1,234.56", 10,
+                "Revenue from operations 1,234.56 987.65", basis="not_stated",
+                basis_source="STATEMENT OF PROFIT AND LOSS")]
+    no_basis_doc = make_doc()
+    no_basis_doc["pages"] = {10: "STATEMENT OF PROFIT AND LOSS\n"
+                                 "Revenue from operations 1,234.56 987.65\n"}
+    rows, dropped = ext.validate_rows(raw, no_basis_doc, model_version="t",
+                                      extract_run_id="r", extracted_at=FIXED_TIME)
+    assert dropped == {} and rows[0]["basis"] == "not_stated"
+    rows2, dropped2 = ext.validate_rows(raw, make_doc(), model_version="t",
+                                        extract_run_id="r", extracted_at=FIXED_TIME)
+    assert rows2 == [] and dropped2 == {"basis_unknown": 1}
+    # Basis stated on ANOTHER page only: honest not_stated on this page passes.
+    other_page_doc = make_doc()
+    other_page_doc["pages"] = {10: "STATEMENT OF PROFIT AND LOSS\n"
+                                   "Revenue from operations 1,234.56 987.65\n",
+                               11: "Standalone Balance Sheet\nTotal equity 500.00\n"}
+    rows3, dropped3 = ext.validate_rows(raw, other_page_doc, model_version="t",
+                                        extract_run_id="r", extracted_at=FIXED_TIME)
+    assert dropped3 == {} and rows3[0]["basis"] == "not_stated"
+
+
 def test_ssd_lint_clean():
     path = Path(ext.__file__)
     assert lint_source(path.read_text(encoding="utf-8"),
