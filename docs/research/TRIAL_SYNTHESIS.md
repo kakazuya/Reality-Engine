@@ -274,3 +274,17 @@ Findings:
 4. No Plan 8 book beats locked v1; nothing replaces v1 and no new 2026 look is due.
 
 Proposed next family (to be pre-registered before running, decided on 2021-23): combine the two signals that held in 2024-25, insider conviction and R3 surprise (for example a 50/50 sleeve book), with and without E1; then the 2016-20 holdout once W2 extends history.
+
+## Plan 9 (pre-registered 10 Dec 2026, before any run): insider buying + surprise against the forecaster
+
+Why: insider conviction (v1) and R3 surprise against the forecaster (W3-0225) are the only signals that held in 2024-25 (+18.2% and +17.4% a year); v1 failed 2026 alone; R3 failed 2021-23 alone. Shivam (8 Dec): month-end core holdings plus event-triggered entries such as earnings surprise and promoter buying. All books: `truth_2026-12-11`, `panel_2026-12-11`, insider features `insider_features_truth_2026-12-11.parquet`, R3 from `growth_vs_price_features_20261210.parquet` (definition in Plan 8), NIFTY 500 200-day all-cash gate, orders staged at 2% of traded value, Rs 1 crore, cost and tax as v1.
+
+- **P9a** sleeves, rebalanced at month-end: 50% insider conviction (`buy_to_prior_holding_3m`, top 10, equal weight) + 50% R3 (`r3_rev2q_surprise_rank`, top 10, equal weight); 20 names in all.
+- **P9b** = P9a + E1 volatility targeting (`vol_target` 0.1735, lookback 60, at most 100% invested).
+- **P9c** insider sleeve 50% at month-end as in P9a, plus an EVENT-TRIGGERED R3 sleeve (50% of capital) that needs a new engine option, fixed now:
+  - Entry: a company enters on the first trading session after the session that publishes the result completing its realised 2-quarter window (`known_date_2q`, 15:30 IST cutoff as elsewhere) when its surprise value is in the top fifth, i.e. at or above the 80th percentile of all surprise values whose results became known in the trailing 92 calendar days up to and including that session (point in time).
+  - Hold: 63 trading sessions from entry (about 3 months), then exit at that session's open; no re-entry for the same realised window; a later window can re-trigger.
+  - Size: the sleeve's capital is split equally among its open positions, at most 10 at once (a trigger with 10 open is skipped and counted); unused sleeve capital stays in cash.
+  - It obeys the same eligibility (ADV, price), the 2% staged execution and the NIFTY 500 gate (when the gate is off the sleeve goes to cash like the core; triggers that arrive while it is off are skipped and counted).
+- Decision: learn 2021-23 must beat all five indices on CAGR, Sharpe and drawdown, with the worst fall within the Sensex's -16.4%; then check 2024-25. Every run is counted. No parameter is changed after a run.
+- If one book passes both halves it becomes the v2 candidate: recompute independently, lock per `V1_LOCK_RUNBOOK.md` and take its one blind 2026 run. The 2016-20 holdout waits for W2's earlier history (R3 needs predictions).
