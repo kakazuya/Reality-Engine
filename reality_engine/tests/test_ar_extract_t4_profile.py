@@ -81,6 +81,7 @@ def test_profile_config_a100_is_legacy(monkeypatch):
     assert cfg["model_id"] == ext.PREFERRED_MODEL_ID
     assert cfg["read_gateway"] == "colab-vllm"
     assert cfg["dtype"] is None and cfg["max_request_chars"] is None
+    assert cfg["kv_cache_dtype"] == "float16"  # vLLM 0.35 rejects "fp16"
     assert cfg["fingerprint"] == ext.prompt_fingerprint()
     assert cfg["prompt_fp"] == ext.prompt_fp()
     assert ext.fingerprint_for_profile("a100") == ext.prompt_fingerprint()
@@ -90,7 +91,7 @@ def test_profile_config_t4_second_reader(monkeypatch):
     monkeypatch.delenv("AR_EXTRACT_T4_MODEL_ID", raising=False)
     cfg = ext.profile_config("t4")
     assert cfg["model_id"] == "Qwen/Qwen3-14B-AWQ"
-    assert cfg["dtype"] == "half" and cfg["kv_cache_dtype"] == "fp16"
+    assert cfg["dtype"] == "half" and cfg["kv_cache_dtype"] == "float16"
     assert cfg["read_gateway"] == "colab-t4"
     assert cfg["reader"] == ext.T4_READER != ext.READER
     assert cfg["max_request_chars"] == ext.T4_MAX_REQUEST_CHARS == 40000
@@ -129,15 +130,81 @@ def test_t4_memory_plan_ok_and_capped(monkeypatch):
     assert plan["budget_bytes"] <= T4_TOTAL - ext.T4_OCR_RESERVE_BYTES
     assert 0 < plan["gpu_memory_utilization"] <= 0.95
     assert plan["kv_est_bytes"] == plan["budget_bytes"] - plan["weights_est_bytes"] > 0
+    # Capped serving config is always funded by the KV pool (fix round 1).
+    assert 0 < plan["max_model_len"] <= min(ext.T4_MAX_MODEL_LEN,
+                                            plan["kv_pool_tokens"])
+    assert plan["max_model_len"] * plan["kv_bytes_per_token"] <= plan["kv_est_bytes"]
 
 
-def test_t4_memory_plan_refuses_low_free_8b_fits():
+def test_t4_weights_rederived_from_measurement():
+    # 8B measured in the driver smoke trial; 14B = 9.5 GB components +
+    # the same measured ~2.2 GB runtime overhead (see module comment).
+    assert ext.T4_WEIGHTS_EST_BYTES["Qwen/Qwen3-8B-AWQ"] == 7_700_000_000
+    assert ext.T4_WEIGHTS_EST_BYTES["Qwen/Qwen3-14B-AWQ"] == 11_700_000_000
+    assert ext.T4_KV_BYTES_PER_TOKEN["Qwen/Qwen3-8B-AWQ"] == 36 * 8 * 128 * 2 * 2
+    assert ext.T4_KV_BYTES_PER_TOKEN["Qwen/Qwen3-14B-AWQ"] == 40 * 8 * 128 * 2 * 2
+
+
+# Both models at three free-memory levels (brief fix round 1, item 3):
+# high = 14.8 GB free, mid = 11 GB, low = 9 GB (T4 total 15.84 GB).
+MEMORY_LEVELS = [14_800_000_000, 11_000_000_000, 9 * GB]
+# (model, per-level ok flags at MEMORY_LEVELS)
+MEMORY_EXPECTED = [
+    ("Qwen/Qwen3-14B-AWQ", [True, False, False]),
+    ("Qwen/Qwen3-8B-AWQ", [True, True, False]),
+]
+
+
+@pytest.mark.parametrize("model,expected_ok", MEMORY_EXPECTED)
+def test_t4_memory_plan_both_models_three_levels(model, expected_ok):
+    import math
+    head_tokens = math.ceil(len(ext.USER_TEMPLATE_HEAD) / ext.T4_CHARS_PER_TOKEN)
+    for free, want_ok in zip(MEMORY_LEVELS, expected_ok):
+        plan = ext.t4_memory_plan(T4_TOTAL, free, model_id=model)
+        assert plan["ok"] is want_ok, (model, free, plan)
+        if want_ok:
+            # Never start a config whose max_model_len the pool cannot hold.
+            assert plan["max_model_len"] <= plan["kv_pool_tokens"]
+            assert plan["max_model_len"] <= ext.T4_MAX_MODEL_LEN
+            assert plan["max_request_chars"] >= ext.T4_MIN_CHUNK_CHARS
+            assert plan["max_request_chars"] <= ext.T4_MAX_REQUEST_CHARS
+            # Head + chunk + completion budget fits the capped length.
+            prompt_tokens = ((len(ext.USER_TEMPLATE_HEAD)
+                              + plan["max_request_chars"])
+                             / ext.T4_CHARS_PER_TOKEN)
+            assert prompt_tokens + ext.T4_MAX_TOKENS <= plan["max_model_len"] + 1
+            assert head_tokens + ext.T4_MAX_TOKENS < plan["max_model_len"]
+        else:
+            assert plan["gpu_memory_utilization"] == 0.0
+            assert model.split("/")[-1] in plan["reason"]
+
+
+def test_t4_memory_plan_caps_shrink_chunk(monkeypatch):
+    monkeypatch.delenv("AR_EXTRACT_T4_MODEL_ID", raising=False)
+    # 14B at full free memory: pool funds only ~11k tokens, chunk shrinks.
+    p14 = ext.t4_memory_plan(T4_TOTAL, 14_800_000_000,
+                             model_id="Qwen/Qwen3-14B-AWQ")
+    assert p14["ok"] and p14["max_model_len"] == 10986
+    assert p14["max_request_chars"] == 13104 < ext.T4_MAX_REQUEST_CHARS
+    # 8B at full free memory: pool funds the full ceiling at chunk ceiling.
+    p8 = ext.t4_memory_plan(T4_TOTAL, 14_800_000_000,
+                            model_id="Qwen/Qwen3-8B-AWQ")
+    assert p8["ok"] and p8["max_model_len"] == ext.T4_MAX_MODEL_LEN
+    assert p8["max_request_chars"] == ext.T4_MAX_REQUEST_CHARS
+    # 8B at mid free memory: length caps below the ceiling.
+    p8m = ext.t4_memory_plan(T4_TOTAL, 11_000_000_000,
+                             model_id="Qwen/Qwen3-8B-AWQ")
+    assert p8m["ok"] and p8m["max_model_len"] < ext.T4_MAX_MODEL_LEN
+
+
+def test_t4_memory_plan_refuses_low_free():
     low = ext.t4_memory_plan(T4_TOTAL, 6 * GB)
     assert not low["ok"] and low["gpu_memory_utilization"] == 0.0
     assert "Qwen/Qwen3-8B-AWQ" in low["reason"]
-    assert not ext.t4_memory_plan(T4_TOTAL, 9 * GB)["ok"]  # 14B needs ~12 GB free
-    small = ext.t4_memory_plan(T4_TOTAL, 9 * GB, model_id="Qwen/Qwen3-8B-AWQ")
-    assert small["ok"] and small["kv_est_bytes"] > 0
+    # 9 GB free funds neither model (8B pool ~5.2k tokens < minimum viable).
+    assert not ext.t4_memory_plan(T4_TOTAL, 9 * GB)["ok"]
+    assert not ext.t4_memory_plan(T4_TOTAL, 9 * GB,
+                                  model_id="Qwen/Qwen3-8B-AWQ")["ok"]
 
 
 def test_check_t4_gpu():
@@ -286,5 +353,168 @@ def test_embedded_runner_core_and_compile():
         assert token in script, token
         script = script.replace(token, value)
     compile(script, "ar_t4_runner.py", "exec")  # syntax only; never executed here
-    assert 'dtype=T4_DTYPE' in script and "max_request_chars=T4_MAX_REQUEST_CHARS" in script
+    assert 'dtype=T4_DTYPE' in script
+    # Serving length and chunk come from the funded memory plan, not the
+    # static ceilings (fix round 1, item 3).
+    assert 'max_model_len=_plan["max_model_len"]' in script
+    assert 'max_request_chars=_plan["max_request_chars"]' in script
+    assert 'kv_cache_dtype=T4_KV_CACHE_DTYPE' in script
+    # No "fp16" literal is passed to vLLM (comments may name the rejected
+    # spelling; assignments/calls must not use it).
+    assert 'T4_KV_CACHE_DTYPE = "fp16"' not in script
+    assert not re.search(r'kv_cache_dtype\s*=\s*"fp16"', script)
+
+
+def _substituted_runner(tmp_path, monkeypatch=None):
+    """Core + runner with launch-cell placeholder substitution (tmp paths)."""
+    cells = _nb_cells()
+    launch = next(c for c in cells if "Launch the T4 background runner" in c)
+    ns: dict = {}
+    exec("CORE_SOURCE = " + launch.split("CORE_SOURCE = ", 1)[1].split("\n    RUNNER_MAIN", 1)[0], ns)
+    exec("RUNNER_MAIN = " + launch.split("RUNNER_MAIN = ", 1)[1].split("\n    _runner_src", 1)[0], ns)
+    script = ns["CORE_SOURCE"] + ns["RUNNER_MAIN"]
+    out_dir = tmp_path / "out"
+    for token, value in (
+        ("__OUT_DIR__", repr(str(out_dir))),
+        ("__GRADE_MARKER__", repr(str(tmp_path / "GRADE_PASS_T4.json"))),
+        ("__RUN_MODE__", repr("trial")), ("__TRIAL_DOCS__", repr(5)),
+        ("__WORKLIST__", repr(str(tmp_path / "w.parquet"))),
+        ("__TEXT_DIRS__", repr([str(tmp_path / "ar_text")])),
+        ("__T4_MODEL__", repr("")),
+    ):
+        assert token in script, token
+        script = script.replace(token, value)
+    return script, out_dir
+
+
+def test_runner_source_has_main_guard(tmp_path):
+    script, _ = _substituted_runner(tmp_path)
+    assert 'if __name__ == "__main__":' in script
+    assert "def main():" in script
+    # Guard is the entry: main() call sits under it, at the end.
+    assert script.rstrip().endswith("main()")
+    compile(script, "ar_t4_runner.py", "exec")
+
+
+def test_runner_import_runs_nothing(tmp_path):
+    """Importing the generated runner must not touch torch/vLLM/Drive
+    (vLLM spawn re-imports the entry script in workers)."""
+    import subprocess
+    import sys
+    script, out_dir = _substituted_runner(tmp_path)
+    runner = tmp_path / "ar_t4_runner.py"
+    runner.write_text(script, encoding="utf-8")
+    code = ("import importlib.util, sys; "
+            "spec = importlib.util.spec_from_file_location('ar_t4_runner', sys.argv[1]); "
+            "mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); "
+            "assert callable(mod.main)")
+    proc = subprocess.run([sys.executable, "-c", code, str(runner)],
+                          capture_output=True, text=True, timeout=120,
+                          cwd=str(tmp_path))
+    assert proc.returncode == 0, proc.stderr
+    assert "preflight" not in proc.stdout
+    assert not (out_dir / "heartbeat.json").exists()
+    assert not (out_dir / "run_log.txt").exists()
+
+
+def test_no_fp16_kv_literal_anywhere_in_notebook():
+    decoded = "\n".join(_nb_cells())
+    assert 'kv_cache_dtype="fp16"' not in decoded
+    assert "kv_cache_dtype=_kv_dtype" in decoded  # A100 path uses float16 var
+    assert '_kv_dtype = "float16"' in decoded
+    assert 'T4_KV_CACHE_DTYPE = "float16"' in decoded
+    assert not re.search(r'kv_cache_dtype\s*=\s*"fp16"', decoded)
+
+
+# --- Drive resolver (fix round 1, item 4) --------------------------------------
+
+RESOLVER_START = "# --- COLAB DRIVE RESOLVER (T-313 T4 fix): start ---"
+RESOLVER_END = "# --- COLAB DRIVE RESOLVER (T-313 T4 fix): end ---"
+
+
+def _load_resolver():
+    for src in _nb_cells():
+        if RESOLVER_START in src and RESOLVER_END in src:
+            block = src[src.index(RESOLVER_START):src.index(RESOLVER_END) + len(RESOLVER_END)]
+            ns: dict = {}
+            exec(block, ns)
+            return ns
+    raise AssertionError("marked resolver block not found in notebook")
+
+
+def _qualifying_colab(base: Path) -> Path:
+    (base / "outputs" / "ar_text").mkdir(parents=True)
+    return base
+
+
+def test_resolver_skips_empty_decoy_for_shortcut(tmp_path):
+    ns = _load_resolver()
+    decoy = tmp_path / "mydrive_colab"
+    decoy.mkdir()  # exists but empty: the Neo-account decoy
+    shortcut = _qualifying_colab(tmp_path / "shortcut_colab")
+    assert ns["resolve_colab_dir"](environ={},
+                                   candidates=[decoy, shortcut]) == shortcut
+
+
+def test_resolver_mydrive_wins_when_it_qualifies(tmp_path):
+    ns = _load_resolver()
+    mydrive = _qualifying_colab(tmp_path / "mydrive_colab")
+    shortcut = _qualifying_colab(tmp_path / "shortcut_colab")
+    assert ns["resolve_colab_dir"](environ={},
+                                   candidates=[mydrive, shortcut]) == mydrive
+
+
+def test_resolver_env_override_and_fallthrough(tmp_path):
+    ns = _load_resolver()
+    direct = _qualifying_colab(tmp_path / "elsewhere" / "colab")
+    mydrive = _qualifying_colab(tmp_path / "mydrive_colab")
+    assert ns["resolve_colab_dir"](environ={"REALITY_COLAB_DIR": str(direct)},
+                                   candidates=[mydrive]) == direct
+    # A set-but-empty REALITY_COLAB_DIR does not qualify; fall through.
+    empty = tmp_path / "empty_env"
+    empty.mkdir()
+    assert ns["resolve_colab_dir"](environ={"REALITY_COLAB_DIR": str(empty)},
+                                   candidates=[mydrive]) == mydrive
+    root = tmp_path / "drive_root"
+    want = _qualifying_colab(root / "InfoDiffusion_archive" / "colab")
+    assert ns["resolve_colab_dir"](
+        environ={"REALITY_COLAB_DRIVE_ROOT": str(root)},
+        candidates=[tmp_path / "missing"]) == want
+
+
+def test_resolver_raises_listing_tried_paths(tmp_path):
+    ns = _load_resolver()
+    a, b = tmp_path / "a_colab", tmp_path / "b_colab"
+    a.mkdir()  # decoy: exists, no markers
+    with pytest.raises(FileNotFoundError) as excinfo:
+        ns["resolve_colab_dir"](environ={"REALITY_COLAB_DIR": str(b)},
+                                candidates=[a])
+    msg = str(excinfo.value)
+    assert str(a) in msg and str(b) in msg
+    assert "outputs/ar_text" in msg
+
+
+def test_resolver_default_candidates_cover_shortcut_roots():
+    ns = _load_resolver()
+    defaults = ns["_default_colab_candidates"]()
+    assert ns["MYDRIVE_COLAB"] in defaults
+    assert defaults[0] == ns["MYDRIVE_COLAB"]
+    # The shortcut mount roots are enumerated in the resolver source.
+    src = NB_PATH.read_text(encoding="utf-8")
+    decoded = "\n".join(_nb_cells())
+    for needle in ("/content/drive/Shareddrives",
+                   "/content/drive/.shortcut-targets-by-id",
+                   "REALITY_COLAB_DIR"):
+        assert needle in decoded
+    assert src  # notebook JSON valid (read above)
+
+
+def test_notebook_resolver_called_and_no_hardcoded_drive_path():
+    decoded_cells = _nb_cells()
+    joined = "\n".join(decoded_cells)
+    assert "DRIVE_COLAB = resolve_colab_dir()" in joined
+    for src in decoded_cells:
+        for line in src.splitlines():
+            if "/content/drive/MyDrive/InfoDiffusion_archive/colab" in line:
+                assert "MYDRIVE_COLAB = " in line, line
 

@@ -111,7 +111,8 @@ __all__ = [
     "T4_READ_HARNESS", "T4_DTYPE", "T4_KV_CACHE_DTYPE", "T4_MAX_MODEL_LEN",
     "T4_MAX_TOKENS", "T4_MAX_NUM_SEQS", "T4_MAX_REQUEST_CHARS",
     "T4_OCR_RESERVE_BYTES", "T4_SAFETY_BYTES", "T4_WEIGHTS_EST_BYTES",
-    "T4_MIN_KV_BYTES", "T4_MAX_VLLM_BYTES", "T4_PROMPT_TOKENS_S",
+    "T4_KV_BYTES_PER_TOKEN", "T4_CHARS_PER_TOKEN", "T4_MIN_CHUNK_CHARS",
+    "T4_MAX_VLLM_BYTES", "T4_PROMPT_TOKENS_S",
     "T4_DECODE_TOKENS_S", "T4_DERATE", "effective_t4_model_id", "profile_config",
     "fingerprint_for_profile", "prompt_fp_for", "t4_memory_plan",
     "check_t4_gpu", "chunk_selected_pages", "estimate_t4_units",
@@ -1570,11 +1571,14 @@ def estimate_units(documents: int, avg_prompt_chars: float, avg_completion_chars
 # T4 second-reader profile (T-313, 10 Dec 2026): Colab T4 as SECOND AR reader.
 # Muse Ember 1.1 is the main reader; this profile only supplements it and
 # never gates it (no read_gate entry; its grade marker is separate). T4 is
-# sm75: no FP8, no bf16, so AWQ weights are served with dtype="half" and an
-# fp16 KV cache. The OCR process already on the GPU keeps its allocation:
-# vLLM's budget is computed from FREE memory at start (t4_memory_plan),
-# capped, and the run refuses to start when free memory cannot hold the
-# weights plus a minimum KV pool. The wide selector's single prompt
+# sm75: no FP8, no bf16, so AWQ weights are served with dtype="half" and a
+# float16 KV cache (vLLM 0.35 rejects the "fp16" spelling; driver smoke
+# trial, 10 Dec 2026). The OCR process already on the GPU keeps its
+# allocation: vLLM's budget is computed from FREE memory at start
+# (t4_memory_plan), max_model_len is capped to what the KV pool funds and
+# the chunk size shrinks to fit that cap, and the run refuses to start
+# when even the minimum capped serving config cannot be funded. The wide
+# selector's single prompt
 # (~109k chars ~ 27k tokens + head, plus up to 6,144 completion tokens)
 # cannot fit one T4 request alongside a useful KV pool, so T4 chunks the
 # SAME selected pages into <= T4_MAX_REQUEST_CHARS requests per doc and
@@ -1588,33 +1592,49 @@ T4_READER = "ar-extract-vllm-t4"
 T4_READ_GATEWAY = "colab-t4"
 T4_READ_HARNESS = "colab/ar_extract_vllm.ipynb T4 profile (vLLM offline LLM.chat, background runner)"
 # Model pick by memory math on a ~15 GB T4 with ~1 GB already held by OCR
-# (vLLM budget <= ~13.5 GB): Qwen3-14B-AWQ weights ~9.5 GB (14.8B params:
-# 4-bit linears ~7.4 GB + scales + tied fp16 embeddings ~1.5 GB; estimate,
-# +-20%) leave ~4 GB KV (~24k tokens at ~160 KB/token: 40 layers x 8 KV
-# heads x 128 dim x 2 (K+V) x 2 bytes) - enough for chunked ~11k-token
-# prompts at max_num_seqs=4 admission. The 8B sibling (~5.5 GB) is the
-# fallback when free memory refuses the 14B or the smoke trial is too
-# slow; Qwen3-8B fp16 (~16 GB) does not fit at all. Quality first: as a
-# second reader its agreement signal is only worth the stronger model's
-# basis/period discrimination; speed is recovered by chunking + batching.
+# (vLLM budget <= ~13.5 GB). Weight footprints re-derived after the driver
+# smoke trial (10 Dec 2026 fix round 1): Qwen3-8B-AWQ MEASURED ~7.7 GB on
+# the GPU (not the old 5.5 GB component estimate: 4-bit linears + scales +
+# tied 16-bit embeddings ~5.5 GB, plus ~2.2 GB runtime overhead - CUDA
+# context, graphs and activations). Qwen3-14B-AWQ re-derived the same way:
+# old component estimate ~9.5 GB (14.8B params: 4-bit linears ~7.4 GB +
+# scales + tied 16-bit embeddings ~1.5 GB) + the same measured ~2.2 GB
+# runtime overhead = ~11.7 GB. Source for the overhead: the PC driver's
+# smoke-trial measurement of the 8B footprint (brief T313_t4_fix_brief.md
+# item 3); it is a fixed-cost transfer, so the 14B figure stays an
+# estimate (conservative direction: underfunded plans refuse or cap).
+# KV bytes/token (float16): layers x KV heads x head dim x 2 (K+V) x 2 B:
+# 14B = 40 x 8 x 128 x 2 x 2 = 163,840; 8B = 36 x 8 x 128 x 2 x 2 = 147,456.
+# The trial measured the 8B beside OCR capping at 12,352 tokens; the plan
+# below reproduces that mechanism (pool tokens = (budget - weights) /
+# bytes-per-token, max_model_len capped to the pool) from free memory.
+# Quality first: as a second reader its agreement signal is only worth the
+# stronger model's basis/period discrimination; speed is recovered by
+# chunking + batching. Qwen3-8B in 16-bit (~16 GB) does not fit at all.
 T4_MODEL_ID = "Qwen/Qwen3-14B-AWQ"
 T4_FALLBACK_MODEL_ID = "Qwen/Qwen3-8B-AWQ"
 T4_DTYPE = "half"  # sm75 has no bf16/FP8 path in vLLM for these builds
-T4_KV_CACHE_DTYPE = "fp16"
-T4_MAX_MODEL_LEN = 32768
+T4_KV_CACHE_DTYPE = "float16"  # vLLM 0.35 spelling; "fp16" is rejected at load
+T4_MAX_MODEL_LEN = 32768  # serving ceiling; t4_memory_plan caps per free memory
 T4_MAX_TOKENS = MAX_TOKENS
 T4_MAX_NUM_SEQS = 4
 # Head (6,264 chars) + 40,000 chunk chars ~ 11.6k tokens; + 6,144 completion
-# tokens stays under the 32,768 serving cap with margin, and a single
-# selected page never exceeds this (build_chunk windows pages at 16k chars).
+# tokens stays under the 32,768 serving ceiling, and a single selected
+# page never exceeds this (build_chunk windows pages at 16k chars). This
+# is a CEILING: the plan shrinks it to fit the funded max_model_len.
 T4_MAX_REQUEST_CHARS = 40000
+T4_CHARS_PER_TOKEN = 4.0  # planning divisor, same convention as estimate_units
+T4_MIN_CHUNK_CHARS = 4000  # smallest useful request chunk (~1,000 tokens)
 T4_OCR_RESERVE_BYTES = 1024 ** 3
 T4_SAFETY_BYTES = 512 * 1024 * 1024
 T4_MAX_VLLM_BYTES = 13_500_000_000
-T4_MIN_KV_BYTES = 2_000_000_000
 T4_WEIGHTS_EST_BYTES = {
-    "Qwen/Qwen3-14B-AWQ": 9_500_000_000,
-    "Qwen/Qwen3-8B-AWQ": 5_500_000_000,
+    "Qwen/Qwen3-14B-AWQ": 11_700_000_000,  # 9.5 GB components + 2.2 GB measured overhead
+    "Qwen/Qwen3-8B-AWQ": 7_700_000_000,  # measured in the driver smoke trial
+}
+T4_KV_BYTES_PER_TOKEN = {
+    "Qwen/Qwen3-14B-AWQ": 40 * 8 * 128 * 2 * 2,
+    "Qwen/Qwen3-8B-AWQ": 36 * 8 * 128 * 2 * 2,
 }
 # Planning rates (ESTIMATES to be replaced by the T4 trial's measured
 # chars/sec): raw T4 prefill ~3,500 tok/s aggregate, decode ~300 tok/s
@@ -1639,7 +1659,7 @@ def profile_config(profile: str = "a100") -> dict:
         model = effective_model_id()
         return {
             "profile": "a100", "model_id": model, "dtype": None,
-            "kv_cache_dtype": "fp16", "max_model_len": MAX_MODEL_LEN,
+            "kv_cache_dtype": "float16", "max_model_len": MAX_MODEL_LEN,
             "max_tokens": MAX_TOKENS, "max_num_seqs": 32,
             "max_request_chars": None, "reader": READER,
             "read_gateway": READ_GATEWAY, "read_harness": READ_HARNESS,
@@ -1693,35 +1713,72 @@ def prompt_fp_for(profile: str = "a100") -> str:
 
 def t4_memory_plan(total_bytes: int, free_bytes: int,
                      model_id: str | None = None) -> dict:
-    """Pure T4 memory arithmetic (no torch): vLLM budget from FREE memory.
+    """Pure T4 memory arithmetic (no torch): vLLM budget from FREE memory,
+    serving length CAPPED to what the KV pool funds.
 
     ``free_bytes`` is measured at start, so OCR's existing allocation is
     already excluded; the OCR reserve additionally caps the vLLM footprint
-    at ``total - reserve`` so a later OCR growth is not starved. Refuses
-    (``ok=False``) when free memory cannot hold estimated weights plus
-    ``T4_MIN_KV_BYTES`` after the safety margin. ``utilization`` is the
-    value to pass as vLLM ``gpu_memory_utilization`` (fraction of TOTAL)."""
+    at ``total - reserve`` so a later OCR growth is not starved. The KV
+    pool is ``budget - weights``; at ``T4_KV_BYTES_PER_TOKEN`` per token
+    (float16) it funds ``kv_pool_tokens`` of context, so the plan returns
+    ``max_model_len = min(T4_MAX_MODEL_LEN, kv_pool_tokens)`` - never a
+    length the pool cannot hold (vLLM refuses those at startup; the trial
+    measured the 8B beside OCR capping at 12,352 tokens this way). The
+    per-request chunk is shrunk to fit that cap with the completion
+    budget reserved: ``max_request_chars`` leaves room for the prompt
+    head plus ``T4_MAX_TOKENS`` completion tokens at
+    ``T4_CHARS_PER_TOKEN``, capped at ``T4_MAX_REQUEST_CHARS``. Refuses
+    (``ok=False``) when free memory cannot fund even the minimum viable
+    serving config (completion + head + ``T4_MIN_CHUNK_CHARS`` chunk).
+    ``utilization`` is the value to pass as vLLM
+    ``gpu_memory_utilization`` (fraction of TOTAL). ``max_model_len`` /
+    ``max_request_chars`` are only valid when ``ok`` is true."""
+    import math
+
     model = model_id or effective_t4_model_id()
-    weights = T4_WEIGHTS_EST_BYTES.get(model, 9_500_000_000)
-    needed = weights + T4_MIN_KV_BYTES
+    weights = T4_WEIGHTS_EST_BYTES.get(
+        model, max(T4_WEIGHTS_EST_BYTES.values()))
+    kv_bpt = T4_KV_BYTES_PER_TOKEN.get(
+        model, T4_KV_BYTES_PER_TOKEN[T4_MODEL_ID])
     budget = min(int(free_bytes) - T4_SAFETY_BYTES, T4_MAX_VLLM_BYTES,
                  int(total_bytes) - T4_OCR_RESERVE_BYTES)
-    ok = budget >= needed and int(free_bytes) >= needed + T4_SAFETY_BYTES
+    kv_bytes = int(budget) - int(weights)
+    pool_tokens = kv_bytes // kv_bpt if kv_bytes > 0 else 0
+    capped_len = min(T4_MAX_MODEL_LEN, pool_tokens)
+    head_chars = len(USER_TEMPLATE_HEAD)
+    head_tokens = math.ceil(head_chars / T4_CHARS_PER_TOKEN)
+    chunk_chars = int((capped_len - T4_MAX_TOKENS) * T4_CHARS_PER_TOKEN
+                      - head_chars)
+    chunk_chars = min(chunk_chars, T4_MAX_REQUEST_CHARS)
+    min_model_len = (T4_MAX_TOKENS + head_tokens
+                     + math.ceil(T4_MIN_CHUNK_CHARS / T4_CHARS_PER_TOKEN))
+    ok = (kv_bytes > 0 and capped_len >= min_model_len
+          and chunk_chars >= T4_MIN_CHUNK_CHARS)
     util = (budget / float(total_bytes)) if total_bytes else 0.0
     util = max(0.0, min(0.95, util))
     reason = ""
     if not ok:
-        reason = (f"free {int(free_bytes)/1e9:.2f} GB cannot hold {model} "
-                  f"(est. weights {weights/1e9:.1f} GB + min KV "
-                  f"{T4_MIN_KV_BYTES/1e9:.1f} GB + safety "
-                  f"{T4_SAFETY_BYTES/1e9:.2f} GB); free the OCR process or "
-                  f"use {T4_FALLBACK_MODEL_ID} (AR_EXTRACT_T4_MODEL_ID)")
+        fallback = (f"use {T4_FALLBACK_MODEL_ID} (AR_EXTRACT_T4_MODEL_ID)"
+                    if model != T4_FALLBACK_MODEL_ID
+                    else "free the OCR process, then retry")
+        reason = (f"free {int(free_bytes)/1e9:.2f} GB cannot fund {model} "
+                  f"(est. weights {weights/1e9:.1f} GB, vLLM budget "
+                  f"{max(budget, 0)/1e9:.2f} GB leaves a KV pool of "
+                  f"{pool_tokens} tokens; minimum viable serving needs "
+                  f"{min_model_len} tokens: {T4_MAX_TOKENS} completion + "
+                  f"{head_tokens} head + {T4_MIN_CHUNK_CHARS} chars of "
+                  f"chunk); {fallback}")
     return {
         "model_id": model, "ok": ok, "reason": reason,
         "total_bytes": int(total_bytes), "free_bytes": int(free_bytes),
-        "weights_est_bytes": int(weights), "needed_bytes": int(needed),
+        "weights_est_bytes": int(weights),
         "budget_bytes": int(max(budget, 0)),
-        "kv_est_bytes": int(max(budget - weights, 0)) if ok else 0,
+        "kv_est_bytes": int(max(kv_bytes, 0)) if ok else 0,
+        "kv_bytes_per_token": int(kv_bpt),
+        "kv_pool_tokens": int(pool_tokens),
+        "max_model_len": int(capped_len),
+        "max_request_chars": int(chunk_chars),
+        "min_model_len": int(min_model_len),
         "gpu_memory_utilization": round(util, 4) if ok else 0.0,
     }
 

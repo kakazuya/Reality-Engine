@@ -101,7 +101,95 @@ RUN_MODE = "trial"        # "trial" = first 40 candidate documents; "bulk" = eve
 TRIAL_DOCS = 40
 BATCH_SIZE = 16           # prompts per vLLM batch (continuous batching does the rest); the t4 runner uses 4
 DOCS_PER_RUN_CHUNK = 160  # documents per shard+manifest write (resume granularity); the t4 runner uses 40
-DRIVE_COLAB = Path("/content/drive/MyDrive/InfoDiffusion_archive/colab")
+# --- COLAB DRIVE RESOLVER (T-313 T4 fix): start ---
+# Content-aware resolution (fix round 1): the hard-coded MyDrive path is an
+# EMPTY decoy in the Neo account, so existence alone is not enough - a
+# candidate qualifies only when it holds an expected input folder. The
+# shared folder arrives via shortcut mounts under MyDrive, Shareddrives or
+# .shortcut-targets-by-id. Marked block: tests exec exactly this text.
+import os
+from pathlib import Path
+
+MYDRIVE_COLAB = Path("/content/drive/MyDrive/InfoDiffusion_archive/colab")
+_COLAB_MARKERS = ("outputs/ar_text", "outputs/ar_ocr", "inputs/ar_text_seed")
+
+
+def _colab_dir_qualifies(path):
+    return any((path / marker).is_dir() for marker in _COLAB_MARKERS)
+
+
+def _default_colab_candidates():
+    candidates = [MYDRIVE_COLAB]
+    roots = [Path("/content/drive/MyDrive"), Path("/content/drive/Shareddrives"),
+             Path("/content/drive/.shortcut-targets-by-id")]
+    for root in roots:
+        try:
+            entries = sorted(root.iterdir())
+        except OSError:
+            continue
+        for entry in entries:
+            if entry.is_dir():
+                candidates.extend([entry / "InfoDiffusion_archive" / "colab",
+                                   entry / "colab", entry])
+    seen, unique = set(), []
+    for cand in candidates:
+        if cand not in seen:
+            seen.add(cand)
+            unique.append(cand)
+    return unique
+
+
+def resolve_colab_dir(environ=None, candidates=None):
+    """Return the mounted ``colab`` folder holding the expected inputs.
+
+    Order: REALITY_COLAB_DIR (points straight at the colab folder), then
+    REALITY_COLAB_DRIVE_ROOT (``<root>/InfoDiffusion_archive/colab``), then
+    the auto-detect candidates (MyDrive, then shortcut mounts under
+    MyDrive / Shareddrives / .shortcut-targets-by-id). A folder qualifies
+    only when it contains one of outputs/ar_text, outputs/ar_ocr or
+    inputs/ar_text_seed - an empty decoy folder is skipped. Raises
+    FileNotFoundError listing every path tried.
+    """
+    env = os.environ if environ is None else environ
+    tried = []
+    direct = env.get("REALITY_COLAB_DIR")
+    ordered = ([Path(direct)] if direct else [])
+    drive_root = env.get("REALITY_COLAB_DRIVE_ROOT")
+    if drive_root:
+        ordered.append(Path(drive_root) / "InfoDiffusion_archive/colab")
+    ordered.extend([Path(c) for c in candidates]
+                   if candidates is not None else _default_colab_candidates())
+    for cand in ordered:
+        tried.append(cand)
+        if _colab_dir_qualifies(cand):
+            return cand
+    raise FileNotFoundError(
+        "Colab Drive folder not found (no candidate contains outputs/ar_text, "
+        "outputs/ar_ocr or inputs/ar_text_seed); tried: "
+        + ", ".join(str(p) for p in tried)
+        + ". Mount Drive first, add the InfoDiffusion_archive shortcut in "
+          "this account, or set REALITY_COLAB_DIR to the colab folder.")
+
+
+# --- COLAB DRIVE RESOLVER (T-313 T4 fix): end ---
+# Drive paths (DRIVE_COLAB, TEXT_DIR, ..., OUT_DIR, GRADE_MARKER) are set in
+# the mount cell below, AFTER Drive is mounted and resolve_colab_dir() runs
+# (the resolver checks which candidate holds the input folders).
+'''
+
+CELL2_MD = '''## Why this model
+
+`Qwen/Qwen3-32B-AWQ` (official Qwen AWQ 4-bit build): Apache-2.0 licence (commercial research use allowed, keep the notice), 32.8B parameters quantised to 4-bit AWQ weights (~18-20 GB), so an A100 40 GB still leaves roughly half the card for KV cache and batched decoding. vLLM serves it directly (the model card requires `vllm>=0.8.5`). It is run with **thinking disabled** (`enable_thinking=False`): this is verbatim table extraction, reasoning tokens would only burn units and break JSON. The 32B size is the accuracy/speed balance for a strict page-text grade: the 14B AWQ sibling is about twice as fast but weaker at basis/period discrimination; the trial's measured tokens/second decides whether to stay at 32B (change `MODEL_ID` in CONFIG and re-grade: the fingerprint includes the model, so an old grade no longer counts). Temperature is 0.
+'''
+
+CELL3_CODE = '''# --- Mount Drive, resolve the colab folder, find inputs (fail fast) ----------
+try:
+    from google.colab import drive
+    drive.mount("/content/drive")
+except ImportError:
+    print("not in Colab: Drive mount skipped (local test only)")
+
+DRIVE_COLAB = resolve_colab_dir()  # T-313 T4 fix: content-aware (skips empty decoys)
 TEXT_DIR = DRIVE_COLAB / "outputs" / "ar_text"
 OCR_DIR = DRIVE_COLAB / "outputs" / "ar_ocr"
 SEED_DIR = DRIVE_COLAB / "inputs" / "ar_text_seed"
@@ -118,20 +206,7 @@ elif PROFILE == "a100":
     GRADE_MARKER = BULK_DIR / "GRADE_PASS.json"
 else:
     raise SystemExit(f"STOP: PROFILE must be 'a100' or 't4', got {PROFILE!r}")
-print(f"profile={PROFILE} mode={RUN_MODE} out={OUT_DIR}")
-'''
-
-CELL2_MD = '''## Why this model
-
-`Qwen/Qwen3-32B-AWQ` (official Qwen AWQ 4-bit build): Apache-2.0 licence (commercial research use allowed, keep the notice), 32.8B parameters quantised to 4-bit AWQ weights (~18-20 GB), so an A100 40 GB still leaves roughly half the card for KV cache and batched decoding. vLLM serves it directly (the model card requires `vllm>=0.8.5`). It is run with **thinking disabled** (`enable_thinking=False`): this is verbatim table extraction, reasoning tokens would only burn units and break JSON. The 32B size is the accuracy/speed balance for a strict page-text grade: the 14B AWQ sibling is about twice as fast but weaker at basis/period discrimination; the trial's measured tokens/second decides whether to stay at 32B (change `MODEL_ID` in CONFIG and re-grade: the fingerprint includes the model, so an old grade no longer counts). Temperature is 0.
-'''
-
-CELL3_CODE = '''# --- Mount Drive and find inputs (fail fast, before loading any model) -------
-try:
-    from google.colab import drive
-    drive.mount("/content/drive")
-except ImportError:
-    print("not in Colab: Drive mount skipped (local test only)")
+print(f"profile={PROFILE} mode={RUN_MODE} drive={DRIVE_COLAB} out={OUT_DIR}")
 
 input_dirs = [d for d in (TEXT_DIR, OCR_DIR, SEED_DIR) if d.is_dir()]
 shard_paths = []
@@ -213,7 +288,7 @@ print(f"model: {MODEL_ID} @ {MODEL_VERSION}")
 from vllm import LLM, SamplingParams
 
 _cap = torch.cuda.get_device_capability(0) if torch.cuda.is_available() else (0, 0)
-_kv_dtype = "fp16"  # sm80 (A100): no NVFP4 KV; auto/fp16 per Addendum 1
+_kv_dtype = "float16"  # sm80 (A100): no NVFP4 KV; vLLM 0.35 rejects "fp16"
 try:
     llm = LLM(model=MODEL_ID, gpu_memory_utilization=0.92,
               max_model_len=MAX_MODEL_LEN, max_num_seqs=32,
@@ -239,7 +314,7 @@ print(f"prompt fingerprint: {prompt_fp()}")
 
 CELL8_MD_T4 = '''## T4 profile: second reader on the shared T4 (background job)
 
-With `PROFILE = "t4"` the kernel-side A100 load below is skipped. The preflight cell prints the GPU name, capability and free memory and aborts on anything other than a T4/sm75 (or when free memory cannot hold the model); the launch cell further down writes a standalone runner script (the same extraction core) and starts it with `nohup` as a background subprocess, so its cell returns at once and the shared runtime stays usable by the OCR job. The runner loads `Qwen/Qwen3-14B-AWQ` (fallback `Qwen/Qwen3-8B-AWQ` via `T4_MODEL_ID`) with `dtype="half"` (sm75 has no bf16/FP8), an fp16 KV cache, and `gpu_memory_utilization` computed from free memory at start (`t4_memory_plan`). Because one wide-selector prompt (~27k tokens + head + completion) cannot fit a useful KV pool on the T4, the runner chunks the SAME selected pages into <=40,000-char requests per document and merges replies before the gates; pairing with the Ember read is unchanged. Progress lands in `outputs/ar_extract_t4*/heartbeat.json` plus `run_log.txt`; touch `STOP` in the output folder to halt after the current 40-document chunk; re-running the launch cell resumes (terminal docs skipped). First run: keep `RUN_MODE = "trial"` and set `TRIAL_DOCS = 5` as a smoke test, then 40 for the grade, then bulk with `GRADE_PASS_T4.json` recorded.
+With `PROFILE = "t4"` the kernel-side A100 load below is skipped. The preflight cell prints the GPU name, capability and free memory and aborts on anything other than a T4/sm75 (or when free memory cannot hold the model); the launch cell further down writes a standalone runner script (the same extraction core) and starts it with `nohup` as a background subprocess, so its cell returns at once and the shared runtime stays usable by the OCR job. The runner loads `Qwen/Qwen3-14B-AWQ` (fallback `Qwen/Qwen3-8B-AWQ` via `T4_MODEL_ID`) with `dtype="half"` (sm75 has no bf16/FP8), a float16 KV cache, and `gpu_memory_utilization` computed from free memory at start (`t4_memory_plan`). The plan CAPS `max_model_len` to what the KV pool funds from that free memory (weights re-measured in the smoke trial: 8B ~7.7 GB, 14B ~11.7 GB) and shrinks the per-request chunk to fit the cap with the completion budget; a free-memory level that cannot fund even the minimum serving config refuses to start. Because one wide-selector prompt (~27k tokens + head + completion) cannot fit a useful KV pool on the T4, the runner chunks the SAME selected pages into plan-sized requests per document and merges replies before the gates; pairing with the Ember read is unchanged. Progress lands in `outputs/ar_extract_t4*/heartbeat.json` plus `run_log.txt`; touch `STOP` in the output folder to halt after the current 40-document chunk; re-running the launch cell resumes (terminal docs skipped). First run: keep `RUN_MODE = "trial"` and set `TRIAL_DOCS = 5` as a smoke test, then 40 for the grade, then bulk with `GRADE_PASS_T4.json` recorded.
 '''
 
 CELL8C_CODE = '''# --- T4 GPU preflight (no model load; fails fast before any units) ----------
@@ -254,6 +329,8 @@ if PROFILE == "t4":
     _plan = t4_memory_plan(_total, _free)
     print(f"T4 memory plan: ok={_plan['ok']} util={_plan['gpu_memory_utilization']} "
           f"budget={_plan['budget_bytes']/1e9:.2f} GB kv_est={_plan['kv_est_bytes']/1e9:.2f} GB "
+          f"kv_pool_tokens={_plan['kv_pool_tokens']} max_model_len={_plan['max_model_len']} "
+          f"max_request_chars={_plan['max_request_chars']} "
           f"model={_plan['model_id']}")
     if not _ok or not _plan["ok"]:
         raise SystemExit(f"STOP (t4 preflight): {_why}; {_plan['reason']}. "
@@ -300,7 +377,7 @@ for start in range(0, len(todo), DOCS_PER_RUN_CHUNK):
 print(f"DONE mode={RUN_MODE} run_id={RUN_ID} rows={total_rows} out={OUT_DIR}")
 '''
 
-RUNNER_MAIN = r"""
+RUNNER_MAIN_BODY = r"""
 # --- T4 background runner main (appended to the extraction core) -----------
 import subprocess as _rsp
 import sys as _rsys
@@ -334,6 +411,8 @@ _plan = t4_memory_plan(_total, _free)
 _hb(state="preflight", gpu=_name, capability=f"sm{_cap[0]}{_cap[1]}",
     free_bytes=_free, total_bytes=_total, plan_ok=_plan["ok"],
     gpu_memory_utilization=_plan["gpu_memory_utilization"], model=_CFG["model_id"],
+    max_model_len=_plan["max_model_len"], max_request_chars=_plan["max_request_chars"],
+    kv_pool_tokens=_plan["kv_pool_tokens"],
     fingerprint=_CFG["fingerprint"])
 if not _ok or not _plan["ok"]:
     _hb(state="refused", reason=f"{_why}; {_plan['reason']}")
@@ -351,7 +430,7 @@ from vllm import LLM, SamplingParams
 
 _hb(state="loading_model", model=_CFG["model_id"], model_version=MODEL_VERSION_T4)
 llm = LLM(model=_CFG["model_id"], gpu_memory_utilization=_plan["gpu_memory_utilization"],
-          max_model_len=T4_MAX_MODEL_LEN, max_num_seqs=T4_MAX_NUM_SEQS,
+          max_model_len=_plan["max_model_len"], max_num_seqs=T4_MAX_NUM_SEQS,
           enable_prefix_caching=True, dtype=T4_DTYPE, kv_cache_dtype=T4_KV_CACHE_DTYPE)
 sampling = SamplingParams(temperature=TEMPERATURE, max_tokens=T4_MAX_TOKENS, seed=17)
 
@@ -420,7 +499,7 @@ for _start in range(0, len(todo), 40):
     _chunk = todo[_start:_start + 40]
     _rows, _manifest = extract_documents(
         _chunk, chat_batch_t4, extract_run_id=RUN_ID, model_version=MODEL_VERSION_T4,
-        batch_size=4, max_request_chars=T4_MAX_REQUEST_CHARS, reader=T4_READER,
+        batch_size=4, max_request_chars=_plan["max_request_chars"], reader=T4_READER,
         read_gateway=T4_READ_GATEWAY, read_harness=T4_READ_HARNESS,
         model_name=_CFG["model_name"], fp_override=_CFG["prompt_fp"])
     _sp, _mp = write_shard_pair(_rows, _manifest, OUT_DIR, _shard_index)
@@ -434,6 +513,25 @@ _hb(state=_final_state, docs_processed=_processed, docs_todo=len(todo),
     rows=_total_rows, run_id=RUN_ID, elapsed_s=round(_rtime.time() - _started, 1))
 print(f"DONE t4 state={_final_state} run_id={RUN_ID} rows={_total_rows} out={OUT_DIR}", flush=True)
 """
+
+
+def _runner_main_source() -> str:
+    """Wrap the runner body in ``def main():`` + ``__main__`` guard.
+
+    vLLM spawns worker processes by re-importing the entry script; without
+    the guard the whole body (torch/vLLM loads, Drive reads) re-executes
+    in every spawn and the run dies at bootstrap (driver smoke trial,
+    10 Dec 2026). Importing the generated runner must run nothing: only
+    placeholder path assignments and the ``_hb`` helper stay top-level.
+    """
+    head, sep, body = RUNNER_MAIN_BODY.partition("\nimport torch\n")
+    assert sep, "RUNNER_MAIN_BODY split point (import torch) not found"
+    indented = textwrap.indent(body.rstrip("\n"), "    ")
+    return (head + "\n\ndef main():\n    import torch\n" + indented
+            + '\n\n\nif __name__ == "__main__":\n    main()\n')
+
+
+RUNNER_MAIN = _runner_main_source()
 
 CELL10B_CODE = '''# --- Launch the T4 background runner (subprocess; this cell returns) -------
 import subprocess as _sp2
