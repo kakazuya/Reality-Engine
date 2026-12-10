@@ -195,3 +195,48 @@ Specs: `D:/RealityEngine/w3/specs/phase18_s.json`, `phase19_t.json` (12-08 snaps
 204 W3 trials (Batch V/W 0200-0204 added after this synthesis: wider 20-name forecaster sleeve 0200 +33.4%/1.79/-17.9% 4/5 and 3-sleeve with `order_win_n_6m` 0201 +33.4%/1.79/-17.9% 4/5 do not restore the Sensex drawdown bar; corrected vetoes 0203/0204). Family-wise BH (11 families) still passes no family (best forecast family Sidak p 0.41); v1 is judged on returns, risk, both halves, rolling 36m and the one blind 2026 run.
 1. Lock v1 and take the one blind 2026 look when W1 announces F20 freshness passed (`V1_LOCK_RUNBOOK.md`).
 2. v2 ideas, justified on 2021-25 only and run after the lock: wider forecaster sleeve (20 names); `order_win_n_6m` as a 15% sleeve; a narrow adverse veto (default, fraud, auditor resignation). W7 quantity store must be rebuilt after F20 before the 3/4-sleeve books are re-run.
+
+## Synthesis 7: v2 after v1's failed blind 2026 run (trials W3-0205 to W3-0222, 10 Dec 2026, written for Shivam)
+
+Context: v1 (insider conviction) was locked on `truth_2026-12-11` and failed its one blind 2026 run (-9.9%, 0/5; `V1_POSTMORTEM.md`). v2 was rebuilt forecaster-first (W2 revenue forecast as the core ranking, insider buying as a tilt, order-win count as a 15% sleeve, a narrow veto on defaults, fraud and auditor resignations) and tested only on 2021-2025: decided on 2021-23, checked on 2024-25, against all five indices and the Sensex's worst fall (-16.4%). Every fix below was fixed in the log before its run; no parameter was swept.
+
+### Return against worst fall, every v2-era book on the rebuilt data
+
+Sorted by worst fall (prove 2021-25, after cost and tax). Bar: worst fall no deeper than -16.4% AND all five indices beaten in learn, check and prove. Source table: `D:/RealityEngine/w3/robustness/v2_tradeoff_20261210.csv`.
+
+| Trial | Book | 2021-25 / yr | Worst fall | 2021-23 / yr | 2024-25 / yr | Indices beaten |
+|---|---|---|---|---|---|---|
+| W3-0204 | v1 + narrow veto | +28.8% | -13.9% | +35.7% | +19.1% | 5/5 |
+| **W3-0205** | **v1 (locked)** | **+29.9%** | **-14.2%** | +38.3% | +18.2% | **5/5** |
+| W3-0203 | v1 + broad adverse veto | +29.2% | -14.7% | +37.7% | +17.5% | 5/5 |
+| W3-0221 | forecaster book + vol target (E1) | +29.3% | -15.3% | +43.1% | +10.7% | 2/5 |
+| W3-0193 | 60% insider / 40% forecaster, Smallcap gate | +30.4% | -16.3% | +37.4% | +21.0% | 5/5 (no margin) |
+| W3-0192 | 60/40, Midcap gate | +33.7% | -17.3% | +42.8% | +21.4% | 4/5 |
+| W3-0216 | forecaster book, Smallcap 250 gate | +27.5% | -17.3% | +40.1% | +10.4% | 2/5 |
+| W3-0217 | forecaster book, Midcap 150 gate | +32.1% | -17.3% | +46.7% | +12.6% | 3/5 |
+| W3-0222 | forecaster book, segment gate (E2) | +30.6% | -17.6% | +46.2% | +10.0% | 2/5 |
+| W3-0200 / 0201 | 60/40 with 20 forecaster names (+ order sleeve) | +33.4% | -17.9% | +40.5% | +24.0% | 4/5 |
+| W3-0212 | forecaster (2Q) + insider tilt | +33.0% | -18.7% | +48.4% | +12.7% | 3/5 |
+| W3-0219 | forecaster book + sector cap | +32.2% | -18.7% | +45.8% | +14.1% | 3/5 |
+| W3-0214 | forecaster (2Q) + tilt + order sleeve + veto | +33.5% | -18.9% | +47.9% | +14.3% | 3/5 |
+| W3-0220 | W3-0214 + correlation skip | +34.3% | -18.9% | +49.0% | +14.8% | 3/5 |
+| W3-0215 | forecaster + strong insider tilt | +28.0% | -19.1% | +42.0% | +9.0% | 1/5 |
+| W3-0191 | 60/40, NIFTY 500 gate | +34.6% | -19.6% | +43.2% | +23.0% | 4/5 |
+| W3-0213 | forecaster (4Q) + tilt + order sleeve | +31.5% | -20.9% | +43.7% | +14.7% | 3/5 |
+| W3-0218 | forecaster within size buckets | +20.5% | -21.2% | +24.8% | +14.7% | 1/5 |
+| W3-0211 | forecaster (4Q) + tilt | +30.8% | -22.0% | +43.7% | +13.1% | 3/5 |
+
+(W3-0191..0204 ran on `truth_2026-12-10`, the rest on `truth_2026-12-11`; v1 is identical on both.)
+
+### The binding constraint
+
+1. **Return comes with drawdown, and the forecaster does not move that line up.** Books that pass the drawdown bar earn about +29-30% a year; every book that earns +33% or more falls 17-22%. No v2 book lies above v1 on both return and worst fall.
+2. **The real constraint is the forecaster's stock selection in 2024-25, not risk control.** Every forecaster-first book earns +43% to +49% a year in 2021-23 and only +9% to +15% in 2024-25, below the Midcap 150's +14.5% and the Sensex's risk-adjusted return. Exposure control fixed the drawdown (E1: -15.3%) and the segment gate fixed 2021-23 (E2: -14.9%), but both left 2024-25 at +10%: cutting risk cannot add the return the picks did not make.
+3. **What does hold in 2024-25 is insider buying.** The only books with a 2024-25 return of +17.5% or more and all five indices beaten are insider-led (v1 and its vetoes), and the 60/40 insider/forecaster books earn +21% to +24% in 2024-25 but fall 16.3-19.6%. Yet v1 itself failed 2026. So no signal we hold carries both 2024-25 and 2026.
+4. **The co-fall is market-wide segment risk.** Size buckets, sector caps and correlation skipping changed nothing; only exposure control (E1) moved the worst fall inside the bar.
+
+### What this means for v2
+
+- No v2 candidate beats locked v1 on the 2021-25 tests; nothing replaces v1, and no new 2026 look is due.
+- The forecaster needs to rank better in 2024-25, and its top picks need to stop changing when the data is corrected; this is W2's stability task (averaged refits, history from 2016, top-pick churn), now under way. When W2 delivers, re-test once: the W3-0214 book with E1 vol targeting (the only lever that met the drawdown bar), decided on 2021-23 and checked on 2024-25 and the 2016-20 holdout.
+- Placebo evidence (N=1000, `D:/RealityEngine/w3/placebo_2026-12-10_laptop/`): v1 and the five earlier candidates all sit at about the 97th percentile of their shuffled-date nulls (p about 0.03), a conservative bound because a price-data defect (delisted DHFL joined to Piramal Finance under one entity, `price_anomalies_truth_2026-12-11.csv`) inflates the null's upper tail; W1 owns that fix.
