@@ -166,3 +166,13 @@ Black swans (round 2; anchors validated against `nodes`): Russia-Ukraine (24 Feb
 - FX quantities (`export_share`/`import_share` in the monthly quantity panel) cover few companies; most FX rows fall back to the signed rank score from the graph edge direction.
 - Producer sizing assumes full pass-through of the commodity change (`sized = +change`); it is an upper-bound revenue effect, stated as such.
 - 24-month forward returns are unavailable in the panel for late-2024/2025 event months (price history ends before those horizons mature), so 24m cells for the 2024-2025 half rest on early-2024 events only. This is a data-maturity limit, reported with counts, not filled.
+
+## Non-author check 1 (2026-12-10, Muse Ember max, read-only): PASS as documented negative result
+
+Recomputed exactly: PIT inputs (12 undated `sector_io` rows only; 43,600 undated supplier edges excluded; latest event 2025-12-31), the steel and BharatNet per-event spots, all 12 graph/sector 2024-2025 cells (difference 0.000), dedupe 22,565 -> 420 events (0 mismatches), and the sign rule. On common months only (sector arm scored on the graph arm's universe), sector-only still beats the graph in all 6 cells. The honest FAIL (0 of 6) stands. Placebos were not recomputed. Caveats found by the check:
+
+1. **Entity collapse keeps the LOWEST node score per company** (`event_spotter.py`, the `spot` scores dict in the per-event worker; 145 of 170 events in 2024-2025 have companies with several nodes). This rule was not pre-registered and is material: mean-collapse keeps sector ahead; max-collapse flips the 2024-2025 12m cell (graph +2.99% vs sector +1.09%). The overall FAIL holds under all three rules. Any next round must declare the collapse rule from economics before results (proposal: signed sum of node scores) and report min/mean/max as sensitivity, never pick the rule that passes.
+2. Size and sector buckets use the panel's next month-end after the event (1-33 days later, median 25 days); forward returns also start there, so there is no leakage, but the event-day reaction before that month-end is not in the study.
+3. The sign audit above prints node rows; the study scores collapsed entity scores (caveat 1).
+4. `commodity:crude_brent` exists in `nodes` with 0 edges; Brent events anchor through `commodity:crude`.
+5. The sector arm's 24m t +4.11 in 2024-2025 rests on 5 monthly points: indicative only.
