@@ -65,3 +65,6 @@ Alert row: `{utc, kind, severity, detail, ...}` appended as JSONL. One row per
 (kind, subject) per pass; a condition that persists re-alerts next pass.
 Payload text from T3 is never written into an alert.
 - 2026-12-11: renamed a fake test value in reality_engine/tests/test_tree_watch.py from `secret` to `payload_marker` so push_scan's secret pattern does not flag it.
+
+## Schedule (11 Dec 2026)
+Windows Task Scheduler task `RE_tree_watch` runs `D:/RealityEngine/watch/run_tree_watch.cmd` every 10 minutes (current user, interactive): `python -m reality_engine.scripts.tree_watch --dry-run`, output appended to `D:/RealityEngine/watch/tree_watch_runs.log`. Dry-run: alerts are only written to `alerts.jsonl`; nothing is sent until the relay (`foreman_dispatch.py`) passes its tests. Remove with `schtasks /Delete /TN RE_tree_watch /F`.
