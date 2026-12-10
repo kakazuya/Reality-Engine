@@ -23,6 +23,7 @@ import duckdb
 import numpy as np
 import pandas as pd
 
+from reality_engine.identity import entity_for_isin, isin_entity_windows_sql
 from reality_engine.research import factor_weights as fw
 from reality_engine.research import forward_fundamentals_store as ffs
 from reality_engine.research import serve_clean as sc
@@ -148,7 +149,8 @@ def _filename_known_utc(file: str):
 def _entity_map(src: duckdb.DuckDBPyConnection) -> pd.DataFrame:
     tables = {r[0] for r in src.execute("SELECT table_name FROM information_schema.tables").fetchall()}
     if "isin_entity" in tables:
-        return src.execute("SELECT isin, entity_id FROM isin_entity").df()
+        # Segment windows included (T-307 r3) so dated merges pick one segment.
+        return src.execute(isin_entity_windows_sql(src)).df()
     rk = src.execute("SELECT DISTINCT trading_isin AS isin FROM results_key WHERE trading_isin IS NOT NULL").df()
     rk["entity_id"] = rk["isin"].str[:7]
     return rk
@@ -166,7 +168,8 @@ SUSPECT_CASE = """CASE
 
 
 def _clean_trading_isin(filings: pd.DataFrame, src: duckdb.DuckDBPyConnection,
-                        ent_map: dict | None = None) -> pd.DataFrame:
+                        ent_map: dict | None = None,
+                        isin_windows: dict | None = None) -> pd.DataFrame:
     """trading_isin_clean by filing identity authority (F17 round 2); same_issuer_clean.
 
     Decision per filing (trial build: 363 filings whose own XBRL ISIN is a different
@@ -206,8 +209,20 @@ def _clean_trading_isin(filings: pd.DataFrame, src: duckdb.DuckDBPyConnection,
     if ent_map is None:
         ent_map = {}
         if "isin_entity" in tables:
-            em = src.execute("SELECT isin, entity_id FROM isin_entity").df()
-            ent_map = dict(zip(em["isin"].astype(str), em["entity_id"].astype(str)))
+            em = src.execute(isin_entity_windows_sql(src)).df()
+            if isin_windows is None:
+                isin_windows = fw._windows_from_map(em)
+            # Dateless fallback dict (T-307 r3): latest segment per ISIN.
+            ent_map = {str(k): entity_for_isin(isin_windows, k, None, dateless="latest")
+                       for k in isin_windows}
+
+    def ent_of(isin, day):
+        """Entity of one filing's ISIN (T-307 r3): segment holding period_end when timed."""
+        if isin is None:
+            return None
+        if isin_windows:
+            return entity_for_isin(isin_windows, str(isin), day)
+        return ent_map.get(str(isin))
     filed = out.get("trading_isin", pd.Series([None] * len(out), index=out.index))
     filing_isin = out["isin"] if "isin" in out else pd.Series([None] * len(out), index=out.index)
     symbols = out["symbol"].astype("string") if "symbol" in out else pd.Series([None] * len(out), index=out.index)
@@ -217,7 +232,11 @@ def _clean_trading_isin(filings: pd.DataFrame, src: duckdb.DuckDBPyConnection,
     # Majority own-ISIN entity per symbol over mapped filings (held evidence for conflicts).
     majority_ent: dict[str, str] = {}
     _tmp = pd.DataFrame({"symbol": symbols, "own": filing_isin.astype("string"), "valid": own_valid_all})
-    _tmp["ent"] = _tmp["own"].map(ent_map)
+    if isin_windows:
+        _tmp["ent"] = [entity_for_isin(isin_windows, own, pe)
+                       for own, pe in zip(_tmp["own"], period_end)]
+    else:
+        _tmp["ent"] = _tmp["own"].map(ent_map)
     _mapped = _tmp[_tmp["valid"] & _tmp["ent"].notna()]
     for sym, g in _mapped.groupby("symbol", sort=False):
         majority_ent[str(sym)] = str(g["ent"].value_counts().idxmax())
@@ -230,18 +249,18 @@ def _clean_trading_isin(filings: pd.DataFrame, src: duckdb.DuckDBPyConnection,
         own = filing_isin.iloc[i] if pd.notna(filing_isin.iloc[i]) else None
         own_str = str(own) if own is not None else None
         own_valid = bool(own_valid_all.iloc[i])
-        own_ent = ent_map.get(own_str) if own_valid else None
         pe = period_end.iloc[i]
+        own_ent = ent_of(own_str, pe) if own_valid else None
         cand = by_symbol.get(str(symbols.iloc[i]), [])
         inside = [c for c in cand if pd.notna(c.f) and pd.notna(c.l) and pd.notna(pe)
                   and pd.Timestamp(c.f) <= pe <= pd.Timestamp(c.l)]
         pick = (sorted(inside, key=lambda c: (pd.Timestamp(c.f), pd.Timestamp(c.l), str(c.isin)))[0].isin
                 if inside else None)
         pick_str = str(pick) if pick is not None else None
-        pick_ent = ent_map.get(pick_str) if pick_str else None
+        pick_ent = ent_of(pick_str, pe) if pick_str else None
         filed_i = filed.iloc[i] if pd.notna(filed.iloc[i]) else None
         filed_str = str(filed_i) if filed_i is not None else None
-        filed_ent = ent_map.get(filed_str) if filed_str else None
+        filed_ent = ent_of(filed_str, pe) if filed_str else None
         window_vals.append(pick_str)
         if own_valid and own_ent:
             if pick_ent is None or pick_ent == own_ent:
@@ -317,8 +336,14 @@ def _results_key_transform(src: duckdb.DuckDBPyConnection, ent_map: pd.DataFrame
     known_at, ``src_row`` = the original file). See research/serve_clean.py.
     """
     rk = src.execute("SELECT * FROM results_key").df()
-    rk = rk.merge(ent_map.rename(columns={"entity_id": "entity_id_map"}),
-                  left_on="trading_isin", right_on="isin", how="left")
+    if "valid_from" in ent_map.columns:
+        # Time-aware (T-307 r3): segment whose window holds known_at_utc; the merge
+        # below fanned a reused ISIN's filings onto both segments in the silo.
+        rk = fw._attach_entity(rk, src, isin_col="trading_isin", date_col="known_at_utc",
+                               how="left", out_col="entity_id_map")
+    else:
+        rk = rk.merge(ent_map.rename(columns={"entity_id": "entity_id_map"}),
+                      left_on="trading_isin", right_on="isin", how="left")
     rk["entity_id"] = rk["entity_id_map"].fillna(rk["trading_isin"].astype("string").str[:7])
     rk = rk.drop(columns=["entity_id_map", "isin"], errors="ignore")
     if ents is not None:
@@ -459,8 +484,11 @@ def build_silo(snapshot: Path, out: Path, limit_entities: int | None = None,
         con.execute("CREATE TABLE results_key AS SELECT * FROM _rk")
 
         filings = src.execute("SELECT * FROM results_filings").df()
-        ent_dict = dict(zip(ent_map["isin"].astype(str), ent_map["entity_id"].astype(str)))
-        filings = _clean_trading_isin(filings, src, ent_dict)
+        isin_windows = fw._windows_from_map(ent_map) if "valid_from" in ent_map.columns else None
+        ent_dict = ({str(k): entity_for_isin(isin_windows, k, None, dateless="latest")
+                     for k in isin_windows} if isin_windows else
+                    dict(zip(ent_map["isin"].astype(str), ent_map["entity_id"].astype(str))))
+        filings = _clean_trading_isin(filings, src, ent_dict, isin_windows)
         if ents is not None:
             filings = filings[filings["trading_isin_clean"].astype("string").str[:7].isin(ents)].copy()
         filings["audited_norm"] = filings["audited"].map(audited_norm_py) if "audited" in filings else None

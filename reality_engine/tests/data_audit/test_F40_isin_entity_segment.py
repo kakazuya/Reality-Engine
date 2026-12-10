@@ -134,3 +134,41 @@ def test_F40_timed_map_no_filing_maps_to_two_entities(snap):
     assert blind > filings, f"F40 r2: date-blind join gives {blind} rows for {filings} filings (want fan-out shown)"
     assert timed == filings, f"F40 r2: timed pick gives {timed} rows for {filings} filings (want exactly one each)"
     assert wrong == 0, f"F40 r2: {wrong} filings picked a segment the window rule rejects"
+
+
+def test_F40_r3_shared_pick_never_fans_out_on_snapshot_filings(snap):
+    """T-307 r3 guard: the shared identity pick maps each reused-ISIN filing to
+    exactly one segment (row count unchanged) on the assembled snapshot.
+
+    Uses the production pick (identity.entity_for_isin over fw._isin_windows), so
+    every migrated consumer is covered by construction; per-consumer fan-out is
+    guarded by the fixture tests in test_w1_assembly_prep.py. Fails on the old
+    snapshot (no window columns / no reused ISINs), passes on truth_2026-12-12+.
+    """
+    import pandas as pd
+
+    from reality_engine.identity import entity_for_isin
+    from reality_engine.research import factor_weights as fw
+
+    cols = {r[0] for r in snap.execute(
+        "SELECT column_name FROM information_schema.columns WHERE table_name = 'isin_entity'").fetchall()}
+    assert {"valid_from", "valid_to"} <= cols, (
+        "F40 r3: isin_entity has no valid_from/valid_to -- shared pick cannot run")
+    windows = fw._isin_windows(snap)
+    reused = {isin for isin, segs in windows.items() if len(segs) > 1}
+    assert reused, "F40 r3: no reused ISINs in snapshot windows -- guard needs the segment snapshot"
+    filings = snap.execute(
+        "SELECT trading_isin, known_at_utc FROM results_key "
+        "WHERE trading_isin IN (SELECT isin FROM isin_entity "
+        "GROUP BY isin HAVING count(DISTINCT entity_id) > 1) AND known_at_utc IS NOT NULL").df()
+    days = fw.ist_date(filings["known_at_utc"])
+    picked = [entity_for_isin(windows, isin, day) for isin, day in zip(filings["trading_isin"], days)]
+    blind = snap.execute(
+        "SELECT count(*) FROM results_key r JOIN isin_entity w ON w.isin = r.trading_isin "
+        "WHERE r.trading_isin IN (SELECT isin FROM isin_entity "
+        "GROUP BY isin HAVING count(DISTINCT entity_id) > 1) AND r.known_at_utc IS NOT NULL").fetchone()[0]
+    assert all(p is not None for p in picked), "F40 r3: a reused-ISIN filing picked no segment"
+    assert len(picked) == len(filings), (
+        f"F40 r3: shared pick gave {len(picked)} rows for {len(filings)} filings (fan-out)")
+    assert blind > len(filings), f"F40 r3: date-blind join gives {blind} rows for {len(filings)} (want fan-out shown)"
+    assert len(set(picked)) >= 2, "F40 r3: reused filings land on one segment only -- windows not disjoint in data"

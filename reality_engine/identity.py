@@ -118,16 +118,26 @@ def segment_windows(rows) -> dict:
             for isin, segs in by_isin.items()}
 
 
-def entity_for_isin(windows: dict, isin, day) -> str | None:
-    """The segment entity of ``isin`` on ``day`` -- the one time-aware pick (T-307 r2).
+def entity_for_isin(windows: dict, isin, day, *, dateless: str = "earliest") -> str | None:
+    """The segment entity of ``isin`` on ``day`` -- the one time-aware pick (T-307 r2/r3).
 
     A reused ISIN (two segment entities, disjoint windows) maps to the segment whose window
     holds the day. With disjoint windows that is the segment with the greatest
     ``valid_from <= day``; before the first window that is none, so the first segment wins,
     and in a gap between windows the earlier segment (the one that ended) still has the
-    greatest ``valid_from <= day``. A missing day picks the earliest segment. An ISIN with
-    one segment always picks it, whatever the day -- identical to the date-blind map.
+    greatest ``valid_from <= day``. An ISIN with one segment always picks it, whatever the
+    day -- identical to the date-blind map.
+
+    ``dateless`` says what a missing day means, for rows that carry no usable date at all
+    (labels, name lookups): ``"earliest"`` (the r2 panel default) picks the first segment,
+    ``"latest"`` picks the last segment. Dateless *labels* (T-307 r3) call this with
+    ``day`` = the label's source date when one exists and ``dateless="latest"``: the label
+    then lands on the segment whose window holds its source date, else on the latest
+    segment -- deterministic, never merge order. Dated rows (filings, trades, events)
+    always pass their real date and keep the default.
     """
+    if dateless not in ("earliest", "latest"):
+        raise ValueError(f"dateless must be 'earliest' or 'latest', got {dateless!r}")
     segs = windows.get(str(isin)) if isin else None
     if not segs:
         return None
@@ -135,7 +145,7 @@ def entity_for_isin(windows: dict, isin, day) -> str | None:
         return segs[0][2]
     when = _as_date(day)
     if when is None:
-        return segs[0][2]
+        return segs[-1][2] if dateless == "latest" else segs[0][2]
     chosen = segs[0][2]
     for valid_from, _valid_to, entity_id in segs:
         if valid_from is None or valid_from <= when:

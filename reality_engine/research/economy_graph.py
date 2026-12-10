@@ -43,6 +43,7 @@ import duckdb
 import numpy as np
 import pandas as pd
 
+from reality_engine.identity import entity_for_isin, isin_entity_windows_sql, segment_windows
 from reality_engine.pilot3.order_wins import parse as parse_order_win
 from reality_engine.research.build_run import BuildRun
 from reality_engine.research.silo_holdings import (
@@ -228,9 +229,13 @@ class SymbolResolver:
                     {"isin": str(r.isin), "first": r.first_date, "last": r.last_date})
         self.isin_to_entity: dict[str, str] = {}
         if isin_entity is not None and not isin_entity.empty:
-            for r in isin_entity.itertuples(index=False):
-                if pd.notna(r.isin) and pd.notna(r.entity_id):
-                    self.isin_to_entity[str(r.isin)] = str(r.entity_id)
+            # Dateless graph identity (T-307 r3): latest segment per ISIN via the
+            # shared pick -- deterministic, never row iteration order.
+            _vf = isin_entity["valid_from"] if "valid_from" in isin_entity else [None] * len(isin_entity)
+            _vt = isin_entity["valid_to"] if "valid_to" in isin_entity else [None] * len(isin_entity)
+            wins = segment_windows(zip(isin_entity["isin"], isin_entity["entity_id"], _vf, _vt))
+            self.isin_to_entity = {str(isin): entity_for_isin(wins, isin, None, dateless="latest")
+                                   for isin in wins}
         self.symbol_to_isins = {s: {c["isin"] for c in cs} for s, cs in self.by_symbol.items()}
 
     def resolve_symbol(self, symbol, at=None) -> str | None:
@@ -560,7 +565,7 @@ def build_graph(snapshot: Path, equity_db: Path | None, w4_dir: Path | None,
     src = duckdb.connect(str(snapshot), read_only=True)
     stats: dict = {}
     try:
-        ie = src.execute("SELECT isin, entity_id FROM isin_entity").df() \
+        ie = src.execute(isin_entity_windows_sql(src)).df() \
             if _has_table_snap(src, "isin_entity") else pd.DataFrame(columns=["isin", "entity_id"])
         ent = src.execute("SELECT entity_id, latest_isin, latest_symbol FROM entity").df() \
             if _has_table_snap(src, "entity") else pd.DataFrame()
@@ -583,6 +588,8 @@ def build_graph(snapshot: Path, equity_db: Path | None, w4_dir: Path | None,
         ie = ie[ie["entity_id"].isin(keep_ents)]
     isins = set(ie["isin"])
     resolver = SymbolResolver(windows, ie)
+    # One graph node per ISIN (dateless identity): keep the latest segment's row (r3).
+    ie = ie[ie["entity_id"].astype(str) == ie["isin"].astype(str).map(resolver.isin_to_entity)].copy()
     labels = sector_labels(
         src, isins, equity_db=equity_db,
         extra_industry_csv=(DEFAULT_EXTRA_INDUSTRY_CSV if DEFAULT_EXTRA_INDUSTRY_CSV.is_file() else None),

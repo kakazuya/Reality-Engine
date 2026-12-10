@@ -552,7 +552,9 @@ def connect(snapshot: Path, memory_limit: str = "2GB", threads: int = 2) -> duck
 
 def _isin_entity(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
     """Date-blind (isin, entity_id) map. A reused ISIN has one row per segment entity here;
-    dated consumers must use ``_attach_entity`` instead so a filing lands on one segment."""
+    dated consumers must use ``_attach_entity`` instead so a filing lands on one segment,
+    and dateless label consumers must use ``_attach_entity(..., date_col=<source date or
+    None>, dateless='latest')`` (T-307 r3) -- never merge this map date-blind."""
     return con.execute(isin_entity_sql(con)).df()
 
 
@@ -562,18 +564,80 @@ def _isin_windows(con: duckdb.DuckDBPyConnection) -> dict:
     return segment_windows(zip(rows["isin"], rows["entity_id"], rows["valid_from"], rows["valid_to"]))
 
 
+def _windows_from_map(map_df: pd.DataFrame) -> dict:
+    """Segment windows from an (isin, entity_id[, valid_from, valid_to]) frame.
+
+    Frames without window columns (legacy fixtures/callers) get open windows: a
+    single-segment ISIN still picks its only entity, and a reused ISIN picks
+    deterministically (see identity.entity_for_isin) instead of fanning out.
+    """
+    valid_from = map_df["valid_from"] if "valid_from" in map_df else [None] * len(map_df)
+    valid_to = map_df["valid_to"] if "valid_to" in map_df else [None] * len(map_df)
+    return segment_windows(zip(map_df["isin"], map_df["entity_id"], valid_from, valid_to))
+
+
+def _panel_isin_windows(panel: pd.DataFrame) -> dict:
+    """Segment windows from a panel's own (isin, entity_id, date) rows (T-307 r3).
+
+    The panel is already segment-resolved per row, so each (isin, entity) pair's
+    min/max panel date is that segment's window *in the panel*. Extra-feature
+    frames keyed by isin pick their segment through this map instead of a
+    dateless modal-isin dict (whose reused-ISIN winner was row-count order).
+    """
+    if not {"isin", "entity_id", "date"} <= set(panel.columns):
+        return {}
+    sub = panel.dropna(subset=["isin", "entity_id", "date"]).copy()
+    if sub.empty:
+        return {}
+    sub["isin"] = sub["isin"].astype(str)
+    sub["entity_id"] = sub["entity_id"].astype(str)
+    sub["_d"] = pd.to_datetime(sub["date"], errors="coerce")
+    sub = sub.dropna(subset=["_d"])
+    g = sub.groupby(["isin", "entity_id"], sort=False)["_d"].agg(["min", "max"]).reset_index()
+    # A segment's first panel row is the month-end on/after its start, so a known_at
+    # during that first month precedes min(date); widen valid_from by 31d so such
+    # rows pick the new segment instead of falling into the earlier segment's gap.
+    return segment_windows(zip(g["isin"], g["entity_id"], g["min"] - pd.Timedelta(days=31), g["max"]))
+
+
+def _attach_entity_df(df: pd.DataFrame, windows: dict, *, isin_col: str,
+                      day_col: str | None = None, how: str = "left",
+                      out_col: str = "entity_id", dateless: str = "earliest") -> pd.DataFrame:
+    """Map each row to its segment entity by (isin, IST day) from a windows dict.
+
+    ``day_col`` holds IST calendar dates (session/avail dates, IST days) or None for
+    dateless rows. Use ``_attach_entity`` instead when the date is a UTC instant
+    (``known_at_utc``) and a snapshot connection is at hand -- this helper is for
+    callers that already carry an isin_entity frame. Row count never fans out:
+    a reused ISIN's row lands on exactly one segment (identity.entity_for_isin).
+    """
+    if day_col:
+        days = pd.to_datetime(df[day_col], errors="coerce")
+    else:
+        days = pd.Series([None] * len(df), index=df.index, dtype=object)
+    picked = [entity_for_isin(windows, isin, day, dateless=dateless)
+              for isin, day in zip(df[isin_col], days)]
+    out = df.assign(**{out_col: picked})
+    if how == "inner":
+        out = out.loc[[e is not None for e in picked]].reset_index(drop=True)
+    return out
+
+
 def _attach_entity(df: pd.DataFrame, con: duckdb.DuckDBPyConnection, *, isin_col: str,
-                   date_col: str | None, how: str = "left", out_col: str = "entity_id") -> pd.DataFrame:
+                   date_col: str | None, how: str = "left", out_col: str = "entity_id",
+                   dateless: str = "earliest") -> pd.DataFrame:
     """Map each row to its segment entity by (isin, filing date) -- the T-307 r2 time-aware merge.
 
     The day is the IST calendar date of ``date_col`` (known_at_utc values are UTC instants;
     segment windows are IST trading dates). ``how='left'`` keeps unmapped rows with a NULL
     entity; ``how='inner'`` drops them. Row count never fans out: a reused ISIN's filing
     lands on exactly the segment whose window holds its date (identity.entity_for_isin).
+    ``date_col=None`` + ``dateless='latest'`` is the dateless-label rule (T-307 r3):
+    the segment whose window holds the label's source date, else the latest segment.
     """
     windows = _isin_windows(con)
     days = ist_date(df[date_col]) if date_col else pd.Series([None] * len(df), index=df.index)
-    picked = [entity_for_isin(windows, isin, day)
+    picked = [entity_for_isin(windows, isin, day, dateless=dateless)
               for isin, day in zip(df[isin_col], days)]
     out = df.assign(**{out_col: picked})
     if how == "inner":
@@ -868,9 +932,27 @@ def build_ownership(con: duckdb.DuckDBPyConnection, cal: pd.DataFrame) -> tuple[
     return promoter, insider
 
 
+# Source-date columns a sector label may carry, best first (T-307 r3 dateless rule).
+_SECTOR_DATE_COLS = ("known_at", "effective_from", "fetched_at")
+
+
 def build_sectors(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
-    ind = con.execute("SELECT isin, sector FROM company_industry WHERE sector IS NOT NULL").df()
-    out = ind.merge(_isin_entity(con), on="isin", how="inner").drop_duplicates("entity_id")
+    """(entity_id, sector) from company_industry labels -- dateless-label rule (T-307 r3).
+
+    A label belongs to the segment whose window holds the label's source date
+    (``known_at``/``effective_from``/``fetched_at`` when the table carries one),
+    else to the LATEST segment of its ISIN -- deterministic, never merge order.
+    A reused ISIN therefore labels exactly one segment here instead of whichever
+    segment the date-blind merge happened to emit first per entity.
+    """
+    cols = {r[0] for r in con.execute(
+        "SELECT column_name FROM information_schema.columns WHERE table_name = 'company_industry'").fetchall()}
+    date_col = next((c for c in _SECTOR_DATE_COLS if c in cols), None)
+    sel = "isin, sector" + (f", {date_col}" if date_col else "")
+    ind = con.execute(f"SELECT {sel} FROM company_industry WHERE sector IS NOT NULL").df()
+    out = _attach_entity(ind, con, isin_col="isin", date_col=date_col,
+                         how="inner", dateless="latest")
+    out = out.drop_duplicates("entity_id")
     return out[["entity_id", "sector"]]
 
 

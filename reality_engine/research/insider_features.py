@@ -30,6 +30,9 @@ import duckdb
 import numpy as np
 import pandas as pd
 
+from reality_engine.identity import isin_entity_windows_sql
+from reality_engine.research.factor_weights import _attach_entity_df, _windows_from_map, ist_date
+
 IST_OFFSET = pd.Timedelta(hours=5, minutes=30)
 SESSION_CLOSE_IST = pd.Timedelta(hours=15, minutes=30)
 PROMOTER_GROUPS = ("promoter", "promoter_group")
@@ -168,7 +171,9 @@ def map_symbol_to_entity(rows: pd.DataFrame, windows: pd.DataFrame,
     m = rows.merge(w, on="symbol", how="left", suffixes=("", "_w"))
     ok = m["first_date"].notna() & (m["known_day"] >= m["first_date"]) & (m["known_day"] <= m["last_date"])
     m = m[ok].sort_values(["idx", "last_date", "isin"]).drop_duplicates("idx", keep="last")
-    m = m.merge(isin_entity, on="isin", how="left")
+    # Time-aware (T-307 r3): segment whose window holds known_day; no fan-out.
+    m = _attach_entity_df(m, _windows_from_map(isin_entity), isin_col="isin",
+                          day_col="known_day", how="left")
     return m
 
 
@@ -240,7 +245,7 @@ def load_windows_and_entities(con) -> tuple[pd.DataFrame, pd.DataFrame]:
     windows["last_date"] = pd.to_datetime(windows["last_date"], errors="coerce")
     windows = windows.groupby(["symbol", "isin"], as_index=False).agg(
         first_date=("first_date", "min"), last_date=("last_date", "max"))
-    entities = con.execute("SELECT isin, entity_id FROM isin_entity").df()
+    entities = con.execute(isin_entity_windows_sql(con)).df()
     return windows, entities
 
 
@@ -328,7 +333,10 @@ def load_pit_xbrl(con, entities) -> pd.DataFrame:
     ev["known_at"] = pd.to_datetime(
         ev["xml_file"].map(filing_by_file["known_at_utc"].to_dict()), errors="coerce")
     ev["app_id"] = ev["xml_file"].map(filing_by_file["app_id"].to_dict()).astype(str)
-    ev = ev.merge(entities, on="isin", how="inner")
+    # Time-aware (T-307 r3): segment whose window holds the filing IST day; no fan-out.
+    ev["_ist_day"] = ist_date(ev["known_at"])
+    ev = _attach_entity_df(ev, _windows_from_map(entities), isin_col="isin",
+                           day_col="_ist_day", how="inner")
     out = pd.DataFrame({
         "entity_id": ev["entity_id"], "isin": ev["isin"],
         "symbol_src": ev["xml_file"].map(filing_by_file["symbol"].to_dict()),
@@ -412,7 +420,11 @@ def load_bse_insider(con, entities) -> pd.DataFrame:
     parsed = pd.json_normalize(raw["raw_json"].map(lambda s: json.loads(s) if isinstance(s, str) else {}))
     for ours, theirs in _BSE_KEYS.items():
         raw[ours] = parsed[theirs] if theirs in parsed else np.nan
-    raw = raw.merge(entities, on="isin", how="inner")
+    # Time-aware (T-307 r3): segment whose window holds the depository credit date
+    # (the only date these rows carry); no fan-out onto both segments.
+    raw["_acq"] = parse_bse_acq_date(raw["acq_date"])
+    raw = _attach_entity_df(raw, _windows_from_map(entities), isin_col="isin",
+                            day_col="_acq", how="inner")
     def txn(row):
         t = str(row.get("txn_raw") or "")
         mode = str(row.get("mode") or "")
@@ -423,7 +435,7 @@ def load_bse_insider(con, entities) -> pd.DataFrame:
         if t == "Invocation":
             return classify_txn("Pledge Invoke", "Invocation of pledge")
         return classify_txn(t, mode)
-    acq = parse_bse_acq_date(raw["acq_date"])
+    acq = raw["_acq"]
     out = pd.DataFrame({
         "entity_id": raw["entity_id"], "isin": raw["isin"], "symbol_src": np.nan,
         "person": raw["person"], "person_norm": raw["person"].map(norm_person),

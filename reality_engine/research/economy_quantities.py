@@ -31,8 +31,9 @@ import numpy as np
 import pandas as pd
 
 from reality_engine.db.readonly import connect_ro
-from reality_engine.identity import isin_entity_sql
+from reality_engine.identity import entity_for_isin, isin_entity_windows_sql
 from reality_engine.pilot3 import order_wins
+from reality_engine.research import factor_weights as fw
 from reality_engine.research.build_run import BuildRun
 
 MIN_REV_INR = 1e5          # ratios need |revenue| >= Rs 1 lakh (brief guard)
@@ -232,7 +233,8 @@ def _has_table(con, name: str) -> bool:
 
 
 def _entity_map(con) -> pd.DataFrame:
-    return con.execute(isin_entity_sql(con)).df()
+    """(isin, entity_id, valid_from, valid_to) segment windows (T-307 r3)."""
+    return con.execute(isin_entity_windows_sql(con)).df()
 
 
 def read_panel_universe(panel_path: Path, limit_entities: int | None) -> tuple[pd.DataFrame, pd.DatetimeIndex]:
@@ -292,8 +294,8 @@ def _load_results(con) -> pd.DataFrame:
     for c in ("purchase_stock", "changes_inv", "capex_ppe", "inventories"):
         if c not in df:
             df[c] = np.nan
-    ent = _entity_map(con)
-    df = df.merge(ent, on="isin", how="left")
+    # Time-aware (T-307 r3): segment whose window holds known_at_utc; no fan-out.
+    df = fw._attach_entity(df, con, isin_col="isin", date_col="known_at_utc", how="left")
     df = df.dropna(subset=["entity_id", "period_end", "known_at_utc"]).copy()
     df["entity_id"] = df["entity_id"].astype(str)
     df["basis"] = np.where(df["consolidated"].astype("string").eq("Consolidated"), "Consolidated",
@@ -341,7 +343,9 @@ def _load_ar_trade(con, ent: pd.DataFrame) -> pd.DataFrame:
                  np.where(cat.eq("exports") & item.str.contains("export", regex=True), "export",
                           np.where(cat.eq("customer_concentration"), "customer", ""))))
     df = df[df["side"].ne("") | df["share"].notna()].copy()
-    df = df.merge(ent, on="isin", how="inner")
+    # Time-aware (T-307 r3): segment whose window holds known_at_utc; no fan-out.
+    # ``ent`` is kept in the signature for callers; the pick reads windows from ``con``.
+    df = fw._attach_entity(df, con, isin_col="isin", date_col="known_at_utc", how="inner")
     df["entity_id"] = df["entity_id"].astype(str)
     return df.sort_values(["entity_id", "fiscal_year", "known_at"]).reset_index(drop=True)
 
@@ -524,7 +528,8 @@ def load_capacity_volume(con, ent: pd.DataFrame, universe_entities: set[str], ru
                                      "src_row", "derivation_method"])
     all_df = pd.concat(frames, ignore_index=True, sort=False)
     all_df = all_df.dropna(subset=["isin", "known_at"]).copy()
-    all_df = all_df.merge(ent, on="isin", how="inner")
+    # Time-aware (T-307 r3): segment whose window holds known_at; no fan-out.
+    all_df = fw._attach_entity(all_df, con, isin_col="isin", date_col="known_at", how="inner")
     all_df["entity_id"] = all_df["entity_id"].astype(str)
     if universe_entities:
         all_df = all_df[all_df["entity_id"].isin(universe_entities)].copy()
@@ -555,7 +560,18 @@ def build_order_book(con, ent: pd.DataFrame, universe_entities: set[str], run_id
                      "src_doc": str(src_doc or ""), "src_page": src_page, "src_row": src_row,
                      "derivation_method": "order/PIT rules in module docstring; outliers >5e5 cr excluded, court/tax excluded"})
 
-    ent_map = dict(zip(ent["isin"].astype(str), ent["entity_id"].astype(str)))
+    # Time-aware (T-307 r3): each dated row picks the segment whose window holds its
+    # known_at_utc IST day; a reused ISIN never lands on both segments. ``ent`` (the
+    # windows frame from _entity_map) is the fallback source when con has no windows.
+    windows = fw._windows_from_map(ent) if ent is not None and len(ent) else fw._isin_windows(con)
+    all_ents = {e for segs in windows.values() for _vf, _vt, e in segs}
+
+    def ent_for(isin, known):
+        if not isin or str(isin) not in windows:
+            return None
+        day = fw.ist_date(pd.Series([known])).iloc[0] if pd.notna(known) else None
+        return entity_for_isin(windows, str(isin), day)
+
     if _has_table(con, "ar_facts"):
         df = con.execute(
             """SELECT isin, doc_id, page, item, value, unit, known_at_utc FROM ar_facts
@@ -564,7 +580,7 @@ def build_order_book(con, ent: pd.DataFrame, universe_entities: set[str], run_id
             v = money_to_cr(r.value, r.unit)
             if v is None or is_order_outlier(v):
                 continue
-            e = ent_map.get(str(r.isin))
+            e = ent_for(str(r.isin), r.known_at_utc)
             if e and (not universe_entities or e in universe_entities):
                 add(e, r.isin, r.known_at_utc, "backlog_ar", v, None, None, r.item,
                     "ar_facts", r.doc_id, r.page, None)
@@ -585,7 +601,7 @@ def build_order_book(con, ent: pd.DataFrame, universe_entities: set[str], run_id
                     usd = None
             if v is not None and is_order_outlier(v):
                 continue
-            e = ent_map.get(str(r.isin))
+            e = ent_for(str(r.isin), r.known_at_utc)
             if e and (not universe_entities or e in universe_entities) and (v is not None or usd is not None):
                 add(e, r.isin, r.known_at_utc, "backlog_cc", v, usd, None, r.statement,
                     "cc_items", r.doc_id, None, None)
@@ -596,7 +612,7 @@ def build_order_book(con, ent: pd.DataFrame, universe_entities: set[str], run_id
         for r in df.itertuples(index=False):
             if is_order_outlier(r.value_cr):
                 continue
-            e = ent_map.get(str(r.isin))
+            e = ent_for(str(r.isin), r.known_at_utc)
             if e and (not universe_entities or e in universe_entities):
                 add(e, r.isin, r.known_at_utc, "inflow_tg", float(r.value_cr), None,
                     r.duration_months, r.description, "tg_orders", r.order_id, None, None)
@@ -640,7 +656,7 @@ def build_order_book(con, ent: pd.DataFrame, universe_entities: set[str], run_id
             sc_raw = "" if pd.isna(r.SCRIP_CD) else str(r.SCRIP_CD).strip().removesuffix(".0").lstrip("0")
             sym_raw = "" if pd.isna(r.symbol) else str(r.symbol).strip().upper()
             isin = scrip_to_isin.get(sc_raw) or sym_to_isin.get(sym_raw)
-            e = ent_map.get(isin) if isin else (sym_raw if sym_raw in ent_map.values() else None)
+            e = ent_for(isin, r.known_at_utc) if isin else (sym_raw if sym_raw in all_ents else None)
             if not e or (universe_entities and e not in universe_entities):
                 continue
             try:

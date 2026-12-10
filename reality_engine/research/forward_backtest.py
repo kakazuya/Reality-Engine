@@ -33,13 +33,14 @@ import numpy as np
 import pandas as pd
 
 from reality_engine.harness.stats import bh_fdr, student_p
-from reality_engine.identity import isin_entity_sql
 from reality_engine.processing import trading_limits as tl
 from reality_engine.research.factor_weights import (
     BENCHMARK,
     IST,
     MIN_HISTORY_SESSIONS,
     MIN_VALUE_CRORE,
+    _attach_entity,
+    build_sectors as _fw_build_sectors,
     newey_west_tstat,
     pit_sessions,
     spearman_ic,
@@ -356,13 +357,8 @@ def build_technicals_from_duckdb(
     rebal_dates = set(
         pd.to_datetime(con.execute("SELECT date FROM t260_rebal ORDER BY date").df()["date"])
     )
-    sectors = con.execute(
-        f"""SELECT p.entity_id, any_value(ci.sector) AS sector
-           FROM ({isin_entity_sql(con)}) p
-           JOIN company_industry ci ON ci.isin = p.isin
-           WHERE ci.sector IS NOT NULL
-           GROUP BY 1"""
-    ).df()
+    # Dateless labels (T-307 r3): fw.build_sectors applies source-date-or-latest rule.
+    sectors = _fw_build_sectors(con)
     entities = [
         r[0]
         for r in con.execute(
@@ -2932,12 +2928,13 @@ def flag_split_between_filing_and_rebal(
     acts["ex_date"] = pd.to_datetime(acts["ex_date"]).dt.normalize()
 
     filings = con.execute(
-        f"""WITH isin_ent AS ({isin_entity_sql(con)})
-           SELECT ie.entity_id, CAST(r.period_end AS DATE) AS period_end, r.known_at_utc
+        """SELECT r.trading_isin, CAST(r.period_end AS DATE) AS period_end, r.known_at_utc
            FROM results_key r
-           JOIN isin_ent ie ON ie.isin = r.trading_isin
            WHERE r.period_end IS NOT NULL AND r.known_at_utc IS NOT NULL"""
     ).df()
+    # Time-aware (T-307 r3): segment whose window holds known_at_utc; no fan-out.
+    filings = _attach_entity(filings, con, isin_col="trading_isin",
+                             date_col="known_at_utc", how="inner")
     if filings.empty:
         return pd.Series(False, index=panel.index)
 
