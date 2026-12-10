@@ -105,7 +105,7 @@ about 150 KB compressed text per report on T-303's measure, so the full
 run is roughly 6-7 GB — total queried stores stay near 110 GB, far under
 the 300 GB cap.
 
-## AR vLLM extraction (T-312, W8 item 4)
+## AR vLLM extraction (T-313, W8 item 4)
 
 Shivam approved the remaining Colab units (about 120 of 199, A100, expiring
 13 Dec 2026) for an open-weight model over the 2010-2020 AR texts, as the free
