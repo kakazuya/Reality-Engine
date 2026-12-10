@@ -303,3 +303,27 @@ Findings:
 2. **Month-end insider + surprise (P9a) is the strongest 2024-25 book tested** (+23.3% a year, all five indices beaten, worst fall -12.1%) and beats all five over 2021-25, but it is weaker than v1 in 2021-23.
 3. **The event sleeve fills on a first-come basis**: with 10 slots and about 700 qualifying events a year it entered only 167 of 3,532 and skipped 2,562 because it was full, so it held early reporters rather than the strongest surprises. That design, fixed in advance, was not changed after the run.
 4. Every v2 family so far shows the same split: what wins the 2021-23 rally (insider conviction, forecast growth) fades in 2024-25, and what holds in 2024-25 (surprise against the forecaster) lags the 2021-23 rally. v1 remains the only book that passed both halves, and it failed 2026.
+
+## Plan 10 (pre-registered 10 Dec 2026, before any run): ranked event entry and regime diversification
+
+Same data, frame and decision rule as Plan 9 (`truth_2026-12-11`, `panel_2026-12-11`; NIFTY 500 200-day all-cash gate; staged 2%; decide on learn 2021-23 = beats all five and worst fall within -16.4%; then check 2024-25; 2021-25 reported; every run counted; nothing changed after a run).
+
+- **P10a ranked event sleeve** (mechanism fix for P9c's first-come fill; needs an engine option, built and checked before the run): 50% insider conviction (top 10, month-end) + 50% event sleeve on R3 surprise, entered in **results-season batches**. Season for quarter end Q: results with `known_at` in (Q, Q + 45 days] for June, September and December quarters and (Q, Q + 60 days] for March quarters (the SEBI filing deadlines). On the first trading session after the season closes, rank that season's surprises (only events whose `known_at` falls in the season, known by then), and fill the sleeve's 10 slots from the top among eligible names (eligibility at the month-end strictly before the entry session). Slots are 10 and the planned hold is 63 trading sessions as in P9c; the previous batch's positions that are still open at the next batch entry are exited at that entry session (so a batch is never blocked by the one before). Equal split of the sleeve's capital; no top-fifth threshold (the rank does the selecting).
+- **P10b regime blend**: a fixed 50/50 blend of v1 (insider conviction, top 20) and P9a (insider top 10 + R3 top 10), with monthly target weights summed: sleeves insider top 20 at 50%, insider top 10 at 25%, R3 top 10 at 25% (a name in both insider sleeves holds both weights). No switching rule.
+- **P10c** = P10b + E1 volatility targeting (0.1735, 60).
+
+## Standing note: we have tested only two market regimes (written 10 Dec 2026)
+
+Every v2 result so far rests on 2021-23 (a broad small and mid-cap rally) and 2024-25 (a narrower, choppier market), and v1's blind 2026 run added a third, V-shaped year that it failed. Signals that win one regime fade in the other (Plans 7-9). The 2016-2020 period adds the 2018-19 small-cap fall and the 2020 crash and recovery; the 2010-2015 history adds more. Testing across them needs these inputs back to at least 2016 (what the stores hold now in brackets):
+
+| Family | Needs back to 2016 | Held now | Owner |
+|---|---|---|---|
+| v1 insider conviction (W3-0205), insider sleeves of P9/P10 | insider trades (NSE, BSE), prices, ADV, market cap, the NIFTY 500 TRI for the gate | NSE insider from 2015-11, BSE insider 2017-02..2022-07, prices from 2010; NIFTY 500 / Midcap 150 / Smallcap 250 TRI only from 2019-01 (holdout used a Sensex gate) | W1 (index TRI back to 2016), W4 |
+| Forecaster books (D3, Plans 7, 8: R1, R2) | W2 predictions from 2016, which need quarterly results, annual reports, decks and calls from about 2013 for training history and year-on-year inputs | W2 predictions from 2021-01; results from 2017-06; annual-report facts from 2019-07; deck facts from 2021-01 | W2 (history extension), W8 (annual-report text and open-model extraction), W4 |
+| R3 surprise against the forecaster (Plans 8-10) | W2 predictions and realised targets with results dates from 2016 | from 2021-01 | W2 |
+| Event features (order wins, fund raises, adverse filings; W3-0194..0204) | BSE announcements from 2016 | from 2020-01 | W4 backfill |
+| W7 quantities (order book, capacity use) | annual-report and deck facts from 2016 | 2019-07 / 2021-01 | W8, W7 |
+| Composite segment gate (E2) and Midcap/Smallcap gates | NIFTY Midcap 150 and Smallcap 250 TRI from 2016 | from 2019-01 | W1 |
+| Volatility targeting (E1) | Sensex TRI | from 2010 (enough) | none |
+
+Priority for cross-regime tests: (1) NIFTY 500, Midcap 150 and Smallcap 250 TRI back to 2016 (cheap; unblocks every gate test in the 2018-19 fall); (2) BSE insider coverage after 2022-07 and before 2017-02; (3) W2 predictions back to 2016 (largest; unblocks the forecaster, R3 and Plan 9-10 holdouts).
