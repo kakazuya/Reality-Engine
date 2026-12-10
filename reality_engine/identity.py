@@ -22,7 +22,7 @@ def current_isins(rows) -> dict[str, str]:
     """``rows`` of (isin, first_date, last_date) from symbol_isin_history -> {issuer: current ISIN}."""
     best: dict[str, tuple[str, str, str]] = {}
     for isin, first, last in rows:
-        if not isin:
+        if _missing(isin):
             continue
         key = (str(last), str(first), isin)
         if key > best.get(isin[:7], ("", "", "")):
@@ -109,13 +109,23 @@ def segment_windows(rows) -> dict:
     """
     by_isin: dict[str, set] = {}
     for isin, entity_id, valid_from, valid_to in rows:
-        if not isin or not entity_id:
+        if _missing(isin) or _missing(entity_id):
             continue
         by_isin.setdefault(str(isin), set()).add((entity_id, _as_date(valid_from), _as_date(valid_to)))
     from datetime import date as _date
     return {isin: tuple(sorted(((vf, vt, ent) for ent, vf, vt in segs),
                                 key=lambda s: (s[0] or _date.min, s[2])))
             for isin, segs in by_isin.items()}
+
+
+def _missing(value) -> bool:
+    """True for None, NaN, pandas NA/NaT and the empty string (pandas NA has no truth value)."""
+    if value is None:
+        return True
+    try:
+        return bool(value != value) or str(value) == ""
+    except TypeError:          # pd.NA: comparisons return NA, whose bool() raises
+        return True
 
 
 def entity_for_isin(windows: dict, isin, day, *, dateless: str = "earliest") -> str | None:
@@ -138,7 +148,7 @@ def entity_for_isin(windows: dict, isin, day, *, dateless: str = "earliest") -> 
     """
     if dateless not in ("earliest", "latest"):
         raise ValueError(f"dateless must be 'earliest' or 'latest', got {dateless!r}")
-    segs = windows.get(str(isin)) if isin else None
+    segs = None if _missing(isin) else windows.get(str(isin))
     if not segs:
         return None
     if len(segs) == 1:

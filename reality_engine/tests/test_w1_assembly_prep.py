@@ -482,3 +482,16 @@ def test_silo_fundamentals_results_transform_timed_no_fanout():
     assert len(rk) == 2  # 2 filings in -> 2 rows out (date-blind merge would emit 4)
     assert sorted(rk["entity_id"].astype(str)) == ["NEWSEG", "OLDSEG"]
 
+
+
+def test_entity_for_isin_missing_isin_values_return_none():
+    """pandas NA / NaN / None / '' ISINs map to no entity instead of raising (truth_2026-12-12 Silo B crash, 10 Dec)."""
+    import numpy as np
+    import pandas as pd
+    from reality_engine.identity import entity_for_isin, segment_windows
+    w = segment_windows([("INE117B01020", "OLD", None, "2021-12-13"), ("INE117B01020", "NEW", "2025-03-24", None),
+                         (pd.NA, "X", None, None), ("INE999A01011", pd.NA, None, None)])
+    assert set(w) == {"INE117B01020"}
+    for missing in (pd.NA, np.nan, None, ""):
+        assert entity_for_isin(w, missing, "2022-01-01") is None
+    assert entity_for_isin(w, "INE117B01020", pd.NA) == "OLD"
