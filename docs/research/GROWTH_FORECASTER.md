@@ -210,3 +210,45 @@ In the 13-source LOO table above, `insider_buying` adds `+0.0020` mean Rank-IC l
 - **`--start` / 2010 history:** both CLIs accept `--start` (default `2021-01-01`; `2010-01-01` works the day a panel reaches back). Not fed yet: the current panel starts 2019-01-31 and the W4 2010–2020 stores cover results/holdings/flows for 371 filers only, not the full PIT universe grid or the other eleven source groups — a results-only join would silently change the universe. Assessed 2026-12-10; rationale in `docs/COLAB.md`.
 - **Placebo batch (`placebo_batch.py`, `colab/placebo_books.json`):** N=1000 same-date-shuffle replications per book in one parquet per book, resumable per wave, joblib-parallel (fork shares EngineData on Linux; loky chunk-pickle fallback). Each replication is one `factor_loop.compute_placebos(draws=1, seed=...)` call — no maths reimplemented, same `pre_tax_cost_only` basis and caveats. Six books with spec hashes verified against post-mortems (W3-0115 `3f109b818db6`, W3-0169 `4b42721d696a`, W3-0170 `0983b77956f2`, W3-0171 `7e2b0a3f793e`, W3-0180 `696bac321127`, W3-0184 `7eef346ad8bc`). Colab builds EngineData from exported frames (`export_frames`: px cache + index closes + tax rules) so the 11 GB snapshot is never uploaded. Live/2026 windows refused; no ledger writes.
 - **Notebook:** `colab/forecaster_gpu.ipynb` (Drive copy in `InfoDiffusion_archive/colab/`), runtime A100, ~24–48 units estimated of the ~100 budgeted. How-to, resume and inputs: `docs/COLAB.md`. Local CPU smoke (tiny slice, all stages): pass; tests `test_growth_forecaster_gpu.py` + `test_placebo_batch.py` pass with the existing forecaster/attribution suites (25 passed).
+
+## Stability and stabilisers (`T-311`, written 2026-12-10 11:59 IST, before any grid run)
+
+Code: `reality_engine/research/forecaster_stability.py` (rank-stability measures, refit-noise and feature-swap churn decomposition, grid evaluation and the selection rule below) and opt-in stabilisers in `reality_engine/research/growth_forecaster.py`; tests `reality_engine/tests/test_forecaster_stability.py`. The default path of `growth_forecaster.py` (no stabiliser arguments) is unchanged; the stabilisers are keyword arguments plus CLI flags (`--n-seeds`, `--refit-avg`, `--score-smooth`, `--monotone`, `--min-history`, `--core-only`).
+
+### Stabiliser definitions (fixed before the grid)
+
+- `n_seeds` (bagging): average `n_seeds` ensemble fits per (fit-date, target); fit `s` uses `random_state = 42 + s`, an 80% row subsample without replacement seeded deterministically from (fit-date, target, `s`), for both the tree and Ridge legs. `n_seeds=1` is the original single fit.
+- `refit_avg` (`m`): at month `t`, average the scores of the fits made at `t, t-1, ..., t-m+1` (each fit still uses only rows with `known_date <=` its own fit date and `< 2026-01-01`; for 2026 months the last `m` pre-2026 fits are averaged). The prediction column uses the current fit's median/IQR mapping of the averaged score.
+- `score_smooth` (`m`): `score_*` at `t` is the mean of the model's own scores for that entity at `t, t-1, ..., t-m+1` (past scores only, NaN-aware; a NaN current score stays NaN). `pred_*` is unchanged.
+- `monotone`: HistGradientBoosting `monotonic_cst` only for these features, signs stated here in advance and never chosen from results: `+1` for trailing growth and surprise (`ttm_rev_yoy`, `ttm_pat_yoy_rec`, `q_rev_yoy`, `q_pat_yoy_rec`, `q2_rev_yoy`, `q2_pat_yoy_rec`, `rev_accel`, `pat_accel`, `q_rev_surprise_yoy`, `q_pat_surprise_yoy`, `pead_car_5d`) and for momentum (`mom_12_1`, `mom_6_1`, `mom_3_1`); `-1` for `vol_12m`. All other features (including `sector_code`/`size_code`) are unconstrained (`0`). Rationale stated in advance: higher trailing growth/surprise/momentum should not lower the forecast growth rank, and higher 12-month volatility should not raise it.
+- `min_history`: NaN `score_*` and `pred_*` for an entity at `t` with fewer than 4 distinct filed quarters (`period_end` values at or before `t`) or fewer than 12 months of panel presence with a finite price feature (`mom_12_1`/`vol_12m` where present, else panel rows) at or before `t`. A criterion whose source column is absent from the panel is skipped and documented in the run output.
+- `core_only`: exclude every source group except `results_history_surprises` and `price_momentum` (`sector_code`/`size_code` kept).
+
+### Selection rule (fixed here, before the grid; returns and backtests are never used)
+
+Choose on **2021-2023 only**, using forecast skill (Rank IC against the growth targets) and rank stability only. No return, backtest or ledger number is opened or computed for selection.
+
+1. Eligibility: mean Rank IC over the 6 targets on 2021-2023 is at least baseline minus 0.005, **and** the `rev_4q` IC drop versus baseline is at most 0.01, **and** the `pat_4q` IC drop versus baseline is at most 0.01.
+2. Among eligible configs, pick the highest mean consecutive top-50 overlap of `score_rev_4q` and `score_pat_4q` on 2021-2023 (mean of the two scores' mean overlaps).
+3. Ties (stability equal to 1e-12) go to the simpler config: lower `complexity` first, then earlier config id. `complexity = (number of stabilisers switched on) + (n_seeds-1) + (refit_avg-1) + (score_smooth-1)`, with `core_only`/`monotone`/`min_history` counting 1 each when on.
+
+Predeclared grid (at most 12 configs; fit-level runs use `--workers 4` on the 12-11 panel; `score_smooth`/`min_history` variants are post-processings of the same fits and are computed by the same helpers the CLI calls, so they are not refitted):
+
+| config | settings | complexity |
+|---|---|---:|
+| `baseline` | defaults | 0 |
+| `bag3` | `n_seeds=3` | 3 |
+| `refit3` | `refit_avg=3` | 3 |
+| `smooth3` | `score_smooth=3` on baseline | 3 |
+| `smooth6` | `score_smooth=6` on baseline | 6 |
+| `core` | `core_only=True` | 1 |
+| `core_smooth3` | `core_only=True`, `score_smooth=3` | 4 |
+| `monotone` | `monotone=True` | 1 |
+| `refit3_smooth3` | `refit_avg=3`, `score_smooth=3` | 5 |
+| `bag3_refit3` | `n_seeds=3`, `refit_avg=3` | 5 |
+| `min_history` | `min_history=True` on baseline | 1 |
+
+### Results (filled after the grid, using the rule above)
+
+Pending grid run.
+
