@@ -416,3 +416,7 @@ notebook runs it with `--start 2010-01-01` (set `FORECASTER_START`).
 The laptop's lid stays closed, so Colab jobs are driven from the PC (Perfect_Machine): `colab-mcp` is registered there for T3 agents (`C:/Users/warri/AppData/Roaming/Python/Python314/Scripts/uvx.exe`, same pinned commit), and switched off on the laptop. The Colab tab opens in the PC's default browser, which must be signed in to the Neo Google account. Notebooks write their results to the shared Drive folder; the laptop pulls them from Drive and builds its stores. Nothing is stored on the PC's SSD.
 
 Every MCP connection opens the same Colab "scratchpad" notebook, so all drivers share one notebook and one runtime: run one Colab job at a time, and change the runtime type only between jobs. On 10 Dec a runtime switch for one job stopped another job running in the same scratchpad.
+
+### Opening Colab in the Neo account (10 Dec 2026)
+
+`colab-mcp` opens the scratchpad with no account in the URL, so the browser used its first Google account instead of Neo. `reality_engine/scripts/colab_mcp_launcher.py` adds `?authuser=<COLAB_AUTHUSER>` (Neo is account 6 in the PC's browser) and then starts the server unchanged. The PC's T3 config runs `uv.exe run --no-project --with git+https://github.com/googlecolab/colab-mcp@b9ab3899e0f1fa493390b1fd6d54aa2e464ecdf1 python C:/Users/warri/Reality-Engine/reality_engine/scripts/colab_mcp_launcher.py` with `COLAB_AUTHUSER=6`. Test: `reality_engine/tests/test_colab_mcp_launcher.py`.
