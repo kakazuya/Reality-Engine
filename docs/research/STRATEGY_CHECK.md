@@ -318,7 +318,7 @@ engine's guard: the live spec's engine signature must match the locked
 record's `engine_signature`, and only one look per lock is allowed.
 
 `--window-start/--window-end` entirely before 2026-01-01 runs a
-fresh-cash research window with no lock (labelled `custom`). Blind-period windows (2010-2015, H1 2027) refuse in `run_check_windowed`/`compute_result`/`run_book` (`_refuse_blind_window`) unless `check_blind_lock` passes through `run_blind_check`/`--lock-file` (verified lock, matching `engine_signature`, exactly one logged blind look in that period; the 2027 look waits until the period ends). A window
+fresh-cash research window with no lock (labelled `custom`). Blind-period windows (2010-2015, H1 2027; periods defined once in `blind_periods.py`) refuse in `run_check_windowed`/`compute_result`/`run_book` (`_refuse_blind_window`) unless `check_blind_lock` passes through `run_blind_check`/`--lock-file` (verified lock, matching `engine_signature`, exactly one logged blind look in that period; the 2027 look waits until the period ends; a blind look never covers the 2026 live year, and blind looks never count toward the one 2026 look). `live_authorized`/`blind_authorized` are internal caller-settable flags (tests simulate the guarded paths by setting them); the no-look guarantee holds at the CLI and guarded-function level (`run_live_check`/`run_blind_check`) only — a direct caller who sets a flag bypasses the lock checks. A window
 touching 2026 without `--window live` is refused, as are `--window live`
 combined with `--window-start/--window-end`, a lone start or end date,
 `--first-signal in_window` with `--window live`, and `--index-history`

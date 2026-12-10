@@ -128,6 +128,8 @@ import duckdb
 import numpy as np
 import pandas as pd
 
+from reality_engine.research.blind_periods import BLIND_PERIODS, LIVE_YEAR
+
 CAPITAL_INR = 10_000_000.0
 HALF_COST = 0.0015
 ADV_MIN_INR = 5_000_000.0
@@ -145,13 +147,10 @@ WINDOWS: Dict[str, Tuple[str, str]] = {
     "prove": ("2021-01-01", "2025-12-31"),
 }
 LIVE_START = "2026-01-01"
-# Blind periods (Shivam ruling 10 Dec 2026, FACTOR_LOOP.md rule 7), mirrored
-# from the engine: a windowed recomputation overlapping one runs only after
-# the engine's one logged look for the lock in that period (check_blind_lock).
-BLIND_PERIODS: Tuple[Tuple[str, str], ...] = (
-    ("2010-01-01", "2015-12-31"),
-    ("2027-01-01", "2027-06-30"),
-)
+# Blind periods (Shivam ruling 10 Dec 2026, FACTOR_LOOP.md rule 7): a
+# windowed recomputation overlapping one runs only after the engine's one
+# logged look for the lock in that period (check_blind_lock). Defined once
+# in blind_periods.py and re-exported here (never copied).
 DEFAULT_LIVE_LOOKS = Path("D:/RealityEngine/objective/live_looks.jsonl")
 INDEX5: Tuple[str, ...] = (
     "NIFTY SMALLCAP 250", "BSE 250 SMALLCAP", "NIFTY MIDCAP 150",
@@ -2062,12 +2061,15 @@ def _total_return(navs: Sequence[float]) -> float:
 
 def _refuse_2026_window(lo: str, hi: str, label: Optional[str],
                         live_authorized: bool) -> None:
-    """Function-level live guard: a window touching 2026 (hi >= 2026-01-01,
-    or labelled live) computes only through the guarded live path, which
-    sets ``live_authorized`` after :func:`check_live_lock` passes."""
+    """Function-level live guard: a window overlapping the 2026 year (or
+    labelled live) computes only through the guarded live path, which
+    sets ``live_authorized`` after :func:`check_live_lock` passes. A
+    window entirely after 2026 is the blind guard's business, not this
+    one's (blind authorisation never sets ``live_authorized``)."""
     if live_authorized:
         return
-    if hi >= LIVE_START or label == "live":
+    lo, hi = str(lo)[:10], str(hi)[:10]
+    if label == "live" or (lo <= LIVE_YEAR[1] and hi >= LIVE_YEAR[0]):
         raise ValueError(
             f"refusing window {lo}..{hi}: it touches 2026; a 2026 window runs only "
             "through the guarded live path (verified lock with engine_signature, "
@@ -2088,10 +2090,19 @@ def _blind_period_label(period: Tuple[str, str]) -> str:
 def _refuse_blind_window(lo: str, hi: str, blind_authorized: bool) -> None:
     """Function-level blind guard (rule 7): a window overlapping a blind
     period computes only through the guarded blind path, which sets
-    ``blind_authorized`` after :func:`check_blind_lock` passes."""
+    ``blind_authorized`` after :func:`check_blind_lock` passes. A window
+    overlapping both a blind period and the 2026 live year refuses even
+    then: blind authorisation never covers 2026."""
+    lo_s, hi_s = str(lo)[:10], str(hi)[:10]
+    overlaps = _blind_overlaps(lo_s, hi_s)
+    if overlaps and lo_s <= LIVE_YEAR[1] and hi_s >= LIVE_YEAR[0]:
+        raise ValueError(
+            f"refusing window {lo_s}..{hi_s}: it overlaps blind period "
+            f"{_blind_period_label(overlaps[0])} and the 2026 live year "
+            f"{LIVE_YEAR[0]}..{LIVE_YEAR[1]}; a blind look covers blind periods "
+            "only — run windows touching 2026 through the live guard")
     if blind_authorized:
         return
-    overlaps = _blind_overlaps(str(lo)[:10], str(hi)[:10])
     if overlaps:
         raise ValueError(
             f"refusing window {str(lo)[:10]}..{str(hi)[:10]}: it overlaps blind period "
@@ -2139,10 +2150,12 @@ def compute_result(spec: CheckedSpec, panel: pd.DataFrame, market: Market,
     ``live_authorized`` is internal: only the verified live path sets it;
     ``blind_authorized`` likewise for the verified blind path."""
     if window is not None:
-        _refuse_2026_window(str(window[0])[:10], str(window[1])[:10],
-                            window_label, live_authorized)
+        # Blind first: a mixed blind+2026 window gets the blind refusal
+        # (blind authorisation never covers 2026) even when authorised.
         _refuse_blind_window(str(window[0])[:10], str(window[1])[:10],
                              blind_authorized)
+        _refuse_2026_window(str(window[0])[:10], str(window[1])[:10],
+                            window_label, live_authorized)
         return _compute_windowed_result(spec, panel, market, window,
                                         window_label or "custom",
                                         first_signal=first_signal,
@@ -2798,7 +2811,8 @@ def _count_live_looks(lock_id: str, live_looks: Path) -> int:
 
     Fail closed: a malformed line (not a JSON object with a string
     ``lock_id``) raises ValueError instead of being skipped, and lock ids
-    are compared exactly (no stripping, no coercion)."""
+    are compared exactly (no stripping, no coercion). Blind looks (entries
+    carrying ``blind_period``) never count: the pools are separate."""
     p = Path(live_looks)
     if not p.exists():
         return 0
@@ -2818,6 +2832,8 @@ def _count_live_looks(lock_id: str, live_looks: Path) -> int:
             raise ValueError(
                 f"malformed line {i} in live-looks file {p}: "
                 "expected a JSON object with a string lock_id")
+        if entry.get("blind_period"):
+            continue
         if entry["lock_id"] == lock_id:
             n += 1
     return n
@@ -2990,6 +3006,12 @@ def check_blind_lock(spec_raw: Mapping[str, Any], lock_path: Path,
         raise ValueError(
             f"window {lo}..{hi} does not overlap a blind period; "
             "use a research window (run_check_windowed) for non-blind windows")
+    if lo <= LIVE_YEAR[1] and hi >= LIVE_YEAR[0]:
+        raise ValueError(
+            f"refusing blind recomputation for window {lo}..{hi}: it overlaps "
+            f"blind period {_blind_period_label(overlaps[0])} and the 2026 live "
+            f"year {LIVE_YEAR[0]}..{LIVE_YEAR[1]}; a blind look covers blind "
+            "periods only — run windows touching 2026 through the live guard")
     today_str = str(today)[:10] if today is not None else datetime.date.today().isoformat()
     datetime.date.fromisoformat(today_str)
     for blo, bhi in overlaps:
@@ -3127,10 +3149,12 @@ def run_blind_check(spec_raw: Mapping[str, Any], snapshot: Path, panel_path: Pat
                      snapshot_path=Path(snapshot), panel_path=Path(panel_path),
                      extra_paths=[Path(p) for p in extra_paths or ()],
                      index_history_path=Path(index_history_path) if index_history_path else None)
+    # Blind authorisation never sets live_authorized: check_blind_lock has
+    # already refused any window overlapping the 2026 live year.
     return run_check_windowed(
         spec_raw, Path(snapshot), Path(panel_path), list(extra_paths or ()),
         window=(str(window[0])[:10], str(window[1])[:10]), window_label="custom",
-        first_signal=first_signal, live_authorized=True, blind_authorized=True)
+        first_signal=first_signal, blind_authorized=True)
 
 
 def _validate_window_dates(start: str, end: str) -> Tuple[str, str]:

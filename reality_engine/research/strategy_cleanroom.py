@@ -32,6 +32,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from reality_engine.research.blind_periods import BLIND_PERIODS
+
 CAPITAL = 10_000_000.0  # Rs 1 crore
 ADV_MIN = 5_000_000.0  # Rs 50 lakh, 20-session average daily traded value
 PRICE_MIN = 10.0  # raw close on the signal date
@@ -1407,6 +1409,8 @@ def validate_live_looks(live_looks_path, lock_id: str) -> int:
         if not isinstance(obj, dict) or not isinstance(obj.get("lock_id"), str):
             raise LiveGuardError(
                 f"live-looks line {i} in {path} has no string lock_id")
+        if obj.get("blind_period"):
+            continue  # blind looks never count as live looks
         if obj["lock_id"] == lock_id:
             matches += 1
     if matches != 1:
@@ -1506,6 +1510,20 @@ def _refuse_2026(start, end, live: bool = False):
             f"(blind 2026 needs the lock and the one logged look)")
 
 
+def _refuse_blind(start, end):
+    """Refuse any window overlapping a blind period, outright: the
+    cleanroom never takes a blind look (rule 7). Periods come from the
+    single source in blind_periods.py, never copied here."""
+    ws = pd.Timestamp(start).normalize().date().isoformat()
+    we = pd.Timestamp(end).normalize().date().isoformat()
+    for blo, bhi in BLIND_PERIODS:
+        if ws <= bhi and we >= blo:
+            raise LiveGuardError(
+                f"window {ws}..{we} overlaps blind period {blo}..{bhi}; "
+                f"the cleanroom never takes a blind look (blind periods "
+                f"refuse outright)")
+
+
 def run_cleanroom(snapshot: str, panel: str, features: str,
                   cfg: dict | None = None, window_start=None, window_end=None,
                   live: bool = False, lock_file=None, live_looks=None,
@@ -1515,7 +1533,8 @@ def run_cleanroom(snapshot: str, panel: str, features: str,
     ``window_start``/``window_end`` together run that past window.
     ``live=True`` runs 2026-01-01 to the last data day and requires
     ``lock_file`` (guarded; see ``validate_live_lock``).  Any window
-    touching 2026 without ``live`` raises ``LiveGuardError``.
+    touching 2026 without ``live`` raises ``LiveGuardError``, as does any
+    window overlapping a blind period (rule 7; refused outright).
     """
     cfg = {**default_config(), **(cfg or {})}
     if live:
@@ -1545,6 +1564,7 @@ def run_cleanroom(snapshot: str, panel: str, features: str,
     if ws > we:
         raise LiveGuardError(
             f"window-start {ws.date()} is after window-end {we.date()}")
+    _refuse_blind(ws, we)
     _refuse_2026(ws, we)
     bundle = load_bundle(snapshot, panel, features, cfg, ws, we)
     return run_bundle(bundle, cfg, ws, we, window_label=window_label)

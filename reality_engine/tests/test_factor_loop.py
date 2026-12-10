@@ -2623,7 +2623,9 @@ def test_blind_periods_constant_and_overlap_windows():
 
 
 def test_blind_custom_window_refused_without_lock(tmp_path):
-    data = _v2_data()
+    data = _v2_data(start="2015-01-01", end="2016-12-31",
+                    price_fn=lambda e, d, i: 100.0,
+                    extra_signals=[("2015-12-31", lambda e, k: 100.0 - k)])
     spec = _spec()
     ranked, veto, _ = fl._prepare_signals(spec, data)
     with pytest.raises(fl.BlindPeriodError, match="blind period"):
@@ -2659,7 +2661,9 @@ def test_blind_2027_window_refused_today_even_locked(tmp_path):
     (locks / "L-BLIND-27.json").write_text(json.dumps(
         {"lock_id": "L-BLIND-27", "engine_signature": fl.locked_signature(spec)}),
         encoding="utf-8")
-    data = _v2_data()
+    data = _v2_data(start="2027-01-01", end="2027-06-30",
+                    price_fn=lambda e, d, i: 100.0,
+                    extra_signals=[("2027-02-26", lambda e, k: 100.0 - k)])
     ranked, veto, _ = fl._prepare_signals(spec, data)
     with pytest.raises(fl.BlindPeriodError, match="waits until the period has ended"):
         fl._run_book(spec, data, ranked, veto,
@@ -2713,6 +2717,7 @@ def test_blind_locked_spec_one_look_then_refused_and_signature(tmp_path):
     assert entries[0]["blind_period"] == "2010-01-01..2015-12-31"
     assert entries[0]["earlier_looks"] == 0
     assert entries[0]["lock_id"] == "L-BLIND-1"
+    assert not Path(str(looks) + ".lock").exists()  # looks lock released (D8)
     with pytest.raises(fl.BlindPeriodError, match="already had its one look"):
         fl._run_book(spec, data, ranked, veto,
                      window_override=("2015-06-01", "2016-12-31"),
@@ -2724,3 +2729,96 @@ def test_blind_locked_spec_one_look_then_refused_and_signature(tmp_path):
     with pytest.raises(fl.BlindPeriodError, match="signature"):
         fl.check_blind_guard(other, ("2015-06-01", "2016-12-31"), locks, fresh)
     assert not fresh.exists()
+
+
+def test_blind_looks_do_not_block_live_run(tmp_path):
+    # D1: blind looks never count against the one 2026 live look.
+    spec = _spec(phase="live", lock_id="L-LIVE-1")
+    locks = tmp_path / "locks"
+    locks.mkdir()
+    (locks / "L-LIVE-1.json").write_text(json.dumps(
+        {"lock_id": "L-LIVE-1", "engine_signature": fl.locked_signature(spec)}),
+        encoding="utf-8")
+    looks = tmp_path / "looks.jsonl"
+    for period in ("2010-01-01..2015-12-31", "2027-01-01..2027-06-30"):
+        with looks.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"lock_id": "L-LIVE-1", "blind_period": period}) + "\n")
+    assert fl._live_looks_for("L-LIVE-1", looks) == 0
+    assert fl._blind_looks_for("L-LIVE-1", "2010-01-01..2015-12-31", looks) == 1
+    fl.check_live_guard(spec, locks, looks)  # legitimate live look still allowed
+    with looks.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"lock_id": "L-LIVE-1", "phase": "live"}) + "\n")
+    assert fl._live_looks_for("L-LIVE-1", looks) == 1
+    with pytest.raises(fl.LiveGuardError, match="already had its one 2026 look"):
+        fl.check_live_guard(spec, locks, looks)
+
+
+def test_blind_counter_fails_closed(tmp_path):
+    # D4: malformed looks lines refuse instead of being skipped.
+    spec = _spec(lock_id="L-BLIND-1")
+    locks = tmp_path / "locks"
+    locks.mkdir()
+    (locks / "L-BLIND-1.json").write_text(json.dumps(
+        {"lock_id": "L-BLIND-1", "engine_signature": fl.locked_signature(spec)}),
+        encoding="utf-8")
+    looks = tmp_path / "looks.jsonl"
+    looks.write_text("not json\n", encoding="utf-8")
+    with pytest.raises(fl.BlindPeriodError, match="malformed line 1"):
+        fl._blind_looks_for("L-BLIND-1", "2010-01-01..2015-12-31", looks)
+    with pytest.raises(fl.BlindPeriodError, match="malformed"):
+        fl.check_blind_guard(spec, ("2015-06-01", "2016-12-31"), locks, looks)
+    looks.write_text(json.dumps({"nope": 1}) + "\n", encoding="utf-8")
+    with pytest.raises(fl.BlindPeriodError, match="malformed line 1"):
+        fl._blind_looks_for("L-BLIND-1", "2010-01-01..2015-12-31", looks)
+    looks.write_text(json.dumps({"lock_id": "L-BLIND-1"}) + "\n\n", encoding="utf-8")
+    with pytest.raises(fl.BlindPeriodError, match="blank line"):
+        fl._blind_looks_for("L-BLIND-1", "2010-01-01..2015-12-31", looks)
+
+
+def test_blind_invalid_window_logs_nothing(tmp_path):
+    # D5: cheap window validation runs before the look is logged.
+    spec = _spec(lock_id="L-BLIND-1")
+    locks = tmp_path / "locks"
+    locks.mkdir()
+    (locks / "L-BLIND-1.json").write_text(json.dumps(
+        {"lock_id": "L-BLIND-1", "engine_signature": fl.locked_signature(spec)}),
+        encoding="utf-8")
+    looks = tmp_path / "looks.jsonl"
+    thin = _v2_data()  # Dec 2020..Mar 2021 only: no days inside the blind window
+    ranked, veto, _ = fl._prepare_signals(spec, thin)
+    with pytest.raises(ValueError, match="insufficient trading days"):
+        fl._run_book(spec, thin, ranked, veto,
+                     window_override=("2015-06-01", "2016-12-31"),
+                     locks_dir=locks, live_looks=looks)
+    assert not looks.exists()  # the invalid window spent no look
+    data = _v2_data(start="2015-01-01", end="2016-12-31",
+                    price_fn=lambda e, d, i: 100.0,
+                    extra_signals=[("2015-12-31", lambda e, k: 100.0 - k)])
+    ranked, veto, _ = fl._prepare_signals(spec, data)
+    res = fl._run_book(spec, data, ranked, veto,
+                       window_override=("2015-06-01", "2016-12-31"),
+                       locks_dir=locks, live_looks=looks)
+    assert res["dates"][0] >= "2015-06-01"
+    assert looks.exists()
+
+
+def test_blind_window_spanning_2026_refused(tmp_path):
+    # D3: a blind look never covers a window overlapping the 2026 live year.
+    spec = _spec(lock_id="L-BLIND-1")
+    locks = tmp_path / "locks"
+    locks.mkdir()
+    (locks / "L-BLIND-1.json").write_text(json.dumps(
+        {"lock_id": "L-BLIND-1", "engine_signature": fl.locked_signature(spec)}),
+        encoding="utf-8")
+    looks = tmp_path / "looks.jsonl"
+    with pytest.raises(fl.BlindPeriodError, match="2026 live year"):
+        fl.check_blind_guard(spec, ("2015-06-01", "2026-06-30"), locks, looks)
+    data = _v2_data(start="2015-01-01", end="2016-12-31",
+                    price_fn=lambda e, d, i: 100.0,
+                    extra_signals=[("2015-12-31", lambda e, k: 100.0 - k)])
+    ranked, veto, _ = fl._prepare_signals(spec, data)
+    with pytest.raises(fl.BlindPeriodError, match="2026 live year"):
+        fl._run_book(spec, data, ranked, veto,
+                     window_override=("2015-06-01", "2026-06-30"),
+                     locks_dir=locks, live_looks=looks)
+    assert not looks.exists()  # refused before logging

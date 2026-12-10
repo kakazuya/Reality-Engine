@@ -60,6 +60,7 @@ from reality_engine.harness.stats import student_p
 from reality_engine.processing import trading_limits as tl
 from reality_engine.research import forward_backtest as fb
 from reality_engine.research import strategy_runner as sr
+from reality_engine.research.blind_periods import BLIND_PERIODS, LIVE_YEAR
 from reality_engine.research.factor_weights import BENCHMARK, newey_west_tstat
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -125,10 +126,7 @@ WINDOWS: Dict[str, Tuple[str, str]] = {
 # Blind periods (Shivam ruling 10 Dec 2026, FACTOR_LOOP.md multi-regime
 # rule 7): no outcome window may overlap these without a locked look
 # (see check_blind_guard). Warm-up/lookback reads before a window are fine.
-BLIND_PERIODS: Tuple[Tuple[str, str], ...] = (
-    ("2010-01-01", "2015-12-31"),
-    ("2027-01-01", "2027-06-30"),
-)
+# Defined once in blind_periods.py and re-exported here (never copied).
 PLACEBO_DRAWS = 20
 MONTH_SHUFFLE_DRAWS = 20
 PLACEBO_BASIS = "pre_tax_cost_only"
@@ -3025,11 +3023,6 @@ def _run_book(
     """Daily FIFO executor: after-tax and pre-tax NAVs on one trade path."""
     lo, hi = tuple(window_override) if window_override is not None else run_window(spec)
     lo, hi = str(lo)[:10], str(hi)[:10]
-    # Blind-period guard (rule 7): refuse before any outcome is computed;
-    # an authorised locked look is logged here, once per blind period.
-    for _bp in check_blind_guard(spec, (lo, hi), Path(locks_dir), Path(live_looks),
-                                 today=today):
-        log_blind_look(spec, (lo, hi), _bp, Path(live_looks))
     extended_warmup = spec_needs_extended_warmup(spec)
     if spec.phase in ("stress", "holdout") and (
             not data.ctx.all_days or data.ctx.all_days[0] > lo):
@@ -3051,6 +3044,14 @@ def _run_book(
         raise ValueError(f"insufficient trading days in window {lo}..{hi}: {len(days)}")
     if spec.cash_rule == "drawdown" and (spec.dd_brake_start is None or spec.dd_brake_full is None):
         raise ValueError("cash_rule='drawdown' needs dd_brake_start and dd_brake_full")
+    # Blind-period guard (rule 7): cheap window validation above runs first
+    # so an invalid window never spends the look; check+append then run
+    # atomically under the looks lock, before any outcome is computed.
+    if _blind_overlaps(lo, hi):
+        with _LiveLooksLock(Path(live_looks)):
+            for _bp in check_blind_guard(spec, (lo, hi), Path(locks_dir),
+                                         Path(live_looks), today=today):
+                log_blind_look(spec, (lo, hi), _bp, Path(live_looks))
     has_stop = bool(spec.stop_rule)
     stop_ns = type("StopNs", (), {
         "trailing_stop_pct": (spec.stop_rule or {}).get("pct"),
@@ -5221,17 +5222,25 @@ def locked_signature(spec: TrialSpec) -> str:
 
 
 def _live_looks_for(lock_id: str, live_looks: Path) -> int:
-    """Number of live looks already logged for ``lock_id``."""
+    """Number of live (2026) looks logged for ``lock_id``.
+
+    Blind looks (entries carrying ``blind_period``) never count here:
+    one look per lock per period, and the pools are separate."""
     p = Path(live_looks)
     if not p.exists():
         return 0
     n = 0
     for line in p.read_text(encoding="utf-8", errors="ignore").splitlines():
         try:
-            if json.loads(line).get("lock_id") == lock_id:
-                n += 1
+            entry = json.loads(line)
         except ValueError:
             continue
+        if not isinstance(entry, Mapping):
+            continue
+        if entry.get("blind_period"):
+            continue
+        if entry.get("lock_id") == lock_id:
+            n += 1
     return n
 
 
@@ -5317,6 +5326,48 @@ def log_live_look(spec: TrialSpec, live_looks: Path) -> None:
         fh.write(json.dumps(rec, sort_keys=True) + "\n")
 
 
+class _LiveLooksLock:
+    """Exclusive ``.lock`` beside the live-looks file (the LedgerLock pattern).
+
+    Held across blind check+append so two writers cannot both spend the
+    one look per lock per blind period."""
+
+    def __init__(self, live_looks: Path, timeout: float = 120.0) -> None:
+        self._path = Path(str(live_looks) + ".lock")
+        self._timeout = float(timeout)
+
+    def __enter__(self) -> "_LiveLooksLock":
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        start = time.time()
+        while True:
+            try:
+                fd = os.open(self._path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                os.write(fd, f"{os.getpid()} {_utc_now()}\n".encode("utf-8"))
+                os.close(fd)
+                return self
+            except FileExistsError:
+                try:
+                    age = time.time() - self._path.stat().st_mtime
+                except OSError:
+                    age = 0.0
+                if age > 600.0:  # stale lock from a dead writer: steal it
+                    try:
+                        self._path.unlink()
+                        continue
+                    except OSError:
+                        pass
+                if time.time() - start > self._timeout:
+                    raise BlindPeriodError(
+                        f"live-looks lock held > {self._timeout}s: {self._path}")
+                time.sleep(0.05)
+
+    def __exit__(self, *exc: Any) -> None:
+        try:
+            self._path.unlink()
+        except OSError:
+            pass
+
+
 def _blind_overlaps(lo: str, hi: str) -> List[Tuple[str, str]]:
     """Blind periods overlapped (inclusively) by the outcome window lo..hi."""
     lo, hi = str(lo)[:10], str(hi)[:10]
@@ -5328,17 +5379,31 @@ def _blind_period_label(period: Tuple[str, str]) -> str:
 
 
 def _blind_looks_for(lock_id: str, blind_period: str, live_looks: Path) -> int:
-    """Number of looks already logged for ``lock_id`` in ``blind_period``."""
+    """Looks logged for ``lock_id`` in ``blind_period`` (fail closed).
+
+    A malformed line (blank, not a JSON object with a string ``lock_id``)
+    or invalid UTF-8 raises :class:`BlindPeriodError` instead of being
+    skipped, mirroring the checker's blind counter."""
     p = Path(live_looks)
     if not p.exists():
         return 0
+    try:
+        text = p.read_bytes().decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise BlindPeriodError(f"malformed live-looks file {p}: not valid UTF-8 ({exc})") from exc
     n = 0
-    for line in p.read_text(encoding="utf-8", errors="ignore").splitlines():
+    for i, line in enumerate(text.splitlines(), start=1):
+        if not line.strip():
+            raise BlindPeriodError(f"malformed line {i} in live-looks file {p}: blank line")
         try:
             entry = json.loads(line)
-        except ValueError:
-            continue
-        if entry.get("lock_id") == lock_id and entry.get("blind_period") == blind_period:
+        except ValueError as exc:
+            raise BlindPeriodError(f"malformed line {i} in live-looks file {p}: {exc}") from exc
+        if not isinstance(entry, Mapping) or not isinstance(entry.get("lock_id"), str):
+            raise BlindPeriodError(
+                f"malformed line {i} in live-looks file {p}: "
+                "expected a JSON object with a string lock_id")
+        if entry["lock_id"] == lock_id and entry.get("blind_period") == blind_period:
             n += 1
     return n
 
@@ -5364,6 +5429,12 @@ def check_blind_guard(spec: TrialSpec,
     overlaps = _blind_overlaps(lo, hi)
     if not overlaps:
         return []
+    if lo <= LIVE_YEAR[1] and hi >= LIVE_YEAR[0]:
+        raise BlindPeriodError(
+            f"refusing window {lo}..{hi}: it overlaps blind period "
+            f"{_blind_period_label(overlaps[0])} and the 2026 live year "
+            f"{LIVE_YEAR[0]}..{LIVE_YEAR[1]}; a blind look covers blind periods "
+            "only — run windows touching 2026 through the live guard")
     today_str = str(today)[:10] if today is not None else datetime.date.today().isoformat()
     datetime.date.fromisoformat(today_str)  # validate; a clear ValueError otherwise
     for blo, bhi in overlaps:

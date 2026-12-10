@@ -66,9 +66,12 @@ def test_no_engine_imports():
         elif isinstance(node, ast.ImportFrom):
             imported.append(node.module or "")
     banned = ("factor_loop", "forward_backtest", "strategy_runner")
+    # The blind-periods constants module is the one allowed reality_engine
+    # import: dates only, no engine logic (single source, never copied).
+    allowed_re = {"reality_engine.research.blind_periods"}
     for mod in imported:
         assert not any(b in mod for b in banned), mod
-        assert not mod.startswith("reality_engine"), mod
+        assert not mod.startswith("reality_engine") or mod in allowed_re, mod
 
 
 # --------------------------------------------------------------------------- #
@@ -1025,13 +1028,14 @@ def test_blind_holdout_window_allowed_with_warmup_frames():
 
 def test_blind_2027_window_refused_today(tmp_path):
     # Today (2026-12-10 at writing) is on or before 2027-06-30, so the 2027
-    # blind period refuses: compute_result hits the 2026 guard first,
-    # run_check_windowed refuses on the blind guard before reading files.
+    # blind period refuses in both entry points, before any file is read.
     rows = [{"date": "2027-02-26", "entity_id": "AAA", "sig": 2.0, "bad": 0},
             {"date": "2027-02-26", "entity_id": "BBB", "sig": 1.0, "bad": 0}]
     panel, mkt, idx = _frames_range("2027-01-01", "2027-06-30", "2027-03-15", rows)
     market = sc.build_market(mkt, idx, None)
-    with pytest.raises(ValueError, match="touches 2026"):
+    # A pure-2027 window no longer hits the 2026 guard (which now covers
+    # only the 2026 year); the blind guard refuses it instead.
+    with pytest.raises(ValueError, match="blind period"):
         sc.compute_result(sc.parse_spec(_spec()), panel, market,
                           window=("2027-03-01", "2027-03-31"), window_label="custom")
     with pytest.raises(ValueError, match="blind period"):
@@ -1092,6 +1096,50 @@ def test_blind_lock_requires_one_logged_look_and_signature(tmp_path):
     with pytest.raises(ValueError, match="does not overlap a blind period"):
         sc.check_blind_lock(_spec(), lockfile, looks,
                             window=("2016-07-29", "2020-12-31"))
+    # D3: a window spanning a blind period and 2026 refuses (blind
+    # authorisation never covers the live year).
+    _blind_looks(1)
+    with pytest.raises(ValueError, match="2026 live year"):
+        sc.check_blind_lock(_spec(), lockfile, looks,
+                            window=("2015-06-01", "2026-06-30"))
+
+
+def test_blind_look_does_not_satisfy_live_gate(tmp_path, capsys):
+    # D1: blind looks never count toward the one 2026 live look.
+    p = tmp_path / "looks.jsonl"
+    p.write_text(json.dumps({"lock_id": "v1",
+                             "blind_period": "2010-01-01..2015-12-31"}) + "\n",
+                 encoding="utf-8")
+    assert sc._count_live_looks("v1", p) == 0
+    assert sc._count_blind_looks("v1", "2010-01-01..2015-12-31", p) == 1
+    with p.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"lock_id": "v1", "phase": "live"}) + "\n")
+    assert sc._count_live_looks("v1", p) == 1
+    # Integration: a looks file holding only the blind look fails the
+    # guarded live recomputation with found 0.
+    spec_path, snap, panel_path, _, lockfile, looks = _make_live_lock(
+        tmp_path, stem="d1_")
+    looks.write_text(json.dumps({"lock_id": "v1",
+                                 "blind_period": "2010-01-01..2015-12-31"}) + "\n",
+                     encoding="utf-8")
+    rc = sc.main(_live_cli(spec_path, snap, panel_path, lockfile, looks))
+    assert rc == 2
+    assert "found 0" in capsys.readouterr().err
+
+
+def test_blind_window_spanning_2026_refused_even_authorized():
+    # D3: even a caller-set blind_authorized cannot cover 2026.
+    rows = [{"date": "2015-12-31", "entity_id": "AAA", "sig": 2.0, "bad": 0},
+            {"date": "2015-12-31", "entity_id": "BBB", "sig": 1.0, "bad": 0}]
+    panel, mkt, idx = _frames_range("2015-01-01", "2017-03-31", "2016-02-15", rows)
+    market = sc.build_market(mkt, idx, None)
+    with pytest.raises(ValueError, match="2026 live year"):
+        sc.compute_result(sc.parse_spec(_spec()), panel, market,
+                          window=("2015-06-01", "2026-06-30"), window_label="custom",
+                          blind_authorized=True)
+    with pytest.raises(ValueError, match="2026 live year"):
+        sc.run_book(sc.parse_spec(_spec()), panel, market,
+                    window=("2015-06-01", "2026-06-30"), blind_authorized=True)
 
 
 def test_blind_cli_custom_window_refused(tmp_path, capsys):

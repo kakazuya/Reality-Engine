@@ -390,7 +390,10 @@ A real lock record (as written by `factor_loop lock` /
 ```
 
 Any window touching 2026 without `--window live` is refused
-(exit 2). `--window live` cannot be combined with
+(exit 2), as is any window overlapping a blind period (2010-2015,
+H1 2027; `blind_periods.py`, rule 7) — the cleanroom never takes a
+blind look, so blind windows refuse outright; blind looks in the
+looks file never count toward the one live look. `--window live` cannot be combined with
 `--window-start/--window-end`, and `--lock-file`/`--live-looks`
 without `--window live` are refused. Past windows need no lock.
 The snapshot is opened read-only; the lock and looks files are
