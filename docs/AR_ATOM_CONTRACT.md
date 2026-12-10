@@ -255,6 +255,12 @@ instead of driven from a notebook cell. Runbook: `docs/COLAB.md`
   identical to the Ember read. Order is priority (P0 first) by default;
   `--reverse` reads from the back for a slice disjoint from a
   front-reading Ember, `--doc-ids FILE` restricts to listed docs.
+  Scoped runs open only the shards holding the requested docs via the
+  `outputs/_doc_shard_index.parquet` index (built once from `doc_id`
+  columns, reused until a shard's mtime/size changes;
+  `docs_from_shards(doc_ids={...})` filter pushdown); requested docs
+  with no shard are logged and carried in the heartbeat as
+  `missing_doc_ids` (startup fix, T-313 follow-up).
 - **Provenance**: `reader=ar-extract-vllm-l4`, `read_gateway=colab-l4`,
   `read_model=colab-l4/<model>`, prompt fingerprint
   `fingerprint_for_profile("l4")` (separate from A100/T4; no `read_gate`
@@ -329,7 +335,9 @@ Generation drift found and fixed by the generator: the committed notebook's
 core carried the old PAT-weighted prose patterns; it now matches the module
 (narrative-only prose bucket).
 L4 queue job + bonsai: `reality_engine/tests/test_ar_extract_l4_job.py`
-(27 tests: l4/bonsai profile config + fingerprints incl. the qwen14b pin,
+(31 tests: l4/bonsai profile config + fingerprints incl. the qwen14b pin,
 funded memory plans, bonsai slot/KV math + server argv, validated-row
 provenance for both models, per-model output/marker paths, arg parsing
-incl. `--model`, todo/resume/STOP, smoke doc-ids file, dry refusal).
+incl. `--model`, todo/resume/STOP, smoke doc-ids file, dry refusal,
+shard-index build/reuse/invalidation, scoped-load filter, missing-doc
+heartbeat).

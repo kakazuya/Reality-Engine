@@ -511,7 +511,16 @@ lifecycle in `ar_extract_l4.py`), tests
   llama-server divides it across `--parallel` slots).
 - **Inputs/outputs**: input text is the Drive shards the notebook uses
   (`outputs/ar_text/`, `outputs/ar_ocr/`, `inputs/ar_text_seed/`, found by
-  the content-aware `resolve_colab_dir`). Outputs land in per-model
+  the content-aware `resolve_colab_dir`). Scoped runs (`--doc-ids`)
+  first consult `outputs/_doc_shard_index.parquet` (doc_id → shard map
+  plus a shard mtime/size inventory; built once reading only `doc_id`
+  columns, reused until any shard changes, then rebuilt) and open only
+  the matching shards with a `doc_id` filter — a 5-doc smoke starts
+  reading in ~1–2 min at a few GB RAM instead of materialising all
+  shards (~27 min, ~30 GB). Requested docs with no shard are logged
+  and carried in every heartbeat as `missing_doc_ids` /
+  `missing_doc_count` (all missing → refused, rc 2). Runs without
+  `--doc-ids` keep the full load. Outputs land in per-model
   folders `<colab>/outputs/ar_extract_l4_trial/<model>/` (trial) or
   `.../ar_extract_l4/<model>/` (bulk), so the two smoke runs never mix:
   `shard_*`/`manifest_*` pairs every 40 docs in loader format, plus

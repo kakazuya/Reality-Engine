@@ -1085,19 +1085,30 @@ def _method_rank(method: str) -> int:
 
 
 def docs_from_shards(shard_paths: Iterable[Path],
-                     worklist_priority: dict[str, int] | None = None) -> list[dict]:
+                     worklist_priority: dict[str, int] | None = None,
+                     doc_ids: Iterable[str] | None = None) -> list[dict]:
     """Merge ar_text/ar_ocr(/seed) shards into per-document page dicts.
     Duplicate pages keep the best method (text layer over OCR); a whole-doc
-    seed page 0 is dropped when real pages exist for the same doc."""
+    seed page 0 is dropped when real pages exist for the same doc.
+    ``doc_ids`` (T-313 startup fix) restricts the read to those documents
+    via a pyarrow ``doc_id`` filter, so a scoped run over a few shards
+    never materialises every shard's text; ``None`` keeps the
+    full-corpus behaviour byte-identical."""
     import pyarrow.parquet as pq
 
     worklist_priority = worklist_priority or {}
+    wanted = {str(d) for d in doc_ids} if doc_ids is not None else None
     docs: dict[str, dict] = {}
     ranks: dict[tuple[str, int], int] = {}
     for path in shard_paths:
-        pf = pq.ParquetFile(path)
-        for batch in pf.iter_batches(batch_size=4096):
-            for row in batch.to_pylist():
+        if wanted is not None:
+            batches = [pq.read_table(
+                path, filters=[("doc_id", "in", sorted(wanted))]).to_pylist()]
+        else:
+            batches = (batch.to_pylist()
+                       for batch in pq.ParquetFile(path).iter_batches(batch_size=4096))
+        for rows in batches:
+            for row in rows:
                 doc_id = str(row.get("doc_id") or "")
                 if not doc_id:
                     continue
@@ -1141,9 +1152,10 @@ def docs_from_shards(shard_paths: Iterable[Path],
 
 
 def load_text_shards(shard_paths: Iterable[Path],
-                     worklist_priority: dict[str, int] | None = None) -> list[dict]:
+                     worklist_priority: dict[str, int] | None = None,
+                     doc_ids: Iterable[str] | None = None) -> list[dict]:
     """``docs_from_shards`` under the notebook-facing name."""
-    return docs_from_shards(shard_paths, worklist_priority)
+    return docs_from_shards(shard_paths, worklist_priority, doc_ids=doc_ids)
 
 
 def write_shard_pair(rows: list[dict], manifest_rows: list[dict], out_dir: str | Path,

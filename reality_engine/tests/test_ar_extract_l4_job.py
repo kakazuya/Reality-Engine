@@ -392,3 +392,162 @@ def test_smoke_doc_ids_file_has_five_p0_docs():
     assert len(set(ids)) == 5
     for doc_id in ids:  # scripcode|year|file_key
         assert doc_id.count("|") == 2
+
+
+# --- shard index + scoped startup (T-313 follow-up) ---------------------------
+# Temp-folder fixture only: tiny parquet shards standing in for the Drive
+# corpus. Proves the index builds once and is reused, that a changed
+# shard invalidates it, that scoped loads open only matching shards,
+# and that requested docs without shards are reported (log + heartbeat).
+
+def _write_shard(path, doc_pages, *, method="text_layer"):
+    """doc_pages: [(doc_id, page, text)] -> minimal text-shard parquet."""
+    import zlib
+
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    cols = {
+        "doc_id": [], "scripcode": [], "year": [], "file_key": [],
+        "isin": [], "symbol": [], "page": [], "text_zlib": [],
+        "method": [], "published_date": [], "published_at": [], "pdf_url": [],
+    }
+    for doc_id, page, text in doc_pages:
+        scrip, year, fk = doc_id.split("|")
+        cols["doc_id"].append(doc_id)
+        cols["scripcode"].append(scrip)
+        cols["year"].append(year)
+        cols["file_key"].append(fk)
+        cols["isin"].append("INE000A01001")
+        cols["symbol"].append("AAA")
+        cols["page"].append(int(page))
+        cols["text_zlib"].append(zlib.compress(text.encode("utf-8")))
+        cols["method"].append(method)
+        cols["published_date"].append("2019-09-03")
+        cols["published_at"].append("")
+        cols["pdf_url"].append("https://example.invalid/x.pdf")
+    table = pa.table({
+        "doc_id": pa.array(cols["doc_id"], type=pa.string()),
+        "scripcode": pa.array(cols["scripcode"], type=pa.string()),
+        "year": pa.array(cols["year"], type=pa.string()),
+        "file_key": pa.array(cols["file_key"], type=pa.string()),
+        "isin": pa.array(cols["isin"], type=pa.string()),
+        "symbol": pa.array(cols["symbol"], type=pa.string()),
+        "page": pa.array(cols["page"], type=pa.int64()),
+        "text_zlib": pa.array(cols["text_zlib"], type=pa.binary()),
+        "method": pa.array(cols["method"], type=pa.string()),
+        "published_date": pa.array(cols["published_date"], type=pa.string()),
+        "published_at": pa.array(cols["published_at"], type=pa.string()),
+        "pdf_url": pa.array(cols["pdf_url"], type=pa.string()),
+    })
+    pq.write_table(table, path)
+    return path
+
+
+_FIN_TEXT = ("Statement of Profit and Loss Balance Sheet Cash Flow Statement "
+             "Revenue from Operations Total Income Profit Before Tax "
+             "Profit After Tax Total Assets Total Equity Borrowings")
+
+
+def _enum_shards(colab: Path):
+    out = []
+    for name in ("ar_text", "ar_ocr"):
+        directory = colab / "outputs" / name
+        if directory.is_dir():
+            out.extend(sorted(directory.rglob("shard_*.parquet")))
+    return out
+
+
+def test_shard_index_built_once_then_reused(tmp_path):
+    pytest.importorskip("pyarrow")
+    colab = tmp_path / "colab"
+    doc_a, doc_b, doc_c = "111|2019|1110319", "222|2020|2220320", "333|2020|3330320"
+    _write_shard(colab / "outputs/ar_text/shard_00001.parquet",
+                 [(doc_a, 1, _FIN_TEXT), (doc_a, 2, "second page"),
+                  (doc_c, 1, _FIN_TEXT)])
+    _write_shard(colab / "outputs/ar_ocr/shard_00002.parquet",
+                 [(doc_b, 1, _FIN_TEXT)], method="ocr_doctr")
+    paths = _enum_shards(colab)
+    logs = []
+    doc_to_shards, index_path = job.ensure_shard_index(paths, colab, logs.append)
+    assert index_path == colab / "outputs" / "_doc_shard_index.parquet"
+    assert index_path.is_file()
+    assert set(doc_to_shards) == {doc_a, doc_b, doc_c}
+    assert job.shards_for_doc_ids(doc_to_shards, [doc_a]) == {
+        "outputs/ar_text/shard_00001.parquet"}
+    assert job.shards_for_doc_ids(doc_to_shards, [doc_a, doc_b]) == {
+        "outputs/ar_text/shard_00001.parquet",
+        "outputs/ar_ocr/shard_00002.parquet"}
+    assert job.missing_doc_ids(doc_to_shards,
+                               [doc_a, "999|2020|nope", "999|2020|nope"]) == [
+        "999|2020|nope"]
+    before = index_path.stat()
+    logs.clear()
+    again, _ = job.ensure_shard_index(paths, colab, logs.append)
+    assert again == doc_to_shards
+    assert any("reused" in line for line in logs)
+    after = index_path.stat()  # untouched: same file, not rewritten
+    assert (after.st_mtime_ns, after.st_size) == (before.st_mtime_ns,
+                                                  before.st_size)
+
+
+def test_shard_index_invalidates_when_shard_changes(tmp_path):
+    pytest.importorskip("pyarrow")
+    colab = tmp_path / "colab"
+    doc_a, doc_d = "111|2019|1110319", "444|2020|4440320"
+    shard = _write_shard(colab / "outputs/ar_text/shard_00001.parquet",
+                         [(doc_a, 1, _FIN_TEXT)])
+    logs = []
+    job.ensure_shard_index(_enum_shards(colab), colab, logs.append)
+    index_path = job.shard_index_path(colab)
+    before = index_path.stat()
+    # Rewrite the shard with an extra doc: size (and mtime) change.
+    _write_shard(shard, [(doc_a, 1, _FIN_TEXT), (doc_d, 1, _FIN_TEXT + " extra")])
+    doc_to_shards, _ = job.ensure_shard_index(_enum_shards(colab), colab,
+                                              logs.append)
+    assert doc_d in doc_to_shards
+    assert any("stale" in line or "built" in line for line in logs)
+    assert index_path.stat().st_size != before.st_size or \
+        index_path.stat().st_mtime_ns != before.st_mtime_ns
+
+
+def test_docs_from_shards_doc_ids_filter_scopes_read(tmp_path):
+    pytest.importorskip("pyarrow")
+    doc_a, doc_c = "111|2019|1110319", "333|2020|3330320"
+    shard = _write_shard(tmp_path / "shard_00001.parquet",
+                         [(doc_a, 1, _FIN_TEXT), (doc_a, 2, "second page"),
+                          (doc_c, 1, _FIN_TEXT)])
+    scoped = ext.docs_from_shards([shard], doc_ids={doc_a})
+    assert [d["doc_id"] for d in scoped] == [doc_a]
+    assert set(scoped[0]["pages"]) == {1, 2}
+    full = ext.docs_from_shards([shard])  # default behaviour unchanged
+    assert {d["doc_id"] for d in full} == {doc_a, doc_c}
+
+
+def test_job_scoped_run_reports_missing_docs_in_heartbeat(tmp_path):
+    pytest.importorskip("pyarrow")
+    pytest.importorskip("torch")  # main() reaches the GPU preflight
+    colab = tmp_path / "colab"
+    doc_a, doc_missing = "111|2019|1110319", "999|2020|missing9"
+    _write_shard(colab / "outputs/ar_text/shard_00001.parquet",
+                 [(doc_a, 1, _FIN_TEXT), ("222|2020|2220320", 1, _FIN_TEXT)])
+    ids_file = tmp_path / "ids.txt"
+    ids_file.write_text(f"{doc_a}\n{doc_missing}\n", encoding="utf-8")
+    rc = job.main(["--model", "bonsai", "--colab-dir", str(colab),
+                   "--doc-ids", str(ids_file), "--mode", "trial"])
+    # No L4 here: the GPU preflight refuses (rc 2) — but only after the
+    # scoped load, so the run must already show the missing doc.
+    assert rc == 2
+    assert job.shard_index_path(colab).is_file()
+    hb = colab / "outputs/ar_extract_l4_trial/bonsai/heartbeat.json"
+    import json
+    state = json.loads(hb.read_text(encoding="utf-8"))
+    assert state["state"] == "refused"
+    assert state["missing_doc_ids"] == [doc_missing]
+    assert state["missing_doc_count"] == 1
+    run_log = (colab / "outputs/ar_extract_l4_trial/bonsai/run_log.txt"
+               ).read_text(encoding="utf-8")
+    assert f"missing text shard for requested doc_id: {doc_missing}" in run_log
+    assert "scoped load: 2 requested doc(s) in 1 shard(s) of 1" in run_log

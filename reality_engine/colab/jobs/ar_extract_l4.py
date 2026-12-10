@@ -18,7 +18,11 @@ loader-format shards + manifests under a per-model output folder
 ``outputs/ar_extract_l4/<model>/`` bulk, so the two smoke runs never
 mix), ``heartbeat.json`` / ``run_log.txt`` progress, a ``STOP`` file
 honoured between 40-doc chunks, and resume that skips terminal docs.
-Submitted pinned by Claude main, never run from here (live queue base
+Scoped runs (``--doc-ids``) consult a doc_id -> shard index in
+``outputs/`` (built once from doc_id columns, reused until a shard's
+mtime/size changes) and open only matching shards; requested docs
+with no shard are logged and carried in the heartbeat as
+``missing_doc_ids``. Submitted pinned by Claude main, never run from here (live queue base
 is ``InfoDiffusion_archive/colab/q``; ``--arg`` is repeatable, there is
 no trailing ``--`` passthrough):
 
@@ -455,6 +459,142 @@ def make_bonsai_chat_batch(base_url: str, *, slots: int, max_tokens: int):
     return chat_batch
 
 
+# --- shard index: doc_id -> shard(s), built once, reused until a shard changes ---
+# Startup fix (T-313 follow-up): a scoped run (--doc-ids) must not scan +
+# materialise every Drive shard first (73 text + 2,609 OCR shards took
+# ~27 min and ~30 GB RAM before vLLM even started). The index parquet in
+# <colab>/outputs/ maps each doc_id to the shard file(s) holding it and
+# records every shard's (mtime_ns, size) as sentinel rows (doc_id=""),
+# so one atomic file proves validity: any added/removed/changed shard
+# (inventory mismatch) rebuilds it. Building reads only the doc_id
+# column of each shard (no text decompression); scoped runs then open
+# only the matching shards with a doc_id filter. Runs without
+# --doc-ids keep the full-corpus load unchanged.
+
+SHARD_INDEX_NAME = "_doc_shard_index.parquet"
+
+
+def shard_index_path(colab_dir) -> Path:
+    return Path(colab_dir) / "outputs" / SHARD_INDEX_NAME
+
+
+def _shard_relpath(path, colab_dir) -> str:
+    return Path(path).relative_to(Path(colab_dir)).as_posix()
+
+
+def _shard_inventory(shard_paths, colab_dir) -> dict:
+    """relpath -> (mtime_ns, size) for every shard (stat only, no reads)."""
+    inv = {}
+    for path in shard_paths:
+        st = Path(path).stat()
+        inv[_shard_relpath(path, colab_dir)] = (int(st.st_mtime_ns),
+                                                int(st.st_size))
+    return inv
+
+
+def build_shard_index(shard_paths, colab_dir, log) -> Path:
+    """(Re)build the doc_id -> shard index parquet (tmp + atomic
+    replace, one small new file). Reads only doc_id columns."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    started = time.monotonic()
+    inv = _shard_inventory(shard_paths, colab_dir)
+    doc_ids_col, shards_col, mtimes_col, sizes_col = [], [], [], []
+    n_docs = 0
+    for i, rel in enumerate(sorted(inv)):
+        mtime_ns, size = inv[rel]
+        doc_ids_col.append("")  # sentinel row carrying the inventory
+        shards_col.append(rel)
+        mtimes_col.append(mtime_ns)
+        sizes_col.append(size)
+        seen = set()
+        pf = pq.ParquetFile(Path(colab_dir) / rel)
+        for batch in pf.iter_batches(batch_size=8192, columns=["doc_id"]):
+            for value in batch.column(0).to_pylist():
+                if value:
+                    seen.add(str(value))
+        for doc_id in sorted(seen):
+            doc_ids_col.append(doc_id)
+            shards_col.append(rel)
+            mtimes_col.append(mtime_ns)
+            sizes_col.append(size)
+        n_docs += len(seen)
+        if (i + 1) % 500 == 0:
+            log(f"shard index: {i + 1}/{len(inv)} shards scanned...")
+    table = pa.table({
+        "doc_id": pa.array(doc_ids_col, type=pa.string()),
+        "shard": pa.array(shards_col, type=pa.string()),
+        "mtime_ns": pa.array(mtimes_col, type=pa.int64()),
+        "size": pa.array(sizes_col, type=pa.int64()),
+    })
+    out = shard_index_path(colab_dir)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_name(out.name + ".tmp")
+    pq.write_table(table, tmp)
+    os.replace(tmp, out)
+    log(f"shard index built: {len(inv)} shards, {n_docs} docs in "
+        f"{time.monotonic() - started:.1f}s -> {out}")
+    return out
+
+
+def read_shard_index(index_path):
+    """(doc_to_shards, inventory): doc_id -> set[relpath] (sentinels
+    excluded), relpath -> (mtime_ns, size) from the sentinel rows."""
+    import pyarrow.parquet as pq
+
+    doc_to_shards: dict[str, set[str]] = {}
+    inv: dict[str, tuple[int, int]] = {}
+    for row in pq.read_table(index_path).to_pylist():
+        rel = str(row["shard"])
+        if row["doc_id"]:
+            doc_to_shards.setdefault(str(row["doc_id"]), set()).add(rel)
+        else:
+            inv[rel] = (int(row["mtime_ns"]), int(row["size"]))
+    return doc_to_shards, inv
+
+
+def ensure_shard_index(shard_paths, colab_dir, log):
+    """Reuse the stored index when the shard inventory matches exactly
+    (same files, same mtime_ns/size); otherwise rebuild. Returns
+    (doc_to_shards, index_path)."""
+    path = shard_index_path(colab_dir)
+    inv_now = _shard_inventory(shard_paths, colab_dir)
+    if path.is_file():
+        try:
+            doc_to_shards, inv_then = read_shard_index(path)
+            if inv_then == inv_now:
+                log(f"shard index reused: {len(doc_to_shards)} docs in "
+                    f"{len(inv_now)} shards ({path})")
+                return doc_to_shards, path
+            log("shard index stale (shard set or mtimes changed); rebuilding")
+        except Exception as exc:  # noqa: BLE001 - rebuild below
+            log(f"shard index unreadable ({exc.__class__.__name__}); rebuilding")
+    build_shard_index(shard_paths, colab_dir, log)
+    doc_to_shards, _inv = read_shard_index(path)
+    return doc_to_shards, path
+
+
+def shards_for_doc_ids(doc_to_shards, doc_ids) -> set[str]:
+    """Relpaths of every shard holding at least one requested doc."""
+    out: set[str] = set()
+    for doc_id in doc_ids:
+        out |= doc_to_shards.get(str(doc_id), set())
+    return out
+
+
+def missing_doc_ids(doc_to_shards, doc_ids) -> list[str]:
+    """Requested ids present in no shard, in request order, deduped."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for doc_id in doc_ids:
+        text = str(doc_id)
+        if text not in doc_to_shards and text not in seen:
+            seen.add(text)
+            out.append(text)
+    return out
+
+
 def _next_shard_index(out_dir: Path) -> int:
     idx = [int(p.stem.split("_")[1]) for p in out_dir.glob("shard_*.parquet")
            if p.stem.split("_")[1].isdigit()]
@@ -477,9 +617,13 @@ def main(argv=None) -> int:
         with open(log_path, "a", encoding="utf-8") as fh:
             fh.write(f"{message}\n")
 
+    hb_extra: dict = {}  # late-known fields (missing docs) on every heartbeat
+
     def heartbeat(**kw):
         kw.setdefault("model", args.model)
         kw.setdefault("profile", profile)
+        for key, value in hb_extra.items():
+            kw.setdefault(key, value)
         return ext.write_heartbeat(heartbeat_path, **kw)
 
     log(f"ar_extract_l4 model={args.model} profile={profile} mode={args.mode} "
@@ -520,10 +664,40 @@ def main(argv=None) -> int:
             return 3
         log(f"grade gate: {reason}")
 
-    docs = ext.docs_from_shards(shard_paths, worklist_priority)
+    only_ids = read_doc_ids(args.doc_ids) if args.doc_ids else None
+    if only_ids is not None:
+        # Scoped startup (T-313 follow-up): consult/build the shard
+        # index and open only the shards holding the requested docs
+        # (doc_id filter pushdown), never the whole corpus. Requested
+        # docs with no shard are printed and carried in every
+        # heartbeat from here on, so an empty run is visible.
+        doc_to_shards, _index_path = ensure_shard_index(
+            shard_paths, colab_dir, log)
+        missing = missing_doc_ids(doc_to_shards, only_ids)
+        for doc_id in missing:
+            log(f"missing text shard for requested doc_id: {doc_id}")
+        if missing:
+            hb_extra.update(missing_doc_ids=missing,
+                            missing_doc_count=len(missing))
+        wanted_shards = shards_for_doc_ids(doc_to_shards, only_ids)
+        scoped_paths = [p for p in shard_paths
+                        if _shard_relpath(p, colab_dir) in wanted_shards]
+        log(f"scoped load: {len(only_ids)} requested doc(s) in "
+            f"{len(wanted_shards)} shard(s) of {len(shard_paths)}; "
+            f"missing {len(missing)}")
+        docs = ext.docs_from_shards(scoped_paths, worklist_priority,
+                                    doc_ids=set(only_ids))
+        if not docs:
+            reason = (f"no text shard for requested doc(s): {missing}"
+                      if missing else
+                      "requested doc(s) have no usable text in their shards")
+            heartbeat(state="refused", reason=reason)
+            log(f"refused: {reason} (see missing_doc_ids in heartbeat)")
+            return 2
+    else:
+        docs = ext.docs_from_shards(shard_paths, worklist_priority)
     existing = sorted(out_dir.glob("manifest_*.parquet"))
     done_ids = ext.done_doc_ids(existing) if existing else set()
-    only_ids = read_doc_ids(args.doc_ids) if args.doc_ids else None
     todo = select_todo(docs, done_ids, mode=args.mode, limit=args.docs,
                        reverse=(args.order == "reverse"), only_ids=only_ids)
     log(f"documents with text: {len(docs)}; already done: {len(done_ids)}; todo: {len(todo)}")
