@@ -165,6 +165,14 @@ Black swans (round 2; anchors validated against `nodes`): Russia-Ukraine (24 Feb
 
 **Event-quality diagnostic (post hoc, on the already-seen round-2 2021-2025 results; not a trial).** 401 of the 420 representative events are policy events. A label regex for case/rating/meeting/appointment notices flags 224 of them (145 in 2021-23, 79 in 2024-25), but only 15 of those carry 12m returns in the study (most are unsigned and drop out); the scored policy events are mostly substantive (e.g. AIDC cess, BCD exemption withdrawn, ATUF scheme, rail electrification) mixed with single-entity CCI/RBI case directions. Signed W4 edges sampled by hand include the same noise kinds (rating reaffirmations and committee meetings signed -1). So the sector arm's result rests on a mixed-quality event set. Because the per-kind raw spreads were looked at here, any event-universe filter chosen now is labelled post hoc in its pre-registration.
 
+## Round 3 (pre-registered 11 Dec 2026 01:20 IST, before any round-3 run; filter choice is post hoc, see the diagnostic above)
+
+Question: does the sector arm's edge survive on a clean event universe, and does the company graph beat it there?
+1. **Event universe**: the round-2 generator and dedupe, then drop policy events whose label matches the case/rating/meeting/appointment regex `adjudication|settlement order|rating|crisil|icra|care ratings|meeting|committee|appoint|exemption order|order in respect|in the matter|penalty|show cause|debar|recovery|consent order` (case-insensitive), and policy events whose only exposure edges are `w4_dated_isin` (single-entity notices). Commodity, FX and black-swan events unchanged. Report counts kept/dropped per half.
+2. **Graph arm entity collapse**: signed sum of a company's node scores (economics: exposures through several nodes add). min / mean / max reported as sensitivity only.
+3. Everything else as round 2: sign rule, neutralised spread (size x edge-count terciles), sector-only arm with as-of panel sector, shuffled-link and shifted-date placebos, 6m/12m/24m, halves 2021-23 and 2024-25, pass = graph neutralised spread beats sector and both placebos with t > 2 in both halves. Also reported: sector arm vs both placebos (the claim Plan 14 relies on).
+4. No 2026 events; blind periods untouched (`FACTOR_LOOP.md` rule 7). One run; counted.
+
 ## Limitations
 
 - Policy direction is missing (`direction=0`) on most W4-dated edges; signed policy exposure comes mainly from `policy_events` (`direction_for_industry`) and RBI texts. Unsigned themes carry no ranking information and are excluded by the guard above, not silently zero-filled into quintiles.
