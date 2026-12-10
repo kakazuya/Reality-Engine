@@ -6,10 +6,12 @@ requests funded by ``l4_memory_plan`` (a ~7 GiB OCR reserve stays free).
 ``--model bonsai`` (profile ``bonsai``): Ternary Bonsai 2.5 27B Q2_0
 GGUF under stock llama-server (pinned tag in ``ar_extract_vllm``),
 funded by ``bonsai_memory_plan`` slot/KV arithmetic with the same OCR
-reserve; the job ensures the llama.cpp binary (prebuilt release zip,
-else a timed CUDA cmake build: llama-server target only, UI off,
-sm89; binary + libs cached on Drive under outputs/tools/ and
-version-checked before reuse) and the GGUF (name/size/sha256 logged),
+reserve; the job ensures the llama.cpp binary (one GitHub-API-listed
+prebuilt release asset, else a timed CUDA cmake build at bounded
+``-j4``: llama-server target only, UI off, sm89, full log to
+``build_log.txt`` beside the heartbeat; binary + libs cached on
+Drive under outputs/tools/ and version-checked before reuse) and
+the GGUF (name/size/sha256 logged),
 health-checks the server before sending work, calls its
 OpenAI-compatible endpoint, and kills it on exit/STOP/SIGTERM.
 
@@ -90,6 +92,7 @@ PROFILE = "l4"  # qwen14b's profile; --model bonsai selects profile "bonsai"
 MODEL_PROFILES = {"qwen14b": "l4", "bonsai": "bonsai"}
 DOCS_PER_CHUNK = 40
 TRIAL_DEFAULT_DOCS = 5
+DEFAULT_BUILD_JOBS = 4  # bounded cmake parallelism: unbounded -j OOM-killed nvcc beside the OCR workers
 _COLAB_MARKERS = ("outputs/ar_text", "outputs/ar_ocr", "inputs/ar_text_seed")
 
 
@@ -232,6 +235,10 @@ def build_parser():
                         help="file with one doc_id per line; only those docs run")
     parser.add_argument("--colab-dir", default=None,
                         help="shared colab folder (default: resolve_colab_dir())")
+    parser.add_argument("--build-jobs", type=int, default=DEFAULT_BUILD_JOBS,
+                        help="cmake parallel jobs for the llama.cpp source "
+                             "build (bonsai only; default 4 - unbounded -j "
+                             "OOM-kills nvcc beside the OCR workers)")
     return parser
 
 
@@ -242,6 +249,8 @@ def parse_args(argv=None):
         args.order = "reverse"
     if args.max_model_len is not None and args.max_model_len < 1:
         parser.error("--max-model-len must be a positive int")
+    if args.build_jobs < 1:
+        parser.error("--build-jobs must be a positive int")
     return args
 
 
@@ -250,12 +259,10 @@ def parse_args(argv=None):
 # server argv live in ar_extract_vllm (bonsai_memory_plan /
 # bonsai_server_command) so the laptop tests cover them without a GPU.
 
-_LLAMA_RELEASE_ASSETS = (
-    "llama-{tag}-bin-ubuntu-cuda12-x64.zip",
-    "llama-{tag}-bin-ubuntu-cuda-x64.zip",
-    "llama-{tag}-bin-ubuntu-x64.zip",
-)
 _LLAMA_REPO_URL = "https://github.com/ggml-org/llama.cpp"
+_LLAMA_RELEASE_API_URL = ("https://api.github.com/repos/ggml-org/llama.cpp"
+                          "/releases/tags/{tag}")
+_BUILD_ERROR_RE = re.compile(r"error|killed|fatal", re.IGNORECASE)
 
 
 def _run_logged(cmd, log, *, timeout_s=3600):
@@ -269,6 +276,138 @@ def _run_logged(cmd, log, *, timeout_s=3600):
         raise RuntimeError(
             f"command failed rc={proc.returncode}: {' '.join(str(c) for c in cmd[:3])}...")
     return time.monotonic() - started
+
+
+def extract_error_lines(text, limit=20) -> list[str]:
+    """First ``limit`` lines matching error|killed|fatal
+    (case-insensitive), in order - the lines that explain a build
+    failure whose tail (kept in the job log) shows none."""
+    out: list[str] = []
+    for line in str(text or "").splitlines():
+        if _BUILD_ERROR_RE.search(line):
+            out.append(line.strip())
+            if len(out) >= max(int(limit), 0):
+                break
+    return out
+
+
+def _append_build_log(log_path, text, log) -> None:
+    """Best-effort append to the full build log (Drive write failures
+    are logged, never fatal to the build)."""
+    try:
+        path = Path(log_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write(text)
+    except OSError as exc:
+        log(f"build log write skipped ({log_path}): {exc}")
+
+
+def _run_logged_to_file(cmd, log, log_path, *, timeout_s=3600):
+    """Run a cmake command, appending its FULL output to log_path
+    (the job log keeps only the tail, which hid the b11556 build
+    failure). On failure the first 20 error/killed/fatal lines go
+    to the job log and into the raised message (hence the
+    heartbeat reason in main)."""
+    started = time.monotonic()
+    header = f"$ {' '.join(str(c) for c in cmd)}\n"
+    try:
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True,
+                              timeout=timeout_s)
+        output, rc = proc.stdout or "", proc.returncode
+    except subprocess.TimeoutExpired as exc:
+        raw = exc.output or ""
+        output = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
+        _append_build_log(log_path,
+                          header + output + f"\n[timeout after {timeout_s}s]\n",
+                          log)
+        raise RuntimeError(
+            f"command timed out after {timeout_s}s: "
+            f"{' '.join(str(c) for c in cmd[:3])}...") from exc
+    _append_build_log(log_path,
+                      header + output + ("" if output.endswith("\n") else "\n"),
+                      log)
+    for line in output.splitlines()[-40:]:
+        log(f"  {line}")
+    if rc != 0:
+        errs = extract_error_lines(output)
+        for line in errs:
+            log(f"  build error: {line}")
+        detail = ("\n" + "\n".join(errs)) if errs else ""
+        raise RuntimeError(
+            f"command failed rc={rc}: {' '.join(str(c) for c in cmd[:3])}...{detail}")
+    return time.monotonic() - started
+
+
+def _free_ram_bytes() -> int | None:
+    try:
+        for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) * 1024
+    except Exception:  # noqa: BLE001 - report is best-effort
+        pass
+    return None
+
+
+def _free_vram_bytes() -> int | None:
+    try:
+        import torch
+        if torch.cuda.is_available():
+            return int(torch.cuda.mem_get_info(0)[0])
+    except Exception:  # noqa: BLE001 - report is best-effort
+        pass
+    return None
+
+
+def _format_free_memory(ram_bytes, vram_bytes) -> str:
+    ram = (f"{ram_bytes / 1e9:.2f} GB" if ram_bytes is not None
+           else "unavailable")
+    vram = (f"{vram_bytes / 1e9:.2f} GB" if vram_bytes is not None
+            else "unavailable")
+    return f"free RAM: {ram}; free VRAM: {vram}"
+
+
+def _free_memory_report() -> str:
+    return _format_free_memory(_free_ram_bytes(), _free_vram_bytes())
+
+
+def _fetch_release_assets(tag, log) -> list:
+    """GitHub API asset listing for one release tag (the only
+    prebuilt lookup; guessed zip names 404 at b11556)."""
+    url = _LLAMA_RELEASE_API_URL.format(tag=tag)
+    req = urllib.request.Request(
+        url, headers={"User-Agent": "reality-engine-t313",
+                      "Accept": "application/vnd.github+json"})
+    with urllib.request.urlopen(req, timeout=120) as resp:
+        data = json.loads(resp.read().decode("utf-8", "replace"))
+    assets = (data.get("assets") if isinstance(data, dict) else None) or []
+    log(f"release {tag} assets listed: {len(assets)}")
+    return assets
+
+
+def _select_prebuilt_asset(assets, tag):
+    """The one usable prebuilt asset from a release listing: an
+    ubuntu x64 zip, CUDA preferred (cuda12 > cuda > plain). Returns
+    (name, url), or None when the listing has no such asset."""
+    ranked = []
+    for asset in assets or []:
+        if not isinstance(asset, dict):
+            continue
+        name = str(asset.get("name") or "")
+        low = name.lower()
+        if not low.endswith(".zip") or "ubuntu" not in low:
+            continue
+        cuda_rank = 0 if "cuda12" in low else (1 if "cuda" in low else 2)
+        x64_rank = 0 if "x64" in low else 1
+        url = str(asset.get("browser_download_url")
+                  or f"{_LLAMA_REPO_URL}/releases/download/{tag}/{name}")
+        ranked.append(((cuda_rank, x64_rank, low), name, url))
+    if not ranked:
+        return None
+    ranked.sort(key=lambda item: item[0])
+    _rank, name, url = ranked[0]
+    return name, url
 
 
 def _download(url, dest: Path, log) -> float:
@@ -316,12 +455,16 @@ def detect_ui_off_option(src) -> str | None:
     return None
 
 
-def bonsai_cmake_commands(src, build, ui_option):
+def bonsai_cmake_commands(src, build, ui_option, jobs=DEFAULT_BUILD_JOBS):
     """Configure + server-only build commands (pure): CUDA on, sm89
     only, UI off when the tag declares the option, and
     ``--target llama-server`` so unrelated targets (the b11556
-    llama-ui-assets failure) never build. RPATH-$ORIGIN lets the
-    copied binary+libs run from the Drive cache."""
+    llama-ui-assets failure) never build. Parallelism is bounded
+    (``-j<jobs>``, default 4): unbounded -j OOM-killed nvcc on the
+    shared box beside 4 OCR workers. RPATH-$ORIGIN lets the copied
+    binary+libs run from the Drive cache."""
+    if int(jobs) < 1:
+        raise ValueError("build jobs must be a positive int")
     configure = ["cmake", "-S", str(src), "-B", str(build),
                  "-DCMAKE_BUILD_TYPE=Release", "-DGGML_CUDA=ON",
                  "-DCMAKE_CUDA_ARCHITECTURES=89",
@@ -329,7 +472,7 @@ def bonsai_cmake_commands(src, build, ui_option):
     if ui_option:
         configure.append(f"-D{ui_option}=OFF")
     build_cmd = ["cmake", "--build", str(build),
-                 "--target", "llama-server", "-j"]
+                 "--target", "llama-server", f"-j{int(jobs)}"]
     return [configure, build_cmd]
 
 
@@ -381,12 +524,20 @@ def _copy_server_artifacts(src_dir: Path, dest_dir: Path, log) -> Path | None:
     return dest_bin if dest_bin.is_file() else None
 
 
-def ensure_llama_server(log, colab_dir=None, *, _runner=None) -> Path:
+def ensure_llama_server(log, colab_dir=None, *, _runner=None,
+                        build_jobs=DEFAULT_BUILD_JOBS, build_log_path=None,
+                        _prebuilt_fetcher=None) -> Path:
     """Stock llama-server binary for the pinned tag, version-trusted
     before use: PATH, Drive cache (outputs/tools/...), local cache,
-    prebuilt release zip (CUDA preferred), else a timed server-only
-    cmake CUDA build (UI off, sm89) whose binary+libs are cached on
-    Drive for later runs. Build/download time is always logged."""
+    the one GitHub-API-listed prebuilt asset (ubuntu CUDA zip when
+    the listing has one), else a timed server-only cmake CUDA build
+    (UI off, sm89, ``-j<build_jobs>``) whose full configure+build
+    output lands in build_log_path (default the trial bonsai
+    ``build_log.txt`` under the colab dir) and whose binary+libs are
+    cached on Drive for later runs. Build/download time is always
+    logged; a failed build reports free RAM/VRAM at failure."""
+    if int(build_jobs) < 1:
+        raise ValueError("build jobs must be a positive int")
     runner = _runner or _run_capture
     tag = ext.BONSAI_LLAMA_CPP_TAG
 
@@ -408,9 +559,19 @@ def ensure_llama_server(log, colab_dir=None, *, _runner=None) -> Path:
     if local.is_file() and trusted(local, "local cache"):
         return local
     cache.mkdir(parents=True, exist_ok=True)
-    for template in _LLAMA_RELEASE_ASSETS:
-        asset = template.format(tag=tag)
-        url = f"{_LLAMA_REPO_URL}/releases/download/{tag}/{asset}"
+    fetcher = _prebuilt_fetcher or _fetch_release_assets
+    try:
+        assets = fetcher(tag, log) or []
+    except Exception as exc:  # noqa: BLE001 - source build is the fallback
+        log(f"release asset listing unavailable "
+            f"({exc.__class__.__name__}: {exc}); falling back to source build")
+        assets = []
+    chosen = _select_prebuilt_asset(assets, tag)
+    if chosen is None:
+        log(f"no usable ubuntu zip asset in the {tag} release listing; "
+            "falling back to source build")
+    else:
+        asset, url = chosen
         try:
             seconds = _download(url, cache / asset, log)
             with zipfile.ZipFile(cache / asset) as zf:
@@ -422,24 +583,47 @@ def ensure_llama_server(log, colab_dir=None, *, _runner=None) -> Path:
             binary = hits[0]
             binary.chmod(0o755)
             if not trusted(binary, f"prebuilt {asset}"):
-                log(f"prebuilt {asset} failed version check; trying next source")
-                continue
-            log(f"llama-server from prebuilt {asset} in {seconds:.1f}s: {binary}")
-            _copy_server_artifacts(binary.parent, cache, log)
-            return binary
-        except Exception as exc:  # noqa: BLE001 - next source is tried
+                log(f"prebuilt {asset} failed version check; "
+                    "falling back to source build")
+            else:
+                log(f"llama-server from prebuilt {asset} in {seconds:.1f}s: {binary}")
+                _copy_server_artifacts(binary.parent, cache, log)
+                return binary
+        except Exception as exc:  # noqa: BLE001 - source build is the fallback
             log(f"prebuilt {asset} unavailable "
-                f"({exc.__class__.__name__}: {exc}); trying next source")
+                f"({exc.__class__.__name__}: {exc}); falling back to source build")
     src, build = cache / "src", cache / "build"
     if not (src / "CMakeLists.txt").is_file():
         _run_logged(["git", "clone", "--depth", "1", "--branch", tag,
                      "--single-branch", _LLAMA_REPO_URL, str(src)], log)
     ui_option = detect_ui_off_option(src)
-    log(f"building stock llama.cpp {tag} CUDA sm89, server target only; "
-        f"UI option: {ui_option or 'none declared'}...")
+    if build_log_path is None:
+        build_log_path = (Path(colab_dir) / "outputs" / "ar_extract_l4_trial"
+                          / "bonsai" / "build_log.txt"
+                          if colab_dir is not None
+                          else cache / "build_log.txt")
+    build_log_path = Path(build_log_path)
+    try:
+        build_log_path.parent.mkdir(parents=True, exist_ok=True)
+        build_log_path.write_text("", encoding="utf-8")
+    except OSError as exc:
+        log(f"build log {build_log_path} not writable "
+            f"({exc.__class__.__name__}: {exc}); build output still logged")
+    log(f"building stock llama.cpp {tag} CUDA sm89, server target only, "
+        f"-j{int(build_jobs)}; UI option: {ui_option or 'none declared'}; "
+        f"full cmake log: {build_log_path}...")
     started = time.monotonic()
-    for cmd in bonsai_cmake_commands(src, build, ui_option):
-        _run_logged(cmd, log, timeout_s=7200)
+    try:
+        for cmd in bonsai_cmake_commands(src, build, ui_option,
+                                         jobs=build_jobs):
+            _run_logged_to_file(cmd, log, build_log_path, timeout_s=7200)
+    except Exception as exc:  # noqa: BLE001 - report memory, then refuse
+        report = _free_memory_report()
+        log(f"llama.cpp build failed at -j{int(build_jobs)}: {report} "
+            f"(full log: {build_log_path})")
+        raise RuntimeError(
+            f"llama.cpp cmake build failed (-j{int(build_jobs)}): {exc} "
+            f"| at failure: {report} | full log: {build_log_path}") from exc
     seconds = time.monotonic() - started
     binary = build / "bin" / "llama-server"
     if not binary.is_file():
@@ -853,6 +1037,7 @@ def main(argv=None) -> int:
                   total_ctx=plan["total_ctx"],
                   max_request_chars=plan["max_request_chars"],
                   kv_pool_tokens=plan["kv_pool_tokens"],
+                  build_jobs=args.build_jobs,
                   fingerprint=cfg["fingerprint"])
         if not gpu_ok or not plan["ok"]:
             heartbeat(state="refused", reason=f"{gpu_why}; {plan['reason']}")
@@ -886,7 +1071,9 @@ def main(argv=None) -> int:
     server_proc = None
     if args.model == "bonsai":
         try:
-            binary = ensure_llama_server(log, colab_dir)
+            binary = ensure_llama_server(
+                log, colab_dir, build_jobs=args.build_jobs,
+                build_log_path=out_dir / "build_log.txt")
             log(f"llama-server binary: {binary}")
             gguf_path, model_version, gguf_size, gguf_name = ensure_bonsai_gguf(log)
             heartbeat(state="loading_model", model=args.model,

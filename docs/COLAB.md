@@ -524,10 +524,17 @@ lifecycle in `ar_extract_l4.py`), tests
   1 slot × 16,384, chunk 34,696; 8 GB free → refused (pause OCR). The
   job ensures stock llama.cpp `b11556` (version-checked PATH / Drive
   cache `outputs/tools/llama-server-b11556-cuda-sm89/` / local cache /
-  prebuilt CUDA release zip, else a timed server-only cmake build:
-  `-DGGML_CUDA=ON -DLLAMA_BUILD_UI=OFF -DCMAKE_CUDA_ARCHITECTURES=89`,
+  the one ubuntu CUDA zip from the GitHub release API listing for the
+  tag — guessed prebuilt names 404 at b11556, no longer tried — else
+  a timed server-only cmake build at bounded `-j4`
+  (`--build-jobs N` to change): `-DGGML_CUDA=ON
+  -DLLAMA_BUILD_UI=OFF -DCMAKE_CUDA_ARCHITECTURES=89`,
   `--target llama-server` — the first full build died in
-  `llama-ui-assets`; build time logged), caches the built binary+libs
+  `llama-ui-assets`, and unbounded `-j` OOM-killed nvcc beside the
+  OCR workers; build time logged, FULL configure+build output to
+  `build_log.txt` beside the heartbeat, first 20 error/killed/fatal
+  lines into the job log + heartbeat on failure with free RAM/VRAM
+  at failure), caches the built binary+libs
   on Drive (version-checked before every reuse, so later runs skip
   the ~10 min build), downloads the Q2_0 GGUF from
   `prism-ml/Ternary-Bonsai-27B-gguf` (file name/size/sha256 logged;

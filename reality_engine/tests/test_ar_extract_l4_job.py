@@ -652,10 +652,146 @@ def test_bonsai_cmake_commands_server_only_sm89_ui_off():
     assert "-DGGML_CUDA=ON" in configure
     assert "-DCMAKE_CUDA_ARCHITECTURES=89" in configure
     assert "-DLLAMA_BUILD_UI=OFF" in configure
-    assert "--target" in build and "llama-server" in build and "-j" in build
+    assert "--target" in build and "llama-server" in build
+    # Bounded parallelism (build fix 2): default -j4, never bare -j.
+    assert "-j4" in build and "-j" not in build
+    assert "-j2" in job.bonsai_cmake_commands("src", "build", None,
+                                              jobs=2)[1]
+    with pytest.raises(ValueError):
+        job.bonsai_cmake_commands("src", "build", None, jobs=0)
     configure2, _ = job.bonsai_cmake_commands("src", "build", None)
     assert not any(a.startswith("-DLLAMA") and a.endswith("=OFF")
                    for a in configure2)
+
+
+def test_job_build_jobs_flag_parsing():
+    assert job.parse_args([]).build_jobs == 4
+    assert job.parse_args(["--build-jobs", "2"]).build_jobs == 2
+    with pytest.raises(SystemExit):
+        job.parse_args(["--build-jobs", "0"])
+    with pytest.raises(SystemExit):
+        job.parse_args(["--build-jobs", "-1"])
+
+
+def test_extract_error_lines_first20_in_order():
+    lines = ["build started", "ERROR: bad thing", "progress 52%"]
+    lines += [f"filler {i}" for i in range(5)]
+    lines += [f"Killed worker {i}" for i in range(25)]
+    lines += ["FaTaL: done"]
+    got = job.extract_error_lines("\n".join(lines))
+    assert len(got) == 20
+    assert got[0] == "ERROR: bad thing"
+    assert got[1] == "Killed worker 0"
+    assert "FaTaL: done" not in got  # past the first 20 matches
+    assert job.extract_error_lines("no problems here") == []
+    assert job.extract_error_lines("one error", limit=1) == ["one error"]
+
+
+def test_run_logged_to_file_writes_full_output_and_raises_with_errors(tmp_path, monkeypatch):
+    import types
+
+    def fake_run_factory(rc, output):
+        def fake_run(cmd, stdout=None, stderr=None, text=None, timeout=None):
+            return types.SimpleNamespace(returncode=rc, stdout=output)
+        return fake_run
+
+    logs = []
+    path = tmp_path / "build_log.txt"
+    filler = "\n".join(f"filler {i}" for i in range(60))
+    output = f"nvcc fatal error: killed\n{filler}\n*** Error 1\n"
+    monkeypatch.setattr(job.subprocess, "run", fake_run_factory(2, output))
+    with pytest.raises(RuntimeError) as excinfo:
+        job._run_logged_to_file(["cmake", "--build", "b"], logs.append, path)
+    # Full output (not just the 40-line tail) is in the file.
+    written = path.read_text(encoding="utf-8")
+    assert "$ cmake --build b" in written
+    assert "filler 0" in written and "filler 59" in written
+    # Error lines reach both the raised message and the job log.
+    assert "nvcc fatal error: killed" in str(excinfo.value)
+    assert "*** Error 1" in str(excinfo.value)
+    assert any("build error: nvcc fatal error" in line for line in logs)
+    # Success path: rc 0 returns elapsed seconds and still writes.
+    logs.clear()
+    monkeypatch.setattr(job.subprocess, "run",
+                        fake_run_factory(0, "all good\n"))
+    seconds = job._run_logged_to_file(["cmake", "-S", "s"], logs.append, path)
+    assert seconds >= 0
+    assert "all good" in path.read_text(encoding="utf-8")
+
+
+def test_select_prebuilt_asset_prefers_listed_ubuntu_cuda_x64():
+    assets = [
+        {"name": "llama-b1-bin-windows-x64.zip",
+         "browser_download_url": "u-win"},
+        {"name": "llama-b1-bin-ubuntu-x64.zip",
+         "browser_download_url": "u-plain"},
+        {"name": "llama-b1-bin-ubuntu-cuda12-arm64.zip",
+         "browser_download_url": "u-arm"},
+        {"name": "llama-b1-bin-ubuntu-cuda-x64.zip",
+         "browser_download_url": "u-cuda"},
+        {"name": "llama-b1-bin-ubuntu-cuda12-x64.zip",
+         "browser_download_url": "u-cuda12"},
+        {"name": "llama-b1-bin-macos-x64.zip",
+         "browser_download_url": "u-mac"},
+    ]
+    assert job._select_prebuilt_asset(assets, "b1") == (
+        "llama-b1-bin-ubuntu-cuda12-x64.zip", "u-cuda12")
+    # Missing download URL is built from the tag/name.
+    got = job._select_prebuilt_asset(
+        [{"name": "llama-b9-bin-ubuntu-x64.zip"}], "b9")
+    assert got[0] == "llama-b9-bin-ubuntu-x64.zip"
+    assert got[1].endswith("/releases/download/b9/llama-b9-bin-ubuntu-x64.zip")
+    # No guessed names: listings without an ubuntu zip yield None.
+    assert job._select_prebuilt_asset([], "b1") is None
+    assert job._select_prebuilt_asset(
+        [{"name": "llama-b1-bin-windows-x64.zip",
+          "browser_download_url": "u"}], "b1") is None
+    assert job._select_prebuilt_asset(
+        [{"name": "llama-b1-bin-ubuntu-x64.tar.gz",
+          "browser_download_url": "u"}], "b1") is None
+
+
+def test_ensure_llama_build_failure_reports_memory_and_build_log(tmp_path, monkeypatch):
+    colab = tmp_path / "colab"
+    localcache = tmp_path / "localcache"
+    src = localcache / "src"
+    src.mkdir(parents=True)
+    (src / "CMakeLists.txt").write_text(
+        'option(LLAMA_BUILD_UI "build the embedded Web UI" OFF)\n',
+        encoding="utf-8")
+    monkeypatch.setattr(job.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(job, "_llama_cache_dir", lambda: localcache)
+    downloads = []
+
+    def _download(url, dest, log):
+        downloads.append(url)
+        raise AssertionError("no prebuilt asset listed - must not download")
+
+    monkeypatch.setattr(job, "_download", _download)
+    seen_cmds = []
+
+    def _boom_build(cmd, log, path, timeout_s=0):
+        seen_cmds.append(list(cmd))
+        if "--build" in cmd:
+            raise RuntimeError("build boom\nsome Error 1")
+        return 0.0
+
+    monkeypatch.setattr(job, "_run_logged_to_file", _boom_build)
+    logs = []
+    with pytest.raises(RuntimeError) as excinfo:
+        job.ensure_llama_server(
+            logs.append, colab, _runner=lambda cmd: (1, "boom"),
+            build_jobs=2, _prebuilt_fetcher=lambda tag, log: [])
+    msg = str(excinfo.value)
+    assert "cmake build failed (-j2)" in msg and "build boom" in msg
+    assert "free RAM:" in msg and "free VRAM:" in msg
+    assert any("free RAM:" in line for line in logs)
+    assert downloads == []  # no guessed prebuilt names are tried
+    assert any("-j2" in cmd for cmd in seen_cmds)
+    build_log = (colab / "outputs" / "ar_extract_l4_trial" / "bonsai"
+                 / "build_log.txt")
+    assert build_log.is_file()  # truncated/created before the build
+    assert "build_log.txt" in msg
 
 
 def test_detect_ui_off_option_reads_tag_cmake(tmp_path):
@@ -700,8 +836,11 @@ def test_llama_drive_cache_reused_only_when_version_ok(tmp_path, monkeypatch):
     def _boom_run(*_a, **_k):
         raise RuntimeError("no build in test")
 
+    monkeypatch.setattr(job, "_fetch_release_assets",
+                        lambda tag, log: [])
     monkeypatch.setattr(job, "_download", _boom_download)
     monkeypatch.setattr(job, "_run_logged", _boom_run)
+    monkeypatch.setattr(job, "_run_logged_to_file", _boom_run)
     with pytest.raises(RuntimeError, match="no build in test"):
         job.ensure_llama_server(logs.append, colab,
                                 _runner=lambda cmd: (1, "boom"))

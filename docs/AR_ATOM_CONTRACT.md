@@ -260,7 +260,12 @@ instead of driven from a notebook cell. Runbook: `docs/COLAB.md`
   the same funded budget (7 GiB OCR reserve kept) on slots × per-slot
   context (desired slot 18,432 = head + 40,000-char chunk + 6,144
   completion; est. weights 6.9 GB, KV 262,144 B/token fp16); below the
-  minimum viable slot it refuses. Vendor benchmarks unverified — the
+  minimum viable slot it refuses. The job ensures llama-server from
+  the GitHub release API listing (one ubuntu CUDA zip; guessed names
+  404 at b11556) else a server-only cmake build at bounded `-j4`
+  (`--build-jobs`), full log to `build_log.txt` beside the
+  heartbeat, first 20 error lines + free RAM/VRAM reported on
+  failure (bonsai build fix 2). Vendor benchmarks unverified — the
   same-5-docs smoke decides (see Provenance).
 - **Same pages, chunked requests**: selected pages are split into
   plan-sized requests (`chunk_selected_pages` via
@@ -349,11 +354,12 @@ Generation drift found and fixed by the generator: the committed notebook's
 core carried the old PAT-weighted prose patterns; it now matches the module
 (narrative-only prose bucket).
 L4 queue job + bonsai: `reality_engine/tests/test_ar_extract_l4_job.py`
-(39 tests: l4/bonsai profile config + fingerprints incl. the qwen14b pin,
+(44 tests: l4/bonsai profile config + fingerprints incl. the qwen14b pin,
 funded memory plans, bonsai slot/KV math + server argv, validated-row
 provenance for both models, per-model output/marker paths, arg parsing
 incl. `--model`, todo/resume/STOP, smoke doc-ids file, dry refusal,
 shard-index build/reuse/invalidation, scoped-load filter, missing-doc
 heartbeat, KV-margin measured cases, chunk-fit at funded/15,000,
 max-model-len cap/flag, llama cmake/UI-detection + Drive-cache
-version gate).
+version gate, bonsai build fix 2 (-j flag, build_log capture +
+error extraction, API asset selection, failure memory report)).
