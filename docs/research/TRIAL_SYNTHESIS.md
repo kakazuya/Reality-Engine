@@ -288,3 +288,18 @@ Why: insider conviction (v1) and R3 surprise against the forecaster (W3-0225) ar
   - It obeys the same eligibility (ADV, price), the 2% staged execution and the NIFTY 500 gate (when the gate is off the sleeve goes to cash like the core; triggers that arrive while it is off are skipped and counted).
 - Decision: learn 2021-23 must beat all five indices on CAGR, Sharpe and drawdown, with the worst fall within the Sensex's -16.4%; then check 2024-25. Every run is counted. No parameter is changed after a run.
 - If one book passes both halves it becomes the v2 candidate: recompute independently, lock per `V1_LOCK_RUNBOOK.md` and take its one blind 2026 run. The 2016-20 holdout waits for W2's earlier history (R3 needs predictions).
+
+### Plan 9 results (10 Dec 2026; trials W3-0227 to W3-0229, all pre-registered above)
+
+| Trial | Book | 2021-23 / yr (decides) | 2024-25 / yr (checks) | 2021-25 / yr | Worst fall | Beaten learn / check / prove |
+|---|---|---|---|---|---|---|
+| W3-0227 | P9a insider + R3, month-end | +30.8% | +23.3% | +27.6% | -15.5% | 2 / 5 / 5 |
+| W3-0228 | P9b = P9a + vol target | +29.4% | +17.7% | +24.5% | -13.8% | 2 / 5 / 5 |
+| W3-0229 | P9c insider + event-triggered R3 | +35.6% | +11.7% | +25.4% | -16.2% | 5 / 2 / 5 |
+| W3-0205 | v1 (locked), reference | +38.3% | +18.2% | +29.9% | -14.2% | 5 / 5 / 5 |
+
+Findings:
+1. **No Plan 9 book passes both halves, so there is no v2 candidate and no new 2026 run.** P9a/P9b fail 2021-23 (they lose the small and mid-cap indices in the 2021 rally: +25.9% vs about +46%); P9c fails 2024-25.
+2. **Month-end insider + surprise (P9a) is the strongest 2024-25 book tested** (+23.3% a year, all five indices beaten, worst fall -12.1%) and beats all five over 2021-25, but it is weaker than v1 in 2021-23.
+3. **The event sleeve fills on a first-come basis**: with 10 slots and about 700 qualifying events a year it entered only 167 of 3,532 and skipped 2,562 because it was full, so it held early reporters rather than the strongest surprises. That design, fixed in advance, was not changed after the run.
+4. Every v2 family so far shows the same split: what wins the 2021-23 rally (insider conviction, forecast growth) fades in 2024-25, and what holds in 2024-25 (surprise against the forecaster) lags the 2021-23 rally. v1 remains the only book that passed both halves, and it failed 2026.
