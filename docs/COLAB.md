@@ -491,18 +491,34 @@ lifecycle in `ar_extract_l4.py`), tests
   `gpu_memory_utilization`; `max_model_len` is capped to the funded KV
   pool (ceiling 32,768) and the per-request chunk shrinks to fit with the
   6,144-token completion budget reserved. On a 23 GB card: 16 GB free →
-  pool 22,968 tokens, len 22,968, chunk 40,000, util 0.6723; 12 GB free →
-  14B refused (8B funded); 8 GB free → both refused. Refusal is honest:
-  free memory first (pause/restart OCR), then resubmit. Bonsai
+  funded pool 17,664 tokens, len 17,664, chunk 39,816, util 0.6723;
+  12 GB free → 14B refused (8B funded, len 19,456); 8 GB free → both
+  refused. Refusal is honest: free memory first (pause/restart OCR),
+  then resubmit. KV margin fix (10 Dec 2026, after the L4 smoke died
+  at engine start — max seq len 24,393 needed 3.73 GiB KV, 3.52 GiB
+  available): the shared plan (T4+L4) subtracts a 0.5 GiB activation
+  reserve and funds only 0.9× the raw pool rounded down to 256 tokens;
+  measured 14B kernel weights 9.44 GiB are recorded in
+  `T4_WEIGHTS_EST_BYTES` (the plan keeps its conservative
+  total-footprint estimate — bare measured weights would overfund).
+  At the failed smoke's inputs (free 16.23 GB, util 0.6634) the plan
+  now funds 18,944 ≤ vLLM's measured 23,040 ceiling, chunk 40,000.
+  `--max-model-len N` (job flag, qwen14b only) caps the funded
+  length, never raises it; chunk follows. Bonsai
   (`--model bonsai`) spends the same budget/reserve on llama-server
   slots instead: est. weights 6.9 GB (5.9 GB Q2_0 GGUF + 1 GB overhead),
   KV est. 262,144 B/token fp16, desired slot 18,432 tokens (head +
   40,000-char chunk + 6,144 completion; `bonsai_memory_plan`). On a
   23 GB card: 16 GB free → 1 slot × 18,432, chunk 40,000; 12 GB free →
   1 slot × 16,384, chunk 34,696; 8 GB free → refused (pause OCR). The
-  job ensures stock llama.cpp `b11556` (on PATH / cached prebuilt CUDA
-  release zip, else a timed cmake `-DGGML_CUDA=ON` build; build time
-  logged), downloads the Q2_0 GGUF from
+  job ensures stock llama.cpp `b11556` (version-checked PATH / Drive
+  cache `outputs/tools/llama-server-b11556-cuda-sm89/` / local cache /
+  prebuilt CUDA release zip, else a timed server-only cmake build:
+  `-DGGML_CUDA=ON -DLLAMA_BUILD_UI=OFF -DCMAKE_CUDA_ARCHITECTURES=89`,
+  `--target llama-server` — the first full build died in
+  `llama-ui-assets`; build time logged), caches the built binary+libs
+  on Drive (version-checked before every reuse, so later runs skip
+  the ~10 min build), downloads the Q2_0 GGUF from
   `prism-ml/Ternary-Bonsai-27B-gguf` (file name/size/sha256 logged;
   `model_version` = sha256), health-checks `/health` before sending
   work, calls `/v1/chat/completions` (temperature 0, thinking off), and

@@ -7,7 +7,9 @@ requests funded by ``l4_memory_plan`` (a ~7 GiB OCR reserve stays free).
 GGUF under stock llama-server (pinned tag in ``ar_extract_vllm``),
 funded by ``bonsai_memory_plan`` slot/KV arithmetic with the same OCR
 reserve; the job ensures the llama.cpp binary (prebuilt release zip,
-else a timed CUDA cmake build) and the GGUF (name/size/sha256 logged),
+else a timed CUDA cmake build: llama-server target only, UI off,
+sm89; binary + libs cached on Drive under outputs/tools/ and
+version-checked before reuse) and the GGUF (name/size/sha256 logged),
 health-checks the server before sending work, calls its
 OpenAI-compatible endpoint, and kills it on exit/STOP/SIGTERM.
 
@@ -55,6 +57,7 @@ import atexit
 import hashlib
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -216,6 +219,10 @@ def build_parser():
     parser.add_argument("--mode", choices=("trial", "bulk"), default="trial")
     parser.add_argument("--docs", type=int, default=None,
                         help="cap on todo docs (trial default 5; bulk default all)")
+    parser.add_argument("--max-model-len", type=int, default=None,
+                        help="cap vLLM max_model_len at N tokens (qwen14b "
+                             "only; never raises above what the funded "
+                             "plan supports, chunk chars follow)")
     parser.add_argument("--order", choices=("priority", "reverse"),
                         default="priority",
                         help="priority = P0 first (default); reverse = back of queue first")
@@ -229,9 +236,12 @@ def build_parser():
 
 
 def parse_args(argv=None):
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
     if args.reverse:
         args.order = "reverse"
+    if args.max_model_len is not None and args.max_model_len < 1:
+        parser.error("--max-model-len must be a positive int")
     return args
 
 
@@ -283,21 +293,121 @@ def _llama_cache_dir() -> Path:
     return base / "llama.cpp" / ext.BONSAI_LLAMA_CPP_TAG
 
 
-def ensure_llama_server(log) -> Path:
-    """Stock llama-server binary for the pinned tag: on PATH, cached,
-    prebuilt release zip (CUDA preferred), else a timed cmake CUDA
-    build. Build/download time is always logged."""
-    found = shutil.which("llama-server")
-    if found:
-        log(f"llama-server on PATH: {found}")
-        return Path(found)
-    cache = _llama_cache_dir()
-    binary = cache / "llama-server"
-    if binary.is_file():
-        log(f"llama-server cached: {binary}")
-        return binary
-    cache.mkdir(parents=True, exist_ok=True)
+_UI_OPTION_CANDIDATES = ("LLAMA_BUILD_UI", "LLAMA_BUILD_WEBUI",
+                         "LLAMA_UI", "BUILD_WEBUI")
+
+
+def detect_ui_off_option(src) -> str | None:
+    """Exact UI-off CMake option declared by this llama.cpp tag, or
+    None. At b11556 the top-level CMakeLists declares
+    ``option(LLAMA_BUILD_UI ... OFF)``; detection keeps the build
+    correct if the name differs at another tag."""
+    src = Path(src)
+    texts = []
+    for rel in ("CMakeLists.txt", "src/CMakeLists.txt",
+                "tools/CMakeLists.txt", "tools/server/CMakeLists.txt"):
+        cand = src / rel
+        if cand.is_file():
+            texts.append(cand.read_text(encoding="utf-8", errors="replace"))
+    blob = "\n".join(texts)
+    for name in _UI_OPTION_CANDIDATES:
+        if re.search(rf"option\(\s*{name}\b", blob):
+            return name
+    return None
+
+
+def bonsai_cmake_commands(src, build, ui_option):
+    """Configure + server-only build commands (pure): CUDA on, sm89
+    only, UI off when the tag declares the option, and
+    ``--target llama-server`` so unrelated targets (the b11556
+    llama-ui-assets failure) never build. RPATH-$ORIGIN lets the
+    copied binary+libs run from the Drive cache."""
+    configure = ["cmake", "-S", str(src), "-B", str(build),
+                 "-DCMAKE_BUILD_TYPE=Release", "-DGGML_CUDA=ON",
+                 "-DCMAKE_CUDA_ARCHITECTURES=89",
+                 "-DCMAKE_BUILD_RPATH_USE_ORIGIN=ON"]
+    if ui_option:
+        configure.append(f"-D{ui_option}=OFF")
+    build_cmd = ["cmake", "--build", str(build),
+                 "--target", "llama-server", "-j"]
+    return [configure, build_cmd]
+
+
+def llama_tools_cache_dir(colab_dir) -> Path:
+    """Drive cache for the built llama-server (+ shared libs), shared
+    by every later run/model so the ~10 min build happens once."""
+    return (Path(colab_dir) / "outputs" / "tools"
+            / f"llama-server-{ext.BONSAI_LLAMA_CPP_TAG}-cuda-sm89")
+
+
+def _run_capture(cmd, timeout_s=30):
+    try:
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True,
+                              timeout=timeout_s)
+        return proc.returncode, proc.stdout or ""
+    except Exception as exc:  # noqa: BLE001 - untrusted binary
+        return -1, f"{exc.__class__.__name__}: {exc}"
+
+
+def _binary_ok(binary, tag, runner) -> bool:
+    """Trust gate: the binary runs ``--version`` rc 0 and reports the
+    pinned tag (a stale/wrong-arch copy is rejected, never trusted)."""
+    try:
+        rc, out = runner([str(binary), "--version"])
+    except Exception:  # noqa: BLE001
+        return False
+    return rc == 0 and tag in (out or "")
+
+
+def _copy_server_artifacts(src_dir: Path, dest_dir: Path, log) -> Path | None:
+    """Copy llama-server + sibling *.so* into dest_dir; returns the
+    dest binary path when copied, else None (best-effort caching)."""
+    src_bin = Path(src_dir) / "llama-server"
+    if not src_bin.is_file():
+        return None
+    dest_dir = Path(dest_dir)
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    for art in sorted(Path(src_dir).glob("*.so*")) + [src_bin]:
+        try:
+            shutil.copy2(art, dest_dir / art.name)
+        except OSError as exc:
+            log(f"artifacts copy skipped {art.name}: {exc}")
+    dest_bin = dest_dir / "llama-server"
+    try:
+        dest_bin.chmod(0o755)
+    except OSError:
+        pass
+    return dest_bin if dest_bin.is_file() else None
+
+
+def ensure_llama_server(log, colab_dir=None, *, _runner=None) -> Path:
+    """Stock llama-server binary for the pinned tag, version-trusted
+    before use: PATH, Drive cache (outputs/tools/...), local cache,
+    prebuilt release zip (CUDA preferred), else a timed server-only
+    cmake CUDA build (UI off, sm89) whose binary+libs are cached on
+    Drive for later runs. Build/download time is always logged."""
+    runner = _runner or _run_capture
     tag = ext.BONSAI_LLAMA_CPP_TAG
+
+    def trusted(binary, label):
+        ok = _binary_ok(binary, tag, runner)
+        log(f"llama-server {label}: {binary} -> "
+            f"{'ok' if ok else 'rejected (version check)'}")
+        return ok
+
+    found = shutil.which("llama-server")
+    if found and trusted(Path(found), "on PATH"):
+        return Path(found)
+    if colab_dir is not None:
+        cached = llama_tools_cache_dir(colab_dir) / "llama-server"
+        if cached.is_file() and trusted(cached, "Drive cache"):
+            return cached
+    cache = _llama_cache_dir()
+    local = cache / "llama-server"
+    if local.is_file() and trusted(local, "local cache"):
+        return local
+    cache.mkdir(parents=True, exist_ok=True)
     for template in _LLAMA_RELEASE_ASSETS:
         asset = template.format(tag=tag)
         url = f"{_LLAMA_REPO_URL}/releases/download/{tag}/{asset}"
@@ -311,7 +421,11 @@ def ensure_llama_server(log) -> Path:
                 raise RuntimeError(f"no llama-server inside {asset}")
             binary = hits[0]
             binary.chmod(0o755)
+            if not trusted(binary, f"prebuilt {asset}"):
+                log(f"prebuilt {asset} failed version check; trying next source")
+                continue
             log(f"llama-server from prebuilt {asset} in {seconds:.1f}s: {binary}")
+            _copy_server_artifacts(binary.parent, cache, log)
             return binary
         except Exception as exc:  # noqa: BLE001 - next source is tried
             log(f"prebuilt {asset} unavailable "
@@ -320,17 +434,26 @@ def ensure_llama_server(log) -> Path:
     if not (src / "CMakeLists.txt").is_file():
         _run_logged(["git", "clone", "--depth", "1", "--branch", tag,
                      "--single-branch", _LLAMA_REPO_URL, str(src)], log)
-    log(f"building stock llama.cpp {tag} with CUDA (cmake -DGGML_CUDA=ON)...")
+    ui_option = detect_ui_off_option(src)
+    log(f"building stock llama.cpp {tag} CUDA sm89, server target only; "
+        f"UI option: {ui_option or 'none declared'}...")
     started = time.monotonic()
-    _run_logged(["cmake", "-S", str(src), "-B", str(build),
-                 "-DCMAKE_BUILD_TYPE=Release", "-DGGML_CUDA=ON"], log)
-    _run_logged(["cmake", "--build", str(build), "-j"], log, timeout_s=7200)
+    for cmd in bonsai_cmake_commands(src, build, ui_option):
+        _run_logged(cmd, log, timeout_s=7200)
     seconds = time.monotonic() - started
     binary = build / "bin" / "llama-server"
     if not binary.is_file():
         raise RuntimeError(f"cmake build produced no llama-server at {binary}")
     binary.chmod(0o755)
-    log(f"llama.cpp {tag} CUDA build time: {seconds:.1f}s -> {binary}")
+    log(f"llama.cpp {tag} CUDA sm89 server build time: {seconds:.1f}s -> {binary}")
+    _copy_server_artifacts(binary.parent, cache, log)
+    if colab_dir is not None:
+        dest = _copy_server_artifacts(
+            binary.parent, llama_tools_cache_dir(colab_dir), log)
+        if dest is not None and trusted(dest, "Drive cache copy"):
+            log(f"llama-server cached on Drive for reuse: {dest}")
+            return dest
+        log("Drive cache copy did not verify; using build binary this run")
     return binary
 
 
@@ -716,6 +839,9 @@ def main(argv=None) -> int:
         f"free={free_bytes / 1e9:.2f} GB total={total_bytes / 1e9:.2f} GB")
     gpu_ok, gpu_why = ext.check_l4_gpu(gpu_name, capability[0], capability[1])
     if args.model == "bonsai":
+        if args.max_model_len is not None:
+            log(f"warning: --max-model-len {args.max_model_len} ignored for "
+                "bonsai (llama.cpp slot plan unchanged)")
         plan = ext.bonsai_memory_plan(total_bytes, free_bytes)
         heartbeat(state="preflight", gpu=gpu_name,
                   capability=f"sm{capability[0]}{capability[1]}",
@@ -736,26 +862,31 @@ def main(argv=None) -> int:
             f"per_slot_ctx={plan['per_slot_ctx']} total_ctx={plan['total_ctx']} "
             f"chunk={plan['max_request_chars']} kv_pool={plan['kv_pool_tokens']}")
     else:
-        plan = ext.l4_memory_plan(total_bytes, free_bytes)
+        plan = ext.l4_memory_plan(total_bytes, free_bytes,
+                                  max_model_len_cap=args.max_model_len)
         heartbeat(state="preflight", gpu=gpu_name,
                   capability=f"sm{capability[0]}{capability[1]}",
                   free_bytes=free_bytes, total_bytes=total_bytes, plan_ok=plan["ok"],
                   gpu_memory_utilization=plan["gpu_memory_utilization"],
                   model=cfg["model_id"], max_model_len=plan["max_model_len"],
                   max_request_chars=plan["max_request_chars"],
-                  kv_pool_tokens=plan["kv_pool_tokens"], fingerprint=cfg["fingerprint"])
+                  kv_pool_tokens=plan["kv_pool_tokens"], fingerprint=cfg["fingerprint"],
+                  **({"max_model_len_cap": args.max_model_len}
+                     if args.max_model_len is not None else {}))
         if not gpu_ok or not plan["ok"]:
             heartbeat(state="refused", reason=f"{gpu_why}; {plan['reason']}")
             log(f"refused (preflight): {gpu_why}; {plan['reason']}")
             return 2
         log(f"memory plan ok: util={plan['gpu_memory_utilization']} "
             f"max_model_len={plan['max_model_len']} chunk={plan['max_request_chars']} "
-            f"kv_pool_tokens={plan['kv_pool_tokens']}")
+            f"kv_pool_tokens={plan['kv_pool_tokens']}"
+            + (f" max_model_len_cap={args.max_model_len}"
+               if args.max_model_len is not None else ""))
 
     server_proc = None
     if args.model == "bonsai":
         try:
-            binary = ensure_llama_server(log)
+            binary = ensure_llama_server(log, colab_dir)
             log(f"llama-server binary: {binary}")
             gguf_path, model_version, gguf_size, gguf_name = ensure_bonsai_gguf(log)
             heartbeat(state="loading_model", model=args.model,

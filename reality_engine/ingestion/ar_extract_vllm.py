@@ -116,7 +116,9 @@ __all__ = [
     "T4_MODEL_ID", "T4_FALLBACK_MODEL_ID", "T4_READ_GATEWAY", "T4_READER",
     "T4_READ_HARNESS", "T4_DTYPE", "T4_KV_CACHE_DTYPE", "T4_MAX_MODEL_LEN",
     "T4_MAX_TOKENS", "T4_MAX_NUM_SEQS", "T4_MAX_REQUEST_CHARS",
-    "T4_OCR_RESERVE_BYTES", "T4_SAFETY_BYTES", "T4_WEIGHTS_EST_BYTES",
+    "T4_OCR_RESERVE_BYTES", "T4_SAFETY_BYTES", "T4_ACTIVATION_BYTES",
+    "KV_POOL_MARGIN_NUM", "KV_POOL_MARGIN_DEN", "KV_POOL_ROUND_TOKENS",
+    "T4_WEIGHTS_EST_BYTES",
     "T4_KV_BYTES_PER_TOKEN", "T4_CHARS_PER_TOKEN", "T4_MIN_CHUNK_CHARS",
     "T4_MAX_VLLM_BYTES", "T4_PROMPT_TOKENS_S",
     "T4_DECODE_TOKENS_S", "T4_DERATE", "effective_t4_model_id", "profile_config",
@@ -126,7 +128,8 @@ __all__ = [
     "L4_MODEL_ID", "L4_FALLBACK_MODEL_ID", "L4_READ_GATEWAY", "L4_READER",
     "L4_READ_HARNESS", "L4_DTYPE", "L4_KV_CACHE_DTYPE", "L4_MAX_MODEL_LEN",
     "L4_MAX_TOKENS", "L4_MAX_NUM_SEQS", "L4_MAX_REQUEST_CHARS",
-    "L4_OCR_RESERVE_BYTES", "L4_SAFETY_BYTES", "effective_l4_model_id",
+    "L4_OCR_RESERVE_BYTES", "L4_SAFETY_BYTES", "L4_ACTIVATION_BYTES",
+    "effective_l4_model_id",
     "l4_memory_plan", "check_l4_gpu",
     "BONSAI_REPO_ID", "BONSAI_QUANT", "BONSAI_MODEL_ID", "BONSAI_READER",
     "BONSAI_READ_GATEWAY", "BONSAI_READ_HARNESS", "BONSAI_LLAMA_CPP_TAG",
@@ -1632,6 +1635,13 @@ T4_READ_HARNESS = "colab/ar_extract_vllm.ipynb T4 profile (vLLM offline LLM.chat
 # smoke-trial measurement of the 8B footprint (brief T313_t4_fix_brief.md
 # item 3); it is a fixed-cost transfer, so the 14B figure stays an
 # estimate (conservative direction: underfunded plans refuse or cap).
+# L4 smoke (10 Dec 2026, KV margin fix): vLLM engine start measured
+# 14B kernel weights 9.44 GiB with 3.52 GiB KV available at util
+# 0.6634 (total non-KV footprint 11.10 GiB), so the 11.7 GB entry
+# stays as the conservative total-footprint estimate; substituting
+# the bare 9.44 GiB would overfund KV and fail engine start again
+# (funded 27,392 > vLLM's measured 23,040-token ceiling at those
+# inputs, vs 18,944 with the activation reserve + 0.9x margin below).
 # KV bytes/token (float16): layers x KV heads x head dim x 2 (K+V) x 2 B:
 # 14B = 40 x 8 x 128 x 2 x 2 = 163,840; 8B = 36 x 8 x 128 x 2 x 2 = 147,456.
 # The trial measured the 8B beside OCR capping at 12,352 tokens; the plan
@@ -1656,9 +1666,10 @@ T4_CHARS_PER_TOKEN = 4.0  # planning divisor, same convention as estimate_units
 T4_MIN_CHUNK_CHARS = 4000  # smallest useful request chunk (~1,000 tokens)
 T4_OCR_RESERVE_BYTES = 1024 ** 3
 T4_SAFETY_BYTES = 512 * 1024 * 1024
+T4_ACTIVATION_BYTES = 512 * 1024 * 1024  # vLLM activation/CUDA-graph reserve (KV margin fix)
 T4_MAX_VLLM_BYTES = 13_500_000_000
 T4_WEIGHTS_EST_BYTES = {
-    "Qwen/Qwen3-14B-AWQ": 11_700_000_000,  # 9.5 GB components + 2.2 GB measured overhead
+    "Qwen/Qwen3-14B-AWQ": 11_700_000_000,  # total-footprint est.; measured kernel weights 9.44 GiB (block comment)
     "Qwen/Qwen3-8B-AWQ": 7_700_000_000,  # measured in the driver smoke trial
 }
 T4_KV_BYTES_PER_TOKEN = {
@@ -1785,18 +1796,36 @@ def prompt_fp_for(profile: str = "a100") -> str:
     return f"{GATE_DOC_TYPE}:{fingerprint_for_profile(profile)}"
 
 
+# KV margin fix (T-313, 10 Dec 2026): funded KV tokens are 0.9x the raw
+# pool, rounded DOWN to a multiple of 256, on top of the explicit
+# activation reserve - vLLM's own accounting (activations, CUDA graphs,
+# fragmentation) leaves less KV than budget-minus-weights, which failed
+# the L4 smoke at engine start (needed 3.73 GiB, available 3.52 GiB).
+KV_POOL_MARGIN_NUM = 9
+KV_POOL_MARGIN_DEN = 10
+KV_POOL_ROUND_TOKENS = 256
+
+
 def _memory_plan(total_bytes: int, free_bytes: int, *, model: str,
                  weights_map: dict, kv_map: dict, cap_bytes: int | None,
-                 reserve_bytes: int, safety_bytes: int, ceiling_len: int,
+                 reserve_bytes: int, safety_bytes: int, activation_bytes: int,
+                 ceiling_len: int,
                  max_tokens: int, max_chunk_chars: int, min_chunk_chars: int,
                  chars_per_token: float, head_chars: int,
-                 fallback_model: str, fallback_env: str) -> dict:
+                 fallback_model: str, fallback_env: str,
+                 max_model_len_cap: int | None = None) -> dict:
     """Shared funded-memory arithmetic for the T4 and L4 profiles: vLLM
-    budget from FREE memory, serving length capped to what the KV pool
-    funds, chunk shrunk to fit with the completion budget reserved,
-    honest refusal below the minimum viable config. Pure (no torch)."""
+    budget from FREE memory minus weights and an activation reserve,
+    funded KV pool = 0.9x the raw pool rounded down to 256 tokens
+    (KV margin fix), serving length capped to what that funds (and to
+    ``max_model_len_cap`` when given - a cap can only lower the funded
+    length, never raise it; chunk follows), chunk shrunk to fit with
+    the completion budget reserved, honest refusal below the minimum
+    viable config. Pure (no torch)."""
     import math
 
+    if max_model_len_cap is not None and int(max_model_len_cap) < 1:
+        raise ValueError("max_model_len_cap must be a positive int")
     weights = weights_map.get(model, max(weights_map.values()))
     kv_bpt = kv_map.get(model, kv_map[T4_MODEL_ID])
     caps = [int(free_bytes) - int(safety_bytes),
@@ -1804,9 +1833,13 @@ def _memory_plan(total_bytes: int, free_bytes: int, *, model: str,
     if cap_bytes is not None:
         caps.append(int(cap_bytes))
     budget = min(caps)
-    kv_bytes = int(budget) - int(weights)
-    pool_tokens = kv_bytes // kv_bpt if kv_bytes > 0 else 0
+    kv_bytes = int(budget) - int(weights) - int(activation_bytes)
+    pool_raw = kv_bytes // kv_bpt if kv_bytes > 0 else 0
+    pool_tokens = (pool_raw * KV_POOL_MARGIN_NUM // KV_POOL_MARGIN_DEN
+                   // KV_POOL_ROUND_TOKENS * KV_POOL_ROUND_TOKENS)
     capped_len = min(int(ceiling_len), pool_tokens)
+    if max_model_len_cap is not None:
+        capped_len = min(capped_len, int(max_model_len_cap))
     head_tokens = math.ceil(head_chars / chars_per_token)
     chunk_chars = int((capped_len - max_tokens) * chars_per_token
                       - head_chars)
@@ -1823,8 +1856,9 @@ def _memory_plan(total_bytes: int, free_bytes: int, *, model: str,
                     if model != fallback_model
                     else "free the OCR process, then retry")
         reason = (f"free {int(free_bytes)/1e9:.2f} GB cannot fund {model} "
-                  f"(est. weights {weights/1e9:.1f} GB, vLLM budget "
-                  f"{max(budget, 0)/1e9:.2f} GB leaves a KV pool of "
+                  f"(est. weights {weights/1e9:.1f} GB + activation reserve "
+                  f"{int(activation_bytes)/1e9:.2f} GB, vLLM budget "
+                  f"{max(budget, 0)/1e9:.2f} GB leaves a funded KV pool of "
                   f"{pool_tokens} tokens; minimum viable serving needs "
                   f"{min_model_len} tokens: {max_tokens} completion + "
                   f"{head_tokens} head + {min_chunk_chars} chars of "
@@ -1833,30 +1867,35 @@ def _memory_plan(total_bytes: int, free_bytes: int, *, model: str,
         "model_id": model, "ok": ok, "reason": reason,
         "total_bytes": int(total_bytes), "free_bytes": int(free_bytes),
         "weights_est_bytes": int(weights),
+        "activation_bytes": int(activation_bytes),
         "budget_bytes": int(max(budget, 0)),
-        "kv_est_bytes": int(max(kv_bytes, 0)) if ok else 0,
+        "kv_est_bytes": int(pool_tokens * kv_bpt) if ok else 0,
         "kv_bytes_per_token": int(kv_bpt),
+        "kv_pool_raw_tokens": int(pool_raw),
         "kv_pool_tokens": int(pool_tokens),
         "max_model_len": int(capped_len),
-        "max_request_chars": int(chunk_chars),
+        "max_request_chars": int(chunk_chars) if ok else 0,
         "min_model_len": int(min_model_len),
         "gpu_memory_utilization": round(util, 4) if ok else 0.0,
     }
 
 
 def t4_memory_plan(total_bytes: int, free_bytes: int,
-                     model_id: str | None = None) -> dict:
+                     model_id: str | None = None,
+                     max_model_len_cap: int | None = None) -> dict:
     """Pure T4 memory arithmetic (no torch): vLLM budget from FREE memory,
     serving length CAPPED to what the KV pool funds.
 
     ``free_bytes`` is measured at start, so OCR's existing allocation is
     already excluded; the OCR reserve additionally caps the vLLM footprint
-    at ``total - reserve`` so a later OCR growth is not starved. The KV
-    pool is ``budget - weights``; at ``T4_KV_BYTES_PER_TOKEN`` per token
-    (float16) it funds ``kv_pool_tokens`` of context, so the plan returns
-    ``max_model_len = min(T4_MAX_MODEL_LEN, kv_pool_tokens)`` - never a
-    length the pool cannot hold (vLLM refuses those at startup; the trial
-    measured the 8B beside OCR capping at 12,352 tokens this way). The
+    at ``total - reserve`` so a later OCR growth is not starved. The raw
+    KV pool is ``budget - weights - activation reserve``; funded tokens
+    are 0.9x the raw pool rounded down to 256 (KV margin fix) at
+    ``T4_KV_BYTES_PER_TOKEN`` per token (float16), so the plan returns
+    ``max_model_len = min(T4_MAX_MODEL_LEN, kv_pool_tokens[, cap])`` -
+    never a length the pool cannot hold (vLLM refuses those at startup).
+    ``max_model_len_cap`` only lowers the funded length (chunk follows).
+    The
     per-request chunk is shrunk to fit that cap with the completion
     budget reserved: ``max_request_chars`` leaves room for the prompt
     head plus ``T4_MAX_TOKENS`` completion tokens at
@@ -1870,12 +1909,14 @@ def t4_memory_plan(total_bytes: int, free_bytes: int,
         total_bytes, free_bytes, model=model_id or effective_t4_model_id(),
         weights_map=T4_WEIGHTS_EST_BYTES, kv_map=T4_KV_BYTES_PER_TOKEN,
         cap_bytes=T4_MAX_VLLM_BYTES, reserve_bytes=T4_OCR_RESERVE_BYTES,
-        safety_bytes=T4_SAFETY_BYTES, ceiling_len=T4_MAX_MODEL_LEN,
+        safety_bytes=T4_SAFETY_BYTES, activation_bytes=T4_ACTIVATION_BYTES,
+        ceiling_len=T4_MAX_MODEL_LEN,
         max_tokens=T4_MAX_TOKENS, max_chunk_chars=T4_MAX_REQUEST_CHARS,
         min_chunk_chars=T4_MIN_CHUNK_CHARS,
         chars_per_token=T4_CHARS_PER_TOKEN, head_chars=len(USER_TEMPLATE_HEAD),
         fallback_model=T4_FALLBACK_MODEL_ID,
-        fallback_env="AR_EXTRACT_T4_MODEL_ID")
+        fallback_env="AR_EXTRACT_T4_MODEL_ID",
+        max_model_len_cap=max_model_len_cap)
 
 
 def check_t4_gpu(name: str, major: int, minor: int) -> tuple[bool, str]:
@@ -1978,6 +2019,7 @@ L4_MAX_NUM_SEQS = 4
 L4_MAX_REQUEST_CHARS = 40000  # ceiling; the plan shrinks it to fit the cap
 L4_OCR_RESERVE_BYTES = 7 * 1024 ** 3  # ~7 GB stays free for the OCR process
 L4_SAFETY_BYTES = 512 * 1024 * 1024
+L4_ACTIVATION_BYTES = 512 * 1024 * 1024  # vLLM activation/CUDA-graph reserve (KV margin fix)
 
 
 def effective_l4_model_id() -> str:
@@ -1986,23 +2028,29 @@ def effective_l4_model_id() -> str:
 
 
 def l4_memory_plan(total_bytes: int, free_bytes: int,
-                   model_id: str | None = None) -> dict:
+                   model_id: str | None = None,
+                   max_model_len_cap: int | None = None) -> dict:
     """Pure L4 memory arithmetic (no torch), via the shared ``_memory_plan``:
     budget from FREE memory with total-7 GiB as the cap (no hard byte cap),
-    ``max_model_len = min(L4_MAX_MODEL_LEN, kv_pool_tokens)``, chunk shrunk
-    to fit with the completion budget reserved, honest refusal below the
-    minimum viable config. ``gpu_memory_utilization`` is the value to pass
-    to vLLM (fraction of TOTAL); len/chunk are valid only when ``ok``."""
+    minus weights and the activation reserve; funded KV = 0.9x raw pool
+    rounded down to 256 (KV margin fix);
+    ``max_model_len = min(L4_MAX_MODEL_LEN, kv_pool_tokens[, cap])``, chunk
+    shrunk to fit with the completion budget reserved, honest refusal
+    below the minimum viable config. ``gpu_memory_utilization`` is the
+    value to pass to vLLM (fraction of TOTAL); len/chunk are valid only
+    when ``ok``."""
     return _memory_plan(
         total_bytes, free_bytes, model=model_id or effective_l4_model_id(),
         weights_map=T4_WEIGHTS_EST_BYTES, kv_map=T4_KV_BYTES_PER_TOKEN,
         cap_bytes=None, reserve_bytes=L4_OCR_RESERVE_BYTES,
-        safety_bytes=L4_SAFETY_BYTES, ceiling_len=L4_MAX_MODEL_LEN,
+        safety_bytes=L4_SAFETY_BYTES, activation_bytes=L4_ACTIVATION_BYTES,
+        ceiling_len=L4_MAX_MODEL_LEN,
         max_tokens=L4_MAX_TOKENS, max_chunk_chars=L4_MAX_REQUEST_CHARS,
         min_chunk_chars=T4_MIN_CHUNK_CHARS,
         chars_per_token=T4_CHARS_PER_TOKEN, head_chars=len(USER_TEMPLATE_HEAD),
         fallback_model=L4_FALLBACK_MODEL_ID,
-        fallback_env="AR_EXTRACT_L4_MODEL_ID")
+        fallback_env="AR_EXTRACT_L4_MODEL_ID",
+        max_model_len_cap=max_model_len_cap)
 
 
 def check_l4_gpu(name: str, major: int, minor: int) -> tuple[bool, str]:

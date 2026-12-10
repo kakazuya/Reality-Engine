@@ -551,3 +551,109 @@ def test_job_scoped_run_reports_missing_docs_in_heartbeat(tmp_path):
                ).read_text(encoding="utf-8")
     assert f"missing text shard for requested doc_id: {doc_missing}" in run_log
     assert "scoped load: 2 requested doc(s) in 1 shard(s) of 1" in run_log
+
+
+# --- KV margin fix + --max-model-len + llama build (T-313 follow-up 3) ----------
+
+def test_l4_plan_measured_failure_case_funds_under_vllm_ceiling(monkeypatch):
+    # The failed smoke inputs: free 16.23 GB, util 0.6634 (total chosen
+    # so budget/total reproduces it). vLLM measured weights 9.44 GiB and
+    # available KV 3.52 GiB = a 23,040-token ceiling; the old plan funded
+    # ~24.4k and died at engine start. New plan must fund <= 23,040.
+    monkeypatch.delenv("AR_EXTRACT_L4_MODEL_ID", raising=False)
+    plan = ext.l4_memory_plan(23_650_000_000, 16_230_000_000)
+    assert plan["ok"]
+    assert plan["gpu_memory_utilization"] == pytest.approx(0.6634, abs=0.001)
+    assert plan["activation_bytes"] == 512 * 1024 * 1024
+    assert plan["kv_pool_raw_tokens"] == 21095
+    assert plan["kv_pool_tokens"] == 18944 <= 23040
+    assert plan["max_model_len"] == 18944 <= 23040
+    assert plan["max_request_chars"] == 40000
+    assert plan["kv_est_bytes"] == 18944 * 163840
+
+
+def test_l4_max_model_len_cap_only_lowers_never_raises(monkeypatch):
+    monkeypatch.delenv("AR_EXTRACT_L4_MODEL_ID", raising=False)
+    total, free = 23_650_000_000, 16_230_000_000
+    # Cap above funded: funded length stands (never raised).
+    assert ext.l4_memory_plan(total, free,
+                              max_model_len_cap=23040)["max_model_len"] == 18944
+    # Cap below funded: length drops to the cap and chunk follows.
+    capped = ext.l4_memory_plan(total, free, max_model_len_cap=16384)
+    assert capped["ok"] and capped["max_model_len"] == 16384
+    assert capped["max_request_chars"] == 34696
+    # Cap below minimum viable: honest refusal.
+    below = ext.l4_memory_plan(total, free, max_model_len_cap=8000)
+    assert not below["ok"] and below["gpu_memory_utilization"] == 0.0
+    with pytest.raises(ValueError):
+        ext.l4_memory_plan(total, free, max_model_len_cap=0)
+
+
+def test_job_max_model_len_flag_parsing():
+    assert job.parse_args([]).max_model_len is None
+    assert job.parse_args(["--max-model-len", "16384"]).max_model_len == 16384
+    with pytest.raises(SystemExit):
+        job.parse_args(["--max-model-len", "0"])
+    with pytest.raises(SystemExit):
+        job.parse_args(["--max-model-len", "-5"])
+
+
+def test_bonsai_cmake_commands_server_only_sm89_ui_off():
+    configure, build = job.bonsai_cmake_commands("src", "build",
+                                                 "LLAMA_BUILD_UI")
+    assert "-DGGML_CUDA=ON" in configure
+    assert "-DCMAKE_CUDA_ARCHITECTURES=89" in configure
+    assert "-DLLAMA_BUILD_UI=OFF" in configure
+    assert "--target" in build and "llama-server" in build and "-j" in build
+    configure2, _ = job.bonsai_cmake_commands("src", "build", None)
+    assert not any(a.startswith("-DLLAMA") and a.endswith("=OFF")
+                   for a in configure2)
+
+
+def test_detect_ui_off_option_reads_tag_cmake(tmp_path):
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "CMakeLists.txt").write_text(
+        'option(LLAMA_BUILD_UI "build the embedded Web UI" OFF)\n',
+        encoding="utf-8")
+    assert job.detect_ui_off_option(src) == "LLAMA_BUILD_UI"
+    (src / "CMakeLists.txt").write_text(
+        'option(LLAMA_BUILD_WEBUI "x" ON)\n', encoding="utf-8")
+    assert job.detect_ui_off_option(src) == "LLAMA_BUILD_WEBUI"
+    (src / "CMakeLists.txt").write_text('option(OTHER "x" ON)\n',
+                                        encoding="utf-8")
+    assert job.detect_ui_off_option(src) is None
+
+
+def test_binary_ok_requires_rc0_and_pinned_tag():
+    assert job._binary_ok("x", "b11556", lambda cmd: (0, "version: 5917 (b11556)"))
+    assert not job._binary_ok("x", "b11556", lambda cmd: (0, "version: 1 (b999)"))
+    assert not job._binary_ok("x", "b11556", lambda cmd: (1, "b11556"))
+
+
+def test_llama_drive_cache_reused_only_when_version_ok(tmp_path, monkeypatch):
+    colab = tmp_path / "colab"
+    cache_bin = job.llama_tools_cache_dir(colab) / "llama-server"
+    cache_bin.parent.mkdir(parents=True)
+    cache_bin.write_text("fake", encoding="utf-8")
+    monkeypatch.setattr(job.shutil, "which", lambda _name: None)
+    monkeypatch.setattr(job, "_llama_cache_dir",
+                        lambda: tmp_path / "localcache")
+    logs = []
+    good = lambda cmd: (0, "version: 5917 (b11556)")  # noqa: E731
+    got = job.ensure_llama_server(logs.append, colab, _runner=good)
+    assert got == cache_bin
+    assert any("Drive cache" in line and "ok" in line for line in logs)
+    # A rejecting runner must NOT trust the cache: downloads/builds are
+    # blocked in-test, so the run surfaces the build failure instead.
+    def _boom_download(*_a, **_k):
+        raise OSError("no network in test")
+
+    def _boom_run(*_a, **_k):
+        raise RuntimeError("no build in test")
+
+    monkeypatch.setattr(job, "_download", _boom_download)
+    monkeypatch.setattr(job, "_run_logged", _boom_run)
+    with pytest.raises(RuntimeError, match="no build in test"):
+        job.ensure_llama_server(logs.append, colab,
+                                _runner=lambda cmd: (1, "boom"))
