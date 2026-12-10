@@ -55,6 +55,12 @@ unchanged). Pure helpers: ``profile_config``, ``t4_memory_plan``,
 ``check_t4_gpu``, ``estimate_t4_units``, ``write_heartbeat``,
 ``stop_requested``. Notebook built by ``colab/make_ar_extract_notebook.py``.
 
+Bonsai second-reader profile (T-313, 10 Dec 2026): ``--model bonsai`` in
+the L4 queue job serves Ternary Bonsai 2.5 27B Q2_0 GGUF via stock
+llama-server (``bonsai_memory_plan`` slot/KV arithmetic,
+``bonsai_server_command``) with provenance gateway ``llama.cpp`` and its
+own fingerprint; qwen14b (profile ``l4``) is unchanged.
+
 Provenance on every row follows ``.claude/skills/read-provenance`` and
 ``.claude/skills/row-contract``: ``reader``, ``read_model``, ``read_gateway``,
 ``read_harness``, ``prompt_fp`` (``ar_vllm_extract:<12 hex>``, the same hash
@@ -122,6 +128,12 @@ __all__ = [
     "L4_MAX_TOKENS", "L4_MAX_NUM_SEQS", "L4_MAX_REQUEST_CHARS",
     "L4_OCR_RESERVE_BYTES", "L4_SAFETY_BYTES", "effective_l4_model_id",
     "l4_memory_plan", "check_l4_gpu",
+    "BONSAI_REPO_ID", "BONSAI_QUANT", "BONSAI_MODEL_ID", "BONSAI_READER",
+    "BONSAI_READ_GATEWAY", "BONSAI_READ_HARNESS", "BONSAI_LLAMA_CPP_TAG",
+    "BONSAI_GGUF_EST_BYTES", "BONSAI_WEIGHTS_EST_BYTES",
+    "BONSAI_KV_BYTES_PER_TOKEN", "BONSAI_MAX_SLOT_CTX", "BONSAI_MAX_TOKENS",
+    "BONSAI_MAX_REQUEST_CHARS", "BONSAI_MAX_SLOTS", "bonsai_memory_plan",
+    "bonsai_server_command",
 ]
 
 NOTEBOOK_VERSION = "ar_extract_vllm-2026-12-10.3"
@@ -1698,7 +1710,21 @@ def profile_config(profile: str = "a100") -> dict:
             "model_name": model,
             "prompt_fp": f"{GATE_DOC_TYPE}:{fp}", "fingerprint": fp,
         }
-    raise ValueError(f"unknown profile {profile!r}; choices: 'a100', 't4', 'l4'")
+    if profile == "bonsai":
+        fp = fingerprint_for_profile("bonsai")
+        return {
+            "profile": "bonsai", "model_id": BONSAI_MODEL_ID, "dtype": None,
+            "kv_cache_dtype": "float16",
+            "max_model_len": BONSAI_MAX_SLOT_CTX, "max_tokens": BONSAI_MAX_TOKENS,
+            "max_num_seqs": BONSAI_MAX_SLOTS,
+            "max_request_chars": BONSAI_MAX_REQUEST_CHARS,
+            "reader": BONSAI_READER, "read_gateway": BONSAI_READ_GATEWAY,
+            "read_harness": BONSAI_READ_HARNESS, "model_name": BONSAI_MODEL_ID,
+            "prompt_fp": f"{GATE_DOC_TYPE}:{fp}", "fingerprint": fp,
+            "engine": "llama.cpp", "quant": BONSAI_QUANT,
+            "llama_cpp_tag": BONSAI_LLAMA_CPP_TAG,
+        }
+    raise ValueError(f"unknown profile {profile!r}; choices: 'a100', 't4', 'l4', 'bonsai'")
 
 
 def _fingerprint_text_for(profile: str) -> str:
@@ -1711,6 +1737,14 @@ def _fingerprint_text_for(profile: str) -> str:
                 f"enable_thinking={ENABLE_THINKING}\nreasoning_effort={REASONING_EFFORT}\n"
                 f"max_chunk_chars={MAX_CHUNK_CHARS}\nmax_request_chars={L4_MAX_REQUEST_CHARS}\n"
                 f"max_model_len={L4_MAX_MODEL_LEN}\nmax_tokens={L4_MAX_TOKENS}\n"
+                f"selector={DEFAULT_SELECTOR_CONFIG}:{SELECTOR_CONFIGS[DEFAULT_SELECTOR_CONFIG]}\n"
+                f"{SYSTEM_PROMPT}\n{USER_TEMPLATE_HEAD}\n{','.join(ALL_MEASURES)}")
+    if profile == "bonsai":
+        return (f"bonsai\n{BONSAI_MODEL_ID}\nllama.cpp {BONSAI_LLAMA_CPP_TAG}\n"
+                f"quant={BONSAI_QUANT}\n{NOTEBOOK_VERSION}\n{PROMPT_VERSION}\n"
+                f"enable_thinking={ENABLE_THINKING}\nreasoning_effort={REASONING_EFFORT}\n"
+                f"max_chunk_chars={MAX_CHUNK_CHARS}\nmax_request_chars={BONSAI_MAX_REQUEST_CHARS}\n"
+                f"max_slot_ctx={BONSAI_MAX_SLOT_CTX}\nmax_tokens={BONSAI_MAX_TOKENS}\n"
                 f"selector={DEFAULT_SELECTOR_CONFIG}:{SELECTOR_CONFIGS[DEFAULT_SELECTOR_CONFIG]}\n"
                 f"{SYSTEM_PROMPT}\n{USER_TEMPLATE_HEAD}\n{','.join(ALL_MEASURES)}")
     cfg_model = effective_t4_model_id()
@@ -1728,9 +1762,10 @@ def fingerprint_for_profile(profile: str = "a100") -> str:
     ``prompt_fingerprint()`` (existing markers/trials unaffected); ``t4``
     hashes its own model/serving/chunking config so a grade for one
     profile never counts for the other. The T4 fingerprint is provenance
-    only: it is deliberately not wired into read_gate (second reader)."""
-    if profile not in ("a100", "t4", "l4"):
-        raise ValueError(f"unknown profile {profile!r}; choices: 'a100', 't4', 'l4'")
+    only: it is deliberately not wired into read_gate (second reader).
+    ``bonsai`` likewise hashes its own model/quant/engine config."""
+    if profile not in ("a100", "t4", "l4", "bonsai"):
+        raise ValueError(f"unknown profile {profile!r}; choices: 'a100', 't4', 'l4', 'bonsai'")
     return hashlib.sha256(_fingerprint_text_for(profile).encode("utf-8")).hexdigest()[:12]
 
 
@@ -1968,6 +2003,149 @@ def check_l4_gpu(name: str, major: int, minor: int) -> tuple[bool, str]:
     if (int(major), int(minor)) != (8, 9):
         return False, f"profile l4 requires sm89, got sm{int(major)}{int(minor)} ({label}); pick the L4 runtime"
     return True, f"{label} sm{major}{minor} ok for profile l4"
+
+
+# --------------------------------------------------------------------------- #
+# Bonsai profile (T-313, 10 Dec 2026): Ternary Bonsai 2.5 27B (PrismML,
+# Qwen3.8-27B base, ternary ~1.76 bit, Apache-2.0) served by STOCK
+# llama.cpp (llama-server, OpenAI-compatible endpoint) on the same L4
+# card as a second reader beside Qwen3-14B-AWQ (``--model bonsai`` in
+# ``reality_engine/colab/jobs/ar_extract_l4.py``). Only the Q2_0 GGUF
+# (~5.9 GB) runs on stock llama.cpp >= b11556; the smaller quants need
+# PrismML's fork and are deliberately not used. Vendor coding/agentic
+# benchmarks are unverified: the same-5-docs smoke + the non-author
+# grade decide. Same prompt/selector/chunking as qwen14b; the serving
+# difference (slots x per-slot context) changes the fingerprint, so a
+# grade for one model never counts for the other. Ember stays the main
+# reader; Bonsai is a second reader (no read_gate entry). Pure helpers
+# only here (no torch, no server, no network): the download, build and
+# process lifecycle live in the queue job.
+# --------------------------------------------------------------------------- #
+
+BONSAI_REPO_ID = "prism-ml/Ternary-Bonsai-27B-gguf"
+BONSAI_QUANT = "Q2_0"
+BONSAI_MODEL_ID = f"{BONSAI_REPO_ID}:{BONSAI_QUANT}"  # provenance model string
+BONSAI_READER = "ar-extract-bonsai-l4"
+BONSAI_READ_GATEWAY = "llama.cpp"
+BONSAI_LLAMA_CPP_TAG = "b11556"  # pinned stock release; Q2_0 needs >= b11556
+BONSAI_READ_HARNESS = (f"reality_engine/colab/jobs/ar_extract_l4.py --model bonsai "
+                       f"(llama-server {BONSAI_LLAMA_CPP_TAG}, OpenAI-compatible "
+                       f"/v1/chat/completions, Drive queue job)")
+BONSAI_GGUF_EST_BYTES = 5_900_000_000  # Q2_0 file size estimate (brief: ~5.9 GB)
+# + ~1 GB compute buffers / graph overhead (estimate; the funded plan
+# refuses when free memory cannot cover it plus the OCR reserve).
+BONSAI_WEIGHTS_EST_BYTES = BONSAI_GGUF_EST_BYTES + 1_000_000_000
+# fp16 KV estimate from the sibling 27B/32B Qwen shape: 64 layers x 8 KV
+# heads x 128 head dim x 2 (K+V) x 2 B = 262,144 B/token. llama.cpp
+# allocates KV from the GGUF metadata at load; the plan stays
+# conservative and the server start refuses honestly when it cannot fit.
+BONSAI_KV_BYTES_PER_TOKEN = 64 * 8 * 128 * 2 * 2
+BONSAI_MAX_SLOT_CTX = 32768  # per-slot serving ceiling
+BONSAI_MAX_TOKENS = MAX_TOKENS
+BONSAI_MAX_REQUEST_CHARS = 40000  # ceiling; the plan shrinks it to fit the slot
+BONSAI_MAX_SLOTS = 4
+BONSAI_CTX_ROUND = 1024
+
+
+def _ceil_multiple(value: int, multiple: int) -> int:
+    return -(-int(value) // int(multiple)) * int(multiple)
+
+
+def bonsai_memory_plan(total_bytes: int, free_bytes: int, *,
+                       max_slots: int = BONSAI_MAX_SLOTS) -> dict:
+    """Pure Bonsai slot/KV arithmetic (no torch, no server): the same
+    funded budget as L4 (``free - 0.5 GiB`` capped at ``total - 7 GiB``
+    OCR reserve) funds GGUF weights plus llama-server KV for
+    ``slots`` parallel sequences. The desired per-slot context funds
+    head + a full ``BONSAI_MAX_REQUEST_CHARS`` chunk + the completion
+    budget (rounded up to 1,024); ``slots`` is how many such slots the
+    funded KV pool holds (at most ``max_slots``). When not even one
+    desired slot fits, a single slot takes the whole funded context
+    and the chunk shrinks to fit; below the minimum viable slot
+    (completion + head + ``T4_MIN_CHUNK_CHARS`` of chunk) the plan
+    refuses honestly. ``total_ctx`` (``slots x per_slot_ctx``) is the
+    ``--ctx-size`` total to pass to llama-server; len/chunk/slots are
+    valid only when ``ok``."""
+    import math
+
+    if int(max_slots) < 1:
+        raise ValueError("max_slots must be at least 1")
+    total = int(total_bytes)
+    free = int(free_bytes)
+    budget = max(min(free - L4_SAFETY_BYTES,
+                     total - L4_OCR_RESERVE_BYTES), 0)
+    kv_bytes = budget - BONSAI_WEIGHTS_EST_BYTES
+    pool_tokens = kv_bytes // BONSAI_KV_BYTES_PER_TOKEN if kv_bytes > 0 else 0
+    pool_tokens = min(pool_tokens, int(max_slots) * BONSAI_MAX_SLOT_CTX)
+    head_tokens = math.ceil(len(USER_TEMPLATE_HEAD) / T4_CHARS_PER_TOKEN)
+    desired_slot = _ceil_multiple(
+        head_tokens + BONSAI_MAX_TOKENS
+        + math.ceil(BONSAI_MAX_REQUEST_CHARS / T4_CHARS_PER_TOKEN),
+        BONSAI_CTX_ROUND)
+    min_slot = _ceil_multiple(
+        BONSAI_MAX_TOKENS + head_tokens
+        + math.ceil(T4_MIN_CHUNK_CHARS / T4_CHARS_PER_TOKEN),
+        BONSAI_CTX_ROUND)
+    slots = min(int(max_slots), pool_tokens // desired_slot)
+    if slots >= 1:
+        per_slot = desired_slot
+    elif pool_tokens >= min_slot:
+        slots = 1
+        per_slot = (pool_tokens // BONSAI_CTX_ROUND) * BONSAI_CTX_ROUND
+    else:
+        slots, per_slot = 0, 0
+    chunk_chars = 0
+    if per_slot:
+        chunk_chars = int((per_slot - BONSAI_MAX_TOKENS) * T4_CHARS_PER_TOKEN
+                          - len(USER_TEMPLATE_HEAD))
+        chunk_chars = min(chunk_chars, BONSAI_MAX_REQUEST_CHARS)
+    ok = bool(per_slot >= min_slot and chunk_chars >= T4_MIN_CHUNK_CHARS)
+    reason = ""
+    if not ok:
+        reason = (f"free {free / 1e9:.2f} GB cannot fund Bonsai Q2_0 "
+                  f"(est. weights {BONSAI_WEIGHTS_EST_BYTES / 1e9:.1f} GB, "
+                  f"budget {budget / 1e9:.2f} GB leaves a KV pool of "
+                  f"{pool_tokens} tokens; minimum viable slot needs "
+                  f"{min_slot} tokens: {BONSAI_MAX_TOKENS} completion + "
+                  f"{head_tokens} head + {T4_MIN_CHUNK_CHARS} chars of "
+                  f"chunk); free the OCR process (~7 GB), then retry")
+    return {
+        "model_id": BONSAI_MODEL_ID, "quant": BONSAI_QUANT,
+        "llama_cpp_tag": BONSAI_LLAMA_CPP_TAG, "ok": ok, "reason": reason,
+        "total_bytes": total, "free_bytes": free,
+        "weights_est_bytes": int(BONSAI_WEIGHTS_EST_BYTES),
+        "budget_bytes": int(budget),
+        "kv_est_bytes": int(max(kv_bytes, 0)) if ok else 0,
+        "kv_bytes_per_token": int(BONSAI_KV_BYTES_PER_TOKEN),
+        "kv_pool_tokens": int(pool_tokens),
+        "slots": int(slots) if ok else 0,
+        "per_slot_ctx": int(per_slot) if ok else 0,
+        "total_ctx": int(slots * per_slot) if ok else 0,
+        "desired_slot_ctx": int(desired_slot),
+        "min_slot_ctx": int(min_slot),
+        "max_request_chars": int(chunk_chars) if ok else 0,
+    }
+
+
+def bonsai_server_command(binary, model_path, *, total_ctx: int, slots: int,
+                          host: str = "127.0.0.1", port: int = 18080,
+                          gpu_layers: int = 999) -> list[str]:
+    """Stock llama-server argv (pure): all layers on the GPU, ``slots``
+    parallel sequences, loopback only. In llama-server ``--ctx-size``
+    is the TOTAL context across slots (each slot gets
+    ``total_ctx / slots``), so callers pass the plan's allocated
+    ``total_ctx`` together with its ``slots``. Temperature/max_tokens
+    ride per-request on the OpenAI-compatible endpoint, not the CLI."""
+    if int(slots) < 1:
+        raise ValueError("slots must be at least 1")
+    if int(total_ctx) < 1:
+        raise ValueError("total_ctx must be at least 1")
+    return [str(binary), "--model", str(model_path),
+            "--host", str(host), "--port", str(int(port)),
+            "--ctx-size", str(int(total_ctx)),
+            "--parallel", str(int(slots)),
+            "--gpu-layers", str(int(gpu_layers)),
+            "--alias", BONSAI_MODEL_ID]
 
 
 # --------------------------------------------------------------------------- #

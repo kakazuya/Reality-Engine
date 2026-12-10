@@ -1,32 +1,66 @@
-"""AR extraction (T-313) as a Drive-queue job on an L4, PROFILE=l4.
+"""AR extraction (T-313) as a Drive-queue job on an L4: two second
+readers behind ``--model`` (default unchanged).
 
-Runs the T4 second-reader machinery end to end on Colab: same selected
-pages and prompt as the Ember main read, chunked requests funded by
-``l4_memory_plan`` (a ~7 GiB OCR reserve stays free), loader-format
-shards + manifests, ``heartbeat.json`` / ``run_log.txt`` progress, a
-``STOP`` file honoured between 40-doc chunks, and resume that skips
-terminal docs. Submitted pinned by Claude main, never run from here:
+``--model qwen14b`` (profile ``l4``): Qwen3-14B-AWQ under vLLM, chunked
+requests funded by ``l4_memory_plan`` (a ~7 GiB OCR reserve stays free).
+``--model bonsai`` (profile ``bonsai``): Ternary Bonsai 2.5 27B Q2_0
+GGUF under stock llama-server (pinned tag in ``ar_extract_vllm``),
+funded by ``bonsai_memory_plan`` slot/KV arithmetic with the same OCR
+reserve; the job ensures the llama.cpp binary (prebuilt release zip,
+else a timed CUDA cmake build) and the GGUF (name/size/sha256 logged),
+health-checks the server before sending work, calls its
+OpenAI-compatible endpoint, and kills it on exit/STOP/SIGTERM.
+
+Both run the T4 second-reader machinery end to end on Colab: same
+selected pages and prompt as the Ember main read, chunked requests,
+loader-format shards + manifests under a per-model output folder
+(``outputs/ar_extract_l4_trial/<model>/`` trial,
+``outputs/ar_extract_l4/<model>/`` bulk, so the two smoke runs never
+mix), ``heartbeat.json`` / ``run_log.txt`` progress, a ``STOP`` file
+honoured between 40-doc chunks, and resume that skips terminal docs.
+Submitted pinned by Claude main, never run from here (live queue base
+is ``InfoDiffusion_archive/colab/q``; ``--arg`` is repeatable, there is
+no trailing ``--`` passthrough):
 
     python -m reality_engine.scripts.colab_jobs \\
-        --base InfoDiffusion_archive/colab submit \\
+        --base InfoDiffusion_archive/colab/q submit \\
         --script reality_engine/colab/jobs/ar_extract_l4.py@<sha> \\
-        --job-id ar-l4-smoke --gpu heavy --pip "vllm>=0.8.5" \\
-        --arg --mode --arg trial --arg --docs --arg 5
+        --job-id ar-l4-smoke-qwen14b --gpu heavy --pip "vllm>=0.8.5" \\
+        --arg --model --arg qwen14b --arg --mode --arg trial \\
+        --arg --doc-ids --arg reality_engine/colab/jobs/ar_l4_smoke_docs.txt
+    python -m reality_engine.scripts.colab_jobs \\
+        --base InfoDiffusion_archive/colab/q submit \\
+        --script reality_engine/colab/jobs/ar_extract_l4.py@<sha> \\
+        --job-id ar-l4-smoke-bonsai --gpu heavy \\
+        --arg --model --arg bonsai --arg --mode --arg trial \\
+        --arg --doc-ids --arg reality_engine/colab/jobs/ar_l4_smoke_docs.txt
 
-(``--arg`` is repeatable; there is no trailing ``--`` passthrough in the
-queue CLI.) Input text is the Drive shards the notebook uses, found via
-the content-aware ``resolve_colab_dir`` below. Provenance: gateway
-``colab-l4``, reader ``ar-extract-vllm-l4``, prompt fingerprint
-``fingerprint_for_profile("l4")``. Ember stays the main reader; L4 is a
-second reader and carries no read_gate entry. Bulk requires the grade
-marker ``outputs/ar_extract_l4/GRADE_PASS_L4.json`` at the L4
+Input text is the Drive shards the notebook uses, found via the
+content-aware ``resolve_colab_dir`` below. Provenance qwen14b: gateway
+``colab-l4``, reader ``ar-extract-vllm-l4``, fingerprint
+``fingerprint_for_profile("l4")``; bonsai: model
+``prism-ml/Ternary-Bonsai-27B-gguf:Q2_0``, gateway ``llama.cpp``,
+harness carries the pinned llama.cpp tag, quant ``Q2_0``, own
+fingerprint. Ember stays the main reader; L4 models are second readers
+and carry no read_gate entry. Bulk requires the per-model grade marker
+``outputs/ar_extract_l4/<model>/GRADE_PASS_L4.json`` at that model's
 fingerprint (set ``AR_EXTRACT_L4_SKIP_GRADE_GATE=1`` only deliberately).
 """
 import argparse
+import atexit
+import hashlib
 import json
 import os
+import shutil
+import signal
+import socket
+import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
+import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -45,10 +79,21 @@ REPO_ROOT = _bootstrap_repo_root()
 
 from reality_engine.ingestion import ar_extract_vllm as ext  # noqa: E402
 
-PROFILE = "l4"
+PROFILE = "l4"  # qwen14b's profile; --model bonsai selects profile "bonsai"
+MODEL_PROFILES = {"qwen14b": "l4", "bonsai": "bonsai"}
 DOCS_PER_CHUNK = 40
 TRIAL_DEFAULT_DOCS = 5
 _COLAB_MARKERS = ("outputs/ar_text", "outputs/ar_ocr", "inputs/ar_text_seed")
+
+
+def profile_for_model(model: str) -> str:
+    """Profile serving a ``--model`` choice (argparse choices guard the
+    CLI; this helper is the tested mapping)."""
+    try:
+        return MODEL_PROFILES[model]
+    except KeyError:
+        raise ValueError(
+            f"unknown model {model!r}; choices: {sorted(MODEL_PROFILES)}") from None
 
 
 def _colab_dir_qualifies(path):
@@ -103,13 +148,16 @@ def resolve_colab_dir(environ=None, candidates=None):
           "this account, or set REALITY_COLAB_DIR to the colab folder.")
 
 
-def output_dir_for(colab_dir, mode: str) -> Path:
+def output_dir_for(colab_dir, mode: str, model: str = "qwen14b") -> Path:
+    """Per-model output folder, so the qwen14b and bonsai smoke runs
+    never mix shards/manifests/heartbeats."""
     name = "ar_extract_l4_trial" if mode == "trial" else "ar_extract_l4"
-    return Path(colab_dir) / "outputs" / name
+    return Path(colab_dir) / "outputs" / name / model
 
 
-def grade_marker_for(colab_dir) -> Path:
-    return Path(colab_dir) / "outputs" / "ar_extract_l4" / "GRADE_PASS_L4.json"
+def grade_marker_for(colab_dir, model: str = "qwen14b") -> Path:
+    return (Path(colab_dir) / "outputs" / "ar_extract_l4" / model
+            / "GRADE_PASS_L4.json")
 
 
 def read_doc_ids(path) -> list[str]:
@@ -156,6 +204,11 @@ def build_parser():
     parser = argparse.ArgumentParser(
         prog="ar_extract_l4",
         description="T-313 AR extraction queue job on Colab L4 (second reader).")
+    parser.add_argument("--model", choices=("qwen14b", "bonsai"),
+                        default="qwen14b",
+                        help="second reader to serve (default qwen14b = vLLM "
+                             "Qwen3-14B-AWQ, profile l4; bonsai = Ternary "
+                             "Bonsai 2.5 27B Q2_0 via stock llama-server)")
     parser.add_argument("--mode", choices=("trial", "bulk"), default="trial")
     parser.add_argument("--docs", type=int, default=None,
                         help="cap on todo docs (trial default 5; bulk default all)")
@@ -178,6 +231,230 @@ def parse_args(argv=None):
     return args
 
 
+# --- bonsai runtime: llama.cpp + GGUF ensure, server lifecycle, HTTP chat ---
+# IO only (network/subprocess/processes); the pure slot/context math and
+# server argv live in ar_extract_vllm (bonsai_memory_plan /
+# bonsai_server_command) so the laptop tests cover them without a GPU.
+
+_LLAMA_RELEASE_ASSETS = (
+    "llama-{tag}-bin-ubuntu-cuda12-x64.zip",
+    "llama-{tag}-bin-ubuntu-cuda-x64.zip",
+    "llama-{tag}-bin-ubuntu-x64.zip",
+)
+_LLAMA_REPO_URL = "https://github.com/ggml-org/llama.cpp"
+
+
+def _run_logged(cmd, log, *, timeout_s=3600):
+    started = time.monotonic()
+    proc = subprocess.run(cmd, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, text=True,
+                          timeout=timeout_s)
+    for line in (proc.stdout or "").splitlines()[-40:]:
+        log(f"  {line}")
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"command failed rc={proc.returncode}: {' '.join(str(c) for c in cmd[:3])}...")
+    return time.monotonic() - started
+
+
+def _download(url, dest: Path, log) -> float:
+    started = time.monotonic()
+    log(f"downloading {url} -> {dest}")
+    req = urllib.request.Request(url, headers={"User-Agent": "reality-engine-t313"})
+    with urllib.request.urlopen(req, timeout=600) as resp, \
+            open(dest, "wb") as fh:
+        while True:
+            chunk = resp.read(1024 * 1024)
+            if not chunk:
+                break
+            fh.write(chunk)
+    seconds = time.monotonic() - started
+    log(f"downloaded {dest.name} {dest.stat().st_size / 1e6:.1f} MB "
+        f"in {seconds:.1f}s")
+    return seconds
+
+
+def _llama_cache_dir() -> Path:
+    base = Path("/content") if Path("/content").is_dir() else Path.cwd()
+    return base / "llama.cpp" / ext.BONSAI_LLAMA_CPP_TAG
+
+
+def ensure_llama_server(log) -> Path:
+    """Stock llama-server binary for the pinned tag: on PATH, cached,
+    prebuilt release zip (CUDA preferred), else a timed cmake CUDA
+    build. Build/download time is always logged."""
+    found = shutil.which("llama-server")
+    if found:
+        log(f"llama-server on PATH: {found}")
+        return Path(found)
+    cache = _llama_cache_dir()
+    binary = cache / "llama-server"
+    if binary.is_file():
+        log(f"llama-server cached: {binary}")
+        return binary
+    cache.mkdir(parents=True, exist_ok=True)
+    tag = ext.BONSAI_LLAMA_CPP_TAG
+    for template in _LLAMA_RELEASE_ASSETS:
+        asset = template.format(tag=tag)
+        url = f"{_LLAMA_REPO_URL}/releases/download/{tag}/{asset}"
+        try:
+            seconds = _download(url, cache / asset, log)
+            with zipfile.ZipFile(cache / asset) as zf:
+                zf.extractall(cache / "prebuilt")
+            hits = sorted(p for p in (cache / "prebuilt").rglob("llama-server")
+                          if p.is_file())
+            if not hits:
+                raise RuntimeError(f"no llama-server inside {asset}")
+            binary = hits[0]
+            binary.chmod(0o755)
+            log(f"llama-server from prebuilt {asset} in {seconds:.1f}s: {binary}")
+            return binary
+        except Exception as exc:  # noqa: BLE001 - next source is tried
+            log(f"prebuilt {asset} unavailable "
+                f"({exc.__class__.__name__}: {exc}); trying next source")
+    src, build = cache / "src", cache / "build"
+    if not (src / "CMakeLists.txt").is_file():
+        _run_logged(["git", "clone", "--depth", "1", "--branch", tag,
+                     "--single-branch", _LLAMA_REPO_URL, str(src)], log)
+    log(f"building stock llama.cpp {tag} with CUDA (cmake -DGGML_CUDA=ON)...")
+    started = time.monotonic()
+    _run_logged(["cmake", "-S", str(src), "-B", str(build),
+                 "-DCMAKE_BUILD_TYPE=Release", "-DGGML_CUDA=ON"], log)
+    _run_logged(["cmake", "--build", str(build), "-j"], log, timeout_s=7200)
+    seconds = time.monotonic() - started
+    binary = build / "bin" / "llama-server"
+    if not binary.is_file():
+        raise RuntimeError(f"cmake build produced no llama-server at {binary}")
+    binary.chmod(0o755)
+    log(f"llama.cpp {tag} CUDA build time: {seconds:.1f}s -> {binary}")
+    return binary
+
+
+def _sha256_of(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def ensure_bonsai_gguf(log):
+    """Q2_0 GGUF from prism-ml/Ternary-Bonsai-27B-gguf (HF cache):
+    returns (path, sha256, size, file_name); name/size/sha256 logged.
+    The Q2_0 file is found by listing the repo (only Q2_0 runs on
+    stock llama.cpp; smaller quants need PrismML's fork)."""
+    from huggingface_hub import HfApi, hf_hub_download
+
+    files = [f for f in HfApi().list_repo_files(ext.BONSAI_REPO_ID)
+             if f.lower().endswith(".gguf")]
+    q2 = [f for f in files if ext.BONSAI_QUANT.lower() in f.lower()]
+    if not q2:
+        raise RuntimeError(
+            f"no {ext.BONSAI_QUANT} GGUF in {ext.BONSAI_REPO_ID}; gguf files: {files}")
+    name = sorted(q2, key=len)[0]
+    log(f"gguf file: {name} (of {len(files)} gguf files in repo)")
+    path = Path(hf_hub_download(ext.BONSAI_REPO_ID, name))
+    size = path.stat().st_size
+    sha = _sha256_of(path)
+    log(f"gguf ready: {name} size={size} ({size / 1e9:.2f} GB) sha256={sha}")
+    return path, sha, size, name
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def start_llama_server(binary, model_path, plan, out_dir: Path, log):
+    """Launch llama-server detached (own session, log file beside the
+    shards) and poll /health until ok. Returns (proc, base_url)."""
+    port = _free_port()
+    base_url = f"http://127.0.0.1:{port}"
+    cmd = ext.bonsai_server_command(
+        binary, model_path, total_ctx=plan["total_ctx"],
+        slots=plan["slots"], port=port)
+    log("llama-server: " + " ".join(cmd))
+    log_path = Path(out_dir) / "llama_server.log"
+    with open(log_path, "a", encoding="utf-8") as logfh:
+        proc = subprocess.Popen(cmd, stdout=logfh,
+                                stderr=subprocess.STDOUT,
+                                start_new_session=True)
+    deadline = time.monotonic() + 900
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise RuntimeError(
+                f"llama-server exited rc={proc.returncode} before healthy; "
+                f"see {log_path}")
+        try:
+            with urllib.request.urlopen(base_url + "/health",
+                                        timeout=5) as resp:
+                if resp.status == 200:
+                    log(f"llama-server healthy at {base_url}")
+                    return proc, base_url
+        except Exception:  # noqa: BLE001 - still loading; keep polling
+            pass
+        time.sleep(2)
+    stop_llama_server(proc, log)
+    raise TimeoutError(f"llama-server not healthy in 900s at {base_url}")
+
+
+def stop_llama_server(proc, log=lambda message: None):  # noqa: E731
+    """Terminate (then kill) the server; safe to call twice (finally +
+    atexit + SIGTERM handler)."""
+    if proc is None or proc.poll() is not None:
+        return
+    try:
+        proc.terminate()
+    except Exception:  # noqa: BLE001 - already gone
+        pass
+    try:
+        proc.wait(timeout=15)
+    except Exception:  # noqa: BLE001 - escalate below
+        try:
+            proc.kill()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            proc.wait(timeout=15)
+        except Exception:  # noqa: BLE001
+            pass
+    log("llama-server stopped")
+
+
+def _bonsai_chat_one(base_url: str, messages, *, max_tokens: int,
+                     timeout_s: int = 1800) -> str:
+    payload = {"model": ext.BONSAI_MODEL_ID, "messages": messages,
+               "temperature": ext.TEMPERATURE, "max_tokens": int(max_tokens),
+               "stream": False,
+               "chat_template_kwargs": {"enable_thinking": False}}
+    req = urllib.request.Request(
+        base_url.rstrip("/") + "/v1/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"}, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+        body = json.loads(resp.read().decode("utf-8", "replace"))
+    choice = (body.get("choices") or [{}])[0]
+    text = (choice.get("message") or {}).get("content") or choice.get("text") or ""
+    return str(text)
+
+
+def make_bonsai_chat_batch(base_url: str, *, slots: int, max_tokens: int):
+    """``extract_documents``-shaped chat_batch over HTTP: replies stay
+    position-aligned; up to ``slots`` requests run concurrently (the
+    server's parallel slots), like vLLM's batched chat."""
+    def chat_batch(prompts):
+        prompts = list(prompts)
+        if int(slots) <= 1 or len(prompts) <= 1:
+            return [_bonsai_chat_one(base_url, m, max_tokens=max_tokens)
+                    for m in prompts]
+        with ThreadPoolExecutor(max_workers=int(slots)) as pool:
+            return list(pool.map(
+                lambda m: _bonsai_chat_one(base_url, m, max_tokens=max_tokens),
+                prompts))
+    return chat_batch
+
+
 def _next_shard_index(out_dir: Path) -> int:
     idx = [int(p.stem.split("_")[1]) for p in out_dir.glob("shard_*.parquet")
            if p.stem.split("_")[1].isdigit()]
@@ -186,13 +463,14 @@ def _next_shard_index(out_dir: Path) -> int:
 
 def main(argv=None) -> int:
     args = parse_args(argv)
+    profile = profile_for_model(args.model)
     colab_dir = Path(args.colab_dir) if args.colab_dir else resolve_colab_dir()
-    out_dir = output_dir_for(colab_dir, args.mode)
+    out_dir = output_dir_for(colab_dir, args.mode, args.model)
     out_dir.mkdir(parents=True, exist_ok=True)
     heartbeat_path = out_dir / "heartbeat.json"
     stop_path = out_dir / "STOP"
     log_path = out_dir / "run_log.txt"
-    cfg = ext.profile_config(PROFILE)
+    cfg = ext.profile_config(profile)
 
     def log(message):
         print(message, flush=True)
@@ -200,12 +478,15 @@ def main(argv=None) -> int:
             fh.write(f"{message}\n")
 
     def heartbeat(**kw):
+        kw.setdefault("model", args.model)
+        kw.setdefault("profile", profile)
         return ext.write_heartbeat(heartbeat_path, **kw)
 
-    log(f"ar_extract_l4 mode={args.mode} docs={args.docs} order={args.order} "
-        f"colab_dir={colab_dir} out={out_dir}")
-    heartbeat(state="starting", mode=args.mode, profile=PROFILE,
-              model=cfg["model_id"], fingerprint=cfg["fingerprint"])
+    log(f"ar_extract_l4 model={args.model} profile={profile} mode={args.mode} "
+        f"docs={args.docs} order={args.order} colab_dir={colab_dir} out={out_dir}")
+    heartbeat(state="starting", mode=args.mode, profile=profile,
+              model=args.model, model_id=cfg["model_id"],
+              fingerprint=cfg["fingerprint"])
 
     import pyarrow.parquet as pq
 
@@ -231,7 +512,8 @@ def main(argv=None) -> int:
 
     if args.mode == "bulk" and not os.environ.get("AR_EXTRACT_L4_SKIP_GRADE_GATE"):
         allowed, reason = ext.check_grade_marker(
-            grade_marker_for(colab_dir), fingerprint=cfg["fingerprint"])
+            grade_marker_for(colab_dir, args.model),
+            fingerprint=cfg["fingerprint"])
         if not allowed:
             heartbeat(state="refused", reason=f"grade gate: {reason}")
             log(f"refused (grade gate): {reason}")
@@ -259,83 +541,148 @@ def main(argv=None) -> int:
     log(f"GPU: {gpu_name} capability sm{capability[0]}{capability[1]} "
         f"free={free_bytes / 1e9:.2f} GB total={total_bytes / 1e9:.2f} GB")
     gpu_ok, gpu_why = ext.check_l4_gpu(gpu_name, capability[0], capability[1])
-    plan = ext.l4_memory_plan(total_bytes, free_bytes)
-    heartbeat(state="preflight", gpu=gpu_name,
-              capability=f"sm{capability[0]}{capability[1]}",
-              free_bytes=free_bytes, total_bytes=total_bytes, plan_ok=plan["ok"],
-              gpu_memory_utilization=plan["gpu_memory_utilization"],
-              model=cfg["model_id"], max_model_len=plan["max_model_len"],
-              max_request_chars=plan["max_request_chars"],
-              kv_pool_tokens=plan["kv_pool_tokens"], fingerprint=cfg["fingerprint"])
-    if not gpu_ok or not plan["ok"]:
-        heartbeat(state="refused", reason=f"{gpu_why}; {plan['reason']}")
-        log(f"refused (preflight): {gpu_why}; {plan['reason']}")
-        return 2
-    log(f"memory plan ok: util={plan['gpu_memory_utilization']} "
-        f"max_model_len={plan['max_model_len']} chunk={plan['max_request_chars']} "
-        f"kv_pool_tokens={plan['kv_pool_tokens']}")
+    if args.model == "bonsai":
+        plan = ext.bonsai_memory_plan(total_bytes, free_bytes)
+        heartbeat(state="preflight", gpu=gpu_name,
+                  capability=f"sm{capability[0]}{capability[1]}",
+                  free_bytes=free_bytes, total_bytes=total_bytes,
+                  plan_ok=plan["ok"], model=args.model,
+                  model_id=cfg["model_id"], quant=ext.BONSAI_QUANT,
+                  llama_cpp_tag=ext.BONSAI_LLAMA_CPP_TAG,
+                  slots=plan["slots"], per_slot_ctx=plan["per_slot_ctx"],
+                  total_ctx=plan["total_ctx"],
+                  max_request_chars=plan["max_request_chars"],
+                  kv_pool_tokens=plan["kv_pool_tokens"],
+                  fingerprint=cfg["fingerprint"])
+        if not gpu_ok or not plan["ok"]:
+            heartbeat(state="refused", reason=f"{gpu_why}; {plan['reason']}")
+            log(f"refused (preflight): {gpu_why}; {plan['reason']}")
+            return 2
+        log(f"bonsai plan ok: slots={plan['slots']} "
+            f"per_slot_ctx={plan['per_slot_ctx']} total_ctx={plan['total_ctx']} "
+            f"chunk={plan['max_request_chars']} kv_pool={plan['kv_pool_tokens']}")
+    else:
+        plan = ext.l4_memory_plan(total_bytes, free_bytes)
+        heartbeat(state="preflight", gpu=gpu_name,
+                  capability=f"sm{capability[0]}{capability[1]}",
+                  free_bytes=free_bytes, total_bytes=total_bytes, plan_ok=plan["ok"],
+                  gpu_memory_utilization=plan["gpu_memory_utilization"],
+                  model=cfg["model_id"], max_model_len=plan["max_model_len"],
+                  max_request_chars=plan["max_request_chars"],
+                  kv_pool_tokens=plan["kv_pool_tokens"], fingerprint=cfg["fingerprint"])
+        if not gpu_ok or not plan["ok"]:
+            heartbeat(state="refused", reason=f"{gpu_why}; {plan['reason']}")
+            log(f"refused (preflight): {gpu_why}; {plan['reason']}")
+            return 2
+        log(f"memory plan ok: util={plan['gpu_memory_utilization']} "
+            f"max_model_len={plan['max_model_len']} chunk={plan['max_request_chars']} "
+            f"kv_pool_tokens={plan['kv_pool_tokens']}")
 
-    try:
-        from huggingface_hub import model_info
-        model_version = model_info(cfg["model_id"]).sha or "main"
-    except Exception as exc:  # noqa: BLE001 - provenance falls back honestly
-        model_version = f"unresolved ({exc.__class__.__name__})"
-    log(f"model: {cfg['model_id']} @ {model_version}")
-
-    from vllm import LLM, SamplingParams
-
-    heartbeat(state="loading_model", model=cfg["model_id"], model_version=model_version)
-    llm = LLM(model=cfg["model_id"], gpu_memory_utilization=plan["gpu_memory_utilization"],
-              max_model_len=plan["max_model_len"], max_num_seqs=ext.L4_MAX_NUM_SEQS,
-              enable_prefix_caching=True, dtype=ext.L4_DTYPE,
-              kv_cache_dtype=ext.L4_KV_CACHE_DTYPE)
-    sampling = SamplingParams(temperature=ext.TEMPERATURE,
-                              max_tokens=ext.L4_MAX_TOKENS, seed=17)
-
-    def chat_batch(prompts):
+    server_proc = None
+    if args.model == "bonsai":
         try:
-            outs = llm.chat(prompts, sampling, use_tqdm=False,
-                            chat_template_kwargs={
-                                "enable_thinking": ext.ENABLE_THINKING,
-                                "reasoning_effort": ext.REASONING_EFFORT})
-        except TypeError:
-            outs = llm.chat(prompts, sampling, use_tqdm=False)
-        return [o.outputs[0].text for o in outs]
+            binary = ensure_llama_server(log)
+            log(f"llama-server binary: {binary}")
+            gguf_path, model_version, gguf_size, gguf_name = ensure_bonsai_gguf(log)
+            heartbeat(state="loading_model", model=args.model,
+                      model_id=cfg["model_id"], quant=ext.BONSAI_QUANT,
+                      llama_cpp_tag=ext.BONSAI_LLAMA_CPP_TAG,
+                      gguf=gguf_name, gguf_sha256=model_version,
+                      slots=plan["slots"], total_ctx=plan["total_ctx"])
+            server_proc, base_url = start_llama_server(
+                binary, gguf_path, plan, out_dir, log)
+        except Exception as exc:  # noqa: BLE001 - honest refusal, no work sent
+            heartbeat(state="refused",
+                      reason=f"bonsai setup: {exc.__class__.__name__}: {exc}")
+            log(f"refused (bonsai setup): {exc.__class__.__name__}: {exc}")
+            return 2
+        # Kill the server on every exit path: finally below on STOP /
+        # normal / error exits, atexit as backstop, and SIGTERM (the
+        # queue `stop` signal) re-raised as SystemExit so finally runs.
+        atexit.register(stop_llama_server, server_proc, log)
 
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
-    run_id = f"vllm-l4-{cfg['model_id'].split('/')[-1].lower()}-{stamp}-{args.mode}"
+        def _sigterm_handler(signum, frame):
+            raise SystemExit(128 + int(signum))
+
+        try:
+            signal.signal(signal.SIGTERM, _sigterm_handler)
+        except (ValueError, OSError):
+            pass  # not main thread; finally + atexit still stop it
+        chat_batch = make_bonsai_chat_batch(
+            base_url, slots=plan["slots"], max_tokens=ext.BONSAI_MAX_TOKENS)
+        batch_size = int(plan["slots"])
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
+        run_id = f"llama-bonsai-q2_0-{stamp}-{args.mode}"
+        log(f"model: {cfg['model_id']} gguf={gguf_name} sha256={model_version} "
+            f"size={gguf_size} server={base_url} batch_size={batch_size}")
+    else:
+        try:
+            from huggingface_hub import model_info
+            model_version = model_info(cfg["model_id"]).sha or "main"
+        except Exception as exc:  # noqa: BLE001 - provenance falls back honestly
+            model_version = f"unresolved ({exc.__class__.__name__})"
+        log(f"model: {cfg['model_id']} @ {model_version}")
+
+        from vllm import LLM, SamplingParams
+
+        heartbeat(state="loading_model", model=cfg["model_id"], model_version=model_version)
+        llm = LLM(model=cfg["model_id"], gpu_memory_utilization=plan["gpu_memory_utilization"],
+                  max_model_len=plan["max_model_len"], max_num_seqs=ext.L4_MAX_NUM_SEQS,
+                  enable_prefix_caching=True, dtype=ext.L4_DTYPE,
+                  kv_cache_dtype=ext.L4_KV_CACHE_DTYPE)
+        sampling = SamplingParams(temperature=ext.TEMPERATURE,
+                                  max_tokens=ext.L4_MAX_TOKENS, seed=17)
+
+        def chat_batch(prompts):
+            try:
+                outs = llm.chat(prompts, sampling, use_tqdm=False,
+                                chat_template_kwargs={
+                                    "enable_thinking": ext.ENABLE_THINKING,
+                                    "reasoning_effort": ext.REASONING_EFFORT})
+            except TypeError:
+                outs = llm.chat(prompts, sampling, use_tqdm=False)
+            return [o.outputs[0].text for o in outs]
+
+        batch_size = 4
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
+        run_id = f"vllm-l4-{cfg['model_id'].split('/')[-1].lower()}-{stamp}-{args.mode}"
     started = time.monotonic()
     total_rows = 0
     processed = 0
     shard_index = _next_shard_index(out_dir)
     final_state = "done"
-    heartbeat(state="running", docs_processed=0, docs_todo=len(todo), rows=0,
-              run_id=run_id)
-    for start in range(0, len(todo), DOCS_PER_CHUNK):
-        if ext.stop_requested(stop_path):
-            final_state = "stopped"
-            break
-        chunk = todo[start:start + DOCS_PER_CHUNK]
-        rows, manifest = ext.extract_documents(
-            chunk, chat_batch, extract_run_id=run_id, model_version=model_version,
-            batch_size=4, max_request_chars=plan["max_request_chars"],
-            reader=cfg["reader"], read_gateway=cfg["read_gateway"],
-            read_harness=cfg["read_harness"], model_name=cfg["model_name"],
-            fp_override=cfg["prompt_fp"])
-        shard_path, _manifest_path = ext.write_shard_pair(
-            rows, manifest, out_dir, shard_index)
-        shard_index += 1
-        total_rows += len(rows)
-        processed += len(chunk)
-        heartbeat(state="running", docs_processed=processed, docs_todo=len(todo),
-                  rows=total_rows, shard=shard_path.name, run_id=run_id,
-                  elapsed_s=round(time.monotonic() - started, 1))
-        log(f"chunk done: processed={processed}/{len(todo)} rows={total_rows} "
-            f"shard={shard_path.name}")
+    try:
+        heartbeat(state="running", docs_processed=0, docs_todo=len(todo), rows=0,
+                  run_id=run_id)
+        for start in range(0, len(todo), DOCS_PER_CHUNK):
+            if ext.stop_requested(stop_path):
+                final_state = "stopped"
+                break
+            chunk = todo[start:start + DOCS_PER_CHUNK]
+            rows, manifest = ext.extract_documents(
+                chunk, chat_batch, extract_run_id=run_id, model_version=model_version,
+                batch_size=batch_size, max_request_chars=plan["max_request_chars"],
+                reader=cfg["reader"], read_gateway=cfg["read_gateway"],
+                read_harness=cfg["read_harness"], model_name=cfg["model_name"],
+                fp_override=cfg["prompt_fp"])
+            shard_path, _manifest_path = ext.write_shard_pair(
+                rows, manifest, out_dir, shard_index)
+            shard_index += 1
+            total_rows += len(rows)
+            processed += len(chunk)
+            heartbeat(state="running", docs_processed=processed, docs_todo=len(todo),
+                      rows=total_rows, shard=shard_path.name, run_id=run_id,
+                      elapsed_s=round(time.monotonic() - started, 1))
+            log(f"chunk done: processed={processed}/{len(todo)} rows={total_rows} "
+                f"shard={shard_path.name}")
+    finally:
+        if server_proc is not None:
+            stop_llama_server(server_proc, log)
     heartbeat(state=final_state, docs_processed=processed, docs_todo=len(todo),
               rows=total_rows, run_id=run_id,
               elapsed_s=round(time.monotonic() - started, 1))
-    log(f"DONE l4 state={final_state} run_id={run_id} rows={total_rows} out={out_dir}")
+    log(f"DONE model={args.model} state={final_state} run_id={run_id} "
+        f"rows={total_rows} out={out_dir}")
     return 0
 
 

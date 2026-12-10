@@ -1,0 +1,14 @@
+# T-313 L4 smoke doc_ids: the SAME 5 docs for qwen14b and bonsai
+# (outputs/ar_extract_l4_trial/<model>/ keeps the runs apart).
+# Source: build_worklist(D:/RealityEngine/w4_sources/ar_2010_2020.db)
+# priority-0 rows (strategy-liquid: Nifty500 or F&O), worklist order,
+# filtered downloadable=1 and seed_status=absent (741 eligible
+# of 790 P0); picked with random.Random(313).sample, written back in
+# worklist order. Regenerate by re-running that pick; do not edit by hand.
+# Prep: these docs must have text shards on Drive (outputs/ar_text from
+# the text notebook priority-0 batch) or the job finds nothing to do.
+500238|2019|5002380319
+500820|2020|5008200320
+532454|2020|5324540320
+532754|2020|65262532754
+532497|2020|5324970320

@@ -464,40 +464,62 @@ python -m reality_engine.scripts.colab_jobs unassign
 
 ### AR extraction on L4 (queue job, T-313)
 
-`reality_engine/colab/jobs/ar_extract_l4.py` (`PROFILE = "l4"` in
-`reality_engine/ingestion/ar_extract_vllm.py`) runs the T-313 AR atom
-extraction end to end as a Drive-queue job on an **L4** runtime: the same
+`reality_engine/colab/jobs/ar_extract_l4.py` runs the T-313 AR atom
+extraction end to end as a Drive-queue job on an **L4** runtime behind
+`--model qwen14b|bonsai` (default `qwen14b`, unchanged): the same
 selected pages and prompt as the Ember main read, chunked into requests
 the funded memory plan can serve. Ember (free) stays the main reader;
-L4 is a second reader only (gateway `colab-l4`, reader
-`ar-extract-vllm-l4`, its own prompt fingerprint, no `read_gate` entry).
-Code changes: `ar_extract_vllm.py` (`profile_config("l4")`,
-`l4_memory_plan`, `check_l4_gpu`, shared `_memory_plan` core also used by
-`t4_memory_plan`), the job script, tests
+both L4 models are second readers only (no `read_gate` entry).
+qwen14b: profile `l4` in `reality_engine/ingestion/ar_extract_vllm.py`
+(gateway `colab-l4`, reader `ar-extract-vllm-l4`, own fingerprint).
+bonsai: profile `bonsai` — Ternary Bonsai 2.5 27B Q2_0 GGUF served by
+stock llama-server (gateway `llama.cpp`, reader `ar-extract-bonsai-l4`,
+model `prism-ml/Ternary-Bonsai-27B-gguf:Q2_0`, own fingerprint).
+Code changes: `ar_extract_vllm.py` (`profile_config("l4"/"bonsai")`,
+`l4_memory_plan`/`bonsai_memory_plan`, `bonsai_server_command`,
+`check_l4_gpu`, shared `_memory_plan` core also used by
+`t4_memory_plan`), the job script (llama.cpp/GGUF ensure + server
+lifecycle in `ar_extract_l4.py`), tests
 `reality_engine/tests/test_ar_extract_l4_job.py`.
 
 - **GPU + memory**: preflight prints GPU name/capability/free memory and
-  refuses anything but an NVIDIA L4 (sm89). Model `Qwen/Qwen3-14B-AWQ`,
-  `dtype="half"`, `kv_cache_dtype="float16"` (fallback
-  `Qwen/Qwen3-8B-AWQ` via `AR_EXTRACT_L4_MODEL_ID`). The plan keeps
-  ~7 GiB free for the OCR process already on the card:
+  refuses anything but an NVIDIA L4 (sm89). Model qwen14b
+  `Qwen/Qwen3-14B-AWQ`, `dtype="half"`, `kv_cache_dtype="float16"`
+  (fallback `Qwen/Qwen3-8B-AWQ` via `AR_EXTRACT_L4_MODEL_ID`). The plan
+  keeps ~7 GiB free for the OCR process already on the card:
   `budget = min(free − 0.5 GiB, total − 7 GiB)` becomes
   `gpu_memory_utilization`; `max_model_len` is capped to the funded KV
   pool (ceiling 32,768) and the per-request chunk shrinks to fit with the
   6,144-token completion budget reserved. On a 23 GB card: 16 GB free →
   pool 22,968 tokens, len 22,968, chunk 40,000, util 0.6723; 12 GB free →
   14B refused (8B funded); 8 GB free → both refused. Refusal is honest:
-  free memory first (pause/restart OCR), then resubmit.
+  free memory first (pause/restart OCR), then resubmit. Bonsai
+  (`--model bonsai`) spends the same budget/reserve on llama-server
+  slots instead: est. weights 6.9 GB (5.9 GB Q2_0 GGUF + 1 GB overhead),
+  KV est. 262,144 B/token fp16, desired slot 18,432 tokens (head +
+  40,000-char chunk + 6,144 completion; `bonsai_memory_plan`). On a
+  23 GB card: 16 GB free → 1 slot × 18,432, chunk 40,000; 12 GB free →
+  1 slot × 16,384, chunk 34,696; 8 GB free → refused (pause OCR). The
+  job ensures stock llama.cpp `b11556` (on PATH / cached prebuilt CUDA
+  release zip, else a timed cmake `-DGGML_CUDA=ON` build; build time
+  logged), downloads the Q2_0 GGUF from
+  `prism-ml/Ternary-Bonsai-27B-gguf` (file name/size/sha256 logged;
+  `model_version` = sha256), health-checks `/health` before sending
+  work, calls `/v1/chat/completions` (temperature 0, thinking off), and
+  kills the server on exit/STOP/SIGTERM (`llama_server.log` beside the
+  shards). `--ctx-size` is the plan's `total_ctx` (slots × per-slot;
+  llama-server divides it across `--parallel` slots).
 - **Inputs/outputs**: input text is the Drive shards the notebook uses
   (`outputs/ar_text/`, `outputs/ar_ocr/`, `inputs/ar_text_seed/`, found by
-  the content-aware `resolve_colab_dir`). Outputs land in
-  `<colab>/outputs/ar_extract_l4_trial/` (trial) or
-  `.../ar_extract_l4/` (bulk): `shard_*`/`manifest_*` pairs every 40 docs
-  in loader format, plus `heartbeat.json` and `run_log.txt`. Stop by
-  creating `STOP` in the output folder (honoured between chunks,
-  heartbeat → `stopped`) or `colab_jobs stop <job_id>` (SIGTERM); resume
-  by deleting `STOP` and resubmitting (terminal docs skipped). Bulk
-  requires `outputs/ar_extract_l4/GRADE_PASS_L4.json` at the L4
+  the content-aware `resolve_colab_dir`). Outputs land in per-model
+  folders `<colab>/outputs/ar_extract_l4_trial/<model>/` (trial) or
+  `.../ar_extract_l4/<model>/` (bulk), so the two smoke runs never mix:
+  `shard_*`/`manifest_*` pairs every 40 docs in loader format, plus
+  `heartbeat.json` and `run_log.txt`. Stop by creating `STOP` in the
+  output folder (honoured between chunks, heartbeat → `stopped`) or
+  `colab_jobs stop <job_id>` (SIGTERM); resume by deleting `STOP` and
+  resubmitting (terminal docs skipped). Bulk requires
+  `outputs/ar_extract_l4/<model>/GRADE_PASS_L4.json` at that model's
   fingerprint (60-row non-author grade, R/P/W/J + RECALL bars;
   `AR_EXTRACT_L4_SKIP_GRADE_GATE=1` overrides deliberately). Pairing:
   load with `--second-reader-dir` beside the Ember main shards; use
@@ -508,13 +530,27 @@ Code changes: `ar_extract_vllm.py` (`profile_config("l4")`,
   through repeatable `--arg` (no trailing `--`):
 
 ```
-python -m reality_engine.scripts.colab_jobs --base InfoDiffusion_archive/colab submit --script reality_engine/colab/jobs/ar_extract_l4.py@<sha> --job-id ar-l4-smoke --submitted-by claude-main --gpu heavy --pip "vllm>=0.8.5" --arg --mode --arg trial --arg --docs --arg 5
-python -m reality_engine.scripts.colab_jobs --base InfoDiffusion_archive/colab submit --script reality_engine/colab/jobs/ar_extract_l4.py@<sha> --job-id ar-l4-trial --submitted-by claude-main --gpu heavy --pip "vllm>=0.8.5" --arg --mode --arg trial --arg --docs --arg 40
-python -m reality_engine.scripts.colab_jobs --base InfoDiffusion_archive/colab submit --script reality_engine/colab/jobs/ar_extract_l4.py@<sha> --job-id ar-l4-bulk --submitted-by claude-main --gpu heavy --pip "vllm>=0.8.5" --arg --mode --arg bulk
-python -m reality_engine.scripts.colab_jobs --base InfoDiffusion_archive/colab status ar-l4-smoke
-python -m reality_engine.scripts.colab_jobs --base InfoDiffusion_archive/colab logs ar-l4-smoke --tail 100
-python -m reality_engine.scripts.colab_jobs --base InfoDiffusion_archive/colab stop ar-l4-smoke
+python -m reality_engine.scripts.colab_jobs --base InfoDiffusion_archive/colab/q submit --script reality_engine/colab/jobs/ar_extract_l4.py@<sha> --job-id ar-l4-smoke-qwen14b --submitted-by claude-main --gpu heavy --pip "vllm>=0.8.5" --arg --model --arg qwen14b --arg --mode --arg trial --arg --doc-ids --arg reality_engine/colab/jobs/ar_l4_smoke_docs.txt
+python -m reality_engine.scripts.colab_jobs --base InfoDiffusion_archive/colab/q submit --script reality_engine/colab/jobs/ar_extract_l4.py@<sha> --job-id ar-l4-smoke-bonsai --submitted-by claude-main --gpu heavy --arg --model --arg bonsai --arg --mode --arg trial --arg --doc-ids --arg reality_engine/colab/jobs/ar_l4_smoke_docs.txt
+python -m reality_engine.scripts.colab_jobs --base InfoDiffusion_archive/colab/q submit --script reality_engine/colab/jobs/ar_extract_l4.py@<sha> --job-id ar-l4-trial --submitted-by claude-main --gpu heavy --pip "vllm>=0.8.5" --arg --mode --arg trial --arg --docs --arg 40
+python -m reality_engine.scripts.colab_jobs --base InfoDiffusion_archive/colab/q submit --script reality_engine/colab/jobs/ar_extract_l4.py@<sha> --job-id ar-l4-bulk --submitted-by claude-main --gpu heavy --pip "vllm>=0.8.5" --arg --model --arg qwen14b --arg --mode --arg bulk
+python -m reality_engine.scripts.colab_jobs --base InfoDiffusion_archive/colab/q status ar-l4-smoke-bonsai
+python -m reality_engine.scripts.colab_jobs --base InfoDiffusion_archive/colab/q logs ar-l4-smoke-bonsai --tail 100
+python -m reality_engine.scripts.colab_jobs --base InfoDiffusion_archive/colab/q stop ar-l4-smoke-bonsai
 ```
+
+The two smoke commands read the **same 5 docs** both ways:
+`reality_engine/colab/jobs/ar_l4_smoke_docs.txt` (priority-0 worklist,
+seed 313, regenerated by re-running that pick — see the file header;
+the runner's cwd is the pinned repo checkout, so the relative path
+resolves). Bonsai needs no vLLM pip install (stdlib HTTP +
+`huggingface_hub` from the Colab image). Those docs need text shards
+on Drive (`outputs/ar_text` from the text notebook's priority-0 batch)
+or the job finds nothing to do. Claude main runs both smokes, then W1
+grades both; the winner alone goes to the 40-doc trial (bulk likewise
+per `--model`). Live queue base is `InfoDiffusion_archive/colab/q`
+(rclone's `gdrive:` sees only folders it created; see the queue-folder
+note under "Colab is driven from the PC" below).
 
 `--gpu heavy` matters: at most one heavy job runs at a time, so the L4
 job waits behind OCR until the card is free — and the memory plan

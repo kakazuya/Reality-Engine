@@ -220,11 +220,13 @@ no `read_gate` entry. Runbook: `docs/COLAB.md` (T4 subsection).
 
 ## L4 queue-job second reader (T-313, 10 Dec 2026)
 
-Ember (free) is the main reader. The Colab **L4** profile
-(`PROFILE = "l4"` in `ar_extract_vllm.py`, run as the Drive-queue job
-`reality_engine/colab/jobs/ar_extract_l4.py`) is a second reader only,
-like T4 but submitted pinned by SHA through `colab_jobs.py` instead of
-driven from a notebook cell. Runbook: `docs/COLAB.md` (L4 subsection).
+Ember (free) is the main reader. The Colab **L4** profiles (qwen14b =
+profile `l4`, bonsai = profile `bonsai` in `ar_extract_vllm.py`, run as
+the Drive-queue job `reality_engine/colab/jobs/ar_extract_l4.py` behind
+`--model qwen14b|bonsai`, default qwen14b unchanged) are second readers
+only, like T4 but submitted pinned by SHA through `colab_jobs.py`
+instead of driven from a notebook cell. Runbook: `docs/COLAB.md`
+(L4 subsection).
 
 - **Serving**: NVIDIA L4 (sm89, ~23 GB) only — preflight refuses
   anything else. `Qwen/Qwen3-14B-AWQ` (fallback `Qwen/Qwen3-8B-AWQ` via
@@ -236,6 +238,16 @@ driven from a notebook cell. Runbook: `docs/COLAB.md` (L4 subsection).
   below the minimum viable pool it refuses to start. The plan arithmetic
   is the shared `_memory_plan` core the T4 plan also uses (T4 numbers
   unchanged; A100 fingerprint byte-identical).
+- **Bonsai serving** (`--model bonsai`): Ternary Bonsai 2.5 27B Q2_0
+  GGUF (`prism-ml/Ternary-Bonsai-27B-gguf:Q2_0`, ~5.9 GB; only Q2_0 runs
+  on stock llama.cpp — smaller quants need PrismML's fork and are not
+  used) via stock llama-server pinned `b11556`, OpenAI-compatible
+  endpoint, temperature 0, thinking off. `bonsai_memory_plan` spends
+  the same funded budget (7 GiB OCR reserve kept) on slots × per-slot
+  context (desired slot 18,432 = head + 40,000-char chunk + 6,144
+  completion; est. weights 6.9 GB, KV 262,144 B/token fp16); below the
+  minimum viable slot it refuses. Vendor benchmarks unverified — the
+  same-5-docs smoke decides (see Provenance).
 - **Same pages, chunked requests**: selected pages are split into
   plan-sized requests (`chunk_selected_pages` via
   `extract_documents(max_request_chars=)`) and replies merged before the
@@ -246,13 +258,24 @@ driven from a notebook cell. Runbook: `docs/COLAB.md` (L4 subsection).
 - **Provenance**: `reader=ar-extract-vllm-l4`, `read_gateway=colab-l4`,
   `read_model=colab-l4/<model>`, prompt fingerprint
   `fingerprint_for_profile("l4")` (separate from A100/T4; no `read_gate`
-  entry). Background-safe entry (`__main__` guard, vLLM spawn-safe);
-  outputs `outputs/ar_extract_l4_trial/` / `outputs/ar_extract_l4/` with
-  `heartbeat.json`, `run_log.txt`, loader-format shards/manifests every
-  40 docs, `STOP` honoured between chunks, resume skipping terminal
-  docs. Shards load as the second reader via `--second-reader-dir`.
-  Bulk requires `GRADE_PASS_L4.json` at the L4 fingerprint in the bulk
-  output folder (same R/P/W/J + RECALL bars as the grade gate below).
+  entry; qwen14b fingerprint unchanged by the bonsai addition).
+  Background-safe entry (`__main__` guard; vLLM spawn-safe, llama.cpp
+  server killed on exit/STOP/SIGTERM). Outputs are per-model:
+  `outputs/ar_extract_l4_trial/<model>/` /
+  `outputs/ar_extract_l4/<model>/` with `heartbeat.json`, `run_log.txt`,
+  loader-format shards/manifests every 40 docs, `STOP` honoured between
+  chunks, resume skipping terminal docs, so the two smoke runs never
+  mix. Shards load as the second reader via `--second-reader-dir`.
+  Bulk requires `GRADE_PASS_L4.json` at that model's fingerprint in its
+  bulk folder (same R/P/W/J + RECALL bars as the grade gate below).
+  Bonsai provenance: `reader=ar-extract-bonsai-l4`,
+  `read_gateway=llama.cpp`,
+  `read_model=llama.cpp/prism-ml/Ternary-Bonsai-27B-gguf:Q2_0`,
+  `read_harness` carries the llama.cpp tag, `model_version` = GGUF
+  sha256, own fingerprint `7163263933c3` (first landing). Claude main
+  runs both models on the same 5 smoke docs
+  (`reality_engine/colab/jobs/ar_l4_smoke_docs.txt`); W1 grades both
+  and only the winner goes to the 40-doc trial.
 
 ## Grade gate v2: precision **and** recall
 
@@ -305,3 +328,8 @@ STOP, unit estimate, notebook regeneration byte-equality via
 Generation drift found and fixed by the generator: the committed notebook's
 core carried the old PAT-weighted prose patterns; it now matches the module
 (narrative-only prose bucket).
+L4 queue job + bonsai: `reality_engine/tests/test_ar_extract_l4_job.py`
+(27 tests: l4/bonsai profile config + fingerprints incl. the qwen14b pin,
+funded memory plans, bonsai slot/KV math + server argv, validated-row
+provenance for both models, per-model output/marker paths, arg parsing
+incl. `--model`, todo/resume/STOP, smoke doc-ids file, dry refusal).
