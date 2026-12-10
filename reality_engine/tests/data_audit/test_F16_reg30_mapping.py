@@ -18,18 +18,23 @@ def test_F16_reg30_entity_coverage(snap, panel_con):
         mapped = {r[0] for r in snap.execute("SELECT entity_id FROM reg30_entity_map").fetchall()}
         missing = panel_ents - mapped
         assert not missing, f"F16: {len(missing)} panel entities absent from reg30_entity_map"
+        # T-307 (F40): assembly segment rows with announcement_source='none_in_window' are priced
+        # entities with no code for their own ISINs in any held master -- explicitly covered, not
+        # blanked-map junk. Every other both-blank row still fails.
         junk = snap.execute("""
             SELECT count(*) FROM reg30_entity_map
             WHERE (bse_scrip_cd IS NULL OR trim(bse_scrip_cd)='') AND (nse_symbol IS NULL OR trim(nse_symbol)='')
+              AND coalesce(announcement_source,'') <> 'none_in_window'
             """).fetchone()[0]
         assert junk == 0, f"F16: {junk} map rows have neither scrip nor symbol (junk rows must fail)"
         # R5/R6: a blanked scrip alone must fail unless the row is flagged NSE-only
         # (nse_missing before the feed landed, nse_announcements from R6 on), and a scrip
-        # that exists in no held master (fake scrip) must fail.
+        # that exists in no held master (fake scrip) must fail. T-307: 'none_in_window'
+        # (assembly segment row, no code held for the segment ISINs) is an explicit flag too.
         blank_not_flagged = snap.execute("""
             SELECT count(*) FROM reg30_entity_map
             WHERE (bse_scrip_cd IS NULL OR trim(CAST(bse_scrip_cd AS VARCHAR))='')
-              AND coalesce(announcement_source,'') NOT IN ('nse_missing', 'nse_announcements')""").fetchone()[0]
+              AND coalesce(announcement_source,'') NOT IN ('nse_missing', 'nse_announcements', 'none_in_window')""").fetchone()[0]
         assert blank_not_flagged == 0, \
             f"F16/R5: {blank_not_flagged} rows have blank scrip but are not flagged nse_missing/nse_announcements (blanked scrip must fail)"
         valid_scrips: set[str] = set()
@@ -58,6 +63,20 @@ def test_F16_reg30_entity_coverage(snap, panel_con):
         sm_ents = {r[0][:7] for r in snap.execute(
             f"SELECT DISTINCT isin FROM {_sm_tab} WHERE isin IS NOT NULL AND bse_code IS NOT NULL").fetchall()}
         formerly_unmapped = panel_ents - bse_ents - sm_ents
+        # T-307 (F40): formerly-unmapped is segment-aware (own ISINs via isin_entity): a segment
+        # entity whose own ISINs carry a BSE code IS BSE-mapped (bse_ann), even though its
+        # full-ISIN entity_id never matches the prefix sets above.
+        try:
+            _bse_isins = {r[0] for r in snap.execute(
+                f"SELECT DISTINCT isin FROM {_bse_tab} WHERE isin IS NOT NULL").fetchall()}
+            _sm_isins = {r[0] for r in snap.execute(
+                f"SELECT DISTINCT isin FROM {_sm_tab} WHERE isin IS NOT NULL AND bse_code IS NOT NULL").fetchall()}
+            _own_mapped = {r[1] for r in snap.execute(
+                "SELECT DISTINCT isin, entity_id FROM isin_entity").fetchall()
+                if r[0] in _bse_isins or r[0] in _sm_isins}
+            formerly_unmapped -= _own_mapped
+        except Exception:
+            pass
         if "reg30_announcements" not in _tables(snap):
             raise AssertionError(
                 f"F16/R6: no reg30_announcements table; {len(formerly_unmapped)} formerly unmapped panel entities "
@@ -76,12 +95,21 @@ def test_F16_reg30_entity_coverage(snap, panel_con):
         ann_ents = {r[0] for r in snap.execute("SELECT DISTINCT entity_id FROM reg30_announcements").fetchall()}
         nse_flagged = {r[0] for r in snap.execute(
             "SELECT entity_id FROM reg30_entity_map WHERE announcement_source='nse_announcements'").fetchall()}
-        not_flagged = formerly_unmapped - nse_flagged
+        # T-307: formerly-unmapped panel entities partition by flag. Fetched-feed entities are
+        # flagged nse_announcements and must have rows (below). Panelled NSE-only entities with
+        # NO fetched file held (shapes: INE0JOO/CLOUD segment, INE411Y/DIL) are flagged
+        # nse_missing -- explicitly covered, never fake-flagged as feed entities. Any other
+        # flag (or none) on a formerly-unmapped entity still fails. Feed consumption is still
+        # proven by the row-volume asserts above (>=30,000 rows, src_row on every row).
+        missing_flagged = {r[0] for r in snap.execute(
+            "SELECT entity_id FROM reg30_entity_map WHERE announcement_source='nse_missing'").fetchall()}
+        not_flagged = formerly_unmapped - nse_flagged - missing_flagged
         assert not not_flagged, \
-            f"F16/R6: {len(not_flagged)} formerly unmapped panel entities are not flagged nse_announcements in reg30_entity_map"
-        no_rows = formerly_unmapped - ann_ents
+            f"F16/R6: {len(not_flagged)} formerly unmapped panel entities are flagged neither " \
+            f"nse_announcements (fetched feed) nor nse_missing (no feed held) in reg30_entity_map"
+        no_rows = (formerly_unmapped & nse_flagged) - ann_ents
         assert len(no_rows) <= 1, \
-            f"F16/R6: {len(no_rows)} formerly unmapped panel entities have no reg30_announcements row at all " \
+            f"F16/R6: {len(no_rows)} formerly unmapped feed-flagged panel entities have no reg30_announcements row at all " \
             f"(every entity with any fetched announcement must have >= 1 row; only the empty GODHA file may have none)"
         n_nse_rows_flagged = snap.execute(
             "SELECT count(*) FROM reg30_entity_map WHERE announcement_source IN ('nse_missing', 'nse_announcements')").fetchone()[0]

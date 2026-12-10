@@ -534,3 +534,217 @@ def test_history_stores_copied_segment_aware_with_known_at(tmp_path):
     assert all(r[4] == "run-h1" and r[5] and r[5] != "run-h1" for r in qr.values())
     assert shp_rows[0][0] == "INE0001" and shp_rows[0][2] == "broadcast_at"
     assert shp_rows[1][0] is None  # blank ISIN row kept, entity unknown -- never invented
+
+
+# --- T-307 (F40): segment entities in reg30_entity_map + sector tables -----------------
+
+def _segment_world():
+    """In-memory assembled snapshot: DHFL-like relisting, DVR-like line, NSE-only CLOUD-like,
+    and a no-code entity. Silo C tables are prefix-keyed (the defect); Silo A maps are
+    segment-keyed. Returns the connection ready for _apply_segment_label_step."""
+    con = duckdb.connect()
+    con.execute("CREATE TABLE px_daily (entity_id VARCHAR, date DATE, isin VARCHAR, symbol VARCHAR)")
+    con.execute("CREATE TABLE isin_entity (isin VARCHAR, entity_id VARCHAR)")
+    con.execute("CREATE TABLE nse_symbol_isin (symbol VARCHAR, isin VARCHAR, first_date DATE, last_date DATE, src_row VARCHAR)")
+    con.execute("CREATE TABLE bse_code_isin (sc_code VARCHAR, isin VARCHAR, first_date DATE, last_date DATE, src_row VARCHAR)")
+    con.execute("CREATE TABLE symbol_isin_history (symbol VARCHAR, isin VARCHAR, first_date VARCHAR, last_date VARCHAR, exchange VARCHAR, src_row VARCHAR)")
+    con.execute("CREATE TABLE company_industry (isin VARCHAR, entity_id VARCHAR, symbol VARCHAR, sector VARCHAR, "
+                "industry VARCHAR, label_source VARCHAR, label_pit BIGINT, known_at TIMESTAMP, "
+                "effective_from DATE, effective_to DATE, run_id VARCHAR, src_row VARCHAR)")
+    con.execute("CREATE TABLE unlabelled_entities (entity_id VARCHAR, isin VARCHAR, reason VARCHAR, src_row VARCHAR, run_id VARCHAR)")
+    con.execute("CREATE TABLE reg30_entity_map (entity_id VARCHAR, isins VARCHAR[], nse_symbol VARCHAR, bse_scrip_cd VARCHAR, "
+                "has_bse_mapping BOOLEAN, announcement_source VARCHAR, src_row VARCHAR, run_id VARCHAR)")
+    con.execute("CREATE TABLE reg30_announcements (entity_id VARCHAR)")
+    px = [
+        # DHFL-like predecessor (prefix entity) traded to 2021-06-11; relisted segment from 2025-11-07
+        ("INE202B", "2021-06-11", "INE202B01012", "DHFL"),
+        ("INE202B01038", "2025-11-07", "INE202B01038", "PIRAMALFIN"),
+        ("INE202B01038", "2026-12-04", "INE202B01038", "PIRAMALFIN"),
+        # DVR-like: ordinary line (prefix entity) + DVR segment with two successive symbols
+        ("INE224E", "2026-12-04", "INE224E01028", "GATECH"),
+        ("INE224E01036", "2017-10-10", "INE224E01036", "SCAPDVR"),
+        ("INE224E01036", "2026-12-04", "INE224E01036", "GATECHDVR"),
+        # CLOUD-like: one (prefix) entity, two sequential ISINs, NSE-only, no label anywhere
+        ("INE0JOO", "2022-09-27", "INE0JOO01013", "CLOUD"),
+        ("INE0JOO", "2024-12-26", "INE0JOO01021", "CLOUD"),
+        # no-code entity: priced, but no symbol/scrip for its ISIN in any held map
+        ("INE999X01001", "2026-01-05", "INE999X01001", None),
+    ]
+    con.executemany("INSERT INTO px_daily VALUES (?, ?, ?, ?)", px)
+    con.executemany("INSERT INTO isin_entity VALUES (?, ?)", [
+        ("INE202B01012", "INE202B"), ("INE202B01038", "INE202B01038"),
+        ("INE224E01028", "INE224E"), ("INE224E01036", "INE224E01036"),
+        ("INE0JOO01013", "INE0JOO"), ("INE0JOO01021", "INE0JOO"),
+        ("INE999X01001", "INE999X01001"),
+    ])
+    con.executemany("INSERT INTO nse_symbol_isin VALUES (?, ?, ?, ?, ?)", [
+        ("DHFL", "INE202B01012", "2019-01-01", "2021-06-11", "nse_symbol_isin:DHFL:INE202B01012:2019-01-01"),
+        ("PIRAMALFIN", "INE202B01038", "2025-11-07", "2026-12-04", "nse_symbol_isin:PIRAMALFIN:INE202B01038:2025-11-07"),
+        ("GATECH", "INE224E01028", "2017-10-10", "2026-12-04", "nse_symbol_isin:GATECH:INE224E01028:2017-10-10"),
+        ("SCAPDVR", "INE224E01036", "2017-10-10", "2023-08-02", "nse_symbol_isin:SCAPDVR:INE224E01036:2017-10-10"),
+        ("GATECHDVR", "INE224E01036", "2023-08-08", "2026-12-04", "nse_symbol_isin:GATECHDVR:INE224E01036:2023-08-08"),
+        ("CLOUD", "INE0JOO01013", "2022-09-27", "2023-05-11", "nse_symbol_isin:CLOUD:INE0JOO01013:2022-09-27"),
+        ("CLOUD", "INE0JOO01021", "2023-05-12", "2025-09-01", "nse_symbol_isin:CLOUD:INE0JOO01021:2023-05-12"),
+    ])
+    con.executemany("INSERT INTO bse_code_isin VALUES (?, ?, ?, ?, ?)", [
+        ("976956", "INE202B01012", "2019-01-01", "2021-06-11", "bse_code_isin:976956:INE202B01012:2019-01-01"),
+        ("544597", "INE202B01038", "2025-11-07", "2026-12-04", "bse_code_isin:544597:INE202B01038:2025-11-07"),
+        ("750883", "INE224E01028", "2017-10-10", "2026-12-04", "bse_code_isin:750883:INE224E01028:2017-10-10"),
+        ("570005", "INE224E01036", "2024-07-01", "2026-12-04", "bse_code_isin:570005:INE224E01036:2024-07-01"),
+    ])
+    # Silo C prefix-keyed rows: labels exist per ISIN under the PREFIX entity; reg30 prefix row
+    # carries the predecessor's codes (DHFL/976956) -- the segment must NOT inherit them.
+    con.executemany("INSERT INTO company_industry VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [
+        ("INE202B01012", "INE202B", "DHFL", "Housing Finance", "Housing", "bse_industry_keyword", 1,
+         "2019-02-01", "2019-02-01", None, "run-c", "company_industry:INE202B01012"),
+        ("INE202B01038", "INE202B", "PIRAMALFIN", "Financial Services", "Finance", "nse_label", 0,
+         None, "2025-11-07", None, "run-c", "company_industry:INE202B01038"),
+        ("INE224E01028", "INE224E", "GATECH", "Financial Services", "Finance", "nse_label", 0,
+         None, "2017-10-10", None, "run-c", "company_industry:INE224E01028"),
+        ("INE224E01036", "INE224E", "GATECHDVR", "Financial Services", "Finance", "nse_label", 0,
+         None, "2017-10-10", None, "run-c", "company_industry:INE224E01036"),
+    ])
+    con.executemany("INSERT INTO reg30_entity_map VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [
+        ("INE202B", ["INE202B01012", "INE202B01038"], "DHFL", "976956", True, "bse_ann",
+         "reg30_entity_map:INE202B", "run-c"),
+        ("INE224E", ["INE224E01028", "INE224E01036"], "GATECH", "750883", True, "bse_ann",
+         "reg30_entity_map:INE224E", "run-c"),
+    ])
+    return con
+
+
+def test_segment_label_step_covers_every_px_entity_without_prefix_leak():
+    con = _segment_world()
+    try:
+        counts = asm._apply_segment_label_step(con, "run-asm", log=lambda *a: None)
+        assert counts == {"reg30_entity_map": 4, "company_industry": 2, "unlabelled_entities": 3}
+        reg = {r[0]: r[1:] for r in con.execute(
+            "SELECT entity_id, nse_symbol, bse_scrip_cd, announcement_source, run_id FROM reg30_entity_map").fetchall()}
+        px_ents = {r[0] for r in con.execute("SELECT DISTINCT entity_id FROM px_daily").fetchall()}
+        assert px_ents <= set(reg)  # every priced entity mapped
+        # DHFL-like relisting: segment gets PIRAMALFIN/544597, never the predecessor DHFL/976956
+        assert reg["INE202B01038"][:3] == ("PIRAMALFIN", "544597", "bse_ann")
+        assert reg["INE202B01038"][3] == "run-asm"
+        # DVR-like: latest in-window symbol for the DVR ISIN, its own BSE scrip
+        assert reg["INE224E01036"][:3] == ("GATECHDVR", "570005", "bse_ann")
+        # CLOUD-like NSE-only: symbol present, scrip NULL, flagged nse_missing (F16 contract)
+        assert reg["INE0JOO"][:3] == ("CLOUD", None, "nse_missing")
+        # no-code entity: explicit none_in_window row, still covered
+        assert reg["INE999X01001"][:3] == (None, None, "none_in_window")
+        # pre-existing prefix rows untouched
+        assert reg["INE202B"][:3] == ("DHFL", "976956", "bse_ann")
+        lab = {r[0]: r[1:] for r in con.execute(
+            "SELECT entity_id, isin, sector, label_source, run_id, src_row FROM company_industry").fetchall()
+            if r[0] in ("INE202B01038", "INE224E01036")}
+        # relisting label = the new ISIN's OWN label (Financial Services), not predecessor's (Housing Finance)
+        assert lab["INE202B01038"][:3] == ("INE202B01038", "Financial Services", "nse_label")
+        assert lab["INE202B01038"][3] == "run-asm" and "company_industry_segment:INE202B01038" in lab["INE202B01038"][4]
+        assert lab["INE224E01036"][:2] == ("INE224E01036", "Financial Services")
+        unlab = con.execute(
+            "SELECT entity_id, isin, reason FROM unlabelled_entities ORDER BY entity_id, isin").fetchall()
+        assert unlab == [("INE0JOO", "INE0JOO01013", "f40_segment_unlabelled"),
+                         ("INE0JOO", "INE0JOO01021", "f40_segment_unlabelled"),
+                         ("INE999X01001", "INE999X01001", "f40_segment_unlabelled")]
+        labelled_ents = {r[0] for r in con.execute("SELECT DISTINCT entity_id FROM company_industry").fetchall()}
+        unlab_ents = {r[0] for r in con.execute("SELECT DISTINCT entity_id FROM unlabelled_entities").fetchall()}
+        assert px_ents <= labelled_ents | unlab_ents  # every priced entity in a sector table
+        # idempotent: a second run adds nothing
+        assert asm._apply_segment_label_step(con, "run-asm2", log=lambda *a: None) == \
+            {"reg30_entity_map": 0, "company_industry": 0, "unlabelled_entities": 0}
+    finally:
+        con.close()
+
+
+def test_segment_label_step_runs_in_full_build(tmp_path):
+    """Wiring: build() applies the step after copying silo tables; pit_report counts include it."""
+    w2 = world(tmp_path)
+    a_file = asm.resolve_silo_file(w2["A"], "A")
+    con = duckdb.connect(str(a_file))
+    try:
+        con.execute("DROP TABLE px_daily")
+        con.execute("CREATE TABLE px_daily (entity_id VARCHAR, date DATE, isin VARCHAR, symbol VARCHAR, "
+                    "close DOUBLE, run_id VARCHAR, src_row VARCHAR)")
+        con.executemany("INSERT INTO px_daily VALUES (?, ?, ?, ?, ?, ?, ?)", [
+            ("INE202B", "2021-06-11", "INE202B01012", "DHFL", 16.6, "run-a", "px:d1"),
+            ("INE202B01038", "2025-11-07", "INE202B01038", "PIRAMALFIN", 1300.0, "run-a", "px:p1"),
+            ("INE0001", "2026-12-01", "INE000101001", "AAA", 10.5, "run-a", "px:1"),
+        ])
+        con.execute("DROP TABLE isin_entity")
+        con.execute("CREATE TABLE isin_entity (isin VARCHAR, entity_id VARCHAR, run_id VARCHAR, src_row VARCHAR)")
+        con.executemany("INSERT INTO isin_entity VALUES (?, ?, ?, ?)", [
+            ("INE202B01012", "INE202B", "run-a", "isin:INE202B01012"),
+            ("INE202B01038", "INE202B01038", "run-a", "isin:INE202B01038"),
+        ])
+        con.execute("DROP TABLE nse_symbol_isin")
+        con.execute("CREATE TABLE nse_symbol_isin (symbol VARCHAR, isin VARCHAR, first_date DATE, "
+                    "last_date DATE, src VARCHAR, run_id VARCHAR, src_row VARCHAR)")
+        con.executemany("INSERT INTO nse_symbol_isin VALUES (?, ?, ?, ?, ?, ?, ?)", [
+            ("DHFL", "INE202B01012", "2019-01-01", "2021-06-11", "observed", "run-a", "nsi:1"),
+            ("PIRAMALFIN", "INE202B01038", "2025-11-07", None, "observed", "run-a", "nsi:2"),
+        ])
+        con.execute("DROP TABLE bse_code_isin")
+        con.execute("CREATE TABLE bse_code_isin (sc_code VARCHAR, isin VARCHAR, first_date DATE, "
+                    "last_date DATE, src VARCHAR, run_id VARCHAR, src_row VARCHAR)")
+        con.executemany("INSERT INTO bse_code_isin VALUES (?, ?, ?, ?, ?, ?, ?)", [
+            ("976956", "INE202B01012", "2019-01-01", "2021-06-11", "observed", "run-a", "bci:1"),
+            ("544597", "INE202B01038", "2025-11-07", None, "observed", "run-a", "bci:2"),
+        ])
+    finally:
+        con.close()
+    con = duckdb.connect(str(w2["C"]))
+    try:
+        con.execute("DROP TABLE company_industry")
+        con.execute("CREATE TABLE company_industry (isin VARCHAR, entity_id VARCHAR, symbol VARCHAR, "
+                    "sector VARCHAR, industry VARCHAR, label_source VARCHAR, label_pit BIGINT, "
+                    "known_at TIMESTAMP, effective_from DATE, effective_to DATE, run_id VARCHAR, src_row VARCHAR)")
+        con.executemany("INSERT INTO company_industry VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", [
+            ("INE202B01012", "INE202B", "DHFL", "Housing Finance", "Housing", "bse_industry_keyword", 1,
+             "2019-02-01", "2019-02-01", None, "run-c", "company_industry:INE202B01012"),
+            ("INE202B01038", "INE202B", "PIRAMALFIN", "Financial Services", "Finance", "nse_label", 0,
+             None, "2025-11-07", None, "run-c", "company_industry:INE202B01038"),
+        ])
+        con.execute("DROP TABLE reg30_entity_map")
+        con.execute("CREATE TABLE reg30_entity_map (entity_id VARCHAR, isins VARCHAR[], nse_symbol VARCHAR, "
+                    "bse_scrip_cd VARCHAR, has_bse_mapping BOOLEAN, announcement_source VARCHAR, "
+                    "src_row VARCHAR, run_id VARCHAR)")
+        con.execute("INSERT INTO reg30_entity_map VALUES ('INE202B', ['INE202B01012', 'INE202B01038'], "
+                    "'DHFL', '976956', TRUE, 'bse_ann', 'reg30_entity_map:INE202B', 'run-c')")
+        con.execute("DROP TABLE symbol_isin_history")
+        con.execute("CREATE TABLE symbol_isin_history (symbol VARCHAR, isin VARCHAR, first_date VARCHAR, "
+                    "last_date VARCHAR, exchange VARCHAR, run_id VARCHAR, src_row VARCHAR)")
+        con.execute("DROP TABLE unlabelled_entities")
+        con.execute("CREATE TABLE unlabelled_entities (entity_id VARCHAR, isin VARCHAR, reason VARCHAR, "
+                    "src_row VARCHAR, run_id VARCHAR)")
+    finally:
+        con.close()
+    out = tmp_path / "truth_2026-12-10.duckdb"
+    assert _cli(w2, out) == 0
+    con = duckdb.connect(str(out), read_only=True)
+    try:
+        reg = con.execute("SELECT nse_symbol, bse_scrip_cd, announcement_source FROM reg30_entity_map "
+                          "WHERE entity_id = 'INE202B01038'").fetchall()
+        lab = con.execute("SELECT isin, sector FROM company_industry "
+                          "WHERE entity_id = 'INE202B01038'").fetchall()
+        pit = con.execute("SELECT count_ok FROM pit_report WHERE table_name = 'reg30_entity_map'").fetchone()
+        prov = con.execute("SELECT warnings FROM assembly_provenance "
+                           "WHERE table_name = 'reg30_entity_map'").fetchone()
+    finally:
+        con.close()
+    assert reg == [("PIRAMALFIN", "544597", "bse_ann")]  # own codes, not predecessor DHFL/976956
+    assert lab == [("INE202B01038", "Financial Services")]  # own-ISIN label, entity corrected
+    assert pit == (True,)
+    assert prov and "segment-label step" in prov[0]
+
+
+def test_segment_label_step_skips_stub_schemas():
+    con = duckdb.connect()
+    try:
+        con.execute("CREATE TABLE px_daily (entity_id VARCHAR, date DATE, isin VARCHAR)")
+        con.execute("INSERT INTO px_daily VALUES ('INE0001', '2026-12-01', 'INE0001A01001')")
+        con.execute("CREATE TABLE isin_entity (isin VARCHAR, entity_id VARCHAR)")
+        con.execute("CREATE TABLE company_industry (entity_id VARCHAR, run_id VARCHAR, src_row VARCHAR)")
+        con.execute("CREATE TABLE unlabelled_entities (entity_id VARCHAR, isin VARCHAR, reason VARCHAR, src_row VARCHAR, run_id VARCHAR)")
+        con.execute("CREATE TABLE reg30_entity_map (entity_id VARCHAR, run_id VARCHAR, src_row VARCHAR)")
+        assert asm._apply_segment_label_step(con, "run-x", log=lambda *a: None) == {}
+    finally:
+        con.close()
