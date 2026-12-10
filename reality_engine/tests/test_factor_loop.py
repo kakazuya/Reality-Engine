@@ -1803,3 +1803,224 @@ def test_corr_skip_within_each_sleeve_only():
     assert res["v4"]["rebalances"][0]["unique_count"] == 15
     assert "E01" in res["v4"]["per_sleeve"][1]["names_ever"]
     assert "E01" not in res["v4"]["per_sleeve"][0]["names_ever"]
+
+
+# --------------------------------------------------------------------------- #
+# Event-triggered sleeves (P9c): first session after known_at, PIT 80th pctile
+# --------------------------------------------------------------------------- #
+def _events_frame(rows):
+    return pd.DataFrame([
+        {"entity_id": e, "known_at": pd.Timestamp(k), "surprise": float(v)}
+        for e, k, v in rows
+    ])
+
+
+def _event_spec(tmp_path, rows, *, monthly_n=15, monthly_weight=0.5,
+                hold=3, maxpos=10, top_pct=0.2, lookback=92, gate=None,
+                execution=None, name="events.parquet"):
+    path = tmp_path / name
+    _events_frame(rows).to_parquet(path, index=False)
+    sleeves = []
+    if monthly_n:
+        sleeves.append({"score": (("sig", 1, 1.0),), "n_stocks": monthly_n,
+                        "weight": monthly_weight})
+    ev_weight = 1.0 - sum(float(s["weight"]) for s in sleeves)
+    sleeves.append({"event": {"file": str(path), "value_col": "surprise",
+                              "top_pct": top_pct, "lookback_days": lookback,
+                              "hold_sessions": hold, "max_positions": maxpos},
+                    "weight": ev_weight})
+    kw: Dict[str, Any] = {}
+    if gate is not None:
+        kw["index_gate"] = gate
+    if execution is not None:
+        kw["execution"] = execution
+    return _sleeve_spec(sleeves, **kw)
+
+
+def _ev_out(out):
+    res = out["result"]
+    assert len(res["event_sleeves"]) == 1
+    return res["event_sleeves"][0]
+
+
+def test_event_sleeve_validation_and_roundtrip(tmp_path):
+    spec = _event_spec(tmp_path, [("E01", "2021-01-04", 10.0)])
+    cfg = spec.sleeves[1]["event"]
+    assert cfg["value_col"] == "surprise" and cfg["top_pct"] == pytest.approx(0.2)
+    assert cfg["lookback_days"] == 92 and cfg["hold_sessions"] == 3
+    assert cfg["max_positions"] == 10
+    rt = fl.TrialSpec.from_dict(json.loads(json.dumps(spec.to_dict())))
+    assert rt.spec_hash() == spec.spec_hash()
+    assert rt.to_dict() == spec.to_dict()
+    assert fl.locked_signature(rt) == fl.locked_signature(spec)
+    assert spec.spec_hash() != _spec().spec_hash()
+    path = str(tmp_path / "events.parquet")
+    bad_sleeves = [
+        [{"event": {"file": path}, "score": (("sig", 1, 1.0),), "weight": 1.0}],
+        [{"event": {"file": path}, "n_stocks": 10, "weight": 1.0}],
+        [{"event": {"top_pct": 0.2}, "weight": 1.0}],
+        [{"event": {"file": path, "top_pct": 0.0}, "weight": 1.0}],
+        [{"event": {"file": path, "top_pct": 1.5}, "weight": 1.0}],
+        [{"event": {"file": path, "hold_sessions": 0}, "weight": 1.0}],
+        [{"event": {"file": path, "max_positions": 0}, "weight": 1.0}],
+        [{"event": {"file": path, "max_positions": 31}, "weight": 1.0}],
+        [{"event": {"file": path, "bogus": 1}, "weight": 1.0}],
+        [{"event": {"file": path}, "weight": 0.5}],
+    ]
+    for sleeves in bad_sleeves:
+        with pytest.raises(ValueError):
+            _sleeve_spec(sleeves)
+
+
+def test_event_threshold_uses_only_past_events():
+    rows = [(f"E{i:02d}", "2021-01-04", float(v))
+            for i, v in enumerate([0.0, 10.0, 20.0, 30.0, 40.0])]
+    recs = fl._qualify_event_records(_events_frame(rows), "surprise", 0.2, 92)
+    by_ent = {r["entity_id"]: r for r in recs}
+    # Pool [0,10,20,30,40]: 80th percentile (linear) = 32.
+    assert by_ent["E04"]["threshold"] == pytest.approx(32.0)
+    assert by_ent["E04"]["qualified"] is True
+    assert by_ent["E03"]["qualified"] is False
+    # A huge later event must not move the earlier threshold (point in time).
+    rows2 = rows + [("E00", "2021-01-05", 100000.0)]
+    recs2 = fl._qualify_event_records(_events_frame(rows2), "surprise", 0.2, 92)
+    by_ent2 = {r["entity_id"]: r for r in recs2 if r["known_at"] == "2021-01-04"}
+    assert by_ent2 == by_ent
+    # Lookback boundary: with lookback=92 the window is [known-91d, known].
+    rows3 = [("E00", "2021-01-01", 100.0), ("E01", "2021-04-02", 1.0),
+             ("E02", "2021-04-03", 1.0)]
+    recs3 = fl._qualify_event_records(_events_frame(rows3), "surprise", 0.5, 92)
+    # 2021-04-02 is 91 days after 2021-01-01: the 100 is still in the pool,
+    # median of [100, 1] = 50.5. On 2021-04-03 it has left: pool [1, 1].
+    assert [r for r in recs3 if r["known_at"] == "2021-04-02"][0]["threshold"] == pytest.approx(50.5)
+    assert [r for r in recs3 if r["known_at"] == "2021-04-03"][0]["threshold"] == pytest.approx(1.0)
+
+
+def test_event_entry_session_after_known_and_exit_session(tmp_path):
+    # Known Friday 2021-01-08 -> entry Monday 2021-01-11. Known Saturday
+    # 2021-01-09 -> also Monday 2021-01-11 (DATE precision). Hold 3 sessions
+    # (Jan 11,12,13) -> exit at the Jan 14 open.
+    data = _v2_data(price_fn=lambda e, d, i: 100.0)
+    spec = _event_spec(tmp_path, [("E01", "2021-01-08", 10.0),
+                                  ("E02", "2021-01-09", 11.0)], hold=3)
+    out = fl.run_trial(spec, data, write_ledger=False, write_postmortem=False,
+                       placebo_draws=0)
+    assert out["status"] == "ok", out["error"]
+    ev = _ev_out(out)
+    assert ev["entered"] == 2 and ev["events_seen"] == 2 and ev["qualified"] == 2
+    log_dates = [r["date"] for r in ev["rebalance_log"]]
+    assert log_dates == ["2021-01-11", "2021-01-14"]
+    assert ev["rebalance_log"][0]["open_positions"] == ["E01", "E02"]
+    assert ev["rebalance_log"][0]["weights"]["E01"] == pytest.approx(0.25)  # 0.5 / 2
+    assert ev["average_holding_count"] > 0.0
+
+
+def test_event_max_positions_skip_counts(tmp_path):
+    # 20 same-day values 0..19: 80th percentile = 15.2, so E16..E19 qualify.
+    # max_positions=2: strongest two (E19, E18) enter, rest skipped-max.
+    rows = [(f"E{i:02d}", "2021-01-04", float(i)) for i in range(20)]
+    data = _v2_data(price_fn=lambda e, d, i: 100.0)
+    spec = _event_spec(tmp_path, rows, hold=10, maxpos=2)
+    out = fl.run_trial(spec, data, write_ledger=False, write_postmortem=False,
+                       placebo_draws=0)
+    assert out["status"] == "ok", out["error"]
+    ev = _ev_out(out)
+    assert ev["qualified"] == 4 and ev["entered"] == 2
+    assert ev["skipped"]["max_positions"] == 2
+    assert ev["rebalance_log"][0]["open_positions"] == ["E18", "E19"]
+
+
+def test_event_gate_off_skip_counts(tmp_path):
+    import datetime as _dt
+
+    def idx_fn(d, i):
+        dd = _dt.date.fromisoformat(d)
+        base = _dt.date(2021, 1, 8)
+        return 100.0 if dd < base else 90.0 - (dd - base).days
+    data = _v2_data(price_fn=lambda e, d, i: 100.0, index_fn=idx_fn)
+    gate = {"index": "NIFTY 500", "sma_days": 5, "mode": "all_cash", "confirm_days": 1}
+    # Known Fri Jan 8 -> entry Mon Jan 11; the Jan 8 close turns the gate off.
+    spec = _event_spec(tmp_path, [("E01", "2021-01-08", 10.0)], gate=gate)
+    out = fl.run_trial(spec, data, write_ledger=False, write_postmortem=False,
+                       placebo_draws=0)
+    assert out["status"] == "ok", out["error"]
+    ev = _ev_out(out)
+    assert ev["skipped"]["gate"] == 1 and ev["entered"] == 0
+
+
+def test_event_ineligible_and_already_held_then_retrigger(tmp_path):
+    # E03 has tiny traded value (ADV far below Rs 50 lakh at the panel date).
+    data = _v2_data(
+        price_fn=lambda e, d, i: 100.0,
+        value_fn=lambda e, d, i: 10.0 if e == "E03" else 100_000_000.0)
+    days = [d.strftime("%Y-%m-%d") for d in pd.bdate_range("2020-12-01", "2021-03-31")]
+    entry_i = days.index("2021-01-05")
+    exit_day = days[entry_i + 5]  # hold 5: Jan 5,6,7,8,11 held; exit Jan 12
+    rows = [
+        ("E03", "2021-01-04", 10.0),   # ineligible (ADV)
+        ("E01", "2021-01-04", 10.0),   # enters Jan 5
+        ("E01", "2021-01-06", 10.0),   # entry Jan 7: already held, no extension
+        ("E01", "2021-01-12", 10.0),   # entry Jan 13: after exit, re-triggers
+    ]
+    spec = _event_spec(tmp_path, rows, hold=5)
+    out = fl.run_trial(spec, data, write_ledger=False, write_postmortem=False,
+                       placebo_draws=0)
+    assert out["status"] == "ok", out["error"]
+    ev = _ev_out(out)
+    assert ev["skipped"]["ineligible"] == 1
+    assert ev["skipped"]["already_held"] == 1
+    assert ev["entered"] == 2
+    log_dates = [r["date"] for r in ev["rebalance_log"]]
+    assert log_dates[0] == "2021-01-05"
+    assert exit_day in log_dates  # first hold exits on schedule, unextended
+    assert "2021-01-13" in log_dates  # later event re-enters after the exit
+
+
+def test_event_overlap_with_monthly_sleeve_and_staged(tmp_path):
+    data = _v2_data(price_fn=lambda e, d, i: 100.0)
+    spec = _event_spec(
+        tmp_path, [("E01", "2021-01-04", 10.0)], hold=3,
+        execution={"participation": 0.02, "max_sessions": 10})
+    out = fl.run_trial(spec, data, write_ledger=False, write_postmortem=False,
+                       placebo_draws=2)
+    assert out["status"] == "ok", out["error"]
+    ev = _ev_out(out)
+    assert ev["entered"] == 1
+    res = out["result"]
+    # E01 is in the monthly top-15 (sig) and the event sleeve: overlap allowed,
+    # summed into one holding (the book runs and E01 has realised P&L).
+    assert "E01" in res["entity_pnl"]
+    assert "E01" in res["v4"]["per_sleeve"][1]["names_ever"]
+    assert any(r.get("origin") == "event" for r in res["v3"]["records"])
+    assert out["placebos"]["event_sleeve_placebo"] == "held_as_observed"
+
+
+def test_event_absent_keeps_v1_hashes_and_identical_nav(synth_data):
+    v1_path = Path("D:/RealityEngine/w3/specs/v1_final_20261211_single.json")
+    if v1_path.exists():
+        raw = json.loads(v1_path.read_text(encoding="utf-8"))
+        item = raw[0] if isinstance(raw, list) else (
+            raw["specs"][0] if isinstance(raw, dict) and "specs" in raw else raw)
+        spec = fl.TrialSpec.from_dict(dict(item))
+        assert spec.spec_hash() == "a4f7ee96ceb7"
+        assert fl.locked_signature(spec) == "e451befc97e3ff85"
+        from reality_engine.research import strategy_check as sc
+        assert sc.spec_sha256(sc.parse_spec(item)) == (
+            "bf2d6a91c77da1d0800904316124497bed6ea5cfe6cb7b5e2ff82280ccd91759")
+    assert _spec().to_dict()["sleeves"] is None
+    out_plain = fl.run_trial(_spec(), synth_data, write_ledger=False,
+                             write_postmortem=False, placebo_draws=0)
+    assert out_plain["status"] == "ok", out_plain["error"]
+    assert out_plain["result"]["event_sleeves"] == []
+    assert out_plain["result"]["event_sleeve"] is None
+    # Hand NAV of the plain synthetic book (unchanged by the event option).
+    p = 1e7 / (15 * 1.0015)
+    assert out_plain["result"]["nav_after_tax"][-1] == pytest.approx(
+        p * (16 * 0.9985 - 0.15), rel=1e-6)
+
+
+def test_strategy_check_refuses_event_sleeves(tmp_path):
+    from reality_engine.research import strategy_check as sc
+    spec = _event_spec(tmp_path, [("E01", "2021-01-04", 10.0)])
+    with pytest.raises(ValueError, match="event"):
+        sc.parse_spec(spec.to_dict())
