@@ -7,7 +7,7 @@ History `docs/state_history/` (previous: `STATE_2026-12-06_1554.md`); method `do
 - T-260 v3 store `D:/RealityEngine/t260_v3/`. T-261 v4 store `D:/RealityEngine/t260_v4/`: `value_mom_rank` IC `+0.106`, in-sample (features picked on Prove). Runner still reads v3. Detail `docs/research/T-260_forward_store.md`.
 - Results gates: laptop r3h; fix loop `docs/FIX_LOOP.md`. Results, fund_raise PASS; AR r7 merged.
 - Readers (T-234 r3): Kilo revoked (401); OpenRouter `:free` 50/day (`OPS_PAUSED.txt`); OpenCode Go one key works (8 Dec). read_gate: transcript BLOCKED; deck/AR/results pass.
-- T-275 `factor_loop.py` (`FACTOR_LOOP.md`). Locks v1/v2a/v2b ALL failed blind 2026 (-9.9/-11.2/-5.8%, 0/5; `e9a7612f`); 2026 looked at 3x. Next (10 Dec): pre-registered multi-regime test 2016-20 + index histories to 2016; no 2026 look before it.
+- T-275 `factor_loop.py` (`FACTOR_LOOP.md`). Locks v1/v2a/v2b ALL failed blind 2026 (-9.9/-11.2/-5.8%, 0/5; `e9a7612f`); 2026 looked at 3x. Next (10 Dec): multi-regime test 2016-20 + index histories 2010-2026 (INDEX_HISTORY.md); no 2026 look.
 
 ## Next action
 1. T-242 swapped 6 Dec: `obs_results_fy27.db` <- r4, `obs_ar_fy27.db` <- r8 (0 broken); backups `*_before_r4/r8_2026-12-06.db`; reload 636/636 ok.
