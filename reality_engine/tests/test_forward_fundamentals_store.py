@@ -525,6 +525,29 @@ def test_thin_margin_check_and_live_preview():
     assert live["rev"]["rows"] > 0 and live["rev"]["est_rev_1y"] is not None
 
 
+def test_op_margin_series_bounds_and_min_scale_gate():
+    """F19: normal margins serve; ttm_rev < MIN_SCALE_REV and margins outside
+    OP_MARGIN_BOUNDS (-5.0, 1.0) blank, along with op_margin_chg when either
+    the current or the previous margin is blank."""
+    rev = 1e8  # >= MIN_SCALE_REV
+    panel = pd.DataFrame({
+        # rows: normal, negative, lo bound, hi bound, small rev, >1.0, <-5.0,
+        #       prev >1.0, prev <-5.0, prev small rev
+        "ttm_rev": [rev, rev, rev, rev, 5e6, rev, rev, rev, rev, rev],
+        "ttm_rev_prev": [rev, rev, rev, rev, rev, rev, rev, rev, rev, 5e6],
+        "ttm_op": [0.2 * rev, -0.5 * rev, -5.0 * rev, 1.0 * rev, 1e6,
+                   1.5 * rev, -6.0 * rev, 0.2 * rev, 0.2 * rev, 0.2 * rev],
+        "ttm_op_prev": [0.1 * rev, 0.0, 0.0, 0.0, 0.1 * rev, 0.1 * rev, 0.1 * rev,
+                        1.5 * rev, -6.0 * rev, 1e6],
+    })
+    margin, chg = ffs.op_margin_series(panel)
+    assert margin.iloc[:4].tolist() == pytest.approx([0.2, -0.5, -5.0, 1.0])
+    assert chg.iloc[:4].tolist() == pytest.approx([0.1, -0.5, -5.0, 1.0])
+    assert margin.iloc[4:7].isna().all()  # small rev, > 1.0, < -5.0
+    assert chg.iloc[4:].isna().all()  # blank current or previous blanks the change
+    assert margin.iloc[7:].tolist() == pytest.approx([0.2, 0.2, 0.2])  # current serves
+
+
 def test_symbol_windows_join_a_truncated_history_to_the_older_one():
     old = pd.DataFrame({"symbol": ["H"], "isin": ["I1"], "first_date": ["2018-08-06"], "last_date": ["2026-10-23"]})
     new = pd.DataFrame({"symbol": ["H"], "isin": ["I1"], "first_date": ["2026-11-11"], "last_date": ["2026-12-04"]})

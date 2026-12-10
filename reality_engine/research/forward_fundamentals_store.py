@@ -70,6 +70,7 @@ MIN_TRAIN_ROWS = 500
 RIDGE_ALPHA = 10.0  # v1 reference estimator only
 TARGET_CLIP = (0.02, 0.98)  # quantiles of the training targets only
 MIN_SCALE_REV = 1e7  # Rs 1 crore: below this a growth / margin ratio is noise
+OP_MARGIN_BOUNDS = (-5.0, 1.0)  # F19: operating margin outside -500%..100% is a glitch, blanked
 MAX_PLAUSIBLE_MCAP = 3e13  # Rs 30 lakh crore; above it the filed capital / face value is wrong
 
 # v2 settings, fixed before any v2 result was seen (pre-registered, 6 Dec 2026)
@@ -1525,13 +1526,19 @@ def op_margin_series(panel: pd.DataFrame) -> tuple[pd.Series, pd.Series]:
     """(op_margin, op_margin_chg); both blank unless revenue >= MIN_SCALE_REV (F19).
 
     A near-zero (or negative, unit-slip) TTM revenue otherwise prints margins like
-    -364 on rows that carry no economic meaning.
+    -364 on rows that carry no economic meaning. Margins outside OP_MARGIN_BOUNDS
+    (below -500% or above 100%) are blanked too, as is the change when either
+    the current or previous margin is blank.
     """
     rev = panel["ttm_rev"].where(panel["ttm_rev"] >= MIN_SCALE_REV)
     prev = panel["ttm_rev_prev"].where(panel["ttm_rev_prev"] >= MIN_SCALE_REV)
     margin = panel["ttm_op"] / rev
-    chg = margin - panel["ttm_op_prev"] / prev
-    return margin, chg.where(rev.notna() & prev.notna())
+    prev_margin = panel["ttm_op_prev"] / prev
+    lo, hi = OP_MARGIN_BOUNDS
+    margin = margin.where(margin.between(lo, hi))
+    prev_margin = prev_margin.where(prev_margin.between(lo, hi))
+    chg = margin - prev_margin
+    return margin, chg.where(margin.notna() & prev_margin.notna())
 
 
 def derive_ratios(panel: pd.DataFrame) -> pd.DataFrame:
