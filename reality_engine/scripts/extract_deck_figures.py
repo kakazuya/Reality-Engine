@@ -4,14 +4,15 @@ Extract the figures printed on investor-presentation slides with OpenCode Go vis
 Pipeline (one pass per PDF page):
   1. Route locally with PyMuPDF: pages with no numbers in the text layer and little image area (dividers,
      disclaimers) are skipped; every other page is rendered (JPEG, longest side 1600 px) and sent to the model.
-  2. Primary reader (default LongCat 2.5 Preview, free and uncapped while the promotion lasts; --primary to change;
-     earlier default Muse Spark 1.3 Contributor at minimal reasoning). The prompt carries the company, filing
+  2. Primary reader (default Muse Ember 1.1 free on OpenCode Zen, --primary to change; Go lane as second/both-lane
+     also-primary; Ember week to 15 Dec 2026, always variant max). Earlier defaults: LongCat 2.5 Preview (withdrawn
+     2026-12-10, HTTP 410) and Muse Spark 1.3 Contributor at minimal reasoning. The prompt carries the company, filing
      date and Indian fiscal-year convention, strict rules for label/period/unit, and the page's PDF text layer
      (to confirm digits; the image gives structure). Quality test 2026-10-09 on 40 pilot pages: 93.5% of figures
      identifiable (unique label+period+unit on the page) vs 64.9% for the first design (MiMo, image only), and
      zero junk rows (slide numbers, addresses) vs 50. Values matched the text layer equally well (no misreads).
-  3. Second reader (default Step 5 Preview, free; a capped second reader such as Muse is skipped, not waited for,
-     once its spend cap is reached), same prompt, only where
+  3. Second reader (default Muse Ember 1.1 free on OpenCode Go, the other Ember lane; a capped second reader such as
+     Muse is skipped, not waited for, once its spend cap is reached), same prompt, only where
      the primary looks weak
      (recall vs the text layer < 0.4 on a page with 10+ numbers, under 70% of figures identifiable, or no figures on a page that clearly has
      numbers or large images). The better reading is marked final: higher text-layer recall, ties broken by
@@ -38,6 +39,15 @@ checks/F20_check_1.md item 3) had their live rows marked not-final (facts is_fin
 status='superseded'; nothing deleted) and snapshot_research_tables excludes them from deck_facts.
 Do not bulk-run with the defaults above until a reader passes the same gate; --sha-list restricts a run
 to named documents (the planned T-307 re-read).
+Ember re-read (T-307, 10 Dec 2026): Muse Ember 1.1 free replaces mimo for the week to 15 Dec (Shivam: ALL reading
+on free Ember, $0; no other model). Entries muse-ember-1.1-free@zen (opencode/muse-ember-1.1-free) and
+muse-ember-1.1-free@go (opencode-go/muse-ember-1.1-free), both api "cli", price (0.0, 0.0), variant max via the
+#max model suffix (opencode run has no --variant flag; --help shows provider/model#variant). Each row keeps
+model+gateway in its entry name (@zen/@go), settings (variant max), prompt_version and run_ts (read-provenance).
+Measured bake-off 10 Dec 2026 (same 57 pages, 168 graded facts): R 148 (88.1%) / P 15 / W 4 (2.4%) / J 1 - passes
+the R>=85% and W<=2.5% bar; the Zen lane was free-quota exhausted at probe (Go served 56/57 pages, Zen 1). The
+superseded-page re-read runs Ember-only with --no-second-reader (resume command and counts in
+checks/F20_deck_ember.md).
 
 Inputs are read-only: documents come from ``corporate_documents`` in the live DB (opened with mode=ro).
 Output: ``reality_engine/data/deck_figures.db`` (own SQLite file, so the annual-report drain is never locked).
@@ -259,7 +269,7 @@ MODELS = {
                          "body": {"via": "Claude Code subagent, scripts/claude_page_queue.py"}},
 }
 CLAIM_HOURS = 24   # pages exported to the Claude queue are left to it this long before the extractor takes them back
-PRIMARY, SECOND = "longcat-2.5-preview-free", "step-5-preview@stepfun"   # overridable with --primary / --second
+PRIMARY, SECOND = "muse-ember-1.1-free@zen", "muse-ember-1.1-free@go"   # Ember free week to 15 Dec 2026 (T-307); overridable with --primary / --second
 # Paid overflow readers are off by default. The OpenCode Go limits are one budget for the whole account (rolling 5 h,
 # weekly, monthly; console screenshot 2026-10-09), not per model, and the same budget serves Shivam's own coding: the
 # first full run used 99% of the weekly and 93% of the monthly allowance. Opt in per run with --also-primary/--also-second.
@@ -289,9 +299,10 @@ for _n, _env in enumerate(GEMINI_KEYS, 1):
     MODELS[f"gemini-3.8-flash@g{_n}"] = {"api": "chat", "id": "gemini-3.8-flash", "base": GEMINI_BASE, "key_env": _env,
                                         "price": (0.0, 0.0), "capped": False, "ceiling": 2, "rpm": 4, "rpd": 20,
                                         "body": {"max_tokens": 32000, "reasoning_effort": "none"}}
-ALSO_PRIMARY = ["dots-studio/dots-3-note-preview:free"]
-if os.environ.get("KILO_API_KEY_2"):   # second Kilo account joins the primaries only when its key is set
-    ALSO_PRIMARY.append("dots-studio/dots-3-note-preview:free@kilo2")
+# Ember week to 15 Dec 2026 (T-307, Shivam 10 Dec: ALL reading on free Muse Ember 1.1, $0, no other model):
+# no also-primary Kilo/Dots lanes by default this week; opt in per run with --also-primary. The pre-Ember
+# default was ["dots-studio/dots-3-note-preview:free"] (+ @kilo2 when KILO_API_KEY_2 is set).
+ALSO_PRIMARY = []
 # StepFun (paid, 5 slots) is the default second reader so its slots are always used; then the free readers in this order
 # OpenCode Zen free models (2026-10-12): they answer only inside OpenCode, so each reading is an `opencode run` with the
 # page image and prompt attached (api "cli"). 40-page test via deck_zen_test.py: Step 94.2% identifiable / 0 unsupported,
@@ -299,9 +310,21 @@ if os.environ.get("KILO_API_KEY_2"):   # second Kilo account joins the primaries
 # ~170 MB RAM per process, so few slots each.
 for _m, _n in (("step-5-preview-free", 3), ("mimo-v2.6-flash-free", 3), ("muse-spark-1.3-contributor-free", 3)):
     MODELS[f"{_m}@zen"] = {"api": "cli", "id": _m, "price": (0.0, 0.0), "capped": False, "ceiling": _n, "body": {}}
+# Muse Ember 1.1 free (T-307 Ember week, 10 Dec 2026): Zen lane answers as opencode/muse-ember-1.1-free, Go lane as
+# opencode-go/muse-ember-1.1-free; the entry name keeps the gateway (@zen/@go) in every output/fact row. "cli_model"
+# carries the full provider/model path for _post_cli; body variant "max" is sent as the #max suffix (opencode run
+# --help: model format provider/model#variant; there is no --variant flag). Price (0.0, 0.0): free on both lanes.
+MODELS["muse-ember-1.1-free@zen"] = {"api": "cli", "id": "muse-ember-1.1-free",
+                                     "cli_model": "opencode/muse-ember-1.1-free",
+                                     "price": (0.0, 0.0), "capped": False, "ceiling": 3, "body": {"variant": "max"}}
+MODELS["muse-ember-1.1-free@go"] = {"api": "cli", "id": "muse-ember-1.1-free",
+                                    "cli_model": "opencode-go/muse-ember-1.1-free",
+                                    "price": (0.0, 0.0), "capped": False, "ceiling": 3, "body": {"variant": "max"}}
 # OpenCode Go's free Step has been rate-limited since 2026-10-11 21:27: last, so it does not draw pages ahead of working readers
-ALSO_SECOND = ["stepfun/step-5-preview-free@kilo", "step-5-preview-free@zen", "mimo-v2.6-flash-free@zen",
-               "muse-spark-1.3-contributor-free@zen", "step-5-preview-free"]
+# Ember week: no also-second lanes by default (second reader is the @go Ember lane via SECOND; the T-307 re-read
+# runs --no-second-reader). Pre-Ember default: ["stepfun/step-5-preview-free@kilo", "step-5-preview-free@zen",
+# "mimo-v2.6-flash-free@zen", "muse-spark-1.3-contributor-free@zen", "step-5-preview-free"].
+ALSO_SECOND = []
 # Kilo routes free models through its own OpenRouter account: every Kilo key shares one quota per model (a 1,000/day cap on
 # Inkling Small was already used up on 2026-10-10 for both keys), so extra Kilo accounts add no free-model capacity.
 RENDER_PROCS, RENDER_AHEAD, RENDER_TIMEOUT = 2, 4, 900
@@ -822,8 +845,14 @@ class Client:
         stem = tmp / uuid.uuid4().hex
         img, txt = stem.with_suffix(".jpg"), stem.with_suffix(".txt")
         img.write_bytes(base64.b64decode(jpeg_b64)); txt.write_text(prompt, encoding="utf-8")
+        # Full model path when the entry carries one (muse-ember-1.1-free@go -> opencode-go/...); the variant is
+        # the #max suffix (opencode run --help: provider/model#variant), never a --variant flag.
+        cli_model = MODELS[model].get("cli_model", f"opencode/{MODELS[model]['id']}")
+        variant = (MODELS[model].get("body") or {}).get("variant")
+        if variant and "#" not in cli_model:
+            cli_model = f"{cli_model}#{variant}"
         try:
-            p = subprocess.run([opencode_exe(), "run", "-m", f"opencode/{MODELS[model]['id']}", "--title", f"deck {model}",
+            p = subprocess.run([opencode_exe(), "run", "-m", cli_model, "--title", f"deck {model}",
                                 "Read the attached slide image and follow the instructions in the attached text file exactly. "
                                 "Do not use any tools. Reply with the requested output only.", "-f", str(txt), "-f", str(img)],
                                cwd=tmp, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
@@ -836,7 +865,7 @@ class Client:
         err = ANSI.sub("", p.stdout + " " + p.stderr)
         if parse_facts(out) or (p.returncode == 0 and out and "Error:" not in out):
             return 200, out, (0, 0)
-        if re.search(r"rate limit", err, re.I):
+        if re.search(r"rate limit|free usage limit|freeusagelimit|usage limit reached", err, re.I):
             return 429, "free usage limit: " + err[-200:], None   # QUOTA_429 benches the reader for 30 min
         return 502, err[-300:], None
 
