@@ -168,3 +168,30 @@ Specs: `D:/RealityEngine/w3/specs/phase14_o.json`, `phase15_p.json` (W2 13-sourc
 180 W3 trials counted (`m_total = 754`). **16 distinct D3/3-sleeve v2 configs** now pass `5/5` on all legs (`0124`, `0126`-`0128`, `0138`-`0140`, `0142`, `0148`-`0151`, `0166`-`0167`, `0169`-`0171`, `0180`).
 1. Merge `T-277` (BSE event features) after fix round 5 + Check 5 PASS.
 2. When W1 announces the rebuilt snapshot, run `v1` (`W3-0115`) and top v2 candidates (`W3-0169`, `0170`, `0171`, `0124`, `0139`, `0140`) on the rebuilt snapshot, then lock `v1` (or v2 if W2/W1 pass and beat `v1` across tests) and execute the single blind 2026 run.
+
+## Synthesis 6: trials W3-0181 to W3-0199 (10 Dec 2026, 07:20 IST)
+
+Specs: `D:/RealityEngine/w3/specs/phase18_s.json`, `phase19_t.json` (12-08 snapshot); `v1_rebuilt_20261210.json`, `v2_rebuilt_20261210.json`, `phase20_u.json` (W1 rebuilt snapshot `truth_2026-12-10`, panel `panel_2026-12-10`).
+
+### Results
+
+| Batch | Trials | What was tried | Result |
+|---|---|---|---|
+| S/T (12-08) | 0181-0189 | 3-sleeve and 4-sleeve v2 on Midcap/Smallcap gates; capacity utilisation as third sleeve; D3 + sector cap; 13-src `score_pat_4q` alone and in D3 | 7/9 pass 5/5: 4-sleeve `0184` +33.9%/1.77/-15.3%, `0188` (MC150) +33.2%/1.75/-14.0%, `0189` (SC250) +29.6%/-12.5%; `score_pat_4q` fails (0186 1/5, 0187 3/5 DD -21.3%): revenue, not profit, is the forecaster target |
+| v1 rebuilt | 0190 | v1 (insider conviction) on `truth_2026-12-10` | **5/5: +29.9%/1.68/-14.2%** (12-08: +30.2%/1.70/-14.2%); `strategy_check` identical, clean-room -0.34 pt |
+| v2 rebuilt | 0191-0193 | D3 (insider + W2 13-src forecaster re-scored on the rebuild) on N500, MC150, SC250 gates | DD deepens: 0191 -19.6% (4/5), 0192 -17.3% (4/5), 0193 -16.3% (5/5, 0.1 pt margin) |
+| U (rebuilt) | 0194-0199 | T-277 BSE event features in isolation; v1 + adverse veto | `order_win_n_6m` +32.8%/1.52/-21.5% (3/5, check +20.8%); order value/mcap +35.5% but 2025 -9.0% (2/5); capex count +29.1% (2021 only); fund-raise size both signs ~random (0/5); v1 + adverse veto +23.7% (2/5) |
+
+### Recurring strengths
+1. **v1 is robust to the rebuild.** The insider-conviction book moved 0.3 point after every audit fix (duplicates, issuer mapping, dates), and three independent computations agree. Its edge does not come from data defects.
+2. **Order frequency is a real, separate signal.** `order_win_n_6m` (T-277) beats random by 17 points and holds up in the 2024-25 check (+20.8%), unlike the order value ratio.
+
+### Recurring mistakes and open gaps
+1. **The forecaster sleeve is fragile.** Re-scoring W2 on the rebuilt data kept rank correlation high (0.87-0.96) but changed half the monthly top-10 picks (overlap 5.6/10), and the D3 books lost 2-3.5 points of drawdown margin. Results that rest on a top-10 cut of a model score must be re-run on corrected data before they are believed; a wider sleeve would average the tail noise.
+2. **Broad vetoes hurt.** `adverse_any_6m` is dominated by routine KMP resignations and removes good names (0199). Vetoes must be narrow and precise.
+3. **Gate-hopping.** 0181-0189 show each index gate trades drawdown for return in a predictable way; further gate variants would only fit the past and were stopped.
+
+### Statistical position and next
+199 W3 trials. Family-wise BH (11 families) still passes no family (best forecast family Sidak p 0.41); v1 is judged on returns, risk, both halves, rolling 36m and the one blind 2026 run.
+1. Lock v1 and take the one blind 2026 look when W1 announces F20 freshness passed (`V1_LOCK_RUNBOOK.md`).
+2. v2 ideas, justified on 2021-25 only and run after the lock: wider forecaster sleeve (20 names); `order_win_n_6m` as a 15% sleeve; a narrow adverse veto (default, fraud, auditor resignation). W7 quantity store must be rebuilt after F20 before the 3/4-sleeve books are re-run.
