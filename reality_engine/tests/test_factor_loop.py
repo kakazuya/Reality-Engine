@@ -2024,3 +2024,296 @@ def test_strategy_check_refuses_event_sleeves(tmp_path):
     spec = _event_spec(tmp_path, [("E01", "2021-01-04", 10.0)])
     with pytest.raises(ValueError, match="event"):
         sc.parse_spec(spec.to_dict())
+
+
+# --------------------------------------------------------------------------- #
+# Event-triggered sleeves, season_batch mode (P10a): ranked results-season
+# batches, previous batch exited at the next batch entry, no threshold.
+# --------------------------------------------------------------------------- #
+def _season_spec(tmp_path, rows, *, season_days=None, hold=3, maxpos=10,
+                 monthly_n=15, monthly_weight=0.5, gate=None, execution=None,
+                 name="season_events.parquet"):
+    path = tmp_path / name
+    _events_frame(rows).to_parquet(path, index=False)
+    sleeves = []
+    if monthly_n:
+        sleeves.append({"score": (("sig", 1, 1.0),), "n_stocks": monthly_n,
+                        "weight": monthly_weight})
+    ev_weight = 1.0 - sum(float(s["weight"]) for s in sleeves)
+    cfg: Dict[str, Any] = {"file": str(path), "value_col": "surprise",
+                           "mode": "season_batch", "hold_sessions": hold,
+                           "max_positions": maxpos}
+    if season_days is not None:
+        cfg["season_days"] = season_days
+    sleeves.append({"event": cfg, "weight": ev_weight})
+    kw: Dict[str, Any] = {}
+    if gate is not None:
+        kw["index_gate"] = gate
+    if execution is not None:
+        kw["execution"] = execution
+    return _sleeve_spec(sleeves, **kw)
+
+
+def test_season_batch_config_validation_and_roundtrip(tmp_path):
+    rows = [("E01", "2021-01-04", 10.0)]
+    spec = _season_spec(tmp_path, rows, season_days={"3": 60, 6: 45})
+    cfg = spec.sleeves[1]["event"]
+    assert cfg["mode"] == "season_batch"
+    assert cfg["season_days"] == {"3": 60, "6": 45, "9": 45, "12": 45}
+    assert "top_pct" not in cfg and "lookback_days" not in cfg
+    rt = fl.TrialSpec.from_dict(json.loads(json.dumps(spec.to_dict())))
+    assert rt.spec_hash() == spec.spec_hash()
+    assert rt.to_dict() == spec.to_dict()
+    assert fl.locked_signature(rt) == fl.locked_signature(spec)
+    # Same file, first-come config (today's mode): a different hash.
+    old = _event_spec(tmp_path, rows, name="season_events.parquet")
+    assert old.sleeves[1]["event"]["file"] == cfg["file"]
+    assert spec.spec_hash() != old.spec_hash()
+    path = str(tmp_path / "season_events.parquet")
+    bad_sleeves = [
+        [{"event": {"file": path, "mode": "season_batch", "top_pct": 0.2}, "weight": 1.0}],
+        [{"event": {"file": path, "mode": "season_batch", "lookback_days": 92}, "weight": 1.0}],
+        [{"event": {"file": path, "mode": "bogus"}, "weight": 1.0}],
+        [{"event": {"file": path, "mode": "season_batch",
+                    "season_days": {"1": 10}}, "weight": 1.0}],
+        [{"event": {"file": path, "mode": "season_batch",
+                    "season_days": {"3": 0}}, "weight": 1.0}],
+        [{"event": {"file": path, "season_days": {"3": 60}}, "weight": 1.0}],
+        [{"event": {"file": path, "mode": "season_batch",
+                    "season_days": {"3": 10, 3: 20}}, "weight": 1.0}],
+    ]
+    for sleeves in bad_sleeves:
+        with pytest.raises(ValueError):
+            _sleeve_spec(sleeves)
+    from reality_engine.research import strategy_check as sc
+    with pytest.raises(ValueError, match="event"):
+        sc.parse_spec(spec.to_dict())
+
+
+def test_season_batch_windows_ranking_and_dedup():
+    days = [d.strftime("%Y-%m-%d") for d in pd.bdate_range("2020-12-01", "2021-09-30")]
+    rows = [
+        # Dec 2020 season (45d): (2020-12-31, 2021-02-14]
+        ("E10", "2020-12-31", 100.0),   # on Q: excluded
+        ("E11", "2021-01-01", 1.0),
+        ("E12", "2021-02-14", 2.0),     # on the close date: included
+        ("E13", "2021-02-15", 3.0),     # after the close: no season
+        # Mar 2021 season (60d): (2021-03-31, 2021-05-30]
+        ("E01", "2021-03-31", 100.0),   # on Q: excluded
+        ("E02", "2021-04-01", 10.0),
+        ("E01", "2021-04-10", 20.0),
+        ("E01", "2021-04-20", 30.0),    # highest E01 value survives dedup
+        ("E03", "2021-04-10", 30.0),    # ties at 30: entity asc after E01
+        ("E04", "2021-04-11", 30.0),
+        ("E05", "2021-05-30", 5.0),     # on the close date: included
+        ("E06", "2021-05-31", 99.0),    # after the close: no season
+        # Jun 2021 season (45d): (2021-06-30, 2021-08-14]
+        ("E07", "2021-06-30", 100.0),   # on Q: excluded
+        ("E08", "2021-07-01", 7.0),
+        ("E09", "2021-08-14", 8.0),
+        ("E10", "2021-08-15", 9.0),     # after the close: no season
+    ]
+    schedule, seasons = fl._season_batch_plan(
+        _events_frame(rows), "surprise", fl.SEASON_DAYS_DEFAULTS, days)
+    by_q = {s["quarter_end"]: s for s in seasons}
+    assert by_q["2020-12-31"]["season_close"] == "2021-02-14"
+    assert by_q["2020-12-31"]["entry_day"] == "2021-02-15"
+    assert by_q["2021-03-31"]["season_close"] == "2021-05-30"
+    assert by_q["2021-03-31"]["entry_day"] == "2021-05-31"
+    assert by_q["2021-03-31"]["ranked"] == 5
+    assert by_q["2021-06-30"]["season_close"] == "2021-08-14"
+    assert by_q["2021-06-30"]["entry_day"] == "2021-08-16"
+    mar = schedule["2021-05-31"]
+    assert [r["entity_id"] for r in mar] == ["E01", "E03", "E04", "E02", "E05"]
+    assert [r["value"] for r in mar] == [30.0, 30.0, 30.0, 10.0, 5.0]
+    assert mar[0]["known_at"] == "2021-04-20"  # the highest-value E01 event
+    assert all(r["qualified"] for r in mar)
+    assert [r["entity_id"] for r in schedule["2021-02-15"]] == ["E12", "E11"]
+    assert [r["entity_id"] for r in schedule["2021-08-16"]] == ["E09", "E08"]
+    all_ents = {r["entity_id"] for recs in schedule.values() for r in recs}
+    assert "E06" not in all_ents and "E13" not in all_ents and "E10" not in all_ents
+    # Batch entry is strictly after a close that is itself a trading day.
+    sched2, seasons2 = fl._season_batch_plan(
+        _events_frame([("E01", "2021-04-01", 10.0)]), "surprise",
+        {"3": 1, "6": 1, "9": 1, "12": 1}, days)
+    mar2 = {s["quarter_end"]: s for s in seasons2}["2021-03-31"]
+    assert mar2["season_close"] == "2021-04-01"
+    assert mar2["entry_day"] == "2021-04-02"
+    assert [r["entity_id"] for r in sched2["2021-04-02"]] == ["E01"]
+
+
+def test_season_batch_run_replaces_previous_and_eligibility_strictly_before(tmp_path):
+    # E05: liquid through Apr 2021, near-zero traded value from May 1 (its
+    # ADV20 at the 2021-05-31 panel date fails). E06 is the mirror image.
+    # The batch entry is 2021-05-31 itself a panel date; eligibility must
+    # use the latest panel date strictly before it (2021-04-30): E05 enters,
+    # E06 is ineligible despite its top value.
+    def _value_fn(ent, d, i):
+        if ent == "E03":
+            return 10.0
+        if ent == "E05":
+            return 10.0 if d >= "2021-05-01" else 100_000_000.0
+        if ent == "E06":
+            return 100_000_000.0 if d >= "2021-05-01" else 10.0
+        return 100_000_000.0
+
+    def _sig(ent, k):
+        return 100.0 - k
+
+    extra = [(d, _sig) for d in ("2021-03-31", "2021-04-30", "2021-05-31", "2021-06-30")]
+    data = _v2_data(end="2021-09-30", price_fn=lambda e, d, i: 100.0,
+                    value_fn=_value_fn, extra_signals=extra)
+    rows = [
+        ("E06", "2021-04-10", 99.0),   # top ranked, ineligible strictly-before
+        ("E01", "2021-04-10", 55.0),
+        ("E01", "2021-04-12", 60.0),   # one event per company: 60 survives
+        ("E02", "2021-04-10", 60.0),   # tie at 60: E01 ranks first (entity asc)
+        ("E03", "2021-04-10", 40.0),   # ineligible (ADV)
+        ("E04", "2021-04-10", 30.0),
+        ("E05", "2021-04-10", 25.0),   # eligible strictly-before (Apr 30 panel)
+        ("E07", "2021-04-10", 20.0),   # eligible but the 4 slots are full
+        ("E08", "2021-07-10", 10.0),   # Jun season
+        ("E09", "2021-07-10", 9.0),
+    ]
+    spec = _season_spec(tmp_path, rows, hold=200, maxpos=4)
+    out = fl.run_trial(spec, data, write_ledger=False, write_postmortem=False,
+                       placebo_draws=2)
+    assert out["status"] == "ok", out["error"]
+    ev = _ev_out(out)
+    assert ev["mode"] == "season_batch"
+    # Dec 2020 season (empty, entry 2021-02-15) + Mar + Jun seasons.
+    assert ev["seasons_seen"] == 3
+    assert ev["batches_entered"] == 3 and ev["batches_skipped"] == 0
+    assert ev["ranked_per_season"] == [0, 7, 2]
+    assert ev["names_ranked_per_season_median"] == pytest.approx(2.0)
+    assert ev["entered"] == 6
+    assert ev["skipped_ineligible"] == 2 and ev["ineligible_skips"] == 2
+    assert ev["skipped"]["max_positions"] == 1
+    assert ev["events_seen"] == 9 and ev["qualified"] == 9
+    # Hold 200: nothing expires; the Jun batch replaces all 4 Mar positions.
+    assert ev["exits_expiry"] == 0 and ev["exits_by_expiry"] == 0
+    assert ev["exits_replacement"] == 4 and ev["exits_by_replacement"] == 4
+    assert ev["exits"] == {"expiry": 0, "replacement": 4}
+    log = {r["date"]: r for r in ev["rebalance_log"]}
+    assert log["2021-05-31"]["open_positions"] == ["E01", "E02", "E04", "E05"]
+    assert log["2021-05-31"]["weights"]["E01"] == pytest.approx(0.125)
+    assert log["2021-08-16"]["open_positions"] == ["E08", "E09"]
+    assert [s["entered"] for s in ev["season_log"]] == [0, 4, 2]
+    assert ev["season_log"][1]["ranked"] == 7
+    assert ev["season_log"][2]["exits_replacement"] == 4
+    assert out["placebos"]["event_sleeve_placebo"] == "held_as_observed"
+
+
+def test_season_batch_exits_by_expiry_vs_replacement(tmp_path):
+    # Uneven season lengths make the two exit kinds both occur: the Mar
+    # batch (entry Apr 12, hold 30) expires long before the Jun batch
+    # (entry Sep 20); the Sep batch (entry Oct 11) replaces the still-open
+    # Jun batch.
+    def _sig(ent, k):
+        return 100.0 - k
+
+    extra = [(d, _sig) for d in ("2021-03-31", "2021-06-30", "2021-09-30")]
+    data = _v2_data(end="2021-10-31", price_fn=lambda e, d, i: 100.0,
+                    extra_signals=extra)
+    rows = [
+        ("E01", "2021-04-05", 10.0),   # Mar season (close Apr 10)
+        ("E02", "2021-07-05", 10.0),   # Jun season (close Sep 18)
+        ("E03", "2021-10-05", 10.0),   # Sep season (close Oct 10)
+    ]
+    spec = _season_spec(
+        tmp_path, rows, hold=30, maxpos=10,
+        execution={"participation": 0.02, "max_sessions": 10},
+        season_days={"3": 10, "6": 80, "9": 10, "12": 10})
+    out = fl.run_trial(spec, data, write_ledger=False, write_postmortem=False,
+                       placebo_draws=0)
+    assert out["status"] == "ok", out["error"]
+    assert any(r.get("origin") == "event" for r in out["result"]["v3"]["records"])
+    ev = _ev_out(out)
+    assert ev["seasons_seen"] == 4  # Dec 2020 (empty) + Mar + Jun + Sep
+    assert ev["batches_entered"] == 4 and ev["batches_skipped"] == 0
+    assert ev["entered"] == 3
+    assert ev["exits_expiry"] == 1
+    assert ev["exits_replacement"] == 1
+    days = [d.strftime("%Y-%m-%d") for d in pd.bdate_range("2020-12-01", "2021-10-31")]
+    expiry_day = days[days.index("2021-04-12") + 30]
+    log = {r["date"]: r for r in ev["rebalance_log"]}
+    assert log["2021-04-12"]["open_positions"] == ["E01"]
+    assert log[expiry_day]["open_positions"] == []
+    assert log["2021-09-20"]["open_positions"] == ["E02"]
+    assert log["2021-10-11"]["open_positions"] == ["E03"]
+    by_entry = {s["entry_day"]: s for s in ev["season_log"]}
+    assert by_entry["2021-09-20"]["exits_replacement"] == 0
+    assert by_entry["2021-10-11"]["exits_replacement"] == 1
+    assert by_entry["2021-10-11"]["exits_expiry"] == 0
+
+
+def test_season_batch_gate_off_skips_batch_and_stays_empty(tmp_path):
+    import datetime as _dt
+
+    def idx_fn(d, i):
+        dd = _dt.date.fromisoformat(d)
+        if dd < _dt.date(2021, 4, 8):
+            return 100.0
+        if dd < _dt.date(2021, 7, 1):
+            return 90.0 - (dd - _dt.date(2021, 4, 8)).days
+        return 100.0
+
+    def _sig(ent, k):
+        return 100.0 - k
+
+    extra = [(d, _sig) for d in ("2021-03-31", "2021-06-30")]
+    data = _v2_data(end="2021-07-31", price_fn=lambda e, d, i: 100.0,
+                    index_fn=idx_fn, extra_signals=extra)
+    rows = [
+        ("E01", "2021-01-04", 10.0),   # Dec season, entry Jan 11 (gate on)
+        ("E02", "2021-04-05", 10.0),   # Mar season, entry Apr 12 (gate off)
+        ("E03", "2021-07-05", 10.0),   # Jun season, entry Jul 12 (gate on)
+    ]
+    gate = {"index": "NIFTY 500", "sma_days": 5, "mode": "all_cash", "confirm_days": 1}
+    spec = _season_spec(
+        tmp_path, rows, hold=200, maxpos=10, gate=gate,
+        season_days={"3": 10, "6": 10, "9": 10, "12": 10})
+    out = fl.run_trial(spec, data, write_ledger=False, write_postmortem=False,
+                       placebo_draws=0)
+    assert out["status"] == "ok", out["error"]
+    ev = _ev_out(out)
+    assert ev["seasons_seen"] == 3
+    assert ev["batches_entered"] == 2 and ev["batches_skipped"] == 1
+    assert ev["batches_skipped_gate"] == 1
+    assert ev["entered"] == 2
+    assert ev["skipped_gate"] == 1  # one ranked name in the skipped batch
+    # The Jan batch is exited by replacement on the gate-off batch day, so
+    # the sleeve stays empty until the Jul batch.
+    assert ev["exits_replacement"] == 1 and ev["exits_expiry"] == 0
+    log_dates = [r["date"] for r in ev["rebalance_log"]]
+    assert log_dates == ["2021-01-11", "2021-04-12", "2021-07-12"]
+    log = {r["date"]: r for r in ev["rebalance_log"]}
+    assert log["2021-01-11"]["open_positions"] == ["E01"]
+    assert log["2021-04-12"]["open_positions"] == []
+    assert log["2021-04-12"]["weights"] == {}
+    assert log["2021-07-12"]["open_positions"] == ["E03"]
+    by_entry = {s["entry_day"]: s for s in ev["season_log"]}
+    assert by_entry["2021-04-12"]["gate_off"] is True
+    assert by_entry["2021-04-12"]["entered"] == 0
+    assert by_entry["2021-04-12"]["exits_replacement"] == 1
+
+
+def test_event_default_mode_cfg_unchanged_and_v1_hashes(tmp_path):
+    # Absent mode: the normalised cfg is exactly the P9c dict (no mode or
+    # season_days keys), so spec hashes and NAVs are byte-identical.
+    spec = _event_spec(tmp_path, [("E01", "2021-01-04", 10.0)])
+    cfg = spec.sleeves[1]["event"]
+    assert cfg == {
+        "file": str(tmp_path / "events.parquet"), "value_col": "surprise",
+        "top_pct": 0.2, "lookback_days": 92, "hold_sessions": 3,
+        "max_positions": 10,
+    }
+    assert spec.to_dict()["sleeves"][1]["event"] == cfg
+    v1_path = Path("D:/RealityEngine/w3/specs/v1_final_20261211_single.json")
+    if v1_path.exists():
+        raw = json.loads(v1_path.read_text(encoding="utf-8"))
+        item = raw[0] if isinstance(raw, list) else (
+            raw["specs"][0] if isinstance(raw, dict) and "specs" in raw else raw)
+        v1 = fl.TrialSpec.from_dict(dict(item))
+        assert v1.spec_hash() == "a4f7ee96ceb7"
+        assert fl.locked_signature(v1) == "e451befc97e3ff85"

@@ -777,6 +777,125 @@ Exact trigger rules (fixed for P9c; no other reading):
    carry the last event-weight snapshot forward onto every monthly day in
    `_fast_placebo_nav`.
 
+### Engine v4 event-triggered sleeves, `season_batch` mode (P10a option)
+
+Optional and **default off**: an event sleeve whose config sets
+`"mode": "season_batch"` enters in ranked results-season batches instead
+of first-come (Plan 10, `docs/research/TRIAL_SYNTHESIS.md`). Absent `mode`
+is today's first-come mode above and is byte-identical: the normalised
+config carries no `mode`/`season_days` keys, so `spec_hash()`,
+`locked_signature()`, checker `spec_sha256` and NAVs are unchanged
+(locked v1 keeps `a4f7ee96ceb7` / `e451befc97e3ff85`;
+`strategy_check verify D:/RealityEngine/w3/locks/v1.json` PASS). As with
+every event sleeve, `strategy_check` refuses the spec (its error names
+event sleeves).
+
+Spec shape (pre-registered in Plan 10):
+
+```json
+{"event": {"file": "D:/RealityEngine/w3/features/r3_surprise_events_20261210.parquet",
+           "value_col": "surprise", "mode": "season_batch",
+           "season_days": {"3": 60, "6": 45, "9": 45, "12": 45},
+           "hold_sessions": 63, "max_positions": 10},
+ "weight": 0.5}
+```
+
+`_norm_event_cfg` canonicalises it: `file`/`value_col`/`hold_sessions`/
+`max_positions` are reused unchanged from the first-come mode.
+`season_days` keys are quarter-end months (`3`, `6`, `9`, `12`; int,
+whole-float or string keys accepted), values are ints `>= 1` of calendar
+days after the quarter end; a missing month takes the default above
+(`60` for March, `45` otherwise), a month given twice (e.g. `"3"` and
+`3`) is refused, as are other months and values `< 1`. `season_batch`
+must not set `top_pct` or `lookback_days` (there is no percentile
+threshold in this mode), `season_days` without `mode="season_batch"` is
+refused, and any other `mode` value is refused (absent is the only
+first-come spelling). The normalised config is part of `spec_hash()` and
+`locked_signature()` and round-trips through `to_dict`/`from_dict`.
+
+Exact rules (fixed for P10a; no other reading):
+
+1. **Seasons.** For each calendar quarter end Q (Mar 31, Jun 30, Sep 30,
+   Dec 31) the season holds the events whose `known_at` DATE lies in
+   `(Q, Q + season_days[month of Q]]` — strictly after Q, up to and
+   including the close date. Events after a season's close and on/before
+   the next Q belong to no season. A season whose batch entry session
+   (rule 2) is not in the engine's trading days has no batch; a season
+   with an entry session but no events still forms an (empty) batch.
+2. **Batch entry and ranking.** The batch entry session is the first
+   trading session strictly after the season close. There is one ranked
+   name per company: a company's highest-value event in the season (its
+   earliest `known_at` on a same-value tie). Names rank by value
+   descending, ties by `entity_id` ascending. Every ranked name counts
+   as qualified — there is no percentile threshold. Eligibility is
+   today's test unchanged: a panel row at the latest panel date
+   strictly before the entry session, ADV20 there (≥ 15 valid sessions)
+   at least Rs 50 lakh, raw price there at least Rs 10
+   (`_event_eligibility`). The walk takes eligible names in ranking
+   order until `max_positions` are taken; for counting, eligibility is
+   evaluated for every ranked name in the batch, so eligible names past
+   the fill count as `skipped_max_positions` and ineligible names count
+   wherever they rank.
+3. **Exits.** On a batch entry session, hold-expiry exits due that
+   session run first and count as expiry exits; then every still-open
+   position of the previous batch is exited at that session's open and
+   counts as a replacement exit; then the new batch is entered. On any
+   other session a position exits after `hold_sessions` exactly as in
+   the first-come mode (`entry_index + hold_sessions`, at that open).
+   The final book liquidation is neither kind of exit and is not
+   counted. Exits by expiry and by replacement are reported separately
+   (rule 5).
+4. **Sizing, gate, overlap.** Equal split of the sleeve's capital over
+   its open positions, recomputed only on position-change sessions as
+   today; same cost, FIFO/FY tax, staged 2% execution and month-end
+   overlap (summed sub-positions, merged lots) — the existing
+   event-sleeve machinery is reused throughout. If the gate's combined
+   daily scale traded at the batch entry open is exactly 0, the whole
+   batch is skipped and counted (`batches_skipped`, plus one
+   `skipped_gate` per ranked name); the previous batch has still been
+   exited (rule 3), so the sleeve stays empty until the next batch.
+   Open positions scaled to 0 by the gate behave as today (sold to cash,
+   conceptually open until their exit session).
+5. **Reporting.** The sleeve's `result["event_sleeves"]` entry gains, in
+   this mode only: `mode="season_batch"`, `seasons_seen` (batch entry
+   sessions in the book window, empty seasons included),
+   `batches_entered` (gate-on batch sessions processed, including one
+   that enters no name), `batches_skipped` (alias
+   `batches_skipped_gate`), `names_ranked_per_season_median` (alias
+   `median_names_ranked_per_season`; numpy median of
+   `ranked_per_season`, 0.0 when no season was processed),
+   `ranked_per_season` (alias `ranked_counts`; ranked names per season
+   in entry order), `ineligible_skips` (alias of
+   `skipped_ineligible`), `exits_expiry` (alias `exits_by_expiry`),
+   `exits_replacement` (alias `exits_by_replacement`), `exits`
+   (`{expiry, replacement}`) and `season_log` (one `{entry_day,
+   quarter_end, season_close, ranked, entered, ineligible,
+   skipped_gate, gate_off, exits_expiry, exits_replacement}` per
+   processed batch). `events_seen`/`qualified` count ranked names in
+   processed batches (a gate-off batch counts in both, with its names
+   also in `skipped_gate`), `entered` counts names entered across
+   batches. The post-mortem gains one season-batch line per such
+   sleeve. No new ledger columns.
+6. **Placebo.** Same treatment as the first-come sleeve, held as
+   observed: the fast cost-only placebo replays the observed
+   `rebalance_log` weight snapshots (batch entry, replacement/expiry
+   exits and gate-off empty batches included) unchanged in every draw,
+   and `compute_placebos` records `event_sleeve_placebo=held_as_observed`.
+   The known limitation in rule 8 above applies unchanged.
+
+Dry count (10 Dec 2026, no trial run; `_season_batch_plan` over
+`r3_surprise_events_20261210.parquet` with the trading days of
+`px_truth_2026-12-11.parquet`): 20 seasons have a batch entry in
+2021-2025 — median 805.5 raw events and 804.0 ranked names per season
+(the Dec 2020 season is empty: the file's first `known_at` is
+2021-02-15, after its 2021-02-14 close). Entry dates: 2021-02-15,
+2021-05-31, 2021-08-16, 2021-11-15, 2022-02-15, 2022-05-31, 2022-08-16,
+2022-11-15, 2023-02-15, 2023-05-31, 2023-08-16, 2023-11-15, 2024-02-15,
+2024-05-31, 2024-08-16, 2024-11-18, 2025-02-17, 2025-06-02, 2025-08-18,
+2025-11-17. Counting instead the 20 seasons whose quarter ends fall in
+2021-2025 (last entry 2026-02-16, outside a prove book), the medians are
+873.5 raw events and 871.5 ranked names.
+
 ## corr_skip: correlation-aware selection (W3/W5 v2 engine option)
 
 `corr_skip` is **default off** (`None`): unset, it is dropped from
@@ -1072,6 +1191,7 @@ trials still get a row. Live stores under `reality_engine/data/*.db`
 are not touched; the snapshot is read-only.
 
 ## Fix log
+- 10 Dec 2026 (No-ticket, W3/W5 v2 engine option): optional event-sleeve `"mode": "season_batch"` for pre-registered trial P10a — ranked results-season batches (`season_days` by quarter-end month, defaults 60/45/45/45), one ranked name per company, eligibility strictly before the batch entry session, previous batch exited at the next batch entry, hold-expiry vs replacement exits counted, gate-off batch skipped; absent `mode` is the P9c first-come mode byte-identical (locked v1 hashes unchanged). See "`season_batch` mode (P10a option)" above.
 - 10 Dec 2026 (No-ticket, W3/W5 v2 engine option): `index_gate.index` may be a list of 2–5 distinct names for a daily-rebalanced equal-weight composite gate (dates with any member missing dropped, returns spanning the gap, same SMA/mode/confirm/re-entry logic and next-open timing; order stored as given). A string index is byte-identical, so locked v1 `spec_hash`/`engine_signature`/checker `spec_sha256` and NAVs are unchanged (see the composite note under Engine v2).
 - 10 Dec 2026 (No-ticket, W3/W5 v2 engine option): optional `corr_skip` correlation-aware selection (`{lookback, max_mean_corr, min_obs}`, defaults 60 / 0.5 / 40; default off, dropped from both hashes when unset, so locked v1 `spec_hash`/`engine_signature`/checker `spec_sha256` and NAVs are unchanged) — mean pairwise return correlation vs already-selected names in `_select`, sector cap first, per-sleeve application with sleeves, skip counts reported in the result (see "corr_skip" above).
 - 10 Dec 2026 (No-ticket, W3/W5 v2 engine option): optional `index_gate.reentry_sma_days` (int, `< sma_days`, default off) — symmetric off rule, asymmetric re-entry on the shorter mean, next-open timing, counters restart at each transition; key emitted only when set, so locked v1 `spec_hash`/`engine_signature`/checker `spec_sha256` and NAVs are unchanged (see the re-entry note under Engine v2).

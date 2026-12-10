@@ -468,11 +468,13 @@ def _norm_v3_fields(spec: Any) -> None:
 # --------------------------------------------------------------------------- #
 V4_SPEC_FIELDS: Tuple[str, ...] = ("sleeves",)
 _SLEEVE_KEYS = {"score", "filters", "vetoes", "n_stocks", "weight", "weighting", "rank_buffer", "event"}
-_EVENT_CFG_KEYS = {"file", "value_col", "top_pct", "lookback_days", "hold_sessions", "max_positions"}
+_EVENT_CFG_KEYS = {"file", "value_col", "top_pct", "lookback_days", "hold_sessions",
+                   "max_positions", "mode", "season_days"}
 EVENT_CFG_DEFAULTS: Dict[str, Any] = {
     "value_col": "surprise", "top_pct": 0.2, "lookback_days": 92,
     "hold_sessions": 63, "max_positions": 10,
 }
+SEASON_DAYS_DEFAULTS: Dict[str, int] = {"3": 60, "6": 45, "9": 45, "12": 45}
 
 
 def _is_event_sleeve(sleeve: Any) -> bool:
@@ -489,18 +491,78 @@ def _event_cfg_int(v: Any, key: str, where: str) -> int:
     raise ValueError(f"{where} {key} must be an int, got {v!r}")
 
 
+def _norm_season_days(v: Any, where: str) -> Dict[str, int]:
+    """Canonicalise ``season_days`` (P10a): quarter-end month -> calendar days."""
+    if v is None:
+        return {str(m): int(SEASON_DAYS_DEFAULTS[str(m)]) for m in (3, 6, 9, 12)}
+    if not isinstance(v, Mapping):
+        raise ValueError(f"{where} season_days must be a dict, got {v!r}")
+    out = {str(m): int(SEASON_DAYS_DEFAULTS[str(m)]) for m in (3, 6, 9, 12)}
+    seen: set = set()
+    for k, val in v.items():
+        if isinstance(k, bool):
+            raise ValueError(f"{where} season_days keys must be quarter-end months 3/6/9/12, got {k!r}")
+        if isinstance(k, int):
+            mk = int(k)
+        elif isinstance(k, float) and math.isfinite(k) and float(k).is_integer():
+            mk = int(k)
+        elif isinstance(k, str) and k.strip().isdigit():
+            mk = int(k.strip())
+        else:
+            raise ValueError(f"{where} season_days keys must be quarter-end months 3/6/9/12, got {k!r}")
+        if mk not in (3, 6, 9, 12):
+            raise ValueError(f"{where} season_days keys must be quarter-end months 3/6/9/12, got {k!r}")
+        if mk in seen:
+            raise ValueError(f"{where} season_days month {mk} given twice")
+        seen.add(mk)
+        iv = _event_cfg_int(val, f"season_days[{mk}]", where)
+        if iv < 1:
+            raise ValueError(f"{where} season_days[{mk}] must be >= 1, got {iv}")
+        out[str(mk)] = iv
+    return out
+
+
 def _norm_event_cfg(v: Any, where: str) -> Dict[str, Any]:
-    """Canonicalise one event-sleeve config (P9c); see FACTOR_LOOP.md."""
+    """Canonicalise one event-sleeve config (P9c); see FACTOR_LOOP.md.
+
+    Absent ``mode`` is the P9c first-come mode and returns exactly the old
+    keys (byte-identical hashes). ``mode="season_batch"`` (P10a) returns
+    ``mode``/``season_days`` instead of ``top_pct``/``lookback_days``.
+    """
     if not isinstance(v, Mapping):
         raise ValueError(f"{where} must be a dict, got {v!r}")
     bad = set(v) - _EVENT_CFG_KEYS
     if bad:
         raise ValueError(f"{where} keys must be {sorted(_EVENT_CFG_KEYS)}, got {sorted(bad)}")
+    mode_raw = v.get("mode", None)
+    if mode_raw is not None and (not isinstance(mode_raw, str) or mode_raw.strip() != "season_batch"):
+        raise ValueError(f"{where} mode must be 'season_batch' when set (absent = first-come), got {mode_raw!r}")
+    season_mode = mode_raw is not None
+    if season_mode:
+        for _bad_key in ("top_pct", "lookback_days"):
+            if _bad_key in v:
+                raise ValueError(f"{where} season_batch must not set {_bad_key} (no percentile threshold)")
+    elif "season_days" in v:
+        raise ValueError(f"{where} season_days needs mode='season_batch'")
     if not str(v.get("file") or "").strip():
         raise ValueError(f"{where} needs file (events parquet path)")
     value_col = str(v.get("value_col", EVENT_CFG_DEFAULTS["value_col"]) or "").strip()
     if not value_col:
         raise ValueError(f"{where} value_col must be a non-empty column name")
+    hold = _event_cfg_int(v.get("hold_sessions", EVENT_CFG_DEFAULTS["hold_sessions"]),
+                          "hold_sessions", where)
+    max_pos = _event_cfg_int(v.get("max_positions", EVENT_CFG_DEFAULTS["max_positions"]),
+                             "max_positions", where)
+    if hold < 1:
+        raise ValueError(f"{where} hold_sessions must be >= 1, got {hold}")
+    if not (1 <= max_pos <= 30):
+        raise ValueError(f"{where} max_positions must be 1..30, got {max_pos}")
+    if season_mode:
+        return {
+            "file": str(v["file"]).strip(), "value_col": value_col, "mode": "season_batch",
+            "season_days": _norm_season_days(v.get("season_days"), where),
+            "hold_sessions": hold, "max_positions": max_pos,
+        }
     top_raw = v.get("top_pct", EVENT_CFG_DEFAULTS["top_pct"])
     if isinstance(top_raw, bool) or not isinstance(top_raw, (int, float)):
         raise ValueError(f"{where} top_pct must be a float, got {top_raw!r}")
@@ -509,16 +571,8 @@ def _norm_event_cfg(v: Any, where: str) -> Dict[str, Any]:
         raise ValueError(f"{where} top_pct must satisfy 0 < top_pct <= 1, got {top_pct!r}")
     lookback = _event_cfg_int(v.get("lookback_days", EVENT_CFG_DEFAULTS["lookback_days"]),
                               "lookback_days", where)
-    hold = _event_cfg_int(v.get("hold_sessions", EVENT_CFG_DEFAULTS["hold_sessions"]),
-                          "hold_sessions", where)
-    max_pos = _event_cfg_int(v.get("max_positions", EVENT_CFG_DEFAULTS["max_positions"]),
-                             "max_positions", where)
     if lookback < 1:
         raise ValueError(f"{where} lookback_days must be >= 1, got {lookback}")
-    if hold < 1:
-        raise ValueError(f"{where} hold_sessions must be >= 1, got {hold}")
-    if not (1 <= max_pos <= 30):
-        raise ValueError(f"{where} max_positions must be 1..30, got {max_pos}")
     return {
         "file": str(v["file"]).strip(), "value_col": value_col, "top_pct": top_pct,
         "lookback_days": lookback, "hold_sessions": hold, "max_positions": max_pos,
@@ -722,6 +776,97 @@ def _qualify_event_records(
     return out
 
 
+def _season_batch_plan(
+    frame: pd.DataFrame, value_col: str, season_days: Any, all_days: Sequence[str],
+) -> Tuple[Dict[str, List[Dict[str, Any]]], List[Dict[str, Any]]]:
+    """Season-batch schedule for P10a (see FACTOR_LOOP.md for the exact rules).
+
+    For each calendar quarter end Q (Mar 31, Jun 30, Sep 30, Dec 31) the
+    season is the events whose date-precision ``known_at`` lies in
+    ``(Q, Q + season_days[month of Q]]``. The batch entry session is the
+    first trading session in ``all_days`` strictly after that close date.
+    Seasons with no entry session in ``all_days`` are absent; seasons whose
+    entry exists but which hold no events still appear (empty list), so the
+    previous batch is exited on that session. Within a season there is one
+    record per company (its highest value; same-value duplicates keep the
+    earliest ``known_at``), ranked value desc then entity asc, and every
+    ranked record is ``qualified`` (no percentile threshold). Returns
+    ``(schedule, seasons)`` where ``seasons`` carries ``quarter_end``,
+    ``season_close``, ``entry_day`` and ``ranked`` per season.
+    """
+    cols_needed = {"entity_id", "known_at", str(value_col)}
+    missing = sorted(cols_needed - set(frame.columns))
+    if missing:
+        raise ValueError(f"events frame lacks column(s) {missing}; has {sorted(frame.columns)}")
+    _sdays = _norm_season_days(season_days, "season_batch")
+    work = pd.DataFrame({
+        "entity_id": frame["entity_id"].astype(str),
+        "known_at": pd.to_datetime(frame["known_at"], errors="coerce"),
+        "value": pd.to_numeric(frame[str(value_col)], errors="coerce"),
+    })
+    work = work[work["known_at"].notna() & np.isfinite(work["value"])]
+    work = work[work["entity_id"].str.strip().ne("")]
+    work["known_day"] = work["known_at"].dt.normalize()
+    days_list = sorted({str(d)[:10] for d in all_days})
+    if not days_list:
+        return {}, []
+    years = [int(days_list[0][:4]), int(days_list[-1][:4])]
+    if len(work):
+        years += [int(work["known_day"].min().year), int(work["known_day"].max().year)]
+    schedule: Dict[str, List[Dict[str, Any]]] = {}
+    seasons: List[Dict[str, Any]] = []
+    for year in range(min(years) - 1, max(years) + 2):
+        for month, qday in ((3, 31), (6, 30), (9, 30), (12, 31)):
+            q_end = pd.Timestamp(year=year, month=month, day=qday)
+            close = q_end + pd.Timedelta(days=int(_sdays[str(month)]))
+            close_s = str(close)[:10]
+            pos = bisect.bisect_right(days_list, close_s)
+            if pos >= len(days_list):
+                continue
+            entry = days_list[pos]
+            in_season = work[(work["known_day"] > q_end) & (work["known_day"] <= close)]
+            records: List[Dict[str, Any]] = []
+            if len(in_season):
+                cand = in_season.sort_values(
+                    ["value", "known_day", "entity_id"], ascending=[False, True, True],
+                    kind="mergesort")
+                dedup = cand.drop_duplicates("entity_id", keep="first")
+                ranked = dedup.sort_values(
+                    ["value", "entity_id"], ascending=[False, True], kind="mergesort")
+                for _, row in ranked.iterrows():
+                    records.append({
+                        "entity_id": str(row["entity_id"]),
+                        "known_at": str(row["known_day"])[:10],
+                        "value": float(row["value"]),
+                        "threshold": float("nan"),
+                        "qualified": True,
+                        "entry_day": entry,
+                        "quarter_end": str(q_end)[:10],
+                        "season_close": close_s,
+                    })
+            schedule.setdefault(entry, []).extend(records)
+            seasons.append({
+                "quarter_end": str(q_end)[:10],
+                "season_close": close_s,
+                "entry_day": entry,
+                "ranked": int(len(records)),
+            })
+    for entry in schedule:
+        schedule[entry].sort(key=lambda r: (-float(r["value"]), r["entity_id"], r["known_at"]))
+    return schedule, seasons
+
+
+def _load_season_batch_schedule(
+    cfg: Mapping[str, Any], all_days: Sequence[str],
+) -> Tuple[Dict[str, List[Dict[str, Any]]], List[Dict[str, Any]]]:
+    """``(schedule, seasons)`` for a ``season_batch`` event sleeve (P10a)."""
+    path = Path(str(cfg["file"]))
+    if not path.exists():
+        raise FileNotFoundError(f"event sleeve file not found: {path}")
+    frame = pd.read_parquet(path)
+    return _season_batch_plan(frame, str(cfg["value_col"]), cfg.get("season_days"), all_days)
+
+
 def _load_event_schedule(cfg: Mapping[str, Any], all_days: Sequence[str]) -> Dict[str, List[Dict[str, Any]]]:
     """Entry-session schedule for one event sleeve.
 
@@ -729,7 +874,12 @@ def _load_event_schedule(cfg: Mapping[str, Any], all_days: Sequence[str]) -> Dic
     1). Events with no later trading session in ``all_days`` have no entry
     and are absent. Within a session, events are ordered value desc, then
     entity asc, then known_at asc (the order max_positions is consumed).
+    ``mode="season_batch"`` instead returns the P10a batch schedule (see
+    ``_season_batch_plan``).
     """
+    if cfg.get("mode") == "season_batch":
+        _sched, _seasons = _load_season_batch_schedule(cfg, all_days)
+        return _sched
     path = Path(str(cfg["file"]))
     if not path.exists():
         raise FileNotFoundError(f"event sleeve file not found: {path}")
@@ -2747,13 +2897,26 @@ def _run_book(
         )
         for _si_ev, _sl_ev in enumerate(spec.sleeves or []):
             if _is_event_sleeve(_sl_ev):
+                _cfg_ev = dict(_sl_ev["event"])
+                if _cfg_ev.get("mode") == "season_batch":
+                    _sched_ev, _seasons_ev = _load_season_batch_schedule(_cfg_ev, ctx.all_days)
+                    _season_by_entry_ev: Dict[str, List[Dict[str, Any]]] = {}
+                    for _meta_ev in _seasons_ev:
+                        _season_by_entry_ev.setdefault(str(_meta_ev["entry_day"]), []).append(_meta_ev)
+                else:
+                    _sched_ev = _load_event_schedule(_cfg_ev, ctx.all_days)
+                    _season_by_entry_ev = {}
                 event_states[_si_ev] = {
-                    "cfg": dict(_sl_ev["event"]),
-                    "schedule": _load_event_schedule(_sl_ev["event"], ctx.all_days),
+                    "cfg": _cfg_ev,
+                    "schedule": _sched_ev,
+                    "season_by_entry": _season_by_entry_ev,
                     "positions": {},
                     "events_seen": 0, "qualified": 0, "entered": 0,
                     "skipped_max_positions": 0, "skipped_gate": 0,
                     "skipped_ineligible": 0, "skipped_already_held": 0,
+                    "seasons_seen": 0, "batches_entered": 0, "batches_skipped": 0,
+                    "exits_expiry": 0, "exits_replacement": 0,
+                    "ranked_counts": [], "season_log": [],
                     "daily_counts": [], "rebalance_log": [],
                 }
     event_active = bool(event_states)
@@ -3131,6 +3294,14 @@ def _run_book(
         Entries in value-desc/entity-asc order. Skip precedence for a
         qualified event: already held, then gate fully off, then ineligible,
         then max_positions reached. Returns True when positions changed.
+
+        ``season_batch`` (P10a): on a batch entry session the hold-expiry
+        exits run first (counted as expiry), then every still-open position
+        is exited as a replacement exit, then the new batch is entered in
+        ranking order. A gate scale of exactly 0 on the batch session skips
+        the whole batch (counted once as a skipped batch, once per ranked
+        name as ``skipped_gate``); the previous batch has still been exited,
+        so the sleeve stays empty until the next batch.
         """
         if not event_active:
             return False
@@ -3142,43 +3313,105 @@ def _run_book(
         for _si, _st in sorted(event_states.items()):
             _cfg = _st["cfg"]
             _positions = _st["positions"]
+            _season_mode = _cfg.get("mode") == "season_batch"
             _changed = False
+            _batch_expiry = 0
+            _batch_replacement = 0
+            _batch_entered = 0
+            _batch_ineligible = 0
             for _ent in [e for e, p in _positions.items() if p.get("exit_day") == day]:
                 del _positions[_ent]
                 _changed = True
+                _batch_expiry += 1
+                if _season_mode:
+                    _st["exits_expiry"] += 1
             _evs = _st["schedule"].get(day) or []
-            for _ev in _evs:
-                _st["events_seen"] += 1
-                if not _ev["qualified"]:
-                    continue
-                _st["qualified"] += 1
-                _ent = str(_ev["entity_id"])
-                if _ent in _positions:
-                    _st["skipped_already_held"] += 1
-                    continue
+            _is_batch = bool(_season_mode and day in _st["schedule"])
+            _batch_gate_off = False
+            _season_meta: Dict[str, Any] = {}
+            if _is_batch:
+                _metas = (_st.get("season_by_entry") or {}).get(day) or []
+                if _metas:
+                    _season_meta = dict(_metas[0])
+                for _ent in list(_positions.keys()):
+                    del _positions[_ent]
+                    _changed = True
+                    _batch_replacement += 1
+                    _st["exits_replacement"] += 1
+                _st["seasons_seen"] += 1
+                _st["ranked_counts"].append(int(len(_evs)))
                 if float(gate_scale) <= 0.0:
-                    _st["skipped_gate"] += 1
-                    continue
-                _ok, _adv, _s_date = _event_eligibility(data, _panel_dates_ev, _ent, day)
-                if not _ok:
-                    _st["skipped_ineligible"] += 1
-                    continue
-                if len(_positions) >= int(_cfg["max_positions"]):
-                    _st["skipped_max_positions"] += 1
-                    continue
-                _exit_i = int(_day_i) + int(_cfg["hold_sessions"])
-                _exit_day = ctx.all_days[_exit_i] if _exit_i < len(ctx.all_days) else None
-                _positions[_ent] = {
-                    "entry_day": day, "exit_day": _exit_day, "exit_index": _exit_i,
-                    "adv": float(_adv) if _adv is not None else None,
-                    "signal_date": _s_date, "known_at": _ev["known_at"],
-                    "value": float(_ev["value"]), "threshold": float(_ev["threshold"]),
-                    "weight": 0.0,
-                }
-                _st["entered"] += 1
-                _changed = True
-                if sleeve_mode and int(_si) < len(sleeve_names_ever):
-                    sleeve_names_ever[int(_si)].add(_ent)
+                    _batch_gate_off = True
+                    _st["batches_skipped"] += 1
+                    _st["events_seen"] += int(len(_evs))
+                    _st["qualified"] += int(len(_evs))
+                    _st["skipped_gate"] += int(len(_evs))
+                    _st["season_log"].append({
+                        "entry_day": day,
+                        "quarter_end": _season_meta.get("quarter_end"),
+                        "season_close": _season_meta.get("season_close"),
+                        "ranked": int(len(_evs)),
+                        "entered": 0,
+                        "ineligible": 0,
+                        "skipped_gate": int(len(_evs)),
+                        "gate_off": True,
+                        "exits_expiry": int(_batch_expiry),
+                        "exits_replacement": int(_batch_replacement),
+                    })
+                else:
+                    _st["batches_entered"] += 1
+            if not _batch_gate_off:
+                for _ev in _evs:
+                    _st["events_seen"] += 1
+                    if not _ev["qualified"]:
+                        continue
+                    _st["qualified"] += 1
+                    _ent = str(_ev["entity_id"])
+                    if _ent in _positions:
+                        _st["skipped_already_held"] += 1
+                        continue
+                    if float(gate_scale) <= 0.0:
+                        _st["skipped_gate"] += 1
+                        continue
+                    _ok, _adv, _s_date = _event_eligibility(data, _panel_dates_ev, _ent, day)
+                    if not _ok:
+                        _st["skipped_ineligible"] += 1
+                        _batch_ineligible += 1
+                        continue
+                    if len(_positions) >= int(_cfg["max_positions"]):
+                        _st["skipped_max_positions"] += 1
+                        continue
+                    _exit_i = int(_day_i) + int(_cfg["hold_sessions"])
+                    _exit_day = ctx.all_days[_exit_i] if _exit_i < len(ctx.all_days) else None
+                    _pos_rec: Dict[str, Any] = {
+                        "entry_day": day, "exit_day": _exit_day, "exit_index": _exit_i,
+                        "adv": float(_adv) if _adv is not None else None,
+                        "signal_date": _s_date, "known_at": _ev["known_at"],
+                        "value": float(_ev["value"]), "threshold": float(_ev["threshold"]),
+                        "weight": 0.0,
+                    }
+                    if _season_mode:
+                        _pos_rec["quarter_end"] = _ev.get("quarter_end")
+                        _pos_rec["season_close"] = _ev.get("season_close")
+                    _positions[_ent] = _pos_rec
+                    _st["entered"] += 1
+                    _batch_entered += 1
+                    _changed = True
+                    if sleeve_mode and int(_si) < len(sleeve_names_ever):
+                        sleeve_names_ever[int(_si)].add(_ent)
+            if _is_batch and not _batch_gate_off:
+                _st["season_log"].append({
+                    "entry_day": day,
+                    "quarter_end": _season_meta.get("quarter_end"),
+                    "season_close": _season_meta.get("season_close"),
+                    "ranked": int(len(_evs)),
+                    "entered": int(_batch_entered),
+                    "ineligible": int(_batch_ineligible),
+                    "skipped_gate": 0,
+                    "gate_off": False,
+                    "exits_expiry": int(_batch_expiry),
+                    "exits_replacement": int(_batch_replacement),
+                })
             if _changed:
                 _any_changed = True
                 _n_open = len(_positions)
@@ -3623,7 +3856,7 @@ def _run_book(
         _st_ev = event_states[_si_ev]
         _avg_hold = (float(np.mean(_st_ev["daily_counts"]))
                      if _st_ev["daily_counts"] else 0.0)
-        event_sleeves_out.append({
+        _entry_ev: Dict[str, Any] = {
             "index": int(_si_ev),
             "sleeve_index": int(_si_ev),
             "weight": float(spec.sleeves[_si_ev]["weight"]),
@@ -3647,7 +3880,32 @@ def _run_book(
             "avg_holdings": float(_avg_hold),
             "rebalance_log": list(_st_ev["rebalance_log"]),
             "placebo": "held_as_observed",
-        })
+        }
+        if _st_ev["cfg"].get("mode") == "season_batch":
+            _ranked_counts = [int(c) for c in _st_ev.get("ranked_counts") or []]
+            _median_ranked = float(np.median(_ranked_counts)) if _ranked_counts else 0.0
+            _entry_ev.update({
+                "mode": "season_batch",
+                "seasons_seen": int(_st_ev.get("seasons_seen", 0)),
+                "batches_entered": int(_st_ev.get("batches_entered", 0)),
+                "batches_skipped": int(_st_ev.get("batches_skipped", 0)),
+                "batches_skipped_gate": int(_st_ev.get("batches_skipped", 0)),
+                "names_ranked_per_season_median": float(_median_ranked),
+                "median_names_ranked_per_season": float(_median_ranked),
+                "ranked_per_season": list(_ranked_counts),
+                "ranked_counts": list(_ranked_counts),
+                "ineligible_skips": int(_st_ev["skipped_ineligible"]),
+                "exits_expiry": int(_st_ev.get("exits_expiry", 0)),
+                "exits_by_expiry": int(_st_ev.get("exits_expiry", 0)),
+                "exits_replacement": int(_st_ev.get("exits_replacement", 0)),
+                "exits_by_replacement": int(_st_ev.get("exits_replacement", 0)),
+                "exits": {
+                    "expiry": int(_st_ev.get("exits_expiry", 0)),
+                    "replacement": int(_st_ev.get("exits_replacement", 0)),
+                },
+                "season_log": list(_st_ev.get("season_log") or []),
+            })
+        event_sleeves_out.append(_entry_ev)
     v4_stats: Dict[str, Any] = {
         "enabled": bool(sleeve_mode),
         "method": (
@@ -4525,6 +4783,14 @@ def _write_postmortem_file(
             f"gate {_ev_out.get('skipped_gate')}, ineligible {_ev_out.get('skipped_ineligible')}, "
             f"already held {_ev_out.get('skipped_already_held')}; "
             f"average holding count {_num(_ev_out.get('average_holding_count'), 2)}.")
+        if _ev_out.get("mode") == "season_batch":
+            lines.append(
+                f"Season-batch sleeve {_ev_out.get('index')}: seasons seen {_ev_out.get('seasons_seen')}, "
+                f"batches entered {_ev_out.get('batches_entered')}, batches skipped (gate) "
+                f"{_ev_out.get('batches_skipped')}, names ranked per season median "
+                f"{_num(_ev_out.get('names_ranked_per_season_median'), 1)}, entered {_ev_out.get('entered')}, "
+                f"ineligible skips {_ev_out.get('skipped_ineligible')}, exits by hold expiry "
+                f"{_ev_out.get('exits_expiry')}, exits by batch replacement {_ev_out.get('exits_replacement')}.")
     if result.get("event_sleeves"):
         lines.append(
             "Event-sleeve placebo: held as observed (observed rebalance weights replay "
