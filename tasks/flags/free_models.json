@@ -7,13 +7,13 @@
   },
   "beam-contributor": {
     "free": true,
-    "checked_at": "2026-12-09T09:52:37+00:00",
+    "checked_at": "2026-12-10T06:31:18+00:00",
     "source": "https://opencode.ai/zen/go/v1/models",
     "row": "beam-contributor | Go cost block | max price 0.0"
   },
   "muse-ember-1.1-free": {
     "free": true,
-    "checked_at": "2026-12-09T09:52:37+00:00",
+    "checked_at": "2026-12-10T06:31:18+00:00",
     "source": "https://opencode.ai/docs/zen/",
     "row": "Muse Ember 1.1 Free | Free | Free | Free"
   }

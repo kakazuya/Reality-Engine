@@ -25,6 +25,20 @@ OpenCode Go per-model dollar caps ($12 per 5 h, $30 per week, $60 per month; rol
 and pauses until the window frees. Spend from other OpenCode Go clients on the same key is not visible here,
 so keep the margin below 1.
 
+Reader status 2026-12-10 (T-307 bake-off, checks/f20_fix; bar R>=85% and W<=2.5% on >=100 graded facts):
+longcat-2.5-free is withdrawn (HTTP 410). gemini-3.8-flash graded R 72.1% / W 4.3% (140 facts);
+mimo-v2.6-flash-free@zen R 88.9% / W 2.6% (117 facts from 40 pages, then its Zen free limit was
+exhausted; the 3 wrong facts are the ORIANA p21 funds/share-capital misalignment); step-5-preview-free@zen
+and muse-spark-1.3-contributor-free@zen answer "Model unavailable"; step-5-preview-free on Go answers
+400 "isn't included in OpenCode Go". Strictly, no free reader met the bar (mimo W 2.6% vs 2.5% on the one
+ORIANA page every reader misreads); the orchestrator accepted mimo-v2.6-flash-free@zen as primary on
+2026-12-10 (R 104/117, W 3/117) with no second reader, and the re-read runs with --no-second-reader. The three
+2026-12-10 readers (gemini-3.1-flash-lite, gemma-4-31b, gemma-4-26b; graded 52.5% right / 20% wrong,
+checks/F20_check_1.md item 3) had their live rows marked not-final (facts is_final=0, pages
+status='superseded'; nothing deleted) and snapshot_research_tables excludes them from deck_facts.
+Do not bulk-run with the defaults above until a reader passes the same gate; --sha-list restricts a run
+to named documents (the planned T-307 re-read).
+
 Inputs are read-only: documents come from ``corporate_documents`` in the live DB (opened with mode=ro).
 Output: ``reality_engine/data/deck_figures.db`` (own SQLite file, so the annual-report drain is never locked).
 Idempotent: a (sha256, page, prompt version) already finished is skipped, so reruns resume.
@@ -1179,6 +1193,8 @@ def main():
     ap.add_argument("--no-second-reader", action="store_true")
     ap.add_argument("--include-intimations", action="store_true", help="also read 'Investor Meet - Intimation' letters")
     ap.add_argument("--dry-run", action="store_true", help="route pages and report counts; no API calls, no writes")
+    ap.add_argument("--sha-list", default="",
+                    help="file with one sha256 per line: only these documents are opened (T-307 re-read of marked pages)")
     ap.add_argument("--db", default=str(OUT_DB))
     a = ap.parse_args()
     PRIMARY, SECOND = a.primary, a.second
@@ -1188,6 +1204,10 @@ def main():
                         handlers=[logging.FileHandler(LOG, encoding="utf-8"), logging.StreamHandler()])
     docs = load_docs([d.strip() for d in a.doc_types.split(",")], [s.strip() for s in a.symbols.split(",") if s.strip()], a.limit_docs,
                      a.include_intimations)
+    if a.sha_list:
+        want = {l.strip() for l in Path(a.sha_list).read_text(encoding="utf-8").splitlines() if l.strip()}
+        docs = [d for d in docs if d["sha256"] in want]
+        log.info("sha-list: %d wanted, %d documents kept", len(want), len(docs))
     primaries = [PRIMARY] + [m.strip() for m in a.also_primary.split(",") if m.strip() and m.strip() != PRIMARY]
     seconds = [SECOND] + [m.strip() for m in a.also_second.split(",") if m.strip() and m.strip() != SECOND]
     for m in primaries + seconds:

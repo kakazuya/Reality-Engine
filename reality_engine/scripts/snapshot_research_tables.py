@@ -127,8 +127,16 @@ def pit(expr, tz="ist"):
             f"pit_prec({expr}) AS known_at_precision")
 
 
+# T-307 (10 Dec 2026): rows read by these deck readers on 2026-12-10 failed the independent
+# quality grade (checks/F20_check_1.md item 3: 52.5% right, 20% wrong values). They are marked
+# not-final in deck_figures.db and must never enter a snapshot: deck_facts excludes them here.
+DECK_FACTS_EXCLUDED_MODELS = ("gemini-3.1-flash-lite@", "gemma-4-31b@", "gemma-4-26b@")
+
+
 # (table, select-from SQL, sort key or None). Sorted tables make per-company / per-time scans skip row groups.
 def table_specs():
+    deck_facts_where = " WHERE " + " AND ".join(
+        f"f.model NOT LIKE '{m}%'" for m in DECK_FACTS_EXCLUDED_MODELS)
     key_cols = ", ".join(f"max(CASE WHEN x.concept = '{c}' THEN x.value END) AS \"{c}\"" for c in KEY_CONCEPTS)
     key_in = ", ".join(f"'{c}'" for c in KEY_CONCEPTS)
     return [
@@ -175,10 +183,14 @@ def table_specs():
         ("deck_sources", f"SELECT * EXCLUDE (local_path), {pit('known_at')} FROM dk.deck_sources", "isin"),
         ("deck_pages", f"SELECT sha256, CAST(page_no AS INTEGER) AS page_no, prompt_version, doc_id, isin, symbol, doc_type, route, CAST(n_facts AS INTEGER) AS n_facts, status, "
                        f"{pit('known_at')} FROM dk.pages", "isin, sha256, page_no"),
+        # T-307 (10 Dec 2026): the three free readers whose 2026-12-10 deck rows failed the independent
+        # grade (checks/F20_check_1.md item 3: 52.5% right, 20% wrong values) never enter a snapshot.
+        # Their live-store facts rows stay (marked is_final=0 by mark_failed) but are excluded here.
         ("deck_facts",
          f"SELECT p.isin, p.symbol, p.doc_type, f.*, {pit('p.known_at')}, unit_norm(f.unit) AS unit_norm, "
          f"scale_mult(f.unit) AS scale_mult, period_norm(f.period) AS period_norm FROM dk.facts f "
-         "LEFT JOIN dk.pages p ON p.sha256 = f.sha256 AND p.page_no = f.page_no AND p.prompt_version = f.prompt_version",
+         "LEFT JOIN dk.pages p ON p.sha256 = f.sha256 AND p.page_no = f.page_no AND p.prompt_version = f.prompt_version"
+         f"{deck_facts_where}",
          "isin, known_at_utc"),
         ("deck_chart_trends", f"SELECT *, {pit('known_at')} FROM dk.chart_trends", "isin"),
         ("cc_docs", f"SELECT * EXCLUDE (raw_json, checks_json), {pit('filed_at')} FROM cc.cc_docs", None),
