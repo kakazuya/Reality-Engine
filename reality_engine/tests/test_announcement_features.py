@@ -838,10 +838,12 @@ def test_round7_leak_guards():
         "Announcement under Regulation 30 (LODR)-Award_of_Order_Receipt_of_Order",
         "Dilip Buildcon Limited has declared as L-1 bidder for new HAM project \\x27Bengaluru - Vijayawada under Bharatmala Pariyojana Phase-I (Package -7) in the State of Andhra Pradesh, Order worth ....")[0] != "order_win"
     # meeting intimation with no stated proposal/outcome is not a raise;
-    # an intimation to consider a raising-of-funds proposal still is
+    # an intimation to consider a raising-of-funds proposal still is.
+    # Round 8 supersedes the Bajaj row below: its subject itself names
+    # the raise ("for Preferential Issue ..."), so it is now kept.
     assert classify_announcement(
         "Board Meeting Intimation for Preferential Issue Special Committee Meeting Of The Board Of Directors",
-        "Bajaj Finance Limitedhas informed BSE that the meeting of the Board of Directors of the Company is scheduled on 01/11/2023 ,interalia, to consider and approve We wish to inform you that ....")[0] != "fundraise"
+        "Bajaj Finance Limitedhas informed BSE that the meeting of the Board of Directors of the Company is scheduled on 01/11/2023 ,interalia, to consider and approve We wish to inform you that ....") == ("fundraise", "preferential")
     assert classify_announcement(
         "Board Meeting Intimation for Consideration Of Proposal For Raising Of Funds By Way Of Issuance Of Redeemable Non-Convertible Debentures",
         "Asian Hotels (North) Ltdhas informed BSE that the meeting of the Board of Directors of the Company is scheduled on 16/01/2026 ,inter alia, to consider and approve proposal for raising of ....") == ("fundraise", "ncd")
@@ -876,6 +878,73 @@ def test_round7_leak_guards():
     # a cancellation word blocks the rescue even beside a fresh order
     assert classify_announcement(
         "", "Cancellation of letter of award of Rs 100 crore; company bags new order worth Rs 200 crore")[0] != "order_win"
+
+
+def test_round8_leak_guards():
+    # checker round 7: board-meeting intimations whose subject names the
+    # raise are real fund raises (round-7 meeting guard dropped them)
+    assert classify_announcement(
+        "Board Meeting Intimation for Board Meeting Intimation For Raising Of Funds",
+        "Checkpoint Trends Ltdhas informed BSE that the meeting of the Board of Directors of the Company is scheduled on 10/09/2025 ,inter alia, to consider and approve Board Meeting Intimation ....") == ("fundraise", "other")  # 352df0d5
+    assert classify_announcement(
+        "Board Meeting Intimation for Fund Raising",
+        "Max Healthcare Institute Ltdhas informed BSE that the meeting of the Board of Directors of the Company is scheduled on 01/09/2020 ,inter alia, to consider and approve 1.Consider the management ....") == ("fundraise", "other")  # 39e30bbe
+    assert classify_announcement(
+        "Board Meeting Intimation for Board Meeting Intimation_Issue Of Warrants On Preferential Basis",
+        "Gilada Finance & Investments Ltdhas informed BSE that the meeting of the Board of Directors of the Company is scheduled on 06/12/2025 ,inter alia, to consider and approve 1) To consider ....") == ("fundraise", "warrants")  # c3a26517
+    assert classify_announcement(
+        "Board Meeting Intimation for Prior Intimation Of Board Meeting For The Proposal Of Fund Raising.",
+        "Neetu Yoshi Ltdhas informed BSE that the meeting of the Board of Directors of the Company is scheduled on 29/04/2026 ,inter alia, to consider and approve To consider, evaluate and if deem ....") == ("fundraise", "other")  # e7d9ad56
+    assert classify_announcement(
+        "Board Meeting Intimation for Rights Issue",
+        "5Paisa Capital Ltdhas informed BSE that the meeting of the Board of Directors of the Company is scheduled on 11/03/2026 ,inter alia, to consider and approve various matters in connection ....") == ("fundraise", "rights")  # 09056e74
+    assert classify_announcement(
+        "Board Meeting Intimation for QIP Committee Of Board Of Directors",
+        "PI Industries Ltdhas informed BSE that the meeting of the Board of Directors of the Company is scheduled on 08/07/2020 ,inter alia, to consider and approve In furtherance to our letter ....") == ("fundraise", "qip")  # d687ce55
+    # round-8 recall shapes found in the lost pool: debenture issue and
+    # allotment committee, FPO offer-price determination, "to raise funds"
+    assert classify_announcement(
+        "Compliances-Reg. 50 (1) - Prior intimation about Board meeting under Regulation 50(1)",
+        "Intimation of meeting of Debenture Issue and Allotment Committee scheduled to be held on September 03, 2025") == ("fundraise", "ncd")
+    assert classify_announcement(
+        "Board Meeting Intimation for Determination Of The Offer Price For Shares Being Offered Under FPO",
+        "Vodafone Idea Ltdhas informed BSE that the meeting of the Board of Directors of the Company is scheduled on 22/04/2024 ,inter alia, to consider and approve determination of the Offer Price ....") == ("fundraise", "fpo")
+    assert classify_announcement(
+        "Board Meeting Intimation for Intimation For Board Meeting To Raise Funds",
+        "GUJARAT APOLLO INDUSTRIES LTD.has informed BSE that the meeting of the Board of Directors of the Company is scheduled on 28/08/2024 ,inter alia, to consider and approve Intimation for Board ....") == ("fundraise", "other")
+    # postponement/deferral of a raise meeting is still not a raise
+    # (real Check-7 lost rows 8c07d842 / 5e446778)
+    assert classify_announcement(
+        "Intimation Regarding Postponement Of Right Issue Committee Meeting",
+        "Postponement of right issue committee meeting")[0] != "fundraise"
+    assert classify_announcement(
+        "Intimation Under Regulations 29(3) Of SEBI (Listing Obligations And Disclosure Requirements) Regulations, 2015 (As Amended From Time To Time) (The 'Listing Regulations').",
+        "With respect out intimation letter dated November 10, 2020, the Executive and Borrowing Committee meeting for issuance of NCD is deferred. ")[0] != "fundraise"
+    # order_win: LOA-for subject rescues the L1 reference; a lowest-bidder
+    # press release whose work order is yet to be received is not a win
+    assert classify_announcement(
+        "Letter Of Acceptance (LOA) For Metro Rail Project. ",
+        "With reference to our earlier announcement dated December 22, 2020 Ref. SEL/2020-21/59 with respect of successful lowest bidder by Gujarat Metro Rail Corporation (GMRC) Limited. <BR> <BR> ....") == ("order_win", "")  # da328587
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Press Release / Media Release",
+        "Please find attached the press release for emerging as the lowest bidder from Eastern Railway, contract/work order for which is yet to be received.")[0] != "order_win"  # 7ccf732e
+    # fundraise precision: share-swap preferential issue for consideration
+    # other than cash, and NCD settlement under a resolution plan
+    assert classify_announcement(
+        "Board Meeting Outcome for Outcome Of Board Meeting In Accordance With Regulation 30 Of The SEBI (Listing Obligations And Disclosure Requirements) Regulations, 2015.",
+        "Considered and approved the consequential preferential issue of equity shares for consideration other than cash, pursuant to the proposed acquisition of Ricardo Elevators Private Limited ....")[0] != "fundraise"  # f5d0906b
+    assert classify_announcement(
+        "Intimation For The Settlement Of 1,149 Secured, Unlisted, Redeemable, Non-Convertible Debentures Issued Pursuant To The Approved Resolution Plan Of Jyoti Structures Limited.",
+        "Intimation for the settlement of 1,149 secured, unlisted, redeemable, non-convertible debentures issued pursuant to the approved resolution plan of Jyoti Structures Limited")[0] != "fundraise"  # 468a47a5
+    # controls: cash preferential issue and fresh NCD allotment still raise
+    assert classify_announcement(
+        "", "Board approves preferential issue of equity shares for cash consideration worth Rs 100 crore")[0] == "fundraise"
+    assert classify_announcement(
+        "", "Allotment of secured Non-Convertible Debentures on private placement basis")[0] == "fundraise"
+    # order_win: details-of-order-attached headline with no commercial cue
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Award_of_Order_Receipt_of_Order",
+        "Details of order along with the observation of the company is attached.")[0] != "order_win"  # 87b98757
 
 
 def test_batch_matches_single_on_200_headlines():

@@ -374,7 +374,8 @@ def _fresh_action_cue(t: str, cls: str) -> bool:
     if cls == "fundraise":
         return _has(_NEW_RAISE_RE, ft) or _has(
             r"(?:consider\w*|approv\w+).{0,100}(?:fund[-\s]?rais\w+|raising\s+of\s+funds?"
-            r"|proposals?\s+for\s+(?:fund|raising))"
+            r"|proposals?\s+(?:for|of)\s+(?:fund|raising))"
+            r"|(?:fund[-\s]?rais\w+|raising\s+of\s+funds?|rights?\s+issue|warrants?).{0,200}consider\w*"
             r"|fund[-\s]?rais\w+\s+committee.{0,80}(?:approv\w+|allot\w+|consider\w*)", ft)
     if cls == "capex":
         return _has(r"(?:approv\w+|announc\w+|commission\w+|inaugur\w+|construct\w+"
@@ -403,9 +404,15 @@ def _meeting_nonevent(t: str) -> bool:
         # the proposal ("Intimation for Issuance Of Equity Shares On
         # Preferential Basis", "Meeting Of Rights Issue Committee").
         if not _has(r"outcome|resolved|approv\w+.{0,80}(?:fund|capex|capacity|issue|allotment|dividend)"
+                    r"|board\s+meeting\s+intimation\s+for\b.{0,250}(?:fund[-\s]?rais\w+|raising\s+of\s+funds?|raise\s+funds?|rights?\s+issue|warrants?|preferential|qip|debentures?|ncds?\b|further\s+public\s+offer|\bfpo\b|issu\w+\s+of)"
+                    r"|(?:fund[-\s]?rais\w+|rights?\s+issue|preferential\s+issue|qualified\s+institutional\s+placement|\bqip\b)\s+committee\b"
+                    r"|debentures?\b.{0,40}committee\b"
+                    r"|committee\s+meeting\s+for\s+(?:raising|issuance|allotment|fund|debenture)"
+                    r"|(?:fund[-\s]?rais\w+|raising\s+of\s+funds?|raise\s+funds?|rights?\s+issue|preferential|warrants?|\bqip\b|debentures?|ncds?\b|further\s+public\s+offer|\bfpo\b).{0,200}(?:board|committee)\s+meeting"
+                    r"|(?:board|committee)\s+meeting.{0,200}(?:fund[-\s]?rais\w+|raising\s+of\s+funds?|raise\s+funds?|rights?\s+issue|preferential|warrants?|\bqip\b|debentures?|ncds?\b|further\s+public\s+offer|\bfpo\b)"
                     r"|consider\w*.{0,100}(?:fund[-\s]?rais\w+|raising\s+of\s+funds?|qip|preferential|rights|capex"
                     r"|capital\s+expenditure|capacity|issue|allotment|dividend|financial\s+results?)"
-                    r"|proposals?\s+for\s+(?:fund|raising|capex|issue)"
+                    r"|proposals?\s+(?:for|of)\s+(?:fund|raising|capex|issue)"
                     r"|to\s+consider\s+(?:and\s+approve\s+)?(?:a\s+)?(?:[a-z]+\s+){0,4}"
                     r"(?:raising|issuance|issue|preferential|rights|qip|fund|capex|capacity|proposal)"
                     r"|(?:raising|issuance|issue)\s+of\s+(?:equity|shares?|non[-\s]?convertible|debentures?)"
@@ -428,6 +435,12 @@ def _shared_nonevent(t: str, cls: str) -> bool:
     L1 declarations incl. the OCR "declared as LI" form. Rescued only by
     a fresh-action cue with no cancellation-family word (see above).
     """
+    # Round 8: an order/contract/work order that is "yet to be received"
+    # (lowest-bidder press release) is not yet a win, fresh cue or not.
+    if cls == "order_win" and _has(
+            r"(?:work[-\s]+order|contracts?|orders?).{0,80}yet\s+to\s+be\s+(?:receiv\w*|award\w*)"
+            r"|yet\s+to\s+be\s+(?:receiv\w*|award\w*)", t):
+        return True
     matched = (_has(_CANCEL_WORD_RE, t) or _has(_SHARED_PENALTY_RE, t)
                or _has(_SHARED_CLARIFY_RE, t) or _has(_SHARED_SHAREHOLDING_RE, t)
                or _has(_SHARED_L1_RE, t) or _meeting_nonevent(t))
@@ -454,6 +467,11 @@ def _shared_nonevent(t: str, cls: str) -> bool:
             return not _has(r"approv\w+.{0,80}(?:qip|rights?\s+issue|preferential\s+(?:issue|allotment)"
                             r"|fund[-\s]?rais\w+|issue\s+of\s+(?:equity|shares|debentures?))", ft)
         return True
+    # Round 8: a "Letter of Acceptance (LOA) for ..." subject rescues an
+    # L1/lowest-bidder reference (the LOA itself is the award; da328587).
+    if cls == "order_win" and _has(_SHARED_L1_RE, t) and _has(
+            r"letters?\s+of\s+acceptance\s*\(?\s*loa\s*\)?\s+for\b", t):
+        return False
     if _fresh_action_cue(t, cls):
         return False
     return True
@@ -467,6 +485,10 @@ def match_fundraise_type(t: str) -> str:
     compliance lines are not fund raises.
     """
     if _has(_ESOP_RE, t) and not _has(r"\b(qip|preferential|rights?\s+issue|warrants?|debentures?|fund[-\s]?raising)\b", t):
+        return ""
+    # Round 8: a preferential issue for consideration other than cash
+    # (share swap for an acquisition) raises no cash (f5d0906b).
+    if _has(r"consideration\s+other\s+than\s+cash", t):
         return ""
     # Reg-32 deviation/variation statements (incl. the slash variant
     # "utilisation/ deviation of funds"), utilisation certificates and
@@ -571,6 +593,10 @@ def match_fundraise_type(t: str) -> str:
     # "Redeemable"/"principal protected" debentures are unaffected (no
     # redemption or servicing word).
     if _has(r"(debentures?|ncds?)\b", t):
+        # Round 8: settlement of debentures under an approved resolution
+        # plan is a plan settlement, not a fund raise (468a47a5).
+        if _has(r"settlement.{0,200}resolution\s+plan|resolution\s+plan.{0,200}settlement", t):
+            return ""
         _allot_voice = _has(r"allot\w*\s+of\s+.{0,60}(debentur|ncds?|equity|shares)", t)
         _fresh_issue = _has(r"allot\w*.{0,80}\b(new|fresh)\b|(issue|issuance)\s+of\s+.{0,60}(new|fresh)\s+.{0,40}(debentur|ncds?)|refinanc\w+.{0,60}(issue|issuance|new)", t)
         _ncd_hard = _has(r"(certificate.{0,60}(interest|principal|payment)"
@@ -841,7 +867,11 @@ def _classify_lowered(t: str, hl_low: str = "") -> tuple[str, str]:
             r"^(?:please\s+find\s+(?:enclosed|attached)\b.*|please\s+refer\b.*"
             r"|as\s+(?:per\s+(?:\w+\s+){0,3})?(?:enclosed|attached)\b.*|enclosed\b.*|attached\b.*"
             r"|enclosed\s+herewith\b.*|attached\s+herewith\b.*)$", _hl_core)
-        _award_cue = _award_subject and not _enclosure_only_hl and _has(
+        # Round 8: "Details of order ... is attached" under the Award
+        # subject carries no commercial cue (87b98757); a value/explicit
+        # cue elsewhere in the text still makes the row positive below.
+        _award_cue = _award_subject and not _enclosure_only_hl and not _has(
+            r"details\s+of\s+orders?\b.{0,120}\b(?:attached|enclosed)\b", _hl_core) and _has(
             r"\borders?\b|\bcontracts?\b|letters?\b|\bloa\b|\bloi\b|award\w*|receipt|received"
             r"|secur(?:e|es|ing|ed)\b|bag\w*|won\b|wins?\b|empanel\w*|tender|work\s+(?:of|for)\b|execut\w*|construction|project|chosen|selected|agreement|engagement", _hl_core)
         _positive_cue = _value_cue or _explicit_cue or _win_cue or _award_cue
