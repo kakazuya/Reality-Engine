@@ -408,3 +408,11 @@ Periods, all three required to pass the 10 Dec bar (CAGR and Sharpe above all fi
 2. Learn 2021-23 and check 2024-25: snapshot `truth_2026-12-11`, panel `panel_2026-12-11`, insider features `insider_features_truth_2026-12-11.parquet`.
 
 Decision: a member is a v3 candidate only if it passes all three. If both pass, take P11a (base) unless P11b beats it on CAGR and Sharpe in both 2016-20 and 2021-23 with no deeper worst fall. If neither passes, the gate family is closed for v1's signal and the next family is price / delivery / deal / NSE insider + SAST signals on 2016-20 (fundamentals pre-2021 = survivor-only). No 2026 look unless all three pass; any 2026 look states that 2026 has been seen three times by this family. Each run counts as one trial.
+
+### Plan 11 results so far (10 Dec 2026)
+| Member | Trial | Learn 2021-23 (CAGR / Sharpe / worst fall) | Check 2024-25 | Prove 2021-25 | 2016-20 holdout |
+|---|---|---|---|---|---|
+| P11a NIFTY 500/200 | W3-0205 (v1, existing run, same spec and data) | +38.3% | +18.2% | +29.9% / 1.68 / -14.2% | pending (`--index-history` fix round) |
+| P11b Midcap150+Smallcap250/200 | W3-0238 | +38.4% / 2.10 / -12.3%, 5/5 | +14.9% / 0.93 / -12.4%, 5/5 (Midcap 150 +14.5%) | +28.5% / 1.63 / -12.4% | pending |
+
+Both pass 2021-23 and 2024-25 under the 10 Dec bar; the decision waits for the 2016-20 holdout runs.
