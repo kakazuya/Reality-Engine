@@ -412,7 +412,15 @@ Decision: a member is a v3 candidate only if it passes all three. If both pass, 
 ### Plan 11 results so far (10 Dec 2026)
 | Member | Trial | Learn 2021-23 (CAGR / Sharpe / worst fall) | Check 2024-25 | Prove 2021-25 | 2016-20 holdout |
 |---|---|---|---|---|---|
-| P11a NIFTY 500/200 | W3-0205 (v1, existing run, same spec and data) | +38.3% | +18.2% | +29.9% / 1.68 / -14.2% | pending (`--index-history` fix round) |
-| P11b Midcap150+Smallcap250/200 | W3-0238 | +38.4% / 2.10 / -12.3%, 5/5 | +14.9% / 0.93 / -12.4%, 5/5 (Midcap 150 +14.5%) | +28.5% / 1.63 / -12.4% | pending |
+| P11a NIFTY 500/200 | W3-0205 (2021-25, existing run, same spec and data); W3-0239 (holdout) | +38.3% | +18.2% | +29.9% / 1.68 / -14.2% | +2.6% / 0.24 / -51.1%, 0/5 |
+| P11b Midcap150+Smallcap250/200 | W3-0238 (2021-25); W3-0240 (holdout) | +38.4% / 2.10 / -12.3%, 5/5 | +14.9% / 0.93 / -12.4%, 5/5 (Midcap 150 +14.5%) | +28.5% / 1.63 / -12.4% | +5.0% / 0.41 / -46.2%, 0/5 |
 
-Both pass 2021-23 and 2024-25 under the 10 Dec bar; the decision waits for the 2016-20 holdout runs.
+Holdout indices 2016-07-29..2020-12-31 (from `index_history_2010_2026.parquet`, sha256 e8bb58c6…; BSE 250 SmallCap spliced to NIFTY Smallcap 250 before 2017-12-01): Smallcap 250 +6.6% / -59.8%, BSE 250 SC +7.2%, Midcap 150 +12.5% / -43.1%, Sensex +13.9%, BSE IPO +21.0%. Bar for the worst fall: -43.1% (Midcap 150); both books are deeper.
+
+Sub-periods (after cost and tax, return / worst fall):
+| Period | P11a | P11b | Smallcap 250 | Midcap 150 | Sensex |
+|---|---|---|---|---|---|
+| 2018-01..2019-08 small-cap fall | -42.0% / -46.9% | -26.7% / -32.7% | -37.4% / -42.0% | -20.5% / -24.4% | +12.2% / -14.1% |
+| 2020 crash and recovery | +22.2% / -15.6% | +13.0% / -20.6% | +25.5% / -43.5% | +25.1% / -38.5% | +16.6% / -38.0% |
+
+**Decision (pre-registered rule): Plan 11 CLOSED, no v3 candidate.** Neither gate passes 2016-20 (0/5 each). The segment gate cuts the 2018-19 loss by 15 points but still loses more than Midcap 150 and misses part of the 2020 rebound. The binding problem in 2016-20 is v1's insider signal itself, not the gate: with either gate it earns +2.6% to +5.0% a year against +6.6% to +21.0% for the indices. The gate family is closed for v1's signal; next, per the pre-registration, is price / delivery / deal / NSE insider + SAST signals tested on 2016-20 first (fundamentals before 2021 = survivor-only). No 2026 look.
