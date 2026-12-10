@@ -60,7 +60,9 @@ from reality_engine.harness.stats import student_p
 from reality_engine.processing import trading_limits as tl
 from reality_engine.research import forward_backtest as fb
 from reality_engine.research import strategy_runner as sr
-from reality_engine.research.factor_weights import BENCHMARK, newey_west_tstat
+from reality_engine.identity import entity_for_isin
+from reality_engine.research.blind_periods import BLIND_PERIODS, LIVE_YEAR
+from reality_engine.research.factor_weights import BENCHMARK, _isin_windows, _panel_isin_windows, newey_west_tstat
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BOOK_SET = "w3_factor_loop"
@@ -122,6 +124,10 @@ WINDOWS: Dict[str, Tuple[str, str]] = {
     # Holdout phase (T-304): signals 2016-07-29..2020-12-31.
     "holdout": ("2016-07-29", "2020-12-31"),
 }
+# Blind periods (Shivam ruling 10 Dec 2026, FACTOR_LOOP.md multi-regime
+# rule 7): no outcome window may overlap these without a locked look
+# (see check_blind_guard). Warm-up/lookback reads before a window are fine.
+# Defined once in blind_periods.py and re-exported here (never copied).
 PLACEBO_DRAWS = 20
 MONTH_SHUFFLE_DRAWS = 20
 PLACEBO_BASIS = "pre_tax_cost_only"
@@ -141,6 +147,10 @@ _FILTER_OPS = (">=", "<=", ">", "<", "==", "!=")
 
 class LiveGuardError(ValueError):
     """A window touching 2026 was requested without a valid lock record."""
+
+
+class BlindPeriodError(LiveGuardError):
+    """An outcome window overlaps a blind period without a logged locked look."""
 
 
 class LedgerLockTimeout(TimeoutError):
@@ -1696,12 +1706,16 @@ def pit_join_features(
     panel: pd.DataFrame,
     extra: pd.DataFrame,
     isin_to_entity: Optional[Mapping[str, str]] = None,
+    isin_windows: Optional[dict] = None,
 ) -> pd.DataFrame:
     """Join extra features point-in-time: latest row with known_at <= signal date.
 
     ``extra`` is keyed by (date, entity_id) or (date, isin) and carries a
     ``known_at`` column (falling back to ``date`` when absent). Values whose
-    known_at is after the month-end signal date are never used.
+    known_at is after the month-end signal date are never used. Isin-keyed
+    extras pick their segment by their known date when ``isin_windows`` is
+    given (T-307 r3, factor_weights._panel_isin_windows); ``isin_to_entity``
+    remains the legacy dateless fallback.
     """
     if extra is None or extra.empty:
         return panel
@@ -1709,13 +1723,28 @@ def pit_join_features(
     if "entity_id" in ex.columns:
         ex["entity_id"] = ex["entity_id"].astype(str)
     elif "isin" in ex.columns:
-        if not isin_to_entity:
+        if isin_windows:
+            known_pre = "known_at" if "known_at" in ex.columns else "date" if "date" in ex.columns else None
+            if known_pre is None:
+                raise ValueError("extra features must carry known_at or date")
+            days = pd.to_datetime(ex[known_pre], errors="coerce")
+            mapped = pd.Series(
+                [entity_for_isin(isin_windows, isin, day)
+                 for isin, day in zip(ex["isin"].astype(str), days)],
+                index=ex.index, dtype=object)
+            if mapped.isna().all():
+                raise ValueError("extra features keyed by isin: no isin maps to a panel entity")
+            keep = mapped.notna()
+            ex = ex.loc[keep].copy()
+            ex["entity_id"] = mapped[keep].astype(str)
+        elif isin_to_entity:
+            mapped = ex["isin"].astype(str).map(isin_to_entity)
+            if mapped.isna().all():
+                raise ValueError("extra features keyed by isin: no isin maps to a panel entity")
+            ex["entity_id"] = mapped
+            ex = ex.dropna(subset=["entity_id"])
+        else:
             raise ValueError("extra features keyed by isin need an isin->entity map")
-        mapped = ex["isin"].astype(str).map(isin_to_entity)
-        if mapped.isna().all():
-            raise ValueError("extra features keyed by isin: no isin maps to a panel entity")
-        ex["entity_id"] = mapped
-        ex = ex.dropna(subset=["entity_id"])
     else:
         raise ValueError("extra features must carry entity_id or isin")
     known_col = "known_at" if "known_at" in ex.columns else "date"
@@ -2218,6 +2247,7 @@ def build_engine_data(
     try:
         index_closes = fb.load_index_closes_from_duckdb(con, start=str(index_start)[:10], end=DATA_END)
         tax_rules = load_tax_rules(con)
+        snap_windows = _isin_windows(con)  # true px segment windows (T-307 r3)
     finally:
         con.close()
     ih_meta: Optional[Dict[str, Any]] = None
@@ -2234,7 +2264,8 @@ def build_engine_data(
     isin_map = _isin_entity_map(prep)
     for xp in extra_feature_paths or ():
         extra = pd.read_parquet(Path(xp))
-        prep = pit_join_features(prep, extra, isin_to_entity=isin_map)
+        prep = pit_join_features(prep, extra, isin_to_entity=isin_map,
+                                 isin_windows=snap_windows or _panel_isin_windows(prep))
         prep = _normalize_panel(prep)
     daily = _load_daily_market_cached(snapshot, entities, Path(cache_dir), str(market_start)[:10])
     ctx = fb._build_stage3_market_context(
@@ -3007,6 +3038,9 @@ def _run_book(
     veto_by_date: Any,
     *,
     window_override: Optional[Tuple[str, str]] = None,
+    locks_dir: Path = DEFAULT_LOCK_DIR,
+    live_looks: Path = DEFAULT_LIVE_LOOKS,
+    today: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """Daily FIFO executor: after-tax and pre-tax NAVs on one trade path."""
     lo, hi = tuple(window_override) if window_override is not None else run_window(spec)
@@ -3032,6 +3066,14 @@ def _run_book(
         raise ValueError(f"insufficient trading days in window {lo}..{hi}: {len(days)}")
     if spec.cash_rule == "drawdown" and (spec.dd_brake_start is None or spec.dd_brake_full is None):
         raise ValueError("cash_rule='drawdown' needs dd_brake_start and dd_brake_full")
+    # Blind-period guard (rule 7): cheap window validation above runs first
+    # so an invalid window never spends the look; check+append then run
+    # atomically under the looks lock, before any outcome is computed.
+    if _blind_overlaps(lo, hi):
+        with _LiveLooksLock(Path(live_looks)):
+            for _bp in check_blind_guard(spec, (lo, hi), Path(locks_dir),
+                                         Path(live_looks), today=today):
+                log_blind_look(spec, (lo, hi), _bp, Path(live_looks))
     has_stop = bool(spec.stop_rule)
     stop_ns = type("StopNs", (), {
         "trailing_stop_pct": (spec.stop_rule or {}).get("pct"),
@@ -5202,17 +5244,30 @@ def locked_signature(spec: TrialSpec) -> str:
 
 
 def _live_looks_for(lock_id: str, live_looks: Path) -> int:
-    """Number of live looks already logged for ``lock_id``."""
+    """Number of live (2026) looks logged for ``lock_id``.
+
+    Blind looks (entries carrying ``blind_period``) never count here:
+    one look per lock per period, and the pools are separate."""
     p = Path(live_looks)
     if not p.exists():
         return 0
     n = 0
-    for line in p.read_text(encoding="utf-8", errors="ignore").splitlines():
+    try:
+        text = p.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise LiveGuardError(f"live looks file {p} is not valid UTF-8: {exc}") from exc
+    for i, line in enumerate(text.splitlines(), 1):
         try:
-            if json.loads(line).get("lock_id") == lock_id:
-                n += 1
-        except ValueError:
+            entry = json.loads(line)
+        except ValueError as exc:
+            # Fail closed, like the blind counter and the checker's counters.
+            raise LiveGuardError(f"live looks file {p} line {i} is malformed: {exc}") from exc
+        if not isinstance(entry, Mapping):
+            raise LiveGuardError(f"live looks file {p} line {i} is not a JSON object")
+        if entry.get("blind_period"):
             continue
+        if entry.get("lock_id") == lock_id:
+            n += 1
     return n
 
 
@@ -5298,6 +5353,176 @@ def log_live_look(spec: TrialSpec, live_looks: Path) -> None:
         fh.write(json.dumps(rec, sort_keys=True) + "\n")
 
 
+class _LiveLooksLock:
+    """Exclusive ``.lock`` beside the live-looks file (the LedgerLock pattern).
+
+    Held across blind check+append so two writers cannot both spend the
+    one look per lock per blind period."""
+
+    def __init__(self, live_looks: Path, timeout: float = 120.0) -> None:
+        self._path = Path(str(live_looks) + ".lock")
+        self._timeout = float(timeout)
+
+    def __enter__(self) -> "_LiveLooksLock":
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        start = time.time()
+        while True:
+            try:
+                fd = os.open(self._path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                os.write(fd, f"{os.getpid()} {_utc_now()}\n".encode("utf-8"))
+                os.close(fd)
+                return self
+            except FileExistsError:
+                try:
+                    age = time.time() - self._path.stat().st_mtime
+                except OSError:
+                    age = 0.0
+                if age > 600.0:  # stale lock from a dead writer: steal it
+                    try:
+                        self._path.unlink()
+                        continue
+                    except OSError:
+                        pass
+                if time.time() - start > self._timeout:
+                    raise BlindPeriodError(
+                        f"live-looks lock held > {self._timeout}s: {self._path}")
+                time.sleep(0.05)
+
+    def __exit__(self, *exc: Any) -> None:
+        try:
+            self._path.unlink()
+        except OSError:
+            pass
+
+
+def _blind_overlaps(lo: str, hi: str) -> List[Tuple[str, str]]:
+    """Blind periods overlapped (inclusively) by the outcome window lo..hi."""
+    lo, hi = str(lo)[:10], str(hi)[:10]
+    return [(blo, bhi) for blo, bhi in BLIND_PERIODS if lo <= bhi and hi >= blo]
+
+
+def _blind_period_label(period: Tuple[str, str]) -> str:
+    return f"{period[0]}..{period[1]}"
+
+
+def _blind_looks_for(lock_id: str, blind_period: str, live_looks: Path) -> int:
+    """Looks logged for ``lock_id`` in ``blind_period`` (fail closed).
+
+    A malformed line (blank, not a JSON object with a string ``lock_id``)
+    or invalid UTF-8 raises :class:`BlindPeriodError` instead of being
+    skipped, mirroring the checker's blind counter."""
+    p = Path(live_looks)
+    if not p.exists():
+        return 0
+    try:
+        text = p.read_bytes().decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise BlindPeriodError(f"malformed live-looks file {p}: not valid UTF-8 ({exc})") from exc
+    n = 0
+    for i, line in enumerate(text.splitlines(), start=1):
+        if not line.strip():
+            raise BlindPeriodError(f"malformed line {i} in live-looks file {p}: blank line")
+        try:
+            entry = json.loads(line)
+        except ValueError as exc:
+            raise BlindPeriodError(f"malformed line {i} in live-looks file {p}: {exc}") from exc
+        if not isinstance(entry, Mapping) or not isinstance(entry.get("lock_id"), str):
+            raise BlindPeriodError(
+                f"malformed line {i} in live-looks file {p}: "
+                "expected a JSON object with a string lock_id")
+        if entry["lock_id"] == lock_id and entry.get("blind_period") == blind_period:
+            n += 1
+    return n
+
+
+def check_blind_guard(spec: TrialSpec,
+                      window: Optional[Tuple[str, str]] = None,
+                      locks_dir: Path = DEFAULT_LOCK_DIR,
+                      live_looks: Path = DEFAULT_LIVE_LOOKS,
+                      today: Optional[Any] = None) -> List[Tuple[str, str]]:
+    """Refuse an outcome window overlapping a blind period without a locked look.
+
+    Rule 7 (FACTOR_LOOP.md): each locked version gets ONE look per blind
+    period. The lock record must exist under ``locks_dir`` and its
+    ``engine_signature`` must equal the spec's :func:`locked_signature`;
+    ``live_looks`` must hold no earlier look for that lock id in that
+    blind period. The forward blind period (2027 H1) also refuses while
+    today is on or before its end. Returns the overlapping blind periods
+    (empty when the window is clear). Warm-up/lookback reads outside the
+    outcome window are unaffected.
+    """
+    lo, hi = tuple(window) if window is not None else run_window(spec)
+    lo, hi = str(lo)[:10], str(hi)[:10]
+    overlaps = _blind_overlaps(lo, hi)
+    if not overlaps:
+        return []
+    if lo <= LIVE_YEAR[1] and hi >= LIVE_YEAR[0]:
+        raise BlindPeriodError(
+            f"refusing window {lo}..{hi}: it overlaps blind period "
+            f"{_blind_period_label(overlaps[0])} and the 2026 live year "
+            f"{LIVE_YEAR[0]}..{LIVE_YEAR[1]}; a blind look covers blind periods "
+            "only — run windows touching 2026 through the live guard")
+    today_str = str(today)[:10] if today is not None else datetime.date.today().isoformat()
+    datetime.date.fromisoformat(today_str)  # validate; a clear ValueError otherwise
+    for blo, bhi in overlaps:
+        if blo > LIVE_YEAR[1] and today_str <= bhi:
+            raise BlindPeriodError(
+                f"refusing window {lo}..{hi}: it overlaps blind period "
+                f"{_blind_period_label((blo, bhi))} and today ({today_str}) is on or "
+                f"before {bhi}; the blind look waits until the period has ended")
+    lock_id = (spec.lock_id or "").strip()
+    if not lock_id:
+        raise BlindPeriodError(
+            f"refusing window {lo}..{hi}: it overlaps blind period "
+            f"{_blind_period_label(overlaps[0])}; needs a lock_id with a record in "
+            f"{locks_dir} (got lock_id={lock_id or None!r})")
+    locks_dir = Path(locks_dir)
+    record = None
+    record_path: Optional[Path] = None
+    for cand in (locks_dir / f"{lock_id}.json", locks_dir / lock_id):
+        if not cand.exists():
+            continue
+        try:
+            record = json.loads(cand.read_text(encoding="utf-8"))
+        except ValueError as exc:
+            raise BlindPeriodError(f"lock record {cand} is not valid JSON: {exc}") from exc
+        record_path = cand
+        break
+    if record is None:
+        raise BlindPeriodError(
+            f"refusing window {lo}..{hi}: it overlaps blind period "
+            f"{_blind_period_label(overlaps[0])}; no lock record for {lock_id!r} in {locks_dir}")
+    sig = record.get("engine_signature")
+    if not sig:
+        raise BlindPeriodError(
+            f"lock record {record_path} has no engine_signature; re-lock with the engine lock command")
+    if sig != locked_signature(spec):
+        raise BlindPeriodError(
+            f"blind spec differs from the locked strategy (signature {locked_signature(spec)} vs {sig})")
+    for period in overlaps:
+        label = _blind_period_label(period)
+        if _blind_looks_for(lock_id, label, Path(live_looks)) > 0:
+            raise BlindPeriodError(
+                f"lock {lock_id!r} already had its one look in blind period {label} "
+                f"(see {live_looks}); a second look needs a new locked version")
+    return overlaps
+
+
+def log_blind_look(spec: TrialSpec, window: Tuple[str, str],
+                   blind_period: Tuple[str, str], live_looks: Path) -> None:
+    """Log one authorised blind look (with the count of earlier looks)."""
+    live_looks = Path(live_looks)
+    live_looks.parent.mkdir(parents=True, exist_ok=True)
+    label = _blind_period_label(blind_period)
+    lock_id = (spec.lock_id or "").strip()
+    rec = {"ts_utc": _utc_now(), "trial_id": spec.trial_id, "lock_id": spec.lock_id,
+           "phase": spec.phase, "window": [str(window[0])[:10], str(window[1])[:10]],
+           "spec_hash": spec.spec_hash(), "blind_period": label,
+           "earlier_looks": _blind_looks_for(lock_id, label, live_looks)}
+    with live_looks.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(rec, sort_keys=True) + "\n")
+
+
 # --------------------------------------------------------------------------- #
 # Trial runner (single and batch) and CLI
 # --------------------------------------------------------------------------- #
@@ -5337,6 +5562,7 @@ def run_trial(
     market_start: Optional[str] = None,
     index_start: Optional[str] = None,
     index_history_path: Optional[Path] = None,
+    today: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """Run one trial end to end; errors still get a ledger row and post-mortem.
 
@@ -5371,14 +5597,21 @@ def run_trial(
             index_history_path=Path(index_history_path) if index_history_path else None,
         )
     if spec.phase == "live":
-        log_live_look(spec, Path(live_looks))
+        # Re-check and log under the looks-file lock so two concurrent live
+        # runs cannot both pass the guard and double-log (merge review).
+        with _LiveLooksLock(Path(live_looks)):
+            check_live_guard(spec, Path(locks_dir), Path(live_looks),
+                             index_history_path=Path(effective_ih_path) if effective_ih_path else None)
+            log_live_look(spec, Path(live_looks))
     result: Optional[Dict[str, Any]] = None
     verdict: Optional[Dict[str, Any]] = None
     placebos: Optional[Dict[str, Any]] = None
     error: Optional[str] = None
     try:
         ranked_by_date, veto_by_date, _ = _prepare_signals(spec, data)
-        result = _run_book(spec, data, ranked_by_date, veto_by_date)
+        result = _run_book(spec, data, ranked_by_date, veto_by_date,
+                           locks_dir=Path(locks_dir), live_looks=Path(live_looks),
+                           today=today)
         verdict = compute_verdict(spec, data, result)
         placebos = compute_placebos(
             spec, data, result, ranked_by_date, veto_by_date,
@@ -5435,6 +5668,7 @@ def run_trials(
     market_start: Optional[str] = None,
     index_start: Optional[str] = None,
     index_history_path: Optional[Path] = None,
+    today: Optional[Any] = None,
 ) -> List[Dict[str, Any]]:
     """Batch API: build data once, run every spec (threads when workers > 1).
 
@@ -5462,7 +5696,7 @@ def run_trials(
     kw = dict(data=data, cache_dir=Path(cache_dir), ledger_dir=Path(ledger_dir),
               postmortem_dir=Path(postmortem_dir), locks_dir=Path(locks_dir),
               live_looks=Path(live_looks), placebo_draws=placebo_draws,
-              write_ledger=write_ledger, write_postmortem=write_postmortem)
+              write_ledger=write_ledger, write_postmortem=write_postmortem, today=today)
     if int(workers) <= 1 or len(specs) <= 1:
         return [run_trial(s, **kw) for s in specs]
     import concurrent.futures
@@ -5543,6 +5777,9 @@ def run_rolling(
     market_start: Optional[str] = None,
     index_start: Optional[str] = None,
     out_csv: Optional[Path] = None,
+    locks_dir: Path = DEFAULT_LOCK_DIR,
+    live_looks: Path = DEFAULT_LIVE_LOOKS,
+    today: Optional[Any] = None,
 ) -> List[Dict[str, Any]]:
     """Rolling-start robustness for one fixed spec (descriptive, NOT ledger trials).
 
@@ -5571,7 +5808,8 @@ def run_rolling(
     for start in starts:
         lo, hi = _month_window(start, int(length_months))
         result = _run_book(base_spec, data, ranked_by_date, veto_by_date,
-                           window_override=(lo, hi))
+                           window_override=(lo, hi), locks_dir=Path(locks_dir),
+                           live_looks=Path(live_looks), today=today)
         strat = _slice_stats(result["dates"], result["nav_after_tax"])
         beaten: List[str] = []
         for name in INDEX_NAMES:

@@ -230,3 +230,8 @@ Rule: AR atoms (T-313, 10 Dec): Colab first, Ember once units run out.
 Rule: AR atoms (T-313, 10 Dec): Ember is the main reader; Colab A100 only supplements, never holds reading (replaces 'Colab first, Ember once units run out').
 > Context: A100/L4/G4 unavailable on Colab; Claude said extraction waits for a free A100.
 > you can do the extraction on muse ember 1.1 as well, A100 was always meant to be supplementary and not a substitute for reading
+
+## 2026-12-10 | Goal and scope
+Rule: Blind periods held back: 2010-15 and H1 2027; no outcome computed over them; one look per locked version after it passes 2016-20 + 2021-23 + 2024-25 (`docs/research/FACTOR_LOOP.md` multi-regime rule 7).
+> Context: Claude asked whether a fresh blind period should be held back (for example 2010-15, or the first half of 2027) before any further 2026 look, since 2026 has been seen three times.
+> yeah, held it back

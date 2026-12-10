@@ -295,6 +295,29 @@ def test_coverage_and_edge_families(built):
     assert usdinr and usdinr[0][0] == 1  # net exporter -> +1
 
 
+def test_company_entity_edges_are_peer_analog_not_supplier(built):
+    # T-315: company_entity_edges company-company rows are transcript
+    # text-similarity analogs (business_analog / financial_analog), never
+    # supplier/customer links. They must land as undated peer_analog.
+    bad = _q(built["out"],
+             "SELECT count(*) FROM edges WHERE edge_type='supplier_customer' "
+             "AND src_table='company_entity_edges'")
+    assert bad[0][0] == 0
+    rows = _q(built["out"],
+              "SELECT src_node_id, dst_node_id, derivation_method, known_at FROM edges "
+              "WHERE edge_type='peer_analog' AND src_table='company_entity_edges'")
+    assert rows, "fixture ITC->AAA analog row must become peer_analog"
+    assert any(r[0] == f"company:{ISIN_ITC}" and r[1] == f"company:{ISIN_A}" for r in rows)
+    assert all("analog" in r[2] and r[2].endswith("_static_undated") for r in rows)
+    assert all(r[3] is None for r in rows)
+    # Genuine dated supplier links (tg_orders / bse_ann order wins) stay
+    # supplier_customer and dated.
+    sc = _q(built["out"],
+            "SELECT count(*) FROM edges WHERE edge_type='supplier_customer' "
+            "AND known_at IS NOT NULL")
+    assert sc[0][0] >= 1
+
+
 def test_small_slice_cli_build(tmp_path):
     snap, eq = tmp_path / "s.duckdb", tmp_path / "e.db"
     _snapshot_fixture(snap)

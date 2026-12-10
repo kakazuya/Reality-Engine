@@ -1865,7 +1865,7 @@ def load_filings(con, sessions: pd.DatetimeIndex) -> tuple[pd.DataFrame, dict]:
     wide = facts.pivot_table(index="file", columns="col", values="value", aggfunc="max").reset_index()
     wide = wide.drop(columns=[c for c in ("excbt_q",) if c in wide])  # results_key already carries it
     raw = raw.merge(wide, on="file", how="left")
-    raw = raw.merge(fw._isin_entity(con), left_on="trading_isin", right_on="isin", how="left")
+    raw = fw._attach_entity(raw, con, isin_col="trading_isin", date_col="known_at_utc", how="left")
     meta["unmapped_isin"] = int(raw["entity_id"].isna().sum())
     raw = raw.dropna(subset=["entity_id", "period_end", "known_at_utc"])
     meta["served_by_construction"] = bool(served)
@@ -2029,7 +2029,7 @@ def load_ar_equity(con, sessions: pd.DatetimeIndex, chosen: pd.DataFrame, xbrl_e
               AND known_at_utc IS NOT NULL""",
         list(AR_EQUITY_ITEMS),
     ).df()
-    ar = ar.merge(fw._isin_entity(con), on="isin", how="inner")
+    ar = fw._attach_entity(ar, con, isin_col="isin", date_col="known_at_utc", how="inner")
     ar["avail_date"] = fw.pit_sessions(ar["known_at_utc"], sessions)
     # B_check defect 5: causal basis timeline -- the basis public at each session
     # (causal_basis_at_known at the filing's session), never the last basis over
@@ -2067,10 +2067,10 @@ def load_promoter(con, sessions: pd.DatetimeIndex) -> pd.DataFrame:
         shp = con.execute(
             "SELECT isin, entity_id, quarter_end, promoter_pct, known_at_utc FROM shp_index_clean"
         ).df()
-        # Prefer the Silo C entity_id; fill NULLs from the ISIN map (renamed so the
-        # merge cannot suffix entity_id into _x/_y).
-        mapped = fw._isin_entity(con).rename(columns={"entity_id": "mapped_entity_id"})
-        shp = shp.merge(mapped, on="isin", how="left")
+        # Prefer the Silo C entity_id; fill NULLs from the time-aware ISIN map (a reused
+        # ISIN fills the segment whose window holds the filing date, never both).
+        shp = fw._attach_entity(shp, con, isin_col="isin", date_col="known_at_utc",
+                                how="left", out_col="mapped_entity_id")
         if "entity_id" not in shp.columns:
             shp["entity_id"] = shp["mapped_entity_id"]
         else:
@@ -2079,7 +2079,7 @@ def load_promoter(con, sessions: pd.DatetimeIndex) -> pd.DataFrame:
         shp = shp.dropna(subset=["entity_id", "quarter_end", "known_at_utc"])
     else:
         shp = con.execute("SELECT isin, quarter_end, promoter_pct, known_at_utc FROM shp_index").df()
-        shp = shp.merge(fw._isin_entity(con), on="isin", how="inner").dropna(subset=["quarter_end", "known_at_utc"])
+        shp = fw._attach_entity(shp, con, isin_col="isin", date_col="known_at_utc", how="inner").dropna(subset=["quarter_end", "known_at_utc"])
     shp = latest_filing(shp, ["entity_id", "quarter_end"])
     shp = shp.assign(known_at_utc=session_known(shp["known_at_utc"], sessions))
     return fw.promoter_history(shp)
@@ -2164,7 +2164,7 @@ def load_insider(con, sessions: pd.DatetimeIndex) -> pd.DataFrame:
     ins["person_norm"] = ins["acquirer_name"].astype(str).str.upper().str.replace(r"\s+", " ", regex=True).str.strip()
     ins = ins.sort_values(["known_at_utc"], kind="mergesort").drop_duplicates(
         ["isin", "known_at_utc", "securities_value", "transaction_type", "person_norm"], keep="first")
-    ins = ins.merge(fw._isin_entity(con), on="isin", how="inner")
+    ins = fw._attach_entity(ins, con, isin_col="isin", date_col="known_at_utc", how="inner")
     # F06 value validation against same-day NSE close.
     ins["_day"] = fw.ist_date(ins["known_at_utc"])
     keys = ins[["entity_id", "_day"]].drop_duplicates()
@@ -2216,6 +2216,20 @@ def adv_20d(con, entities: list) -> pd.DataFrame:
         con.unregister("_t260_ent")
     out["date"] = pd.to_datetime(out["date"])
     return out
+
+
+def _px_close_query() -> str:
+    """Daily closes keyed by px_daily's own entity_id (segment-aware since F40).
+
+    Never substr(isin,1,7): the issuer prefix collapses a relisted segment (e.g. Piramal
+    Finance, listed 2025) onto the delisted predecessor entity (DHFL), mixing two
+    companies' prices into one share-sanitise lookup. The panel entity list itself comes
+    from px_daily DISTINCT entity_id (load_price_panel), and fundamentals map through the
+    snapshot isin_entity table time-aware (fw._attach_entity: the segment whose window
+    holds the filing date), which assembly builds the same segment-aware way.
+    """
+    return ("SELECT entity_id, CAST(date AS TIMESTAMP) AS date, close "
+            "FROM px_daily WHERE close > 0")
 
 
 def load_price_panel(con, start: str, end: str, batch: int = 400) -> pd.DataFrame:
@@ -2424,9 +2438,7 @@ def assemble(con, start: str, end: str, workers: int = 1) -> tuple[pd.DataFrame,
     # F19: an implausible filed count (shares x PIT close outside the plausible
     # mcap band) is fixed only by same-filing PAT/BasicEPS evidence, else blanked
     # here -- before clean_share_counts can confirm it via GLITCH_CONFIRM.
-    px_daily = con.execute(
-        "SELECT substr(isin,1,7) AS entity_id, CAST(date AS TIMESTAMP) AS date, close "
-        "FROM px_daily WHERE close > 0").df()
+    px_daily = con.execute(_px_close_query()).df()
     filed, meta["share_sanitise"] = sanitise_filed_shares(filed, px_daily)
     shares, meta["share_counts"] = clean_share_counts(filed[["entity_id", "period_end", "known", "shares"]], events)
     quarters = quarter_series(last, shares, sessions)

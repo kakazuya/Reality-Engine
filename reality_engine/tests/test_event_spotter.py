@@ -10,13 +10,16 @@ import pytest
 
 from reality_engine.research.event_spotter import (
     BLACK_SWANS,
+    FEATURE_COLUMNS,
     NeutralisedAccumulator,
     QuantityStore,
     SpotterData,
+    _sector_mean_scores,
     assign_terciles,
     dedupe_events,
     generate_commodity_events,
     generate_policy_events,
+    monthly_sector_event_feature,
     sector_only_scores,
     shuffle_edges_by_type,
     spot,
@@ -338,3 +341,165 @@ def test_commodity_event_generation_pit():
         macro, series_map={"crude_brent": "daily_crude_brent"},
         start=pd.Timestamp("2018-01-01"), end=pd.Timestamp("2019-01-01"))
     assert early == []
+
+
+# --------------------------------------------------------------------------- #
+# Monthly sector event feature (T-315): window sums, NaN-vs-0, PIT
+# --------------------------------------------------------------------------- #
+def _toy_panel():
+    rows = []
+    for d in ("2022-01-31", "2022-06-30", "2022-07-31"):
+        for ent, isin, sec in (
+            ("ENT_A", "INE000A01001", "Textiles"),
+            ("ENT_F", "INE000F01006", "Textiles"),
+            ("ENT_B", "INE000B01002", "Metals & Mining"),
+            ("ENT_C", "INE000C01003", "Chemicals"),
+        ):
+            rows.append({"date": pd.Timestamp(d), "entity_id": ent,
+                         "isin": isin, "sector": sec})
+    return pd.DataFrame(rows)
+
+
+def _toy_events():
+    return [
+        (pd.Timestamp("2021-06-15"), {"textiles": 10.0}),
+        (pd.Timestamp("2022-01-15"), {"textiles": 0.5, "metals_mining": -0.2}),
+        (pd.Timestamp("2022-06-30"), {"textiles": -0.5}),
+        (pd.Timestamp("2022-07-15"), {"textiles": 2.0}),
+    ]
+
+
+def _feat_at(frame, date, ent):
+    row = frame[(frame["date"] == pd.Timestamp(date))
+                & (frame["entity_id"] == ent)]
+    assert len(row) == 1
+    return row.iloc[0]
+
+
+def test_feature_window_sums():
+    out = monthly_sector_event_feature(_toy_panel(), _toy_events())
+    # D=2022-01-31, textiles: 6m window holds only 2022-01-15 (+0.5);
+    # 12m also holds 2021-06-15 (+10) -> 10.5 over 2 events.
+    a = _feat_at(out, "2022-01-31", "ENT_A")
+    assert a["w7_sector_event_6m"] == pytest.approx(0.5)
+    assert a["w7_sector_event_12m"] == pytest.approx(10.5)
+    assert a["w7_sector_event_n12m"] == pytest.approx(2.0)
+    # D=2022-06-30, textiles: 6m/12m both hold +0.5 and -0.5 (2021-06-15 is
+    # outside the 12m window) -> sum 0.0 over 2 events.
+    a = _feat_at(out, "2022-06-30", "ENT_A")
+    assert a["w7_sector_event_6m"] == pytest.approx(0.0)
+    assert a["w7_sector_event_12m"] == pytest.approx(0.0)
+    assert a["w7_sector_event_n12m"] == pytest.approx(2.0)
+    # Metals at D=2022-06-30: only the 2022-01-15 event scored the sector.
+    b = _feat_at(out, "2022-06-30", "ENT_B")
+    assert b["w7_sector_event_12m"] == pytest.approx(-0.2)
+    assert b["w7_sector_event_n12m"] == pytest.approx(1.0)
+    # D=2022-07-31, textiles: 6m drops 2022-01-15 (-0.5 + 2.0 = 1.5);
+    # 12m holds three events (0.5 - 0.5 + 2.0 = 2.0).
+    a = _feat_at(out, "2022-07-31", "ENT_A")
+    assert a["w7_sector_event_6m"] == pytest.approx(1.5)
+    assert a["w7_sector_event_12m"] == pytest.approx(2.0)
+    assert a["w7_sector_event_n12m"] == pytest.approx(3.0)
+
+
+def test_feature_nan_vs_zero():
+    out = monthly_sector_event_feature(_toy_panel(), _toy_events())
+    # Chemicals is never scored by any event: NaN, never imputed to 0.
+    c = _feat_at(out, "2022-06-30", "ENT_C")
+    assert pd.isna(c["w7_sector_event_6m"])
+    assert pd.isna(c["w7_sector_event_12m"])
+    assert pd.isna(c["w7_sector_event_n12m"])
+    # Textiles at 2022-06-30 IS scored but its means cancel: 0.0, not NaN.
+    a = _feat_at(out, "2022-06-30", "ENT_A")
+    assert a["w7_sector_event_6m"] == 0.0 and not pd.isna(a["w7_sector_event_6m"])
+    # Every company in a scored sector gets the same sector value.
+    f = _feat_at(out, "2022-06-30", "ENT_F")
+    assert f["w7_sector_event_12m"] == a["w7_sector_event_12m"]
+
+
+def test_feature_pit_no_future_event():
+    out = monthly_sector_event_feature(_toy_panel(), _toy_events())
+    # The 2022-07-15 textiles event (+2.0) must not enter any row at
+    # D=2022-06-30 (12m is 0.0 there, not 2.0), and known_at == D always.
+    a = _feat_at(out, "2022-06-30", "ENT_A")
+    assert a["w7_sector_event_12m"] == pytest.approx(0.0)
+    assert (out["known_at"] == out["date"]).all()
+    assert set(out.columns) == {"date", "known_at", "entity_id", "isin",
+                                *FEATURE_COLUMNS}
+
+
+def test_feature_sector_means_and_column_names():
+    means = _sector_mean_scores(
+        {"ENT_A": 2.0, "ENT_F": 4.0, "ENT_B": -1.0, "ENT_X": 9.0},
+        {"ENT_A": "textiles", "ENT_F": "textiles",
+         "ENT_B": "metals_mining", "ENT_X": None})
+    assert means == {"textiles": pytest.approx(3.0),
+                     "metals_mining": pytest.approx(-1.0)}
+    # Column names pass factor_loop's future-outcome refusal.
+    from reality_engine.research.factor_loop import reject_future_outcome_column
+    for col in FEATURE_COLUMNS:
+        assert reject_future_outcome_column(col, "extra feature") == col
+        assert not col.startswith(("ret_", "fwd_", "score_"))
+
+
+# --------------------------------------------------------------------------- #
+# Fix round 1 (T-315, 10 Dec): panel-only as-of sector assignment (PIT)
+# --------------------------------------------------------------------------- #
+def _asof_panel():
+    rows = [
+        # ENT_A changes label after the January panel date.
+        ("2022-01-31", "ENT_A", "INE000A01001", "Textiles"),
+        ("2022-02-28", "ENT_A", "INE000A01001", "Metals & Mining"),
+        ("2022-01-31", "ENT_B", "INE000B01002", "Metals & Mining"),
+        # ENT_F has no panel row at the January date (graph fallback would
+        # have supplied a label under the old rule; panel-only must not).
+        ("2022-02-28", "ENT_F", "INE000F01006", "Textiles"),
+        # ENT_C has a row but no sector label at the as-of date.
+        ("2022-01-31", "ENT_C", "INE000C01003", None),
+        ("2022-02-28", "ENT_C", "INE000C01003", "Chemicals"),
+    ]
+    return pd.DataFrame(rows, columns=["date", "entity_id", "isin", "sector"]) \
+        .assign(date=lambda d: pd.to_datetime(d["date"]))
+
+
+def test_asof_sector_assignments_latest_on_or_before_event():
+    from reality_engine.research.event_spotter import asof_sector_assignments
+    panel = _asof_panel()
+    # Event 2022-02-15: latest panel date <= event is 2022-01-31, so ENT_A
+    # is textiles (its February metals_mining label is AFTER the event and
+    # must never be used). ENT_F has no row at the as-of date and ENT_C has
+    # no label there: both excluded, no graph fallback.
+    m = asof_sector_assignments(panel, pd.Timestamp("2022-02-15"))
+    assert m == {"ENT_A": "textiles", "ENT_B": "metals_mining"}
+    # Event after the February panel date uses February labels.
+    m2 = asof_sector_assignments(panel, pd.Timestamp("2022-03-01"))
+    assert m2["ENT_A"] == "metals_mining"
+    assert "ENT_B" not in m2  # no ENT_B panel row at 2022-02-28
+    assert m2["ENT_F"] == "textiles" and m2["ENT_C"] == "chemicals"
+    # Event before the first panel date: no as-of date, no assignments.
+    assert asof_sector_assignments(panel, pd.Timestamp("2022-01-15")) == {}
+
+
+def test_feature_sector_as_of_feature_month():
+    # Rule 3: at feature month D the company's sector is its panel sector
+    # at the latest panel date <= D (here each row's own month). A company
+    # whose label changes gets each month's own sector value, and an event
+    # mean grouped under the as-of-event sector never lands under the
+    # later label.
+    panel = pd.DataFrame([
+        ("2022-01-31", "ENT_A", "INE000A01001", "Textiles"),
+        ("2022-02-28", "ENT_A", "INE000A01001", "Metals & Mining"),
+    ], columns=["date", "entity_id", "isin", "sector"]) \
+        .assign(date=lambda d: pd.to_datetime(d["date"]))
+    events = [
+        (pd.Timestamp("2022-01-15"), {"textiles": 1.0}),
+        (pd.Timestamp("2022-02-15"), {"metals_mining": 5.0}),
+    ]
+    out = monthly_sector_event_feature(panel, events)
+    jan = _feat_at(out, "2022-01-31", "ENT_A")
+    feb = _feat_at(out, "2022-02-28", "ENT_A")
+    assert jan["w7_sector_event_12m"] == pytest.approx(1.0)
+    # February textiles mean is out of the metals window for this company;
+    # its 12m value is the metals mean only (5.0), never 1.0 + 5.0.
+    assert feb["w7_sector_event_12m"] == pytest.approx(5.0)
+    assert feb["w7_sector_event_n12m"] == pytest.approx(1.0)
