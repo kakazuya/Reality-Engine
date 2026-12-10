@@ -306,5 +306,134 @@ class RedoDeferredTests(unittest.TestCase):
             store.con.close()
 
 
+class MuseCodeLaneTests(unittest.TestCase):
+    """T-307: muse-ember-1.1@musecode through a fake `muse` executable (no network, no live store)."""
+
+    def _fake_muse(self, d):
+        script = os.path.join(d, "fake_muse.py")
+        with open(script, "w", encoding="utf-8") as f:
+            f.write(
+                "import json, os, sys\n"
+                "argv = sys.argv[1:]\n"
+                "rec = {'argv': argv}\n"
+                "for flag in ('--image', '--prompt-file'):\n"
+                "    if flag in argv:\n"
+                "        p = argv[argv.index(flag) + 1]\n"
+                "        rec[flag] = {'exists': os.path.exists(p),\n"
+                "                     'size': os.path.getsize(p) if os.path.exists(p) else -1}\n"
+                "        if flag == '--prompt-file' and os.path.exists(p):\n"
+                "            rec[flag]['prompt'] = open(p, encoding='utf-8').read()\n"
+                "calls = os.environ.get('FAKE_MUSE_CALLS', '')\n"
+                "if calls:\n"
+                "    open(calls, 'a', encoding='utf-8').write(json.dumps(rec) + '\\n')\n"
+                "if os.environ.get('FAKE_MUSE_MODE') == 'rlimit':\n"
+                "    sys.stderr.write('muse: Rate limit exceeded. Please retry later.\\n')\n"
+                "    sys.exit(1)\n"
+                "sys.stdout.write('TITLE | Fake Slide\\nRevenue | Q1FY27 | 1,234.5 | Rs Cr\\nPAT | Q1FY27 | 56.7 | Rs Cr\\n')\n"
+            )
+        import sys as _sys
+        from pathlib import Path
+        cmd = Path(d) / "fake_muse.cmd"
+        cmd.write_text(f'@echo off\r\n"{_sys.executable}" "%~dp0fake_muse.py" %*\r\n', encoding="utf-8")
+        return str(cmd)
+
+    def _client(self, store, model):
+        return x.Client(x.SpendLedger(store, margin=1.0, est_usd=0.0), {model: x.AdaptiveLimiter(2, 1, 2, pause=0)})
+
+    def test_entry_and_prompt_version(self):
+        e = x.MODELS["muse-ember-1.1@musecode"]
+        self.assertEqual((e["api"], e["id"], e["transport"], e["price"]),
+                         ("cli", "muse-ember-1.1", "musecode", (0.0, 0.0)))
+        self.assertEqual(e["body"], {"variant": "max"})
+        self.assertEqual(x.PROMPT_VERSION, "9c21c18360")   # prompt/RULES unchanged by the lane
+
+    def test_musecode_exec_transport(self):
+        import base64
+        import json
+        from pathlib import Path
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            store = x.Store(os.path.join(d, "t.db")); m = "muse-ember-1.1@musecode"
+            calls_file = os.path.join(d, "calls.jsonl")
+            env = {"FAKE_MUSE_CALLS": calls_file, "FAKE_MUSE_MODE": "ok"}
+            with mock.patch.object(x, "muse_exe", lambda: self._fake_muse(d)), \
+                    mock.patch.object(x, "OUT_DB", Path(d) / "deck_figures.db"), \
+                    mock.patch.dict(os.environ, env):
+                res = self._client(store, m).read(m, base64.b64encode(b"\xff\xd8\xff").decode(), "PROMPT-TEXT")
+            self.assertEqual([f["value"] for f in res["facts"]], [1234.5, 56.7])
+            rec = json.loads(open(calls_file, encoding="utf-8").readline())
+            self.assertEqual(rec["argv"][:2], ["exec", "--model"])
+            self.assertIn("muse-ember-1.1", rec["argv"])
+            self.assertEqual(rec["argv"][rec["argv"].index("--reasoning-effort") + 1], "max")
+            self.assertTrue(rec["--image"]["exists"]); self.assertGreater(rec["--image"]["size"], 0)
+            self.assertEqual(rec["--prompt-file"]["prompt"], "PROMPT-TEXT")
+            self.assertIn("--no-session-log", rec["argv"])
+            store.con.close()
+
+    def test_musecode_rate_limit_benches_lane_once(self):
+        import base64
+        from pathlib import Path
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            store = x.Store(os.path.join(d, "t.db")); m = "muse-ember-1.1@musecode"
+            calls_file = os.path.join(d, "calls.jsonl")
+            env = {"FAKE_MUSE_CALLS": calls_file, "FAKE_MUSE_MODE": "rlimit"}
+            c = self._client(store, m)
+            with mock.patch.object(x, "muse_exe", lambda: self._fake_muse(d)), \
+                    mock.patch.object(x, "OUT_DB", Path(d) / "deck_figures.db"), \
+                    mock.patch.dict(os.environ, env):
+                with self.assertRaises(x.CapReached):
+                    c.read(m, base64.b64encode(b"\xff\xd8\xff").decode(), "PROMPT-TEXT")
+            self.assertEqual(len(open(calls_file, encoding="utf-8").readlines()), 1)
+            self.assertFalse(c.ledger.has_room(m))
+            store.con.close()
+
+    def test_go_bare_rate_limit_exceeded_benches_without_retries(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = x.Store(os.path.join(d, "t.db")); m = "muse-ember-1.1-free@go"
+            c = x.Client(x.SpendLedger(store, margin=1.0, est_usd=0.0), {m: x.AdaptiveLimiter(5, 1, 5, pause=0)})
+            calls = []
+
+            def post(model, b64, prompt):
+                calls.append(model)
+                return 429, "Rate limit exceeded", None
+
+            c._post = post
+            with self.assertRaises(x.CapReached):
+                c.read(m, "b64", "p")
+            self.assertEqual(calls, [m]); self.assertFalse(c.ledger.has_room(m))
+            store.con.close()
+
+    def test_cli_timeout_benches_lane_without_retries(self):
+        with tempfile.TemporaryDirectory() as d:
+            store = x.Store(os.path.join(d, "t.db")); m = "muse-ember-1.1@musecode"
+            c = x.Client(x.SpendLedger(store, margin=1.0, est_usd=0.0), {m: x.AdaptiveLimiter(5, 1, 5, pause=0)})
+            calls = []
+
+            def post(model, b64, prompt):
+                calls.append(model)
+                return -1, "muse exec timed out", None
+
+            c._post = post
+            with self.assertRaises(x.CapReached):
+                c.read(m, "b64", "p")
+            self.assertEqual(calls, [m]); self.assertFalse(c.ledger.has_room(m))
+            store.con.close()
+
+    def test_musecode_rows_keep_gateway_provenance(self):
+        import json
+        with tempfile.TemporaryDirectory() as d:
+            store = x.Store(os.path.join(d, "t.db")); m = "muse-ember-1.1@musecode"
+            out = "TITLE | Ops\nRevenue | Q1FY27 | 10 | Rs Cr"
+            res = {"readings": {m: {"output": out, "seconds": 1.0, "in_tok": 0, "out_tok": 0, "usd": 0.0,
+                                    "facts": x.parse_facts(out)}},
+                   "final_model": m, "status": "ok", "n_facts": 1}
+            store.save_page(TASK, res)
+            self.assertEqual(store.query("SELECT model, settings FROM outputs"), [(m, json.dumps({"variant": "max"}))])
+            self.assertEqual(store.query("SELECT model, is_final FROM facts"), [(m, 1)])
+            self.assertEqual(store.query("SELECT final_model, prompt_version FROM pages"), [(m, x.PROMPT_VERSION)])
+            store.con.close()
+
+
 if __name__ == "__main__":
     unittest.main()
