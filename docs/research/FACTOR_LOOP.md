@@ -69,7 +69,7 @@ chosen by the caller, and is excluded from the hash.
 | `cash_rule` | `none`, `regime` (NIFTY 500 vs 200-day mean, reuses `_causal_regime_scale_weight`), or `drawdown` (reuses `_causal_dd_brake_scale` at rebalance) |
 | `stop_rule` | Optional `{"pct": ...}` and/or `{"atr_mult": ...}` trailing stop (reuses `_compute_trailing_stop_dist`) |
 | `phase` | `learn`, `check`, or `prove` (one 2021-2025 path, sliced for the verdict); `live` needs `lock_id` |
-| `index_gate`, `breadth_gate`, `dd_brake_daily`, `vol_target`, `sector_cap`, `tax_aware_hold` | Engine v2 daily risk rules, all default off; see "Engine v2" below |
+| `index_gate`, `breadth_gate`, `dd_brake_daily`, `vol_target`, `sector_cap`, `tax_aware_hold` | Engine v2 daily risk rules, all default off; see "Engine v2" below. `index_gate` takes an optional `reentry_sma_days` (int, `< sma_days`) for an asymmetric re-entry; absent/`None` is off and byte-identical |
 | `sleeves` | Engine v4 (T-292), default off (`None`): tuple of `{score, filters, vetoes, n_stocks, weight[, weighting, rank_buffer]}` dicts, weights summing to 1; when set, top-level `score` must be `()` and `n_stocks` must be `None` (top-level filters/vetoes must also be empty); see "Engine v4" below |
 
 ## Money, universe and sizing
@@ -222,12 +222,39 @@ Pending trailing stops still execute first at the open.
 
 | Field | Shape | Semantics |
 |---|---|---|
-| `index_gate` | `{index, sma_days, mode, confirm_days}` | Index is one of `NIFTY 500`, `NIFTY SMALLCAP 250`, `NIFTY MIDCAP 150`, `BSE Sensex`, `BSE 250 SmallCap`, `BSE IPO` (any case accepted in spec). Off after `confirm_days` consecutive closes below the trailing `sma_days` mean (full window required), on again after that many closes at/above it. Off scale: `mode="all_cash"` → 0, `"half"` → 0.5. On re-entry the book is re-bought at the next open into the most recent month-end target weights (stored pre-fold), re-checked at the prior close for ADV ≥ Rs 50 lakh with 15 sessions, price ≥ Rs 10, and no pending stop. |
+| `index_gate` | `{index, sma_days, mode, confirm_days[, reentry_sma_days]}` | Index is one of `NIFTY 500`, `NIFTY SMALLCAP 250`, `NIFTY MIDCAP 150`, `BSE Sensex`, `BSE 250 SmallCap`, `BSE IPO` (any case accepted in spec). Off after `confirm_days` consecutive closes below the trailing `sma_days` mean (full window required), on again after that many closes at/above it — or, when `reentry_sma_days` is set, after that many closes at/above the shorter trailing `reentry_sma_days` mean instead (see the re-entry note below). Off scale: `mode="all_cash"` → 0, `"half"` → 0.5. On re-entry the book is re-bought at the next open into the most recent month-end target weights (stored pre-fold), re-checked at the prior close for ADV ≥ Rs 50 lakh with 15 sessions, price ≥ Rs 10, and no pending stop. |
 | `breadth_gate` | `{sma_days, off_below, on_above, mode}` | Daily share of names (full finite window in the close matrix) closing above their own trailing `sma_days` mean. Off when share `< off_below`, on when `> on_above`, holds state between (hysteresis); `mode` as above. |
 | `dd_brake_daily` | `{start, full, min_scale, power, recover_frac, cooldown_days}` | Daily scale from the existing convex `_causal_dd_brake_scale` on after-tax drawdown from the running peak. At `full` it latches at `min_scale` until drawdown recovers to `(1 - recover_frac)` of the worst latched drawdown or `cooldown_days` sessions pass (first wins), then returns to the convex scale. |
 | `vol_target` | annual vol float, or `{target_vol, lookback}` | Scale `min(1, target_vol / trailing realised vol)`, vol = std of the book's last `lookback` (default 20) daily after-tax NAV returns × √252. 1.0 until 5 returns exist. |
 | `sector_cap` | int or `{max_per_sector}` | At most that many selected names per panel `sector` at a rebalance; unknown sector counts as its own per-name group. Applied inside `_select`, so the fast placebo path sees it too. |
 | `tax_aware_hold` | bool / int days / `{days}` (default True = 30) | At a monthly rebalance, a sell/trim is deferred when the oldest lot is within `days` of the 365-day long-term line, the position gain at the exec price is positive, no stop is pending/triggered, and the name is still in the ranked eligible pool (ADV + price pass at the signal date). Counted in the result. Daily gate/brake sells override the hold. |
+
+Asymmetric re-entry (`index_gate.reentry_sma_days`, optional, default
+off): a whole number with `1 <= reentry_sma_days < sma_days` (bools,
+fractional values such as `50.5` and values `>= sma_days` are refused; a
+whole-number float such as `50.0` is accepted and stored as `50`). The gate turns off exactly as
+above — after `confirm_days` consecutive closes below the trailing
+`sma_days` mean, full window required. Once off, it turns back on after
+`confirm_days` consecutive closes at or above the trailing
+`reentry_sma_days` mean (full window required for that mean, too)
+instead of waiting to clear the `sma_days` mean; a close below the
+re-entry mean resets that count. Confirmation counting restarts at each
+transition, so closes above the re-entry mean seen while the gate was
+still on do not count towards re-entry. There is no latch: while on,
+the off rule above applies unchanged, so a price that stays below the
+`sma_days` mean after a re-entry can turn the gate off again after
+`confirm_days` further closes below it. Timing is the daily rules'
+timing: the state for a day uses closes up to that day only (strictly
+causal, no look-ahead), the legacy/extended warm-up slicing is the same
+slice the `sma_days` gate uses, and the resulting scale trades at the
+next session's open. The key is emitted in `to_dict()` only when set, so
+an absent or explicit-`None` value leaves behaviour, `spec_hash()` and
+`locked_signature()` byte-identical — the locked v1 spec keeps
+`spec_hash` `a4f7ee96ceb7`, `engine_signature` `e451befc97e3ff85` and
+checker `spec_sha256`
+`bf2d6a91c77da1d0800904316124497bed6ea5cfe6cb7b5e2ff82280ccd91759`.
+This is an option for a future version (OBJECTIVE section 2: justified
+on 2021-2025 data only); it changes no locked spec on its own.
 
 Reporting: every result carries `result["v2"]` — days in cash (no
 holdings at close), days cash over half, turnover (traded value / mean
@@ -749,6 +776,7 @@ trials still get a row. Live stores under `reality_engine/data/*.db`
 are not touched; the snapshot is read-only.
 
 ## Fix log
+- 10 Dec 2026 (No-ticket, W3/W5 v2 engine option): optional `index_gate.reentry_sma_days` (int, `< sma_days`, default off) — symmetric off rule, asymmetric re-entry on the shorter mean, next-open timing, counters restart at each transition; key emitted only when set, so locked v1 `spec_hash`/`engine_signature`/checker `spec_sha256` and NAVs are unchanged (see the re-entry note under Engine v2).
 - 10 Dec 2026 (T-304, holdout): `phase="holdout"` (2016-07-29..2020-12-31, 2014-01-01 warm-up starts, verdict restricted to BSE Sensex/BSE IPO with BSE 250 SmallCap information-only) and `reality_engine/research/minimal_panel.py` (2015-2020 month-end grid from `px_daily` alone, own ADV20, no-mcap conviction proof) with insider features built on that grid with and without BSE-shard-only rows. Stored prove hashes/numbers unchanged (identity re-runs to the rupee). See "Holdout 2016-2020" above.
 - 9 Dec 2026 (T-292, engine v4): sleeves (per-sleeve score/filters/vetoes/names, capital split, overlap summed, under-15 fill from the largest sleeve, over-30 trim, combined ADV cap, per-sleeve P&L/overlap/drawdown attribution in result and post-mortem; default off, stored hashes unchanged) and the `target_rev_*`/`target_pat_*` future-column blocklist (`score_*`/`pred_*`/`naive_*` allowed). See "Engine v4" above.
 - 9 Dec 2026 (T-291, engine v3): staged execution at 2% of previous-session traded value with `max_sessions` drop/force-sell, stress phase 2019-07-31..2020-12-31 with opt-in extended warm-up (legacy default reproduces stored trials), `run_rolling` descriptive windows and `expand_variants`/`run_grid_expanded` grid helper. See "Engine v3" above.
