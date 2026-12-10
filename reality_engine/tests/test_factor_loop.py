@@ -570,6 +570,163 @@ def test_gate_hysteresis_and_confirm_units():
     assert states[13] is False and states[14] is True  # 2nd close back above turns on
 
 
+def test_index_gate_reentry_200_50_exact_day():
+    # 200 closes at 100, 20 at 80 (below SMA200 -> off at the 2nd), then 95:
+    # still below SMA200 but above SMA50, so a 50d re-entry turns the gate
+    # back on at index 221 while the plain SMA200 gate stays off until 223.
+    vals = [100.0] * 200 + [80.0] * 20 + [95.0] * 2 + [110.0] * 10
+    old = fl._index_gate_states(vals, 200, 2)
+    new = fl._index_gate_states(vals, 200, 2, reentry_sma_days=50)
+    assert old[200] is True and old[201] is False and new[201] is False
+    assert new[220] is False and new[221] is True
+    sma200_221 = sum(vals[22:222]) / 200
+    sma50_221 = sum(vals[172:222]) / 50
+    assert sma200_221 == pytest.approx(97.95) and vals[221] < sma200_221
+    assert sma50_221 == pytest.approx(91.8) and vals[221] >= sma50_221
+    assert old[221] is False and old[222] is False and old[223] is True
+    assert all(new[221:])
+
+
+def _reentry_index_fn(d, i):
+    import datetime as _dt
+    dd = _dt.date.fromisoformat(d)
+    if dd < _dt.date(2021, 1, 8):
+        return 100.0
+    if dd < _dt.date(2021, 1, 13):
+        return 80.0
+    rises = {_dt.date(2021, 1, 13): 84.0, _dt.date(2021, 1, 14): 88.0,
+             _dt.date(2021, 1, 15): 92.0, _dt.date(2021, 1, 18): 96.0,
+             _dt.date(2021, 1, 19): 100.0, _dt.date(2021, 1, 20): 104.0,
+             _dt.date(2021, 1, 21): 108.0, _dt.date(2021, 1, 22): 112.0}
+    return rises.get(dd, 112.0)
+
+
+def test_index_gate_reentry_turns_on_before_long_sma_clears():
+    # Scaled analogue of the 200/50 unit case on trading days: SMA20 gate
+    # (confirm 2) goes off at the Jan 11 close; the Jan 15 close (92) is the
+    # 2nd close at/above SMA5 (84.8) while still below SMA20 (95.2), so the
+    # re-entry spec buys at the Jan 18 open, the plain spec only at Jan 20.
+    data = _v2_data(price_fn=lambda e, d, i: 100.0, index_fn=_reentry_index_fn)
+    base = {"index": "NIFTY 500", "sma_days": 20, "mode": "all_cash", "confirm_days": 2}
+    outs = {}
+    for label, gate in (("old", dict(base)),
+                        ("new", dict(base, reentry_sma_days=5))):
+        out = fl.run_trial(_spec(index_gate=gate), data,
+                           write_ledger=False, write_postmortem=False)
+        assert out["status"] == "ok", out["error"]
+        outs[label] = out["result"]
+    expected_nav = 1e7 * (0.9985 ** 2) / (1.0015 ** 2)  # constant prices: 1 sell + 1 re-buy
+    for res in outs.values():
+        assert res["nav_after_tax"][-1] == pytest.approx(expected_nav, rel=1e-9)
+        assert res["v2"]["index_gate"]["trades"] == 30
+    new_dates = sorted({e["date"] for e in outs["new"]["v2"]["trade_log"]})
+    old_dates = sorted({e["date"] for e in outs["old"]["v2"]["trade_log"]})
+    assert new_dates == ["2021-01-12", "2021-01-18"]
+    assert old_dates == ["2021-01-12", "2021-01-20"]
+    assert outs["new"]["v2"]["daily_scale"]["2021-01-15"] == 1.0
+    assert outs["old"]["v2"]["daily_scale"]["2021-01-15"] == 0.0
+    assert outs["new"]["v2"]["days_in_cash"] == 4
+    assert outs["old"]["v2"]["days_in_cash"] == 6
+
+
+def test_index_gate_reentry_no_lookahead_from_later_closes():
+    def idx_b(d, i):
+        return 10.0 if d > "2021-01-15" else _reentry_index_fn(d, i)
+    data_a = _v2_data(price_fn=lambda e, d, i: 100.0, index_fn=_reentry_index_fn)
+    data_b = _v2_data(price_fn=lambda e, d, i: 50.0 if d > "2021-01-15" else 100.0,
+                      index_fn=idx_b)
+    gate = {"index": "NIFTY 500", "sma_days": 20, "mode": "all_cash",
+            "confirm_days": 2, "reentry_sma_days": 5}
+    outs = []
+    for data in (data_a, data_b):
+        out = fl.run_trial(_spec(index_gate=gate), data,
+                           write_ledger=False, write_postmortem=False)
+        assert out["status"] == "ok", out["error"]
+        outs.append(out["result"])
+    pa = {d: v for d, v in zip(outs[0]["dates"], outs[0]["nav_after_tax"]) if d <= "2021-01-15"}
+    pb = {d: v for d, v in zip(outs[1]["dates"], outs[1]["nav_after_tax"]) if d <= "2021-01-15"}
+    assert pa.keys() == pb.keys()
+    for d in pa:
+        assert pa[d] == pb[d], d
+    # The Jan 15 close decision (re-entry on) cannot use later closes.
+    assert outs[0]["v2"]["daily_scale"]["2021-01-15"] == 1.0
+    assert outs[1]["v2"]["daily_scale"]["2021-01-15"] == 1.0
+    assert outs[0]["v2"]["daily_scale"]["2021-01-14"] == 0.0
+    assert outs[1]["v2"]["daily_scale"]["2021-01-14"] == 0.0
+    # Unit prefix: changing closes after index 221 changes no earlier state.
+    vals_a = [100.0] * 200 + [80.0] * 20 + [95.0] * 2 + [110.0] * 10
+    vals_b = list(vals_a)
+    vals_b[222:] = [1.0] * (len(vals_b) - 222)
+    sa = fl._index_gate_states(vals_a, 200, 2, reentry_sma_days=50)
+    sb = fl._index_gate_states(vals_b, 200, 2, reentry_sma_days=50)
+    assert sa[:222] == sb[:222] and sa[221] is True and sb[221] is True
+    assert sa[222:] != sb[222:]  # the later change does bite, later only
+
+
+def test_reentry_sma_days_validation_and_serialisation():
+    gate = {"index": "NIFTY 500", "sma_days": 200, "mode": "all_cash", "confirm_days": 1}
+    plain = _spec(index_gate=dict(gate))
+    assert "reentry_sma_days" not in plain.index_gate
+    assert "reentry_sma_days" not in plain.to_dict()["index_gate"]
+    none_gate = _spec(index_gate=dict(gate, reentry_sma_days=None))
+    assert none_gate.index_gate == plain.index_gate
+    assert none_gate.spec_hash() == plain.spec_hash()
+    assert fl.locked_signature(none_gate) == fl.locked_signature(plain)
+    with_re = _spec(index_gate=dict(gate, reentry_sma_days=50))
+    assert with_re.index_gate["reentry_sma_days"] == 50
+    assert with_re.to_dict()["index_gate"]["reentry_sma_days"] == 50
+    rt = fl.TrialSpec.from_dict(json.loads(json.dumps(with_re.to_dict())))
+    assert rt.index_gate == with_re.index_gate and rt.spec_hash() == with_re.spec_hash()
+    assert fl.locked_signature(rt) == fl.locked_signature(with_re)
+    assert with_re.spec_hash() != plain.spec_hash()
+    assert fl.locked_signature(with_re) != fl.locked_signature(plain)
+    for bad in (200, 250, 0, -5, True, 50.5, "50"):
+        with pytest.raises(ValueError, match="reentry_sma_days"):
+            _spec(index_gate=dict(gate, reentry_sma_days=bad))
+    with pytest.raises(ValueError, match="reentry_sma_days"):
+        fl._index_gate_states([100.0] * 10, 5, 1, reentry_sma_days=5)
+
+
+def test_reentry_absent_keeps_v1_hashes_and_identical_nav():
+    # In-code reconstruction of the v1 locked economics (locked_signature
+    # excludes hypothesis/expected/phase, so text need not match here).
+    body = dict(
+        hypothesis="v1 body", expected="v1 body",
+        score=(("buy_to_prior_holding_3m", 1, 1.0),), n_stocks=20,
+        weighting="equal", phase="prove", cash_rule="none",
+        index_gate={"index": "NIFTY 500", "sma_days": 200, "mode": "all_cash",
+                    "confirm_days": 1},
+        execution={"participation": 0.02, "max_sessions": 10},
+    )
+    assert fl.locked_signature(fl.TrialSpec(**body)) == "e451befc97e3ff85"
+    v1_path = Path("D:/RealityEngine/w3/specs/v1_final_20261211_single.json")
+    if v1_path.exists():
+        raw = json.loads(v1_path.read_text(encoding="utf-8"))
+        item = raw[0] if isinstance(raw, list) else (
+            raw["specs"][0] if isinstance(raw, dict) and "specs" in raw else raw)
+        spec = fl.TrialSpec.from_dict(dict(item))
+        assert "reentry_sma_days" not in spec.index_gate
+        assert spec.spec_hash() == "a4f7ee96ceb7"
+        assert fl.locked_signature(spec) == "e451befc97e3ff85"
+        from reality_engine.research import strategy_check as sc
+        assert sc.spec_sha256(sc.parse_spec(item)) == (
+            "bf2d6a91c77da1d0800904316124497bed6ea5cfe6cb7b5e2ff82280ccd91759")
+        spec_none = fl.TrialSpec.from_dict(
+            dict(item, index_gate=dict(item["index_gate"], reentry_sma_days=None)))
+        assert spec_none.spec_hash() == spec.spec_hash()
+        assert fl.locked_signature(spec_none) == fl.locked_signature(spec)
+    # Absent key -> byte-identical NAV path on the synthetic book.
+    data = _v2_data(price_fn=lambda e, d, i: 100.0, index_fn=_reentry_index_fn)
+    gate = {"index": "NIFTY 500", "sma_days": 20, "mode": "all_cash", "confirm_days": 2}
+    navs = []
+    for g in (dict(gate), dict(gate, reentry_sma_days=None)):
+        out = fl.run_trial(_spec(index_gate=g), data,
+                           write_ledger=False, write_postmortem=False)
+        assert out["status"] == "ok", out["error"]
+        navs.append(out["result"]["nav_after_tax"])
+    assert navs[0] == navs[1]
+
+
 def test_breadth_gate_turns_off_after_fall():
     def px(ent, d, i):
         if d < "2021-03-01":

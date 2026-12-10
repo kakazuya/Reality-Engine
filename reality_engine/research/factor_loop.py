@@ -246,9 +246,11 @@ def _norm_index_gate(v: Any) -> Optional[Dict[str, Any]]:
         return None
     if not isinstance(v, Mapping):
         raise ValueError(f"index_gate must be a dict or None, got {v!r}")
-    bad = set(v) - {"index", "sma_days", "mode", "confirm_days"}
+    bad = set(v) - {"index", "sma_days", "mode", "confirm_days", "reentry_sma_days"}
     if bad:
-        raise ValueError(f"index_gate keys must be index/sma_days/mode/confirm_days, got {sorted(bad)}")
+        raise ValueError(
+            "index_gate keys must be index/sma_days/mode/confirm_days/reentry_sma_days, "
+            f"got {sorted(bad)}")
     if "index" not in v:
         raise ValueError("index_gate needs index")
     mode = str(v.get("mode", "all_cash")).strip().lower()
@@ -258,8 +260,32 @@ def _norm_index_gate(v: Any) -> Optional[Dict[str, Any]]:
     confirm = int(v.get("confirm_days", 1))
     if sma < 1 or confirm < 1:
         raise ValueError("index_gate sma_days and confirm_days must be >= 1")
-    return {"index": _canon_index_name(v["index"]), "sma_days": sma,
-            "mode": mode, "confirm_days": confirm}
+    # Optional asymmetric re-entry (default off): when set, the gate turns
+    # back on after confirm_days closes at/above the shorter reentry mean
+    # instead of the sma_days mean. Absent/None emits no key, so stored
+    # spec hashes and engine signatures are unchanged.
+    reentry_raw = v.get("reentry_sma_days", None)
+    reentry = None
+    if reentry_raw is not None:
+        if isinstance(reentry_raw, bool):
+            raise ValueError(f"index_gate reentry_sma_days must be an int, got {reentry_raw!r}")
+        try:
+            reentry = int(reentry_raw)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                f"index_gate reentry_sma_days must be an int, got {reentry_raw!r}") from exc
+        if reentry != reentry_raw:
+            raise ValueError(
+                f"index_gate reentry_sma_days must be an int, got {reentry_raw!r}")
+        if not (1 <= reentry < sma):
+            raise ValueError(
+                f"index_gate reentry_sma_days must satisfy 1 <= reentry_sma_days < sma_days "
+                f"({sma}), got {reentry}")
+    out: Dict[str, Any] = {"index": _canon_index_name(v["index"]), "sma_days": sma,
+                            "mode": mode, "confirm_days": confirm}
+    if reentry is not None:
+        out["reentry_sma_days"] = reentry
+    return out
 
 
 def _norm_breadth_gate(v: Any) -> Optional[Dict[str, Any]]:
@@ -512,30 +538,68 @@ def _norm_v4_fields(spec: Any) -> None:
                     f"({s['n_stocks']}), got {eff}")
 
 
-def _index_gate_states(vals: Sequence[float], sma_days: int, confirm_days: int) -> List[bool]:
+def _index_gate_states(
+    vals: Sequence[float], sma_days: int, confirm_days: int,
+    reentry_sma_days: Optional[int] = None,
+) -> List[bool]:
     """Daily on/off state from closes only (causal): off after ``confirm_days``
     consecutive closes below the trailing ``sma_days`` mean (full window
-    required), on again after that many closes at/above it. Starts on."""
+    required), on again after that many closes at/above it. Starts on.
+
+    ``reentry_sma_days`` (optional, default off): once off, the gate turns
+    back on after ``confirm_days`` consecutive closes at/above the trailing
+    ``reentry_sma_days`` mean (full window required) instead of waiting to
+    clear the ``sma_days`` mean. The off transition is unchanged, counters
+    restart on every transition, and state for day ``i`` uses closes up to
+    ``i`` only. With it absent/None the output is identical to before.
+    """
     w, k = int(sma_days), int(confirm_days)
+    rw = None if reentry_sma_days is None else int(reentry_sma_days)
+    if w < 1 or k < 1:
+        raise ValueError("index_gate sma_days and confirm_days must be >= 1")
+    if rw is not None and not (1 <= rw < w):
+        raise ValueError(
+            f"index_gate reentry_sma_days must satisfy 1 <= reentry_sma_days < sma_days "
+            f"({w}), got {rw}")
     arr = np.asarray(vals, dtype=np.float64)
     on = True
     below = above = 0
     out: List[bool] = []
     for i in range(len(arr)):
         v = float(arr[i])
-        if i + 1 >= w and math.isfinite(v):
-            win = arr[i - w + 1:i + 1]
-            if bool(np.all(np.isfinite(win))):
-                if v >= float(np.mean(win)):
-                    above += 1
-                    below = 0
-                    if above >= k:
-                        on = True
-                else:
-                    below += 1
-                    above = 0
-                    if below >= k:
-                        on = False
+        if math.isfinite(v):
+            if on:
+                # Off transition only: consecutive closes below the long mean.
+                if i + 1 >= w:
+                    win = arr[i - w + 1:i + 1]
+                    if bool(np.all(np.isfinite(win))):
+                        if v >= float(np.mean(win)):
+                            above += 1
+                            below = 0
+                        else:
+                            below += 1
+                            above = 0
+                            if below >= k:
+                                on = False
+                                below = above = 0
+            else:
+                # On transition: long mean by default, short re-entry mean
+                # when reentry_sma_days is set. Counting restarts here, so
+                # closes that were above the short mean while still on do
+                # not count towards re-entry.
+                rw_eff = rw if rw is not None else w
+                if i + 1 >= rw_eff:
+                    win = arr[i - rw_eff + 1:i + 1]
+                    if bool(np.all(np.isfinite(win))):
+                        if v >= float(np.mean(win)):
+                            above += 1
+                            below = 0
+                            if above >= k:
+                                on = True
+                                below = above = 0
+                        else:
+                            above = 0
+                            below += 1
         out.append(on)
     return out
 
@@ -684,7 +748,7 @@ class TrialSpec:
     dd_brake_min_scale: float = 0.10
     dd_brake_power: float = 1.5
     # Engine v2 (T-289), all default off (None); see docs "Engine v2".
-    index_gate: Optional[Dict[str, Any]] = None  # {index, sma_days, mode, confirm_days}
+    index_gate: Optional[Dict[str, Any]] = None  # {index, sma_days, mode, confirm_days[, reentry_sma_days]}
     breadth_gate: Optional[Dict[str, Any]] = None  # {sma_days, off_below, on_above, mode}
     dd_brake_daily: Optional[Dict[str, Any]] = None  # {start, full, min_scale, power, recover_frac, cooldown_days}
     vol_target: Optional[Any] = None  # annual vol float or {target_vol, lookback}
@@ -767,7 +831,9 @@ class TrialSpec:
         """Stable 12-hex hash over every economic field (trial_id excluded).
 
         Unset engine-v2/v3/v4 fields are dropped so pre-v2/v3 specs keep their
-        stored hashes (regression anchor for W3-0013/W3-0040).
+        stored hashes (regression anchor for W3-0013/W3-0040). The optional
+        ``index_gate.reentry_sma_days`` key is emitted only when set (see
+        ``_norm_index_gate``), so specs without it hash exactly as before.
         """
         payload = self.to_dict()
         payload.pop("trial_id", None)
@@ -2046,9 +2112,11 @@ def _run_book(
     if spec.index_gate:
         _vals = align_index_to_days(
             _index_series_for(data, str(spec.index_gate["index"])), ctx.all_days)
+        _reentry = spec.index_gate.get("reentry_sma_days")
         if extended_warmup:
             _states = _index_gate_states(
-                _vals, int(spec.index_gate["sma_days"]), int(spec.index_gate["confirm_days"]))
+                _vals, int(spec.index_gate["sma_days"]), int(spec.index_gate["confirm_days"]),
+                int(_reentry) if _reentry is not None else None)
         else:
             # Legacy warm-up: the SMA window counts only sessions from
             # LEGACY_MARKET_START, as with the original 2020-09-01 cache, even
@@ -2057,7 +2125,8 @@ def _run_book(
             _pos0 = bisect.bisect_left(ctx.all_days, LEGACY_MARKET_START)
             _states = [True] * _pos0 + _index_gate_states(
                 _vals[_pos0:], int(spec.index_gate["sma_days"]),
-                int(spec.index_gate["confirm_days"]))
+                int(spec.index_gate["confirm_days"]),
+                int(_reentry) if _reentry is not None else None)
         index_on_by_day = dict(zip(ctx.all_days, _states))
     breadth_share_by_day: Dict[str, float] = {}
     if spec.breadth_gate:
@@ -3582,7 +3651,9 @@ def locked_signature(spec: TrialSpec) -> str:
 
     A lock record stores it as ``engine_signature``; the 2026 guard refuses
     any live spec whose signature differs, so the strategy that runs blind
-    is the strategy that was locked.
+    is the strategy that was locked. ``index_gate.reentry_sma_days`` is an
+    economic field inside the gate dict and is present in the payload only
+    when set on the spec, so unlocked/unset specs keep their signature.
     """
     payload = spec.to_dict()
     for k in LOCK_SIGNATURE_EXCLUDE:
