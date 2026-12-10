@@ -240,3 +240,19 @@ Sorted by worst fall (prove 2021-25, after cost and tax). Bar: worst fall no dee
 - No v2 candidate beats locked v1 on the 2021-25 tests; nothing replaces v1, and no new 2026 look is due.
 - The forecaster needs to rank better in 2024-25, and its top picks need to stop changing when the data is corrected; this is W2's stability task (averaged refits, history from 2016, top-pick churn), now under way. When W2 delivers, re-test once: the W3-0214 book with E1 vol targeting (the only lever that met the drawdown bar), decided on 2021-23 and checked on 2024-25 and the 2016-20 holdout.
 - Placebo evidence (N=1000, `D:/RealityEngine/w3/placebo_2026-12-10_laptop/`): v1 and the five earlier candidates all sit at about the 97th percentile of their shuffled-date nulls (p about 0.03), a conservative bound because a price-data defect (delisted DHFL joined to Piramal Finance under one entity, `price_anomalies_truth_2026-12-11.csv`) inflates the null's upper tail; W1 owns that fix.
+
+## Plan 8 (pre-registered 10 Dec 2026, before any run): growth the price does not yet reflect
+
+Why: the W2 forecaster still ranks future growth well in 2024-25 (rank IC about 0.59 for 2-quarter revenue), yet its top picks earned only +9% to +15% a year there (Synthesis 7). Accurate forecasts that do not pay suggest the market already prices the expected growth, so the edge to test is the part of growth the price has not yet absorbed.
+
+Features (file `D:/RealityEngine/w3/features/growth_vs_price_features_20261210.parquet`, built from W2 predictions `D:/RealityEngine/forecaster/2026-12-10/` (expanding-window monthly refits, out of sample) and panel `panel_2026-12-11`; 99,281 rows, no duplicate keys):
+- **R1 forecast revision** `r1_rev2q_revision` = `pred_rev_2q` at this month-end minus `pred_rev_2q` at the previous month-end for the same company (only when the two are 25-35 days apart). Higher = newly upgraded. Median 1,057 names a month in 2021-25.
+- **R2 growth against price** `r2_growth_per_pe` = `pred_pat_4q` / trailing `pe_ratio` (panel, same month-end); loss-makers (P/E <= 0) and non-positive profit forecasts are dropped. Higher = more forecast profit growth per unit of price. Median 782 names.
+- **R3 surprise against the forecaster** `r3_rev2q_surprise_rank` = percentile rank of the realised 2-quarter revenue growth (`target_rev_2q`) minus the percentile rank of the forecaster's own earlier prediction (`pred_rev_2q`), both ranked within the prediction month; one value per company and realised window (the earliest prediction for that window); usable from the first month-end strictly after the window's results date (`known_date_2q`) for at most 92 days. Ranks, not raw growth, because the forecaster is trained on ranks and raw targets have extreme outliers. Median 824 names; 0 rows used before their results date.
+
+Trials (all on `truth_2026-12-11`, `panel_2026-12-11`; decided on learn 2021-23, checked on 2024-25; judged against all five indices and the Sensex's -16.4% worst fall):
+1. Each of R1, R2, R3 in isolation: top 20 by the feature, equal weight, monthly, NIFTY 500 200-day all-cash gate, orders staged at 2% (same frame as v1); no tilt, veto or sleeve.
+2. The best of the three, chosen by a rule fixed now: the highest learn-window Sharpe among those that beat all five indices in learn; if none does, the highest learn Sharpe. That book is then run once with E1's volatility targeting (`vol_target` 0.1735, lookback 60, at most 100% invested).
+3. For every trial, log the decay ratio = 2024-25 CAGR / 2021-23 CAGR (level-of-growth books: about 0.3; v1: 0.48).
+4. The 2016-2020 holdout is run when W2 extends predictions back to 2016 (not possible now: predictions start 2021-01).
+No parameter is changed after a run; no sweeps.
