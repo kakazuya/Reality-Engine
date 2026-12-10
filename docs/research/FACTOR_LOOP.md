@@ -71,6 +71,7 @@ chosen by the caller, and is excluded from the hash.
 | `phase` | `learn`, `check`, or `prove` (one 2021-2025 path, sliced for the verdict); `live` needs `lock_id` |
 | `index_gate`, `breadth_gate`, `dd_brake_daily`, `vol_target`, `sector_cap`, `tax_aware_hold` | Engine v2 daily risk rules, all default off; see "Engine v2" below. `index_gate` takes an optional `reentry_sma_days` (int, `< sma_days`) for an asymmetric re-entry; absent/`None` is off and byte-identical |
 | `sleeves` | Engine v4 (T-292), default off (`None`): tuple of `{score, filters, vetoes, n_stocks, weight[, weighting, rank_buffer]}` dicts, weights summing to 1; when set, top-level `score` must be `()` and `n_stocks` must be `None` (top-level filters/vetoes must also be empty); see "Engine v4" below |
+| `corr_skip` | W3/W5 v2 engine option, default off (`None`, dropped from `spec_hash()`/`locked_signature()`): `{lookback, max_mean_corr, min_obs}` (missing keys default to 60 / 0.5 / 40); correlation-aware selection inside `_select` (and per sleeve), see "corr_skip" below |
 
 ## Money, universe and sizing
 
@@ -570,6 +571,85 @@ sits between insider-only (+30.3%) and forecaster-only (+39.9%) and
 drawdown between theirs (−14.4% / −18.1%) — diversification is partial,
 not a free lunch.
 
+## corr_skip: correlation-aware selection (W3/W5 v2 engine option)
+
+`corr_skip` is **default off** (`None`): unset, it is dropped from
+`spec_hash()` and `locked_signature()`, builds no returns matrix and
+changes no selection, NAV, ledger row or locked signature — the locked
+v1 spec keeps `spec_hash` `a4f7ee96ceb7`, `engine_signature`
+`e451befc97e3ff85` and checker `spec_sha256`
+`bf2d6a91c77da1d0800904316124497bed6ea5cfe6cb7b5e2ff82280ccd91759`
+(`strategy_check verify D:/RealityEngine/w3/locks/v1.json` PASS). When
+set it must be a dict; missing keys take the defaults
+`{"lookback": 60, "max_mean_corr": 0.5, "min_obs": 40}`. Validation:
+`lookback` an int ≥ 20 (a whole-number float such as `60.0` is stored as
+an int), `0 < max_mean_corr < 1`, `min_obs` an int with
+`10 ≤ min_obs ≤ lookback`; unknown keys, bools and non-dict values are
+refused.
+
+Exact rule (applied at every monthly selection, inside `_select`, so
+the fast cost-only placebo path sees it exactly as it sees
+`sector_cap`):
+
+1. Walk the ranked eligible stream in order (with `rank_buffer`, the
+   retained-then-fresh stream `_select` already uses), after the usual
+   veto / ADV ≥ Rs 50 lakh (15 sessions) / price ≥ Rs 10 tests.
+2. For a candidate, compute the **mean** of the pairwise Pearson
+   correlations of daily close-to-close returns (`ctx.close_mat`,
+   total-return close) over the last `lookback` return observations up
+   to and including the signal date, against each name **already
+   selected in this same selection**. The first name is never skipped.
+3. If that mean **exceeds** `max_mean_corr`, the candidate is skipped
+   and its slot backfills from the next ranked name.
+4. A pair with fewer than `min_obs` overlapping valid returns (both
+   names finite on the same sessions), or with zero variance on the
+   overlap, is left out of the mean; a candidate with no valid pair is
+   not skipped.
+5. Strictly causal: only closes on or before the signal date are read.
+
+Ordering and sleeves:
+
+- With `sector_cap`: the sector cap is checked **first**, correlation
+  second. In a plain (non-sleeve) book, and in the under-15 fill, a name
+  skipped by either rule backfills and consumes neither a book slot nor
+  a sector slot (sector counts count selected names only). In sleeves
+  (engine v4) the per-sleeve eligible stream (`_sleeve_eligible_stream`)
+  applies the sector cap BEFORE the correlation walk, so a corr-skipped
+  name does use up that sleeve's sector quota, and same-sector names
+  beyond the quota never enter the sleeve's list; the merged-book sector
+  cap still counts selected names only.
+- With sleeves (engine v4): the rule applies **within each sleeve's
+  own selection only** — while building a sleeve's membership, a
+  candidate is compared with names already chosen in that sleeve,
+  never with other sleeves' names, so a name skipped in one sleeve may
+  still be chosen by another. The per-sleeve sector cap in the
+  eligible stream is checked first, then correlation; the merged-book
+  sector cap still applies afterwards, and the under-15 fill checks
+  correlation against the filler sleeve's current membership (sector
+  cap first there too).
+
+Reporting: the selection diagnostics carry `corr_skipped` and
+`corr_skipped_names`; the trial result aggregates them as
+`result["counts"]["corr_skipped"]` and
+`result["corr_skip"] = {enabled, config, skipped, skipped_names}` for
+the whole run. No new ledger column is written.
+
+Performance: daily returns are precomputed from `ctx.close_mat` **once**
+per `EngineData` (lazily, on the first corr-enabled selection, then
+cached and reused by every rebalance and placebo draw; default-off
+specs build nothing). Measured on this machine (synthetic):
+`_close_returns` on a 2000 × 1250 close matrix took 107 ms (median of
+3); one candidate-vs-14-selected mean-correlation call took 195 µs
+(lookback 20, median of 200); a 20-name synthetic trial took 151 ms
+with `corr_skip` vs 156 ms without (`placebo_draws=0`, median of 3 —
+no measurable overhead at that size), and 279 ms with the default 20
+placebo draws. On a 60-rebalance 2021-2025 run the added cost is the
+one-off matrix build plus one pairwise computation per candidate that
+passes the ADV/price/sector tests before the book fills (15 chosen
+plus any skips per month), so it is expected to add well under a
+second to the ~5 s run unless the threshold skips very large numbers
+of candidates.
+
 ## Holdout 2016-2020 (T-304)
 
 The locked v1 candidate (conviction insider buying
@@ -767,6 +847,16 @@ target weights, a one-sleeve spec equal to the plain spec numerically,
 hand-computed sleeve P&L attribution on the synthetic winner, and the
 `target_rev_*`/`target_pat_*` blocklist against the real
 `predictions.parquet` column list (`score_*`/`pred_*`/`naive_*` allowed);
+`corr_skip` hand checks — an identical-returns candidate (correlation
+exactly 1) is skipped and the next ranked name backfills (exact held
+names, direct `_select` and full run), closes after the signal date
+change no selection, a pair under `min_obs` overlaps is left out of
+the mean (taken at `min_obs` 15, skipped at 10 on the same 12-overlap
+data), absent/`None` keeps the v1 hashes
+(`a4f7ee96ceb7` / `e451befc97e3ff85`) and a byte-identical NAV,
+sector-cap-before-correlation slot accounting, per-sleeve application
+(a name skipped in sleeve A is still held via sleeve B), and the
+per-run skip count/names in `result["counts"]`/`result["corr_skip"]`;
 the engine ADV test needs
 15 sessions while the shared helper stays at 5; the 2026 guard refuses
 without a lock record; ledger appends allocate W3 ids atomically,
@@ -776,6 +866,7 @@ trials still get a row. Live stores under `reality_engine/data/*.db`
 are not touched; the snapshot is read-only.
 
 ## Fix log
+- 10 Dec 2026 (No-ticket, W3/W5 v2 engine option): optional `corr_skip` correlation-aware selection (`{lookback, max_mean_corr, min_obs}`, defaults 60 / 0.5 / 40; default off, dropped from both hashes when unset, so locked v1 `spec_hash`/`engine_signature`/checker `spec_sha256` and NAVs are unchanged) — mean pairwise return correlation vs already-selected names in `_select`, sector cap first, per-sleeve application with sleeves, skip counts reported in the result (see "corr_skip" above).
 - 10 Dec 2026 (No-ticket, W3/W5 v2 engine option): optional `index_gate.reentry_sma_days` (int, `< sma_days`, default off) — symmetric off rule, asymmetric re-entry on the shorter mean, next-open timing, counters restart at each transition; key emitted only when set, so locked v1 `spec_hash`/`engine_signature`/checker `spec_sha256` and NAVs are unchanged (see the re-entry note under Engine v2).
 - 10 Dec 2026 (T-304, holdout): `phase="holdout"` (2016-07-29..2020-12-31, 2014-01-01 warm-up starts, verdict restricted to BSE Sensex/BSE IPO with BSE 250 SmallCap information-only) and `reality_engine/research/minimal_panel.py` (2015-2020 month-end grid from `px_daily` alone, own ADV20, no-mcap conviction proof) with insider features built on that grid with and without BSE-shard-only rows. Stored prove hashes/numbers unchanged (identity re-runs to the rupee). See "Holdout 2016-2020" above.
 - 9 Dec 2026 (T-292, engine v4): sleeves (per-sleeve score/filters/vetoes/names, capital split, overlap summed, under-15 fill from the largest sleeve, over-30 trim, combined ADV cap, per-sleeve P&L/overlap/drawdown attribution in result and post-mortem; default off, stored hashes unchanged) and the `target_rev_*`/`target_pat_*` future-column blocklist (`score_*`/`pred_*`/`naive_*` allowed). See "Engine v4" above.

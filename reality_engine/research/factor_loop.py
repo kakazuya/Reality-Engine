@@ -538,6 +538,54 @@ def _norm_v4_fields(spec: Any) -> None:
                     f"({s['n_stocks']}), got {eff}")
 
 
+# --------------------------------------------------------------------------- #
+# corr_skip spec normaliser (W3/W5 v2 engine option, default off)
+# --------------------------------------------------------------------------- #
+CORR_SKIP_SPEC_FIELDS: Tuple[str, ...] = ("corr_skip",)
+CORR_SKIP_DEFAULTS: Dict[str, Any] = {"lookback": 60, "max_mean_corr": 0.5, "min_obs": 40}
+
+
+def _corr_skip_int(v: Any, key: str) -> int:
+    if isinstance(v, bool):
+        raise ValueError(f"corr_skip {key} must be an int, got {v!r}")
+    if isinstance(v, int):
+        return int(v)
+    if isinstance(v, float) and math.isfinite(v) and float(v).is_integer():
+        return int(v)
+    raise ValueError(f"corr_skip {key} must be an int, got {v!r}")
+
+
+def _norm_corr_skip(v: Any) -> Optional[Dict[str, Any]]:
+    """``{"lookback": 60, "max_mean_corr": 0.5, "min_obs": 40}`` or None (off)."""
+    if v is None:
+        return None
+    if not isinstance(v, Mapping):
+        raise ValueError(f"corr_skip must be a dict or None, got {v!r}")
+    bad = set(v) - {"lookback", "max_mean_corr", "min_obs"}
+    if bad:
+        raise ValueError(
+            f"corr_skip keys must be lookback/max_mean_corr/min_obs, got {sorted(bad)}")
+    lookback = _corr_skip_int(v.get("lookback", CORR_SKIP_DEFAULTS["lookback"]), "lookback")
+    min_obs = _corr_skip_int(v.get("min_obs", CORR_SKIP_DEFAULTS["min_obs"]), "min_obs")
+    raw_max = v.get("max_mean_corr", CORR_SKIP_DEFAULTS["max_mean_corr"])
+    if isinstance(raw_max, bool) or not isinstance(raw_max, (int, float)):
+        raise ValueError(f"corr_skip max_mean_corr must be a float, got {raw_max!r}")
+    max_mean_corr = float(raw_max)
+    if lookback < 20:
+        raise ValueError(f"corr_skip lookback must be >= 20, got {lookback}")
+    if not (math.isfinite(max_mean_corr) and 0.0 < max_mean_corr < 1.0):
+        raise ValueError(
+            f"corr_skip max_mean_corr must satisfy 0 < max_mean_corr < 1, got {max_mean_corr!r}")
+    if not (10 <= min_obs <= lookback):
+        raise ValueError(
+            f"corr_skip min_obs must satisfy 10 <= min_obs <= lookback ({lookback}), got {min_obs}")
+    return {"lookback": lookback, "max_mean_corr": max_mean_corr, "min_obs": min_obs}
+
+
+def _norm_corr_skip_field(spec: Any) -> None:
+    object.__setattr__(spec, "corr_skip", _norm_corr_skip(getattr(spec, "corr_skip", None)))
+
+
 def _index_gate_states(
     vals: Sequence[float], sma_days: int, confirm_days: int,
     reentry_sma_days: Optional[int] = None,
@@ -761,6 +809,9 @@ class TrialSpec:
     # {score, filters, vetoes, n_stocks, weight[, weighting, rank_buffer]}.
     # When set, top-level score must be () and n_stocks must be None.
     sleeves: Optional[Tuple[Dict[str, Any], ...]] = None
+    # Correlation-aware selection (W3/W5 v2 option), default off (None):
+    # {lookback, max_mean_corr, min_obs}; see _norm_corr_skip / _select.
+    corr_skip: Optional[Dict[str, Any]] = None
     trial_id: Optional[str] = None
 
     def __post_init__(self) -> None:
@@ -818,6 +869,7 @@ class TrialSpec:
                     raise ValueError(f"{name} op must be one of {_FILTER_OPS} or 'in', got {r['op']!r}")
         _norm_v2_fields(self)  # validate + canonicalise; raises on bad v2 specs
         _norm_v3_fields(self)  # validate + canonicalise; raises on bad v3 specs
+        _norm_corr_skip_field(self)  # validate + canonicalise; raises on bad corr_skip specs
 
     @property
     def book_weights(self) -> Tuple[float, ...]:
@@ -846,6 +898,8 @@ class TrialSpec:
             payload.pop("sleeves", None)
         if not payload.get("extended_warmup"):
             payload.pop("extended_warmup", None)
+        if payload.get("corr_skip") is None:
+            payload.pop("corr_skip", None)
         blob = json.dumps(payload, sort_keys=True, default=str)
         return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:12]
 
@@ -1305,6 +1359,11 @@ class EngineData:
     # held in the snapshot), aligned to ctx rows/days. Engine v3 staged
     # execution caps a session's slice by the PREVIOUS session's value.
     value_mat: Optional[np.ndarray] = None
+    # Lazily precomputed daily close-to-close returns from ctx.close_mat
+    # (tr_close), aligned to ctx rows/days; built once on the first
+    # corr_skip selection and reused after. None until then (default off
+    # paths never build it).
+    corr_ret_mat: Optional[np.ndarray] = None
 
     @property
     def all_days(self) -> List[str]:
@@ -1634,6 +1693,132 @@ def _raw_at_signal(data: EngineData, ent: str, s_date: str) -> Optional[float]:
     return v if v == v else None
 
 
+def _close_returns(close_mat: Any) -> np.ndarray:
+    """Daily close-to-close returns from a close matrix (NaN where invalid).
+
+    ``ret[:, t] = close[:, t] / close[:, t-1] - 1`` where both closes are
+    finite and > 0, else NaN. Column 0 is NaN (no previous close).
+    """
+    close = np.asarray(close_mat, dtype=np.float64)
+    ret = np.full(close.shape, np.nan, dtype=np.float64)
+    if close.ndim != 2 or close.shape[0] == 0 or close.shape[1] < 2:
+        return ret
+    prev = close[:, :-1]
+    cur = close[:, 1:]
+    valid = np.isfinite(prev) & np.isfinite(cur) & (prev > 0.0) & (cur > 0.0)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        ret[:, 1:] = np.where(valid, cur / np.where(valid, prev, 1.0) - 1.0, np.nan)
+    return ret
+
+
+def _corr_returns_matrix(data: EngineData) -> Optional[np.ndarray]:
+    """Precomputed close-to-close returns for ``data`` (built once, cached).
+
+    Returns are from ``ctx.close_mat`` (total-return close ``tr_close``),
+    aligned to ``ctx`` rows/days. The matrix is built lazily on the first
+    corr_skip selection and stored on the EngineData, so a run pays the
+    build once, not once per rebalance, and default-off specs pay nothing.
+    """
+    ctx = getattr(data, "ctx", None)
+    close = getattr(ctx, "close_mat", None)
+    if close is None:
+        return None
+    close_arr = np.asarray(close, dtype=np.float64)
+    cached = getattr(data, "corr_ret_mat", None)
+    if cached is not None and np.asarray(cached).shape == close_arr.shape:
+        return cached
+    ret = _close_returns(close_arr)
+    try:
+        data.corr_ret_mat = ret  # type: ignore[attr-defined]
+    except Exception:
+        pass
+    return ret
+
+
+def _mean_pairwise_corr_with_selected(
+    data: EngineData,
+    ent: str,
+    selected: Sequence[str],
+    s_date: str,
+    corr_cfg: Mapping[str, Any],
+    ret_mat: Optional[np.ndarray] = None,
+) -> Optional[float]:
+    """Mean pairwise Pearson correlation of candidate vs already-selected names.
+
+    Daily close-to-close returns over the last ``lookback`` return
+    observations up to and including the signal date (strictly causal:
+    closes after ``s_date`` are never read). A pair with fewer than
+    ``min_obs`` overlapping valid returns, or with zero variance on the
+    overlap, is left out of the mean; returns None when no valid pair
+    remains (the caller then never skips the candidate).
+    """
+    if not selected:
+        return None
+    ctx = getattr(data, "ctx", None)
+    if ctx is None:
+        return None
+    ent_to_idx = getattr(ctx, "ent_to_idx", {}) or {}
+    ei = ent_to_idx.get(ent)
+    if ei is None:
+        return None
+    sel_idx = [ent_to_idx[e] for e in selected if e in ent_to_idx]
+    if not sel_idx:
+        return None
+    all_days = list(getattr(ctx, "all_days", []) or [])
+    pos = bisect.bisect_right(all_days, str(s_date)[:10]) - 1
+    if pos < 1:
+        return None
+    if ret_mat is None:
+        ret_mat = _corr_returns_matrix(data)
+    if ret_mat is None or ret_mat.ndim != 2:
+        return None
+    lookback = int(corr_cfg["lookback"])
+    min_obs = int(corr_cfg["min_obs"])
+    lo = max(1, pos - lookback + 1)
+    cand = np.asarray(ret_mat[ei, lo:pos + 1], dtype=np.float64)
+    sel = np.asarray(ret_mat[sel_idx, lo:pos + 1], dtype=np.float64)
+    if cand.size == 0 or sel.size == 0:
+        return None
+    mask = np.isfinite(sel) & np.isfinite(cand)[None, :]
+    counts = mask.sum(axis=1)
+    if not bool(np.any(counts >= min_obs)):
+        return None
+    x = np.where(mask, cand[None, :], 0.0)
+    y = np.where(mask, sel, 0.0)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        n = counts.astype(np.float64)
+        sx = x.sum(axis=1)
+        sy = y.sum(axis=1)
+        sxx = (x * x).sum(axis=1)
+        syy = (y * y).sum(axis=1)
+        sxy = (x * y).sum(axis=1)
+        varx = sxx - sx * sx / np.where(n == 0, np.nan, n)
+        vary = syy - sy * sy / np.where(n == 0, np.nan, n)
+        cov = sxy - sx * sy / np.where(n == 0, np.nan, n)
+        denom = np.sqrt(varx * vary)
+        valid = (counts >= min_obs) & np.isfinite(denom) & (denom > 0.0) \
+            & np.isfinite(cov) & (varx > 0.0) & (vary > 0.0)
+        if not bool(np.any(valid)):
+            return None
+        corrs = np.clip(cov[valid] / denom[valid], -1.0, 1.0)
+    return float(np.mean(corrs)) if corrs.size else None
+
+
+def _corr_would_skip(
+    data: EngineData,
+    ent: str,
+    selected: Sequence[str],
+    s_date: str,
+    corr_cfg: Optional[Mapping[str, Any]],
+    ret_mat: Optional[np.ndarray] = None,
+) -> bool:
+    """True when the mean correlation with ``selected`` exceeds the cap."""
+    if not corr_cfg or not selected:
+        return False
+    mean_corr = _mean_pairwise_corr_with_selected(data, ent, selected, s_date, corr_cfg, ret_mat)
+    return mean_corr is not None and mean_corr > float(corr_cfg["max_mean_corr"])
+
+
 def _select(
     spec: TrialSpec,
     data: EngineData,
@@ -1647,7 +1832,8 @@ def _select(
 ) -> Tuple[Dict[str, float], Dict[str, Any]]:
     """Pick up to n_stocks names and target values (ADV-capped) for one signal."""
     diag: Dict[str, Any] = {"vetoed": 0, "adv_reject": 0, "penny_reject": 0, "adv_capped": 0,
-                            "sector_capped": 0, "sessions_needed": [], "selected": []}
+                            "sector_capped": 0, "corr_skipped": 0, "corr_skipped_names": [],
+                            "sessions_needed": [], "selected": []}
     rank_of = {ent: i + 1 for i, (ent, _) in enumerate(ranked)}
     if spec.rank_buffer:
         retained = [e for e, _ in ranked if e in held and rank_of[e] <= int(spec.rank_buffer)]
@@ -1656,8 +1842,13 @@ def _select(
     else:
         stream = [e for e, _ in ranked]
     sector_cap_n = int(spec.sector_cap["max_per_sector"]) if getattr(spec, "sector_cap", None) else None
+    corr_cfg = getattr(spec, "corr_skip", None)
+    # Built once per EngineData on the first corr-enabled selection; reused
+    # for every later rebalance (and by the fast placebo path via _select).
+    corr_ret_mat = _corr_returns_matrix(data) if corr_cfg else None
     sector_counts: Dict[str, int] = {}
     chosen: List[Tuple[str, float, float]] = []  # (ent, adv, vol20)
+    chosen_names: List[str] = []
     for ent in stream:
         if len(chosen) >= int(spec.n_stocks):
             break
@@ -1674,17 +1865,30 @@ def _select(
         if raw is None or raw < PENNY_PRICE_INR:
             diag["penny_reject"] += 1
             continue
+        # Ordering with sector_cap: the sector cap is checked first, then
+        # correlation. A name skipped by either rule backfills from the next
+        # ranked name and consumes neither a book slot nor a sector slot
+        # (sector_counts counts selected names only, incremented below once
+        # the candidate is actually chosen).
+        sec_key: Optional[str] = None
         if sector_cap_n is not None:
             meta = data.panel_meta.get((str(s_date)[:10], ent)) or {}
             sec_key = str(meta.get("sector")) if meta.get("sector") else f"__ent__:{ent}"
             if sector_counts.get(sec_key, 0) >= sector_cap_n:
                 diag["sector_capped"] += 1
                 continue
+        if corr_cfg and chosen_names and _corr_would_skip(
+                data, ent, chosen_names, s_date, corr_cfg, corr_ret_mat):
+            diag["corr_skipped"] += 1
+            diag["corr_skipped_names"].append(ent)
+            continue
+        if sector_cap_n is not None and sec_key is not None:
             sector_counts[sec_key] = sector_counts.get(sec_key, 0) + 1
         vol = 1.0
         if spec.weighting == "inv_vol":
             vol = fb._causal_entity_vol_20d(ent, s_date, data.ctx.all_days, data.ctx)
         chosen.append((ent, float(adv), float(vol)))
+        chosen_names.append(ent)
     diag["selected"] = [c[0] for c in chosen]
     if not chosen or open_nav <= 0.0:
         return {}, diag
@@ -1808,10 +2012,23 @@ def _select_sleeves(
     total. The combined target is then ADV-capped once (10% of ADV20) per
     name. A top-level ``sector_cap`` also caps the merged book: sleeves are
     processed largest-weight first and excess memberships are removed.
+
+    ``corr_skip`` (when set) applies **within each sleeve's own selection**
+    only: while building a sleeve's membership it walks that sleeve's
+    eligible list in order and compares each candidate with the names
+    already chosen *in that sleeve* (never with other sleeves' names, so a
+    name skipped in one sleeve may still be chosen by another). The
+    per-sleeve sector cap inside the eligible stream is checked first,
+    then correlation; the merged-book sector cap above still applies
+    afterwards. The under-15 fill likewise checks correlation against the
+    filler sleeve's current membership.
     """
     sleeves = list(spec.sleeves or [])
     diag: Dict[str, Any] = {"vetoed": 0, "adv_reject": 0, "penny_reject": 0, "adv_capped": 0,
-                            "sector_capped": 0, "sessions_needed": [], "selected": []}
+                            "sector_capped": 0, "corr_skipped": 0, "corr_skipped_names": [],
+                            "sessions_needed": [], "selected": []}
+    corr_cfg = getattr(spec, "corr_skip", None)
+    corr_ret_mat = _corr_returns_matrix(data) if corr_cfg else None
     eligible_lists: List[List[Tuple[str, float, float]]] = []
     memberships: List[List[Tuple[str, float, float]]] = []
     adv_by_ent: Dict[str, float] = {}
@@ -1821,7 +2038,20 @@ def _select_sleeves(
         elig = _sleeve_eligible_stream(spec, data, s_date, sleeve, ranked_i, veto_i,
                                        held, excluded, diag)
         eligible_lists.append(elig)
-        memberships.append(list(elig[:int(sleeve["n_stocks"])]))
+        if corr_cfg:
+            mem: List[Tuple[str, float, float]] = []
+            for cand in elig:
+                if len(mem) >= int(sleeve["n_stocks"]):
+                    break
+                if mem and _corr_would_skip(
+                        data, cand[0], [c[0] for c in mem], s_date, corr_cfg, corr_ret_mat):
+                    diag["corr_skipped"] += 1
+                    diag["corr_skipped_names"].append(cand[0])
+                    continue
+                mem.append(cand)
+            memberships.append(mem)
+        else:
+            memberships.append(list(elig[:int(sleeve["n_stocks"])]))
         for ent, adv, _vol in elig:
             adv_by_ent.setdefault(ent, float(adv))
 
@@ -1878,6 +2108,15 @@ def _select_sleeves(
                 if sec_counts2.get(k, 0) >= cap_n2:
                     diag["sector_capped"] += 1
                     continue
+            # corr_skip within the filler sleeve (sector cap checked first):
+            # compare against the filler sleeve's current membership only.
+            if corr_cfg and _corr_would_skip(
+                    data, ent, [c[0] for c in memberships[filler_idx]],
+                    s_date, corr_cfg, corr_ret_mat):
+                diag["corr_skipped"] += 1
+                diag["corr_skipped_names"].append(ent)
+                continue
+            if cap_n2 is not None:
                 sec_counts2[k] = sec_counts2.get(k, 0) + 1
             memberships[filler_idx].append(cand)
             member_set.add(ent)
@@ -2093,7 +2332,9 @@ def _run_book(
     total_costs = 0.0
     total_taxes = 0.0
     trades = 0
-    counts = {"vetoed": 0, "adv_reject": 0, "penny_reject": 0, "adv_capped": 0, "sector_capped": 0}
+    counts = {"vetoed": 0, "adv_reject": 0, "penny_reject": 0, "adv_capped": 0,
+              "sector_capped": 0, "corr_skipped": 0}
+    corr_skipped_names: List[str] = []
     sessions_needed: List[int] = []
     exec_scales: Dict[str, float] = {}
     regime_bear_rebalances = 0
@@ -2580,6 +2821,7 @@ def _run_book(
                 )
             for k in counts:
                 counts[k] += int(diag.get(k, 0))
+            corr_skipped_names.extend(str(e) for e in diag.get("corr_skipped_names", []))
             sessions_needed.extend(diag.get("sessions_needed", []))
             if v2_daily_on and open_nav > 0.0:
                 last_target_weights = {e: float(v) / float(open_nav) for e, v in desired.items()}
@@ -2853,6 +3095,12 @@ def _run_book(
         "entity_pnl": entity_pnl, "entity_meta": entity_meta,
         "costs_inr": total_costs, "taxes_inr": total_taxes, "trades": trades,
         "counts": counts, "sessions_needed": sessions_needed,
+        "corr_skip": {
+            "enabled": bool(getattr(spec, "corr_skip", None)),
+            "config": dict(spec.corr_skip) if getattr(spec, "corr_skip", None) else None,
+            "skipped": int(counts.get("corr_skipped", 0)),
+            "skipped_names": list(corr_skipped_names),
+        },
         "regime_bear_rebalances": regime_bear_rebalances,
         "brake_scaled_rebalances": brake_scaled_rebalances,
         "stopped_out_count": stopped_out,
@@ -3654,6 +3902,8 @@ def locked_signature(spec: TrialSpec) -> str:
     is the strategy that was locked. ``index_gate.reentry_sma_days`` is an
     economic field inside the gate dict and is present in the payload only
     when set on the spec, so unlocked/unset specs keep their signature.
+    ``corr_skip`` is likewise present only when set, so default-off specs
+    (including the locked v1) keep their signature.
     """
     payload = spec.to_dict()
     for k in LOCK_SIGNATURE_EXCLUDE:
@@ -3663,6 +3913,8 @@ def locked_signature(spec: TrialSpec) -> str:
             payload.pop(k, None)
     if payload.get("execution") is None:
         payload.pop("execution", None)
+    if payload.get("corr_skip") is None:
+        payload.pop("corr_skip", None)
     if not payload.get("extended_warmup"):
         payload.pop("extended_warmup", None)
     blob = json.dumps(payload, sort_keys=True, default=str)
