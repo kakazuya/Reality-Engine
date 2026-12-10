@@ -768,6 +768,116 @@ def test_round6_positive_cue_rule():
         "Intimation for investment in Subsidiary Company - Satchmo Foods Private Limited by way of Rights Issue by the Company")[0] != "fundraise"
 
 
+def test_round7_leak_guards():
+    # checker round 6 wrong rows, real bse_ann texts (seed 20261211 sample)
+    # order_win: OCR "declared as LI", LOA cancellation, penalty order,
+    # interim order cum show cause
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Award_of_Order_Receipt_of_Order",
+        "ITI Limited was declared as LI in the \\x27ASCON Phase IV Project\\x27 in the year 2017. <BR> In this regard, ASCON working group, Integrated HQ of MoD (Army), has communicated to the Company vide ....")[0] != "order_win"
+    assert classify_announcement(
+        "Disclosure Of Information Under Regulation 30 Of The SEBI (Listing Obligations And Disclosure Requirements) Regulations, 2015",
+        "Cancellation of Letter of Award from Carbonminus Maharashtra One Private Limited of Rs. 1641.91 Crores.")[0] != "order_win"
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Award_of_Order_Receipt_of_Order",
+        "Receipt of penalty order by Royal Sandur Metals Private Limited (formerly Arjas Steel Private Limited), Material Subsidiary of the Company")[0] != "order_win"
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Award_of_Order_Receipt_of_Order",
+        "In continuation to our previous communications dated April 1, 2023, May 10, 2023 and August 18, 2023, regarding the Interim Order cum show cause notice dated March 31, 2023, as well  as ....")[0] != "order_win"
+    # fundraise: shareholding pattern, committee-meeting cancellation
+    assert classify_announcement(
+        "Announcement Under Regulation 30 Of The Securities And Exchange Board Of India (LODR) Regulations, 2015 In Respect Of Shareholding Pattern Of The Company Before And After The Preferential Issue Mentioned In Notice Of AGM Dated 4Th September, 2025",
+        "Shareholding pattern of the Company before and after the Preferential issue mentioned at Point No. 16 of the Explanatory Statement on page No. 22")[0] != "fundraise"
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Raising of Funds",
+        "Intimation of Cancellation of Committee Meetings")[0] != "fundraise"
+    # capex: clarification on a news item (quoted title is not a fresh
+    # capex cue) and clarification sought on a news report
+    assert classify_announcement(
+        "Clarification On News Item \\x27Indian Oil, NTPC Form JV For Setting Up Of Renewable Energy-Based Power Plant For Refineries\\x27",
+        "Company\\x27\\x27s response is attached.")[0] != "capex"
+    assert classify_announcement(
+        "Clarification sought from BEML Ltd",
+        "The Exchange has sought clarification from BEML Ltd on July 4, 2025, with reference to news appeared in https://www.ndtvprofit.com/ dated July 4, 2025 quoting \\x22BEML Expands Defence Manufacturing ....")[0] != "capex"
+    # shared-guard families, real bse_ann rows: withdrawal, termination,
+    # revocation, demand notice, adjudication order
+    assert classify_announcement(
+        "Withdrawal Of Item Relating To Issuance Of Equity Shares Through Preferential Issue From The Notice Of Annual General Meeting (\\x27AGM\\x27) - Intimation Under Regulation 30 Of The Securities And Exchange Board Of India (Listing Obligations And Disclosure Requirements) Regulations, 2015",
+        "Withdrawal of item relating to issuance of equity shares through preferential issue from the Notice of Annual General Meeting (\\x27AGM\\x27) - Intimation under Regulation 30 of the Securities ....")[0] != "fundraise"
+    assert classify_announcement(
+        "Intimation Under Regulation 30 Of The SEBI (Listing Obligations And Disclosure Requirements) Regulations, 2015 - Termination Of Order Bagged From Elmas Savunma Sanayii Ve Havacilik Ticaret Limited, Ankara, Turkey.",
+        "This is to inform you about the termination of the order bagged for supply of HMX and RDX derivatives from Elmas Savunma Sanyii Ve Havacilik Ticarett Limited, Ankara, Turkey, which was ....")[0] != "order_win"
+    assert classify_announcement(
+        "Board Meeting Outcome for Board Meeting Outcome For Revision Of Preferential Issue",
+        "Board revoked the previous resolution and revised the terms of preferential issue by way of fresh resolution")[0] != "fundraise"
+    assert classify_announcement(
+        "The Company Has Received Two Orders Dated November 11, 2025 From Office Of The Superintendent Of Central GST & Excise Range-I, Durgapur-I Division Levying Penalties Of Rs.14,90,328/- And Rs.1,632/- In Respect Of Show Cause Cum Demand Notices Against Erstwhile Shriram City Union Finance Limited (Which Was Amalgamated With Shriram Finance Limited W.E.F. April 1, 2022).",
+        "Order received")[0] != "order_win"
+    assert classify_announcement(
+        "Receipt Of Adjudication Order From Assistant Commissioner (ST), Commercial Tax Department, Telangana.",
+        "Receipt of adjudication order from Assistant Commissioner (ST), Commercial Tax Dept., Telangana")[0] != "order_win"
+    # clarification families, real rows: media report, price movement,
+    # spurt in volume, rumour verification
+    assert classify_announcement(
+        "News Clarification",
+        "In the last few days, some media reports have cited that the Company is mulling an IPO to raise funds for its renewables business.<BR> <BR> It may be noted that such reports are speculative ....")[0] != "fundraise"
+    assert classify_announcement(
+        "Clarification On Media Report",
+        "This is with reference to your email dated 4th January, 2022, requesting for clarification on media reports (a) \\x27Greaves Electric Mobility to double production capacity\\x27 in The Hindu and ....")[0] != "capex"
+    assert classify_announcement(
+        "Clarification On Price Movement",
+        "Clarification on Price Movement")[0] != "capex"
+    assert classify_announcement(
+        "Spurt In Volume Of MRPL Shares.",
+        "Please refer to your letter reference no.: L/SURV/ONL/PV/SR/ 2022-2023 / 143 dated August 16, 2022, regarding spurt in volume of MRPL shares across Exchanges, in the recent past.")[0] != "order_win"
+    assert classify_announcement(
+        "Rumour verification - Regulation 30(11)",
+        "The Exchange has sought clarification from JSW Energy Limited with respect to recent news item captioned \\x22JSW Energy to set up its first nuclear power plant by 2030\\x22. The response from ....")[0] != "capex"
+    # L1 declarations (incl. hyphenated) are not wins without the award
+    assert classify_announcement(
+        "Announcement under Regulation 30 (LODR)-Award_of_Order_Receipt_of_Order",
+        "Dilip Buildcon Limited has declared as L-1 bidder for new HAM project \\x27Bengaluru - Vijayawada under Bharatmala Pariyojana Phase-I (Package -7) in the State of Andhra Pradesh, Order worth ....")[0] != "order_win"
+    # meeting intimation with no stated proposal/outcome is not a raise;
+    # an intimation to consider a raising-of-funds proposal still is
+    assert classify_announcement(
+        "Board Meeting Intimation for Preferential Issue Special Committee Meeting Of The Board Of Directors",
+        "Bajaj Finance Limitedhas informed BSE that the meeting of the Board of Directors of the Company is scheduled on 01/11/2023 ,interalia, to consider and approve We wish to inform you that ....")[0] != "fundraise"
+    assert classify_announcement(
+        "Board Meeting Intimation for Consideration Of Proposal For Raising Of Funds By Way Of Issuance Of Redeemable Non-Convertible Debentures",
+        "Asian Hotels (North) Ltdhas informed BSE that the meeting of the Board of Directors of the Company is scheduled on 16/01/2026 ,inter alia, to consider and approve proposal for raising of ....") == ("fundraise", "ncd")
+    # Reg-32 statements (nil returns, fully-utilised confirmations,
+    # proceeds declarations, variation in objects) are not new raises
+    assert classify_announcement(
+        "Undertaking For Non-Applicability Of Regulation 32 Of SEBI (LODR) Regulations, 2015 For The Quarter Ended 30Th September, 2023",
+        "Pursuant to regulation 32(1) of SEBI(LODR) Regulations, 2015, this is to inform you that the company has not raised any money via public issue, right issue, preferential issue, etc. during ....")[0] != "fundraise"
+    assert classify_announcement(
+        "Intimation Under Regulation 32 Of SEBI (Listing Obligations And Disclosure Requirements) Regulations, 2015 (\\x22SEBI Listing Regulations\\x22)",
+        "Pursuant to Regulation 32 of the SEBI Listing Regulations, we wish to inform that the company has fully utilised the proceeds of the preferential issue of shares of the company for the ....")[0] != "fundraise"
+    assert classify_announcement(
+        "Regulation 32(1) Of The SEBI (LODR), 2015",
+        "The Company hereby declare that the proceeds of the issue of Preferential issue of Equity Shares & share warrants on private placement basis issued by the Company during quarter ended 30.06.2025 ....")[0] != "fundraise"
+    assert classify_announcement(
+        "Variation In Objects Of The Rights Issue",
+        "Variation in Objects of the Rights Issue.")[0] != "fundraise"
+    # control: a Reg-32/deviation mention beside a NEW raise survives
+    assert classify_announcement(
+        "", "Board approves preferential allotment of equity shares; proceeds will be utilised for capex") == ("fundraise", "preferential")
+    # state-GST token (KGST) tax order is not a win, real row
+    assert classify_announcement(
+        "Intimation Under Regulation 30 Of The SEBI (Listing Obligations And Disclosure Requirements) Regulations, 2015",
+        "This is to inform that company has received order under section 7 of KGST act on 18-12-2025 .The order involves penalty of Rs.20,000/-")[0] != "order_win"
+    # fresh-action rescues (no cancellation word): a clarification that
+    # itself announces a work order, and an L1 declaration with the award
+    assert classify_announcement(
+        "Clarification regarding news item",
+        "Receipt of work order worth Rs 120 crore for supply of turbines from Indian Railways")[0] == "order_win"
+    assert classify_announcement(
+        "", "Declared L1 and received letter of award for order worth Rs 90 crore")[0] == "order_win"
+    # a cancellation word blocks the rescue even beside a fresh order
+    assert classify_announcement(
+        "", "Cancellation of letter of award of Rs 100 crore; company bags new order worth Rs 200 crore")[0] != "order_win"
+
+
 def test_batch_matches_single_on_200_headlines():
     # checker round 3: batch and single paths must share one code path
     # (a keyword prefilter once dropped LOA/NCD rows in batch only)

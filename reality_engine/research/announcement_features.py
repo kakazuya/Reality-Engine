@@ -308,6 +308,156 @@ _NCD_NEG_RE = r"(no\s+(outstanding|non[-\s]?convertible)|does\s+not\s+have\s+any
 _RATING_RE = r"(credit\s+rating|(issuer\s+rating|long[-\s]?term\s+rating|bank\s+facilit\w+\s+rating).{0,80}(affirm\w+|revis\w+|assign\w+|upgrad\w+|downgrad\w+|outlook)|(affirm\w+|revis\w+|upgrad\w+|downgrad\w+).{0,60}(credit\s+rating|issuer\s+rating|outlook))"
 _ESG_RE = r"\besg\s+rating\b"
 
+#: Round 7 shared non-event guard (order_win / fundraise / capex alike):
+#: cancellation/withdrawal/termination/annulment, penalty/show-cause/
+#: interim-order/demand-notice/adjudication, clarification of news/
+#: rumour/price movement, shareholding pattern, meeting intimations or
+#: cancellations with no outcome, and L1 declarations (incl. the OCR
+#: form "declared as LI"). A row matching a family is not an event of
+#: the class unless it also carries a fresh-action cue (company-voice
+#: announcement of a new order/raise/capex, assessed outside quoted
+#: news references) AND no cancellation-family word.
+_CANCEL_WORD_RE = r"\bcancell\w+|\bwithdraw\w*|\bterminat\w+|\bannul\w*|\brevok\w*"
+_SHARED_PENALTY_RE = r"penalty\s+orders?\b|show\s+cause|interim\s+order|demand\s+notice|adjudicat\w+"
+_SHARED_CLARIFY_RE = (r"clarification\s+(?:on|sought|regarding|from|in\s+relation\s+to)\b"
+                      r"|clarification.{0,60}\brumou?rs?\b|\brumou?rs?\b.{0,60}clarification"
+                      r"|news\s+item|media\s+report|price\s+movement|spurt\s+in\s+volume")
+_SHARED_SHAREHOLDING_RE = r"shareholding\s+pattern"
+_SHARED_L1_RE = (r"declare\w*.{0,80}\bl[-\s]*1\b|declare\w*.{0,80}\bas\s+li\b"
+                 r"|(?:declare\w*|emerg\w+|identified)\s+as\s+(?:the\s+)?(?:l[-\s]*1|lowest)\b"
+                 r"|\bl[-\s]*1\b.{0,40}(?:bidder|declare\w*)|lowest\s+bidder\b")
+#: A same-text announcement of a NEW raise (board approval, allotment,
+#: issue opening or pricing of an issue) -- rescues a Reg-32 statement
+#: and counts as the fundraise fresh-action cue.
+_NEW_RAISE_RE = (r"(?:issue\s+opening|opening\s+of\s+(?:the\s+)?issue|pricing\s+of\s+(?:the\s+)?issue"
+                r"|approv\w+.{0,80}(?:qip|qualified\s+institutional|rights?\s+issue"
+                r"|preferential\s+(?:issue|allotment|offer)|fund[-\s]?rais\w+"
+                r"|issue\s+of\s+(?:equity|shares|non[-\s]?convertible|debentures?)"
+                r"|non[-\s]?convertible\s+debentures?|debentures?\s+on\s+private\s+placement)"
+                r"|board\s+approv\w+.{0,80}(?:issues?\s+of\s+(?:shares?|equity|debentures?)|allotment)"
+                r"|allot\w+.{0,80}(?:equity\s+shares?|debentures?|ncds?\b|warrants?|shares?\s+on\s+(?:a\s+)?preferential)"
+                r"|propos\w+\s+to\s+(?:issue|raise))")
+
+
+def _strip_quoted(t: str) -> str:
+    """Text outside quoted references, for fresh-action assessment.
+
+    A clarification headline quoting a news title ("NTPC Form JV For
+    Setting Up ... Plant") must not supply its own fresh cue from the
+    quoted words. Opening quotes at a word boundary only, so
+    contractions ("company's") are untouched; an unclosed quote after
+    "quoting" drops the rest of the text.
+    """
+    # bse_ann headlines store literal \x27 / \x22 escape sequences for
+    # quotes; normalise them before stripping quoted references.
+    t = t.replace("\\x27", "'").replace("\\x22", '"')
+    t = re.sub(r"https?://\S+|www\.\S+", " ", t)
+    s = re.sub(r"(^|\s)'[^']*'(?=[\s\.,]|$)", r"\1 ", t)
+    s = re.sub(r'(^|\s)"[^"]*"(?=[\s\.,]|$)', r"\1 ", s)
+    m = re.search(r'\s"[^"]*$', s)
+    if m:
+        s = s[:m.start()]
+    return s
+
+
+def _fresh_action_cue(t: str, cls: str) -> bool:
+    """Company-voice announcement of a new order / raise / capex."""
+    ft = _strip_quoted(t)
+    if cls == "order_win":
+        return _has(r"(?:receiv\w+|bag\w+|won|wins?\b|secur\w+|award\w+|sign\w*|enter\w*)"
+                    r".{0,80}(?:work[-\s]+orders?|purchase\s+orders?"
+                    r"|supply\s+(?:contracts?|orders?|agreements?)|orders?\s+worth"
+                    r"|contracts?\s+(?:worth|awarded|won|wins|valued)"
+                    r"|letters?\s+of\s+(?:award|intent|acceptance)|\bloa\b|\bloi\b|new\s+orders?\b)"
+                    r"|work[-\s]+orders?\b.{0,60}(?:receiv\w+|awarded|bagged)"
+                    r"|\borders?\s+worth\b.{0,80}(?:rs\.?|inr|crores?|lakhs?)", ft)
+    if cls == "fundraise":
+        return _has(_NEW_RAISE_RE, ft) or _has(
+            r"(?:consider\w*|approv\w+).{0,100}(?:fund[-\s]?rais\w+|raising\s+of\s+funds?"
+            r"|proposals?\s+for\s+(?:fund|raising))"
+            r"|fund[-\s]?rais\w+\s+committee.{0,80}(?:approv\w+|allot\w+|consider\w*)", ft)
+    if cls == "capex":
+        return _has(r"(?:approv\w+|announc\w+|commission\w+|inaugur\w+|construct\w+"
+                    r"|set\w*\s+up|setting\s+up|expand\w+|capacity\s+(?:addition|expansion|augmentation)"
+                    r"|capex\s+(?:of|plan|budget)|capital\s+expenditure\s+(?:plan|approv\w+))"
+                    r".{0,80}(?:capex|capital\s+expenditure|capacity|plant|factory|units?\b|facility)"
+                    r"|(?:capex|capital\s+expenditure|capacity|plant|factory|facility)"
+                    r".{0,80}(?:approv\w+|commission\w+|announc\w+)", ft)
+    return False
+
+
+def _meeting_nonevent(t: str) -> bool:
+    """Committee/board meeting intimation or cancellation, no outcome.
+
+    A meeting intimation that states a proposal to consider (fund
+    raising, capex, issue/allotment, results, dividend) is not caught.
+    """
+    if _has(r"(?:board|committee).{0,80}meeting.{0,80}(?:cancell\w+|postpon\w+|defer\w+)"
+            r"|(?:cancell\w+|postpon\w+).{0,80}(?:board|committee).{0,40}meeting", t):
+        return True
+    if _has(r"(?:board|committee)\s+meeting", t) and _has(
+            r"intimation|scheduled|to\s+be\s+held|will\s+be\s+held|convened|notice\s+of\s+(?:the\s+)?meeting", t):
+        # A stated proposal keeps the row: a consider/approve verb tied
+        # to the proposal anywhere in the text (the agenda list often
+        # sits past the 100-char window), or the subject itself naming
+        # the proposal ("Intimation for Issuance Of Equity Shares On
+        # Preferential Basis", "Meeting Of Rights Issue Committee").
+        if not _has(r"outcome|resolved|approv\w+.{0,80}(?:fund|capex|capacity|issue|allotment|dividend)"
+                    r"|consider\w*.{0,100}(?:fund[-\s]?rais\w+|raising\s+of\s+funds?|qip|preferential|rights|capex"
+                    r"|capital\s+expenditure|capacity|issue|allotment|dividend|financial\s+results?)"
+                    r"|proposals?\s+for\s+(?:fund|raising|capex|issue)"
+                    r"|to\s+consider\s+(?:and\s+approve\s+)?(?:a\s+)?(?:[a-z]+\s+){0,4}"
+                    r"(?:raising|issuance|issue|preferential|rights|qip|fund|capex|capacity|proposal)"
+                    r"|(?:raising|issuance|issue)\s+of\s+(?:equity|shares?|non[-\s]?convertible|debentures?)"
+                    r"|(?:issuance|issue|proposal)\s+of\s+(?:equity|shares?|non[-\s]?convertible|debentures?)"
+                    r"|offering\s+of\s+(?:unlisted|non[-\s]?convertible|debentures?)"
+                    r"|conversion\s+of\s+\d.{0,60}warrants?"
+                    r"|including\s+.{0,60}(?:capex|capacity|fund)", t):
+            return True
+    return False
+
+
+def _shared_nonevent(t: str, cls: str) -> bool:
+    """Round-7 shared guard: True when ``t`` is not an event of ``cls``.
+
+    Families: cancellation/withdrawal/termination/annulment; penalty
+    order / show cause / interim order / demand notice / adjudication;
+    clarification on/sought/regarding news, rumour or price movement
+    (news item, media report, spurt in volume); shareholding pattern;
+    committee/board meeting intimation or cancellation with no outcome;
+    L1 declarations incl. the OCR "declared as LI" form. Rescued only by
+    a fresh-action cue with no cancellation-family word (see above).
+    """
+    matched = (_has(_CANCEL_WORD_RE, t) or _has(_SHARED_PENALTY_RE, t)
+               or _has(_SHARED_CLARIFY_RE, t) or _has(_SHARED_SHAREHOLDING_RE, t)
+               or _has(_SHARED_L1_RE, t) or _meeting_nonevent(t))
+    if not matched:
+        return False
+    if _has(_CANCEL_WORD_RE, t):
+        return True
+    if _has(_SHARED_CLARIFY_RE, t):
+        # A clarification rescues only on a company-voice noun-form
+        # fresh cue in the announcement's own text ("work order
+        # received", "receipt of letter of award", board approval of
+        # capex) -- never on words inside the referenced news item,
+        # its URL slug, or a headline the exchange is asking about
+        # ("has received only bid opening information ...").
+        ft = _strip_quoted(t)
+        if cls == "order_win":
+            return not _has(r"(?:work[-\s]+orders?|purchase\s+orders?|letters?\s+of\s+awards?|\bloa\b)"
+                            r".{0,60}(?:receiv\w+|has\s+been\s+received)"
+                            r"|receipt\s+of\s+(?:a\s+)?(?:letters?\s+of\s+awards?|work\s+orders?)", ft)
+        if cls == "capex":
+            return not _has(r"(?:approv\w+.{0,80}(?:capex|capital\s+expenditure|capacity\s+(?:expansion|addition))"
+                            r"|(?:capex|capital\s+expenditure).{0,60}approv\w+)", ft)
+        if cls == "fundraise":
+            return not _has(r"approv\w+.{0,80}(?:qip|rights?\s+issue|preferential\s+(?:issue|allotment)"
+                            r"|fund[-\s]?rais\w+|issue\s+of\s+(?:equity|shares|debentures?))", ft)
+        return True
+    if _fresh_action_cue(t, cls):
+        return False
+    return True
+
 
 def match_fundraise_type(t: str) -> str:
     """Fund-raise type from lowered text, '' when no fund raise is stated.
@@ -326,19 +476,49 @@ def match_fundraise_type(t: str) -> str:
     # agency", "monitoring agency's statement" as well as the adjacent
     # form); appointment/termination/resignation of the agency is likewise
     # a post-raise compliance step, not the raise itself.
-    if _has(r"(deviation|derivation|utili[sz]ation)", t):
+    # Round 7 Reg-32 exclusion: a Regulation-32 statement (deviation/
+    # variation/derivation or its non-applicability, a "not raised any
+    # money/funds" nil return, "fully utilised" / utilisation-of-proceeds
+    # confirmations, a statement/declaration of the proceeds of a PAST
+    # issue, or a variation in the objects/terms of an existing issue)
+    # reports on a past raise -- or on no raise at all; it is not a new
+    # fund-raise announcement unless the same text announces a NEW raise
+    # (board approval / allotment / opening / pricing of an issue).
+    # Round 6 patterns are kept inside the cue (derivation mis-spelling,
+    # deviation/variation statements, utilisation wording).
+    # Hard cues never announce a new raise: deviation/derivation/
+    # utilisation wording, fully-utilised and utilisation-of-proceeds
+    # confirmations, and variation in the objects/terms of an existing
+    # issue all report on a past raise (a historical "allotment of ..."
+    # mention inside such a statement does not rescue it).
+    if _has(r"(deviation|derivation|utili[sz]ation)", t) \
+            or _has(r"fully\s+utili[sz]\w*|utili[sz]ation\s+of\s+(?:issue\s+)?proceeds", t) \
+            or _has(r"variation\s+in\s+(?:terms|objects)\b|variation\s+of\s+objects\b"
+                    r"|variation.{0,60}(?:objects|terms)\s+of\s+(?:the\s+)?(?:rights\s+issue|issue|preference)", t):
         return ""
-    # Round 6: "statement of derivation/variation" (the derivation
-    # mis-spelling of deviation in Reg-32 templates) and non-applicability
-    # of such a statement are the same compliance reports, not raises --
-    # their headlines list past raise routes ("has not raised any funds
-    # through ... Right Issue, Preferential issue, QIP").
-    if _has(r"non[-\s]?applicability.{0,80}(?:derivation|deviation|variation)"
-            r"|(?:derivation|deviation|variation).{0,80}non[-\s]?applicability"
-            r"|statement.{0,60}(?:derivation|variation)"
-            r"|(?:derivation|variation).{0,60}statement"
-            r"|statement\s+(?:on\s+|of\s+)?(?:deviation|variation)"
-            r"|(?:deviation|variation)\s+statement", t):
+    # Soft Reg-32 cues (the regulation reference itself, a "not raised
+    # any money/funds" nil return, a statement/declaration of the
+    # proceeds of a past issue) yield only to a same-text announcement
+    # of a NEW raise in the strict sense: issue opening/pricing, a
+    # proposal to issue/raise, or board approval of the new issue.
+    _reg32_soft = (
+        _has(r"non[-\s]?applicability.{0,80}(?:derivation|deviation|variation)"
+             r"|(?:derivation|deviation|variation).{0,80}non[-\s]?applicability"
+             r"|statement.{0,60}(?:derivation|variation)"
+             r"|(?:derivation|variation).{0,60}statement"
+             r"|statement\s+(?:on\s+|of\s+)?(?:deviation|variation)"
+             r"|(?:deviation|variation)\s+statement", t)
+        or _has(r"reg(?:ulation)?\.?\s*32(?!\d)", t)
+        or _has(r"not\s+raised\s+(?:any\s+)?(?:money|funds?)\b", t)
+        or _has(r"statement.{0,60}proceeds\s+of\s+(?:the\s+)?(?:issue|preferential|qip|rights)"
+                r"|(?:declare\w+|confirm\w+).{0,80}proceeds\s+of\s+(?:the\s+)?"
+                r"(?:issue|preferential\s+issue|issue\s+proceeds)", t))
+    _new_raise_strict = _has(
+        r"(?:issue\s+opening|opening\s+of\s+(?:the\s+)?issue|pricing\s+of\s+(?:the\s+)?issue"
+        r"|propos\w+\s+to\s+(?:issue|raise)"
+        r"|board\s+approv\w+.{0,60}(?:qip|rights?\s+issue|preferential\s+(?:issue|allotment)"
+        r"|fund[-\s]?rais\w+|issue\s+of\s+(?:equity|shares|non[-\s]?convertible|debentures?)))", t)
+    if _reg32_soft and not _new_raise_strict:
         return ""
     if _has(r"monitoring\s+agency", t) and _has(
             r"(report|statement|appointment|termination|resign\w+|undertaking|agreement).{0,60}monitoring\s+agency|monitoring\s+agency.{0,60}(report|statement|appointment|termination|resign\w+|agreement)", t) \
@@ -506,7 +686,7 @@ def _classify_lowered(t: str, hl_low: str = "") -> tuple[str, str]:
                              "right issue", "debenture", "ncd", "warrant",
                              "fund", "further public offer", "fpo")):
         ftype = match_fundraise_type(t)
-        if ftype:
+        if ftype and not _shared_nonevent(t, "fundraise"):
             return "fundraise", ftype
     if "order" in t or "contract" in t or "letter of" in t or "loa" in t:
         t_order = re.sub(r"\bin\s+order\s+to\b", "inorderto", t)
@@ -521,7 +701,7 @@ def _classify_lowered(t: str, hl_low: str = "") -> tuple[str, str]:
                  r"|securities\s+and\s+exchange\s+board\s+of\s+india"
                  r"|trade\s*(?:&|and)\s*taxes"
                  r"|tax\s+(department|officer)|appellate\s+authority|\bsebi\b|\bsat\b"
-                 r"|securities\s+appellate\s+tribunal|lok\s+adalat|arbitrat\w+"
+                 r"|securities\s+appellate\s+tribunal|lok\s+adalat|arbitrat\w+|competition\s+commission"
                  r"|adjudicat\w+|enforcement\s+directorate|\bed\b"
                  r"|regional\s+director|\bcourt\b|\btribunal\b)")
         _commercial = _has(r"(work[-\s]+order|purchase\s+order|supply|contracts?\b"
@@ -529,33 +709,44 @@ def _classify_lowered(t: str, hl_low: str = "") -> tuple[str, str]:
         # Bare "gst" only at tight proximity to "order" here ("GST order
         # received"); prefixed CGST-family forms are document-level below,
         # so a genuine "order worth ... inclusive of GST" price survives.
+        # A parenthetical GST price phrase ("(with GST)", "incl GST",
+        # "(exclusive of GST)") is a price, not a tax authority: drop
+        # those phrases before the tax-order proximity tests (round-7
+        # lost-wins audit; "GST order received" still fires).
+        t_gst = re.sub(r"\((?:with|incl\.?|including|excluding|excl\.?|exclusive\s+of)[^)]{0,16}?gst[^)]{0,12}\)"
+                       r"|\b(?:with|incl\.?|including|excluding|excl\.?|exclusive\s+of)\s*(?:\d+(?:\.\d+)?\s*%\s*)?gst@?\s*\d*\s*%?\)?"
+                       r"|@\s*\d+(?:\.\d+)?\s*%\s*gst|plus\s+gst\b",
+                       " ", t_order)
         tax_order = (_has(_auth + r".{0,60}orders?\b|orders?\b.{0,60}" + _auth, t_order)
-                     or _has(r"\bgst\b.{0,30}orders?\b|orders?\b.{0,30}\bgst\b", t_order)) \
+                     or _has(r"\bgst\b.{0,30}orders?\b|orders?\b.{0,30}\bgst\b", t_gst)) \
             and not _commercial
         # Document-level tax/arbitration tokens (CGST-family forms and
         # orders, DRC notices, commercial-taxes departments, income-tax
         # assessments, arbitration/arbitral awards, tribunal/ITAT orders)
         # sit beyond the 60-char proximity window in real headlines, and
         # the Award_of_Order subject alone triggers the strong pattern.
-        # Bare "gst" needs tax context nearby (a genuine "inclusive of
-        # GST" order price must not fire); prefixed forms never occur in
-        # commercial order wins. A strong commercial cue rescues the row.
-        _tax_doc = _has(r"(\b(cgst|sgst|igst|ugst|upgst|tngst|mgst)\b|\b[a-z]{2,}gst\b"
+        # Prefixed state-GST forms (CGST/SGST/IGST/UTGST/UPGST/TNGST/
+        # MGST/KGST, \b[a-z]{1,2}gst\b) never occur in commercial wins;
+        # bare GST fires only with tax context nearby -- an "inclusive
+        # of / excluding / with GST" order price is not a tax order
+        # (round-7 lost-wins audit). A strong commercial cue rescues.
+        _tax_doc = _has(r"(\b[a-z]{1,2}gst\b"
                         r"|commercial\s+tax(?:es)?|service\s+tax|(central|state)\s+tax(?:es)?|demand\s+and\s+penalt\w+|\bnclt\b|income\s+tax|customs"
                         r"|central\s+excise|drc[-\s]?\d|form\s+gst\b"
                         r"|goods?\s+and\s+services?\s+tax|arbitrat\w+|tax\s+authorit\w+"
                         r"|assessment\s+(order|year)|\bitat\b|\btribunal\b|\bcestat\b|municipal\s+tax|excise\s+and\s+taxation|taxation\s+(office|department)"
                         r"|trade\s*(?:&|and)\s*taxes|department\s+of\s+trade|drop\s+proceedings"
                         r"|scheme\s+of\s+(arrangement|amalgamation)|approv\w+\s+the\s+scheme"
+                        r"|\bgst\b(?![\s\.,]*\()"
                         r"|compound\w*\s+orders?\b|orders?\b.{0,30}compound\w*"
                         r"|\bgst\b.{0,60}(act\b|department|dept\b|authority|authorities|officer|commissioner|demand|notice|proceedings|assessment)"
-                        r"|(act\b|department|dept\b|authority|officer|commissioner|demand|notice|proceedings|assessment).{0,60}\bgst\b)", t_order)
+                        r"|(act\b|department|dept\b|authority|officer|commissioner|demand|notice|proceedings|assessment).{0,60}\bgst\b)", t_gst)
         # Round 6: the rescue from document-level tax tokens is narrowed --
         # a bare LOI/letter mention no longer rescues (a CBIC/customs LOI
         # leaked); a work/purchase/supply order, a won/worth contract, a
         # bagged order is required (a bare Rs figure does not rescue --
         # tax demand orders state penalty amounts).
-        if _tax_doc and _has(r"work[-\s]+orders?|purchase\s+orders?"
+        if _tax_doc and _has(r"work[-\s]+orders?|purchase\s+order|purchased\s+order|sold\s+order|sale\s+order"
                              r"|supply\s+(?:contracts?|orders?|agreements?)"
                              r"|contracts?\s+(?:won|wins|win|awarded|worth|valued)\b"
                              r"|\borders?\s+worth\b|(?:bagged|bags)\s+(?:a\s+|an\s+|new\s+)?.{0,30}orders?\b", t_order):
@@ -694,7 +885,8 @@ def _classify_lowered(t: str, hl_low: str = "") -> tuple[str, str]:
                 r"(award|win|won|bag|secur|receiv|contract|worth|inflow|booking)", t_order)
             if not court_only and not _withdrawn and not _penalty_levy and not _acq_loi \
                     and not tax_order and not amendment and not _tax_doc and not _orderbook \
-                    and not _litig_bid and not _enclosed_only and not _regulator_block:
+                    and not _litig_bid and not _enclosed_only and not _regulator_block \
+                    and not _shared_nonevent(t, "order_win"):
                 return "order_win", ""
     if any(k in t for k in ("capex", "capacity", "plant", "factory", "unit",
                              "facility", "manufactur", "greenfield", "brownfield",
@@ -718,13 +910,14 @@ def _classify_lowered(t: str, hl_low: str = "") -> tuple[str, str]:
                 or ((_has(r"\bre[-\s]?commenc\w+", t)
                      or (_has(r"\bstrike\b", t) and _has(r"commenc\w+", t)))
                     and not _has(r"new\s+(plant|unit|facility|capacity)|capacity\s+(expansion|addition)", t)) \
-                or ((_has(r"resum\w+.{0,60}operations", t))
+                or ((_has(r"resum\w+.{0,60}operations|restart\w*.{0,60}plant", t))
                     and not _has(r"new\s+(plant|unit|facility|capacity)|capacity\s+(expansion|addition)|setting\s+up\s+.{0,40}(plant|factory|unit|facility)", t)) \
                 or ((_has(r"analyst\s*/\s*investor\s+meet|investor\s+meet", t))
                     and _has(r"\b(?:greenfield|brownfield)\b", t)
                     and not _has(r"capacity\s+(expansion|addition)|new\s+(plant|factory|unit|facility)|setting\s+up\s+.{0,40}(plant|factory|unit|facility)", t)) \
                 or ((_has(r"government\s+initiative|initiative\s+to\s+double|double\s+india", t))
-                    and not _has(r"new\s+(plant|factory|unit|facility)|capacity\s+(expansion|addition)|setting\s+up\s+.{0,40}(plant|factory)", t)):
+                    and not _has(r"new\s+(plant|factory|unit|facility)|capacity\s+(expansion|addition)|setting\s+up\s+.{0,40}(plant|factory)", t)) \
+                or _shared_nonevent(t, "capex"):
             pass
         else:
             return "capex", ""

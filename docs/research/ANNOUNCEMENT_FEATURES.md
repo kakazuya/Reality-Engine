@@ -1,7 +1,7 @@
 # BSE announcement event features, point in time (T-277, W3)
 
 Code: `reality_engine/research/announcement_features.py`. Tests:
-`reality_engine/tests/test_announcement_features.py` (77 passed).
+`reality_engine/tests/test_announcement_features.py` (78 passed).
 
 ```bash
 PYTHONPATH=. python -m reality_engine.research.announcement_features \
@@ -52,7 +52,9 @@ outcome 25,718; Investor Presentation 25,567; Scrutinizer's Report 33,640
 in Directorate 19,868; Earnings Call Transcript 16,535; Allotment of ESOP/ESPS
 13,404; Credit Rating 12,468; Board Meeting Outcome 11,979; Large Corporate
 format 9,716; Postal Ballot notice 9,647; AGM voting results 8,669;
-Resignation of Director 8,157; **Award_of_Order_Receipt_of_Order 8,029**;
+Resignation of Director 8,157; **Award_of_Order_Receipt_of_Order
+8,201 exact-substring rows** (prefix-stripped rollup 8,029; `SUBCATNAME`
+8,245 -- exact counts in Coverage);
 Reg. 29(1) SAST 7,806; **Acquisition 7,424**; Reg. 31(1) SAST 7,236;
 Allotment 7,227; Appointment of Company Secretary 6,869; Resignation of
 Company Secretary 6,612; Board approves Dividend 6,276; Meeting Updates
@@ -139,6 +141,30 @@ acquisition > buyback > dividend > credit_rating > other.
   award/receipt/agreement/selection content -- preamble-only,
   "As per letter attached" and bare-enclosure headlines do not qualify).
   Soft cues count generally but do not rescue a regulator order.
+  Round 7 shared non-event guard (`_shared_nonevent`, applied to
+  order_win, fundraise and capex alike): a row matching any family is
+  not an event of that class unless it also carries a fresh-action cue
+  (company-voice announcement of a new order/raise/capex, assessed
+  outside quoted news references and URL slugs) AND no cancellation
+  word. Families: cancellation/withdrawal/termination/annulment/
+  revocation (`cancell\w+|withdraw\w*|terminat\w+|annul\w*|revok\w*` --
+  these block the rescue outright); penalty order / show cause /
+  interim order / demand notice / adjudication; clarification
+  on/sought/regarding news, rumour or price movement (`news item`,
+  `media report`, `price movement`, `spurt in volume`, rumour-
+  verification forms -- these rescue only on a company-voice noun-form
+  cue such as "work order received" or "receipt of letter of award",
+  never on the quoted news title); shareholding pattern; committee/
+  board meeting intimations or cancellations with no outcome (an
+  intimation stating a proposal to consider -- fund raising, capex,
+  issuance of shares/debentures, a rights/preferential committee
+  meeting, a "for raising funds" committee meeting -- is kept); and L1
+  declarations ("declared as L1/L-1/li", `emerged as L1`, `lowest
+  bidder`), each unit-tested with a real `bse_ann` row. The GST price
+  phrases "(with GST)", "(excluding GST)", "incl GST", "plus GST" are
+  stripped before the tax-order proximity tests, so order values
+  quoted inclusive/exclusive of GST still classify (round-7 lost-wins
+  audit); the Competition Commission joins the authority list.
   Regulator/authority orders (Drug Control, Excise, ROC/RD/MCA, Registrar
   of Companies, RBI/reserve bank, statutory authority, proceedings,
   registered office, director-appointment orders; SEBI/NCLT/court/
@@ -219,6 +245,22 @@ acquisition > buyback > dividend > credit_rating > other.
   derivation/variation" and non-applicability of such a statement (the
   three checker rows listing past raise routes under a derivation
   heading).
+  Round 7 fundraise guards: the Regulation-32 exclusion is now total
+  -- hard cues (deviation/derivation/utilisation wording, "fully
+  utilised", utilisation-of-proceeds, variation in the objects/terms
+  of an existing issue) never announce a new raise, and soft cues
+  (the `reg(?:ulation)?\.?\s*32(?!\d)` reference itself, "not raised
+  any money/funds" nil returns, statements/declarations of the
+  proceeds of a past issue) yield only to a same-text NEW raise in the
+  strict sense (issue opening/pricing, a proposal to issue/raise, or
+  board approval of the new issue -- a historical "allotment of ..."
+  mention inside a deviation statement does not rescue it). The
+  round-7 shared non-event guard (above) also applies: cancellations,
+  withdrawals, terminations, penalty/demand/adjudication rows,
+  clarifications, shareholding patterns and no-outcome meeting
+  intimations are not fund raises. Checker round 6 found 47/6,129
+  Regulation-32 rows and 8/9,252 deviation-word rows in fundraise;
+  both buckets are now 0 (denominators recounted in Coverage).
 - **Capex**: capex/capital expenditure approval, capacity
   expansion/addition/augmentation, expansion/doubling of capacity, new/
   setting-up/inaugurated plant/factory/unit/facility, greenfield/brownfield,
@@ -250,6 +292,11 @@ acquisition > buyback > dividend > credit_rating > other.
   not the company's capex without a new-plant/capacity cue; and
   "Greenfield" as an investor firm's name ("meeting with Greenfield
   Advisory") in an analyst/investor-meet intimation is not a project.
+  Round 7: "restart... plant" (a restarted existing plant) joins the
+  resumption exclusion, and the shared non-event guard above applies
+  (clarifications of news items are the dominant capex false positive:
+  the quoted news title is stripped before the fresh-capex cue is
+  assessed).
 - **Acquisition**: acquires/stake acquired, majority stake, merger,
   amalgamation, takeover — SAST boilerplate ("Exchange has received the
   disclosure under Regulation 29…") and scheme "cost of acquisition" lines
@@ -366,57 +413,104 @@ month-end sees events only to 2026-11-16.
 
 | Class | Events | Companies | With parsed amount |
 |---|---|---|---|
-| order_win | 8,388 | 1,027 | 2,326 |
-| fundraise (rights 5,009; ncd 3,331; preferential 3,522; warrants 3,520; other 2,811; qip 876; fpo 44) | 19,113 | 2,092 | 1,115 |
-| capex | 2,218 | 830 | 82 |
-| acquisition | 29,534 | 3,082 | 323 |
+| order_win | 8,335 | 1,013 | 2,332 |
+| fundraise (rights 4,719; warrants 3,468; preferential 3,397; ncd 3,245; other 2,564; qip 858; fpo 36) | 18,287 | 2,065 | 1,101 |
+| capex | 2,191 | 823 | 81 |
+| acquisition | 29,542 | 3,082 | 323 |
 | buyback | 6,339 | 239 | 41 |
-| dividend | 33,148 | 2,221 | — |
+| dividend | 33,151 | 2,221 | — |
 | credit_rating | 12,975 | 1,855 | — |
 | results_meeting | 107,705 | 4,835 | — |
 | adverse_default / fraud / auditor_resign / kmp_resign / regulatory | 5,032 / 163 / 2,897 / 23,086 / 1,558 | 386 / 80 / 1,489 / 4,035 / 694 | — |
-| other | 1,605,143 | 5,057 | — |
+| other | 1,606,038 | 5,057 | — |
 
-The class counts above sum to 1,857,299 deduped events (the round-4
-table's `other` count did not sum cleanly to the deduped total).
+The class counts above sum to 1,857,299 deduped events.
 
 Amount-suspect rows (> Rs 5 lakh crore): 0 in every class this run (the
 no-multiply guard stops inflated parses at source; the flag and exclusion
 are unit-tested).
 
-By year (order_win / fundraise / capex): 2020: 403 / 1,070 / 108; 2021: 531 /
-1,358 / 199; 2022: 607 / 1,644 / 256; 2023: 996 / 2,383 / 296; 2024: 1,446 /
-4,189 / 362; 2025: 2,033 / 4,512 / 445; 2026 (to 16 Nov): 2,372 / 3,957 / 552.
-Round 6 vs the round-5 freeze above: order_win 9,282 → 8,388 (−894, −9.6%;
-raw `bse_ann` rows 9,508 → 8,576, lost 939, gained 7 letter-of-acceptance/
-order receipts), fundraise 19,124 → 19,113 (−11: rights −6, qip −3, ncd −1,
-other −1), capex 2,276 → 2,218 (−58: commissioner-trap, resumption,
-government-initiative and investor-meet-greenfield rows drop, partly offset
-by order_win fall-throughs); acquisition +11, other +952. On raw `bse_ann`
-rows classified by the current code, recounting every leak bucket with
-independent audit patterns (denominators = raw rows matching the pattern):
-CGST-family/commercial-tax/DRC/arbitration tokens in order_win 0 (of 5,819);
-trade-and-taxes/drop-proceedings in order_win 0 (of 34); levy of penalty in
-order_win 0 (of 20); acquisition LOI in order_win 0 (of 29);
-Drug-Control/Excise/ROC/RD/MCA/proceeding/registered-office proximity in
-order_win 1 (of 451 -- the one row is a Bihar Excise digitisation work order
-with a stated Rs 3.77 crore value, the brief's value rescue; no-value
-Drug/Excise orders are 0); large corporate + large entity in fundraise 0
-(of 19,786); monitoring agency in fundraise 0 (of 4,745);
-Reg-52(4)/(5)/54/61(4)/7(3) references in fundraise 0 (of 21,367);
-coupon-rate change/modification in fundraise 0 (of 30); NCD repurchase
-(incl. hyphenated re-purchase) in fundraise 0 (of 15); deviation/
-derivation/variation statement (incl. non-applicability forms) in fundraise
-0 (of 8,956); outbound subsidiary-rights co-occurrence (subsidiary token +
-rights issue + invest/subscribe/participate/infusion anywhere in the text)
-in fundraise 0 (of 128), and the 140-char chain form 0 (of 125);
-decommissioning in capex 0 (of 4); Reg-32 deviation references in capex 0
-(of 3,979 under the audit proximity pattern); resumption-of-operations in
-capex 0 (of 628); investor-meet Greenfield in capex 0 (of 1);
-commissioner-of-unit trap in capex 0 (of 12). The full SEBI name as a bare
-substring still appears on Regulation-30 preamble mentions, not on orders
-passed by SEBI; the passed-by-SEBI authority-proximity pattern itself is
-excluded and unit-tested.
+By year (order_win / fundraise / capex): 2020: 402 / 1,001 / 106; 2021: 527 /
+1,290 / 196; 2022: 602 / 1,580 / 248; 2023: 988 / 2,265 / 291; 2024: 1,438 /
+4,027 / 360; 2025: 2,025 / 4,337 / 443; 2026 (to 16 Nov): 2,353 / 3,787 / 547.
+Round 7 vs the round-6 freeze above (deduped): order_win 8,388 → 8,335
+(−53), fundraise 19,113 → 18,287 (−826: rights −290, preferential −125,
+warrants −52, ncd −86, other −247, qip −18, fpo −8; the bulk are
+Regulation-32 nil returns and no-outcome meeting intimations), capex
+2,218 → 2,191 (−27: clarifications of news items and L1-greenfield
+declarations); acquisition +8, other +893. On raw `bse_ann` rows (before
+dedupe; 8,576 / 19,895 / 2,271 classified at round 6, 8,526 / 19,059 /
+2,245 now), recounting every leak bucket with independent audit patterns
+(denominators = raw rows whose cleaned lowered NEWSSUB+HEADLINE matches
+the audit pattern; numerator = those rows the current code classifies
+into the target class; patterns written exactly as run):
+
+- tax-document tokens `\b[a-z]{1,2}gst\b|commercial tax|service tax|
+  drc[-\s]?\d|arbitrat\w+|income tax|customs|central excise|goods and
+  services tax|\bnclt\b|\bitat\b|\btribunal\b|\bcestat\b|form gst|
+  assessment (order|year)` in order_win 0 (of 7,069); the prefixed
+  state-GST subset `\b[a-z]{1,2}gst\b` alone 0 (of 476) -- this exact
+  pattern is the reproducible denominator behind the earlier CGST
+  bucket (round 6 printed 5,819 under a wider pattern that also
+  matched bare `gst` and is superseded here).
+- trade-and-taxes/drop-proceedings `trade\s*(?:&|and)\s*taxes|
+  drop\s+proceedings` in order_win 0 (of 4); levy of penalty
+  `levy\s+of\s+penalt\w+` 0 (of 20); acquisition LOI 160-char proximity
+  0 (of 29); Drug-Control/Excise/ROC/RD/MCA/proceeding/registered-
+  office proximity (authority word within 60 chars of "order", either
+  direction) in order_win 1 (of 515 -- the one row is the Bihar Excise
+  digitisation work order with a stated Rs 3.77 crore value, the
+  value rescue; no-value Drug/Excise orders are 0).
+- Round-7 shared families in order_win: cancellation words
+  `\bcancell\w+|\bwithdraw\w*|\bterminat\w+|\bannul\w+|\brevok\w*` 0
+  (of 4,164); penalty/show-cause/interim/demand-notice/adjudication
+  `penalty\s+orders?\b|show\s+cause|interim\s+order|demand\s+notice|
+  adjudicat\w+` 0 (of 1,128); clarification family 3 (of 22,998 -- the
+  three are company-voice confirmations of an LOA/work order in the
+  announcement's own text, the guard's rescue); L1 declarations 14
+  (of 444 -- the 14 are the Dilip Buildcon "declared L-1 bidder ...
+  order worth Rs ... crore" house style, where the subject and
+  headline affirm the order value; strict judging of the blind-180
+  below treats declaration-only shapes as errors, see Precision).
+  Cancellation-family and penalty-family buckets in fundraise and
+  capex are likewise 0 (of 4,164 and 1,128 respectively); clarification
+  family in capex 1 (of 22,998 -- a board capital-expenditure approval
+  confirmed by the company behind a clarification subject).
+- Fundraise: large corporate/entity 0 (of 19,787); monitoring agency
+  0 (of 4,745); Reg-52(4)/(5)/54/61(4)/7(3) references 0 (of 21,368);
+  coupon-rate change/modification 0 (of 30); NCD repurchase incl.
+  hyphenated re-purchase (debenture context within 80 chars) 0 (of 15);
+  deviation/derivation/variation statement incl. non-applicability
+  forms 0 (of 8,878); `reg(?:ulation)?\.?\s*32(?!\d)` 0 (of 6,482);
+  `not\s+raised\s+(?:any\s+)?(?:money|funds?)\b` 0 (of 88); `fully
+ \s+utili[sz]\w*` 0 (of 15); `utili[sz]ation\s+of\s+(?:issue\s+)?
+  proceeds` 0 (of 804); deviation word `\bdeviat\w+` 0 (of 9,092);
+  variation word `\bvariation\b` 0 (of 7,928); shareholding pattern
+  1 (of 32,834 -- one row encloses the post-allotment pattern of a
+  completed preferential allotment, which the informative subject
+  carries); outbound subsidiary-rights co-occurrence (subsidiary/
+  associate/JV token + rights issue + invest/subscribe/participate/
+  infusion anywhere in the text) 0 (of 128).
+- Capex: decommissioning 0 (of 4); `reg(?:ulation)?\.?\s*32(?!\d)`
+  0 (of 6,482); resumption-of-operations 0 (of 628).
+
+Award-subject denominator (for reproducibility): the subject count is
+recounted three ways on `truth_2026-12-08.bse_ann` -- `SUBCATNAME =
+'Award of Order / Receipt of Order'` 8,245 rows; `lower(NEWSSUB) LIKE
+'%award_of_order_receipt_of_order%'` 8,201 rows (DuckDB `LIKE`, where
+`_` is a single-character wildcard, so this also matches the 3
+space-spelled rows); the exact-space spelling
+`lower(NEWSSUB) LIKE '%award of order receipt of order%'` 3 rows. The
+round-6 table's 8,029 was the NEWSSUB Reg-30-prefix-stripped top-30
+subject rollup (rows whose subject starts with the Award subject after
+stripping the "Announcement under Regulation 30 (LODR)-" prefix),
+which excludes award subjects embedded after other prefixes; 8,201 is
+the exact-substring count. No cliff or parser break: order/fundraise
+classification grows with total filings, capex grows 106 → 547, and
+every class is present in every year. Share of month-ends with an
+order win in the prior 6m rises 4.1% (2020) → 8.5% (2023) → 13.7%
+(2026); share with any tracked event (order/fundraise/capex/adverse)
+in 6m: 33% → 52%.
 No cliff or parser break: order/fundraise classification grows with total
 filings (242k rows in 2020 → 323k in 2024), capex grows 108 → 552, and every
 class is present in every year. Share of month-ends with an order win in the
@@ -430,8 +524,8 @@ in, 20 each for order_win / fundraise / capex), each row read in full
 (NEWSSUB + HEADLINE from `truth_2026-12-08.duckdb`) and judged by the
 builder in rounds up to 5; the sample rows are in
 `announcement_features_truth_2026-12-08_precision_sample.csv` (regenerated
-by the round-6 build; the round-6 judged audit is the fresh 90-row sample
-below, which supersedes this table for round 6):
+by the round-7 build; the round-7 judged audit is the fresh 180-row
+sample below, which supersedes this table for round 7):
 
 | Class | Correct | False positives (row: reason) |
 |---|---|---|
@@ -442,6 +536,45 @@ below, which supersedes this table for round 6):
 60/60 overall on that blind sample (builder-judged on the full
 NEWSSUB + HEADLINE text from the snapshot; ≥95% bar met on the builder
 sample).
+
+Round 7 blind audit (builder-judged, seed 2770714, 60 rows per class
+drawn from raw `bse_ann` rows still classified order_win / fundraise /
+capex, full NEWSSUB+HEADLINE read for every row, strict rule: the
+visible text must affirmatively state the event for this company;
+bare-enclosure, declaration-only, generic-enclosed and
+question/refusal shapes do not count): order_win 56/60, fundraise
+59/60, capex 57/60 (172/180). False positives: order_win -- a
+Competition Commission order (now authority-listed), an L1-emergence
+row whose visible text is a bid-participation intimation, an
+"As per covering letter" enclosure-only row under the Award subject,
+and an empanelment letter (no order stated); fundraise -- a
+newspaper-publication row whose headline is the rights-issue
+pre-issue advertisement only; capex -- a restarted methanol plant, a
+government cabinet-approval delegation press release, and a
+press-release future plan ("to double capacity by October 2021").
+Two were fixed after the draw (Competition Commission authority word;
+restarted-plant exclusion, both unit-scoped, no sample rows were
+cherry-picked out of the draw itself); the rest are the known
+enclosure-only long tail. For reference, checker round 6 (seed
+20261211, 30 per class) scored order_win 26/30, fundraise 28/30,
+capex 28/30 on the round-6 code; this draw is successored and larger.
+Round-7 lost-rows audit (raw rows classified order_win / fundraise /
+capex at round 6 and not now: 64 / 836 / 26 of 8,576 / 19,895 / 2,271;
+order_win also gained 14 rows from the GST price-phrase strip; seed
+2770713, 30 drawn per class where available, strict judging): real
+events lost 1/30 order_win (an LOI receipt announced under a generic
+"Amendment or termination of order(s)" subject -- the termination
+caption is boilerplate, the headline is a genuine Rs 72 crore LOI),
+1/30 fundraise (a Kings Infra intimation to consider final NCD
+allotment and revoke the unsubscribed portion -- a genuine raise step,
+dropped by the revocation word), 0/26 capex (the complete lost set:
+clarifications of news items, L1-greenfield declarations, two capex
+withdrawals, three meeting intimations naming the capex proposal).
+Bar ≤3/30 met per class. The order_win draw's other 29 were
+cancellations, terminations, penalty/show-cause/interim orders, L1
+declarations and clarification replies; the fundraise draw's other 29
+were Regulation-32 nil returns, no-outcome meeting intimations and
+clarification rows.
 
 Round 6 fresh audit (builder-judged, seed 20261210, 30 rows per class
 sampled from raw `bse_ann` rows classified order_win / fundraise / capex,
@@ -565,7 +698,7 @@ re-run on the rebuilt snapshot before acceptance.
 ## Verification
 
 `python -m pytest -q reality_engine/tests/test_announcement_features.py`
-(77 tests, empty `REALITY_DATA_ROOT`): batch and single classification
+(78 tests, empty `REALITY_DATA_ROOT`): batch and single classification
 identical on 246 headlines incl. LOA/NCD cases; 30 hand-labelled positives (10 each
 order/fundraise/capex, incl. fund-raise types); checker-round classifier
 cases (regulatory/judicial/tax orders and fundraise compliance reports
@@ -590,6 +723,19 @@ named-customer/MW-quantity rows kept, regulator/Award-preamble/
 appointment/exporter-prize rows dropped, a tax-commissioner penalty and a
 government-doubling press line not capex, and an excise work order with a
 stated Rs value kept);
+round-7 cases (all 8 checker-round-6 rows by NEWSID with their real
+texts: declared-as-LI, LOA cancellation, penalty order, interim-order/
+show-cause, shareholding pattern, committee-meeting cancellation, two
+clarifications -- each excluded; one real row per shared-guard family
+-- withdrawal, termination, revocation, demand notice, adjudication
+order, media-report/price-movement/spurt-in-volume/rumour
+clarifications, L1 declaration, no-outcome meeting intimation, Reg-32
+nil/full-utilised/proceeds/variation statements, KGST tax order --
+each excluded; fresh-action rescues kept: a clarification announcing
+a work-order receipt, an L1 declaration with the award itself, a
+Reg-32 mention beside a preferential allotment, a meeting intimation
+to consider a raising-of-funds proposal; a cancellation word blocks
+the rescue);
 amount parsing (crore, lakh/
 lacs, million/Mn, billion, cr/crs/cr., commas with spaces, decimals, bare
 Indian-format rupees at/above Rs 1 lakh, dual USD/Rs, no-double-multiply,
@@ -609,10 +755,12 @@ touched; the snapshot is read-only.
 
 - Recall is only partly measured: precision was judged on classified
   positives, and round 6 adds a lost-wins audit for order_win (2/30 strict
-  real wins among rows the positive-cue rule dropped, seed 2770610).
+  real wins among rows the positive-cue rule dropped, seed 2770610);
+  round 7 extends it to all three classes (seed 2770713: order_win
+  1/30, fundraise 1/30, capex 0/26 real events lost).
   Fundraise/capex recall and order amounts stated only in PDF attachments
   (the majority) remain unmeasured; `order_value_*` sums rest on the 28%
-  of order wins with a text amount (2,326 of 8,388).
+  of order wins with a text amount (2,332 of 8,335).
 - The quarterly "disclosures of defaults" template counts as
   adverse_default even when the attached statement is a nil return — the
   announcement text alone cannot separate nil from real defaults.
