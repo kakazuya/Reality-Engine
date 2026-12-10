@@ -5,7 +5,7 @@ row per printed value, carrying what the value is, where it was printed, when
 it became public, who read it (model/gateway/harness/prompt/time), and
 script-stamped market context. The model reads; scripts stamp, convert and
 compare. Unsure = no row. Code: `reality_engine/ingestion/ar_extract_vllm.py`
-(prompt `ar_extract_v2.2026-12-10`); notebook core is a verbatim copy.
+(prompt `ar_extract_v3.2026-12-10`, round 3); notebook core is a verbatim copy.
 
 Why v2: the 12-report random label test (seed 313, gold checklist in
 `D:/RealityEngine/rebuild_2026-12/checks/T313_atom_contract.md`) measured the
@@ -37,23 +37,47 @@ New fields per row:
 
 Gates (unchanged in spirit, widened in list): snippet verbatim on the cited
 page; value inside snippet; measure on list or valid `NEW:`; statement and
-table/text on closed lists; basis standalone/consolidated for statements
-(prose about the company in mdna/directors/notes may carry `not_stated`);
+table/text on closed lists; basis standalone/consolidated for statements —
+since round 3 a statement row may carry `not_stated` only when the cited
+page itself nowhere states a basis (script scan of that page; prose about
+the company in mdna/directors/notes may always carry `not_stated`);
 unit printed (TEXT measures — auditor name/opinion etc. — and `NEW:` facts
 may carry `""`); value parses or is a printed text fact. Arithmetic
 mismatches stay soft flags. `free_cash_flow_printed` and `ebitda` are taken
 only when the page itself prints them — never computed.
 
-## Page selection v2
+## Page selection v2 + wide selector (T-313 r2, 10 Dec 2026)
 
-Keyword buckets: financial (top 8), cash-flow (3), notes (4), auditor (2),
-operating/MD&A (8), plus neighbours of each bucket's top 2, capped at
-52,000 chars/doc (was 36,000, financial+operating only). On the 12-report
-pseudo-page simulation this lifts gold page delivery 37.8% → 48.6%
-(56k cap / top-10 buckets reach 55.0% but do not fit the unit budget; see
-units below). Trial must report overflow (`model_error` from context length);
-fallback is cap 36,000 with fin/op top 6 (v1-equivalent delivery) — a config
-change that changes the fingerprint via `max_chunk_chars`.
+Named configs in `SELECTOR_CONFIGS` (`ar_extract_vllm.py`), selectable by
+name via `select_pages(..., selector="v2"|"wide")`; explicit keyword
+arguments override the named config. The default is now **wide**:
+financial (20), cash-flow (8), notes (12), auditor (6), operating (20),
+plus a dedicated **prose bucket (top 8)** for directors'/MD&A/highlights/
+dividend pages (`PROSE_PATTERNS`: section headings + narrative signals —
+"your directors", "during the year under review", dividend — deliberately
+no generic profit/EPS phrases, which statement pages saturate), neighbours
+of each bucket's top 2, capped at 120,000 chars/doc. **v2** stays selectable
+by name: fin8/cf3/notes4/audit2/op8, no prose bucket, cap 52,000.
+
+Measured on the 12 gold reports (seed pseudo-pages; valid denominator 110
+after excluding the one invalid gold row found in check 1). Evidence:
+`checks/t313_atom/delivery_r2.json`.
+
+| config | pseudo-page delivery (fact's page selected) | occurrence delivery (value text in selected pages) | avg selected chars/doc |
+|---|---:|---:|---:|
+| v2 | 54/110 = 49.1% | 82/110 = 74.5% | 49,590 |
+| wide, no prose bucket | 86/110 = 78.2% | 99/110 = 90.0% | 103,907 |
+| wide + prose top8 (default) | **91/110 = 82.7%** | **103/110 = 93.6%** | 107,049 |
+
+Occurrence delivery is the operationally real measure: a fact whose first
+occurrence sits on an unselected page is still readable when the same
+printed value appears in a selected directors'-report highlights table
+(check 1 found 12 dry-run rescues exactly this way). The wide widening
+doubles prompt size versus v2 (~109k prompt chars/doc with head), which
+the Colab unit budget alone cannot cover — hence the Ember bulk path
+below (T-313 r2). Trial must report overflow (`model_error` from context
+length). A selector switch changes the fingerprint, voiding any grade
+marker for the old selector.
 
 ## Script-stamped `atom_context` (loader-built, never model-read)
 
@@ -80,8 +104,9 @@ Empty means "not in that source", never invented.
 
 ## Two readers + confidence (Addendum 1, step 8)
 
-Ember (free, OpenCode) and the Colab Qwen read the same selected pages for
-the priority set (Ember newest priority first, as far as free limits allow).
+Ember (free, OpenCode) is the main reader (Shivam ruling 10 Dec, round 3);
+the Colab Qwen is only a later second reader on the same selected pages,
+never a gate. The split option stays for those later second reads.
 Both raw reads stay in `extracted_rows` (loader dedupe now keys on reader).
 `merge_two_readers` matches on `(doc_id, page, measure, basis, period_kind,
 segment, entity_scope)` and writes:
@@ -100,6 +125,116 @@ confidence is stored (`self_confidence_a/b`) but never drives the score.
 
 Loader: `--second-reader-dir DIR` with `--shards-dir` (Ember shards) writes
 `atoms` + `review_queue` into the same new store.
+
+## Ember bulk path (T-313 r2, 10 Dec 2026)
+
+Code: `reality_engine/ingestion/ar_extract_ember.py`. Shivam 10 Dec: the
+Colab unit budget no longer caps page delivery — Colab (Qwen) reads what
+its units cover, free Muse Ember 1.1 reads the rest (free until 15 Dec).
+
+- **Assignment** (`build_assignment`, deterministic): worklist order with
+  P0 first (stable sort by priority over `build_worklist` order); the
+  first `colab_docs` go to Colab, the rest to Ember. Shivam ruling
+  10 Dec (round 3): Ember is the main reader and Colab only a later
+  second reader, never a gate — the W1 assignment is generated with
+  `--colab-docs 0`, so **all 36,365 docs go to Ember** (P0 strategy
+  universe 790 first, then P1, then P2)
+  (`checks/t313_atom_r3/assignment_ember_all.csv`); `--colab-docs N`
+  remains the second-reader split option. Written as CSV
+  (`doc_id, scripcode, year, file_key, isin, symbol, priority,
+  assigned_to, order_index`) via `--make-assignment`.
+- **Runner** (`run_ember_extraction`): reads the selected pages of
+  Ember-assigned docs through two lanes in rotation order **Go →
+  Muse Code** (`LANES`; OpenCode Zen `opencode/...` is never used, not
+  even as a fallback — Shivam ruling 10 Dec 2026, main 9a7c5508; the r2
+  Zen lane was removed in r3), rotating to the next lane only on a free-limit
+  error (`FreeLimitError` / free-limit text detection); exhausting every
+  lane on free limits is a retryable `model_error`, never terminal.
+  `--workers N` threads, `--per-lane-ceiling` (default 3) caps concurrent
+  calls per lane. Resumable: terminal outcomes already in the shards-dir
+  manifests are skipped; shard writing is incremental per chunk, and
+  rotations/timings append to `ember_run_log.jsonl` in the shards dir.
+- **Transports** are injectable `(lane, messages, doc) -> reply`:
+  `OpencodeCliTransport` (one `opencode run -m <provider/model#max` per
+  doc, prompt file attached with `-f`, no tools, stdout is the reply —
+  the deck/AR-queue pattern), `ReplyFileTransport` (pre-written reply
+  file per doc; the agent-in-loop trial mode and how a supervised
+  Muse Code session supplies reads — the `muse` CLI has no verified
+  headless syntax in this repo, so `MuseCliTransport` probes for it and
+  otherwise reports retryably), and fakes in tests.
+- **Shards + provenance**: identical shard format to Colab
+  (`--shards-dir` takes Ember shards directly; `--second-reader-dir`
+  merges them as the second reader). Row provenance is Ember's own:
+  `reader=ar-extract-ember`, `read_model` subdomain
+  (`opencode-go/muse-ember-1.1-free`,
+  `muse-code/muse-ember-1.1`), `read_gateway`, `read_harness`,
+  `model_name`, the shared `prompt_fp`, and `read_at`/`extracted_at`
+  read times, stamped through `validate_rows` provenance parameters
+  (Colab defaults unchanged). Default reads real pages from
+  `ar_2010_2020_text.db` (`docs_from_text_db`).
+- **Trial before bulk** (rule: labels on random ARs first):
+  `pick_trial_docs` (seed 23, 20 docs from the worklist with real pages,
+  gold 12 excluded) + `prepare_prompts` (full chunk + numeric-line digest
+  per doc). Trial result (10 Dec, live Go lane): 20/20 docs ok, 1,063
+  rows, hand grade R55/P5/W0/J0 of 60 (W 0%); throughput 110 docs/h at
+  workers 3 and 191 docs/h at workers 8 (ceiling = workers), 0 free-limit
+  errors. **Statement-page recall is the open blocker**: on 5 docs × 3
+  statement pages, page-level recall 26/114 (22.8%), doc-level (value
+  found anywhere in the doc) 40/114 (35.1%) — the CLI Ember reader
+  extracts cleanly from directors/MD&A highlights tables but largely
+  skips XBRL-layout statement pages whose text layer dislocates labels
+  from values. Bulk Ember must not scale until that is fixed (prompt or
+  text-layer column ordering); the Colab RECALL ≥90% gate is unaffected.
+  Full numbers: `D:/RealityEngine/rebuild_2026-12/checks/T313_selector_ember.md`.
+
+## Statement-page recall fix (T-313 r3, 10 Dec 2026)
+
+Round-2 diagnosis (re-measured in r3): all 15 recall pages were selected
+and reached the reader; the model emitted nothing from 9 statement
+pages. Gate drops were secondary. Two binding causes: (1) the stored
+text layer dislocates statement tables (labels and values in separate
+blocks; a few PDFs overprint every word ~5×), so pairing label↔value
+was "unsure" and unsure means no row; (2) prompt rule 3 (omit statement
+rows whose page does not state standalone/consolidated) silenced every
+basis-free statement page — most statement pages print no basis heading.
+
+Fixes, in order tried (same 12 pages, then the same seed-23 docs):
+
+- **(a) Layout text** (`reality_engine/ingestion/ar_layout_text.py`):
+  rebuild page text from PDF word coordinates (rows by y, x-sorted,
+  overprinted copies dropped within a 10pt band). Wired into the runner
+  as `--layout-pdf-dir` (`<file_key>.pdf` per doc; rebuilt pages are
+  stamped `text_layer_layout` as `text_source`; missing PDF keeps the
+  stored text). Alone it changed recall little (26/114) — text was
+  necessary but not binding. PDFs: all 36,365 worklist rows carry a BSE
+  `pdf_url`; locally held today are only the 2,789 seed `pdf_bytes`
+  (plus the separate decks corpus), so bulk needs a fetch/cache step
+  (`fetch_pdf` in the same module) before `--layout-pdf-dir` covers all.
+- **(c) Prompt v3 + basis gate** (`ar_extract_v3.2026-12-10`): statement
+  completeness (one row per line item × period column, subtotals
+  included), unit copied from the header line even when garbled, and
+  basis taken from the page or the surrounding pages. The gate accepts
+  statement `not_stated` only when the cited page itself states no
+  basis (script scan); a reader that dodges a printed page basis still
+  drops. Row cap 120 → 250 (completeness emits whole statements).
+- **(b) Page images** (measured, not yet a bulk lane): where the PDF
+  text layer itself lacks the labels (PAISALO 2013 balance sheet: 107
+  words on the page), Ember reads the rendered page image (`opencode
+  run -f png`, the deck-reader pattern; `render_page_png` in
+  `ar_layout_text`) at 38/38 full-list recall with no invented values
+  in the probe. The snippet-verbatim gate still needs OCR gate text
+  for image-read pages before this becomes a bulk lane; see the r3
+  report's open risks.
+
+Deciding re-trial status (10 Dec 2026 night): **STOP, not measured.**
+Probe C stands at 102/114 (89.5%) page recall on the 5 recall docs.
+The same-seed 20-doc re-trial through the fixed path timed out on
+every Go-lane call (20/20 `model_error` at 1200 s; a trivial Go
+prompt also hung >240 s that night; the Muse CLI lane has no valid
+headless `-m` syntax, rc 2). Bulk stays gated until that re-trial
+is rerun on a healthy Go lane and grades ≥90% page recall with
+W ≤2.5% (exact rerun + bulk commands in the r3 report,
+`checks/T313_selector_ember.md`; lanes Go → Muse Code only).
 
 ## Grade gate v2: precision **and** recall
 
@@ -133,10 +268,20 @@ probe's measured tokens/s replaces these planning rates before bulk.
 - The Ember dry run was run by the gold author (same agent): recall on
   selected pages is optimistic. The Colab trial grade must be non-author.
 - `restated` needs the earlier report's atoms; first run per company stamps `""`.
+- Image-read statement pages (labels absent from the PDF text layer) are
+  probe-measured only in r3; bulk needs the OCR gate-text design before
+  those pages can pass the snippet gate.
 - Snapshot gaps above (`sector_ours`, index PIT, some px history) are data
   gaps in current sources, stamped honestly empty.
 
-Tests: `reality_engine/tests/test_ar_extract_vllm.py` (20 tests: gates,
-NEW:, value_inr, restated, context no-lookahead incl. callable PIT lookups,
-two-reader matcher + confidence, recall verdict, widened buckets, notebook
-sentinels, SSD lint).
+Tests: `reality_engine/tests/test_ar_extract_vllm.py` (gates incl. the
+round-3 page-level `not_stated` basis rule, NEW:, value_inr, restated,
+context no-lookahead, two-reader matcher + confidence, recall verdict,
+widened buckets, notebook sentinels, SSD lint),
+`reality_engine/tests/test_ar_extract_ember.py` (wide/v2 named selectors
++ prose bucket, Ember provenance vs unchanged Colab defaults, assignment
+determinism, seed-23 trial picker, lane rotation on free limits, per-lane
+ceiling, resume, shard load through the real loader, CLI transport
+parsing, text-db docs + prompt prep) and
+`reality_engine/tests/test_ar_layout_text.py` (row grouping, overprint
+dedup, layout wiring into the runner).
