@@ -127,6 +127,126 @@ about 150 KB compressed text per report on T-303's measure, so the full
 run is roughly 6-7 GB — total queried stores stay near 110 GB, far under
 the 300 GB cap.
 
+## AR vLLM extraction (T-313, W8 item 4)
+
+Shivam approved the remaining Colab units (about 120 of 199, A100, expiring
+13 Dec 2026) for an open-weight model over the 2010-2020 AR texts, as the free
+Muse Ember lanes hit limits. Code (laptop):
+`reality_engine/ingestion/ar_extract_vllm.py` (candidate-page selection,
+prompt, deterministic splice gates, shard contract, grade-gate helpers and the
+loader); tests `reality_engine/tests/test_ar_extract_vllm.py` (offline, mock
+model call). Notebook: `colab/ar_extract_vllm.ipynb` (A100 runtime, no
+secrets), also copied to `gdrive:InfoDiffusion_archive/colab/`. Its extraction
+core is a verbatim copy of the tested module (a test pins the sentinels and the
+prompt fingerprint), so the notebook needs no repo clone.
+
+### Model choice
+
+**`Qwen/Qwen3-32B-AWQ`**, the official Qwen AWQ 4-bit build
+(https://huggingface.co/Qwen/Qwen3-32B-AWQ): Apache-2.0 licence (commercial
+research use permitted, keep the notice), 32.8B parameters in 4-bit AWQ
+weights (about 18-20 GB), served by vLLM (`vllm>=0.8.5` per the model card).
+On an A100 40 GB that leaves roughly half the card for KV cache and batched
+decoding at a 16,384-token context. It runs with thinking disabled
+(`enable_thinking=False`) and temperature 0: this is verbatim table
+extraction, and reasoning tokens would only spend units and break JSON. The
+14B AWQ sibling is the fallback if the trial measures too slow (about twice
+the speed, weaker basis/period discrimination); switching model changes the
+prompt fingerprint, so the grade below must then be redone. Planning rates on
+A100 for this AWQ build, to be replaced by the trial's own measurement:
+prefill about 8,000-12,000 tokens/s aggregate, decode about 3,000-4,000
+tokens/s aggregate at batch 16 (the shared prompt head is prefix-cached).
+
+### What runs, in order
+
+1. **Inputs (Drive, read-only).** `outputs/ar_text/` and `outputs/ar_ocr/`
+   page-text shards (T-308), plus `inputs/ar_text_seed/` when present.
+   Checked 2026-12-10: neither `outputs/ar_text/` nor a seed copy existed on
+   Drive yet, so run the text notebook's priority-0 batch first (or upload
+   the seed export below). The 2,740 T-303 seed texts live only in the laptop
+   `ar_2010_2020.db` (`ar_texts`, pages joined without boundaries); export
+   them as whole-document page-0 shards with
+   `python -m reality_engine.ingestion.ar_extract_vllm --export-seed-shards <dir> --seed-db D:/RealityEngine/w4_sources/ar_2010_2020.db`,
+   then `rclone copy <dir> gdrive:InfoDiffusion_archive/colab/inputs/ar_text_seed`.
+   Seed rows cite page 0 (page honestly unknown) and say so in their manifest.
+2. **Candidate pages (script, no model).** Keyword-scored financial pages
+   (top 6), operating/MD&A pages (top 6) and their neighbours, capped at
+   36,000 characters per document with page markers. The model never reads a
+   whole report.
+3. **Extraction (vLLM).** One prompt per document (financial lines:
+   revenue from operations, other income, total income, EBITDA only when
+   stated, finance cost, depreciation, PBT, tax expense, PAT, total equity,
+   total borrowings; standalone/consolidated and current/previous year as
+   separate rows; operating: installed capacity, production/sales volume,
+   capacity utilisation, order book, segment revenue, major raw materials).
+   `other_income`/`tax_expense` are supporting lines so the arithmetic below
+   can run. Every row carries doc id, page, verbatim snippet, model
+   name/version, prompt version + fingerprint, extraction `run_id` and time,
+   plus the row-contract set (period/basis/unit/scale as printed, known_at,
+   reader/read_model/read_gateway/read_harness/prompt_fp/read_at).
+4. **Deterministic gates (script, not the model).** A row is dropped when its
+   snippet is not verbatim on the cited page, its value text is not inside
+   the snippet, the measure is off the closed list, basis is not
+   standalone/consolidated, a unit is missing, or the value does not parse.
+   Unsure means no row. Arithmetic mismatches (PBT − tax ≠ PAT,
+   revenue + other income ≠ total income, EBITDA reconciliation) are soft
+   flags on the rows, never corrections.
+5. **Outputs (resumable).** Trial: `outputs/ar_extract_trial/`. Bulk:
+   `outputs/ar_extract/`. Shard + manifest pairs of 160 documents, terminal
+   outcomes skipped on re-run, `parse_error`/`model_error` retried.
+
+### The 40-document trial and the grade gate (before any bulk run)
+
+1. Set `RUN_MODE = "trial"` (the default), Run all: the first 40
+   strategy-universe documents with candidate pages. If the grade pack below
+   comes out under 60 rows or with no operating rows, run again with
+   `TRIAL_DOCS = 80` (resume appends; grade the combined pack).
+2. Load the trial on the laptop (below) into a trial store, then build the
+   seeded 60-row pack (at most 2 rows per document, each with its cited page
+   text and same-bucket sibling values for the arithmetic):
+   `python -m reality_engine.ingestion.ar_extract_vllm --grade-pack pack.jsonl --extract-db D:/RealityEngine/w4_sources/ar_extract_trial.db --text-db D:/RealityEngine/w4_sources/ar_2010_2020_text.db --seed 312`
+   (seed docs cite the page-0 whole text).
+3. A **non-author** grader (T3 delegate, read-only; never the prompt author)
+   grades R/P/W/J per `docs/grading/number_rubric.md`, recomputing the
+   arithmetic and checking period, basis and unit against the page. Bar
+   (>= 70% R and <= 5% W+J of 60, checkpoint-grade skill).
+4. Record a pass two ways: the notebook's marker cell writes
+   `outputs/ar_extract/GRADE_PASS.json` (fingerprint, counts, reviewer,
+   evidence), and on the laptop
+   `python -m reality_engine.v2.read_gate record --doc-type ar_vllm_extract --verdict pass --reviewer <grader> --author <author> --evidence <pack> --rows 60`
+   (the fingerprint is `ar_extract_vllm.py:prompt_fingerprint()`, wired into
+   `read_gate.fingerprint`). A fail gets a structural fix (prompt/gate/model),
+   a `PROMPT_VERSION` bump, and a fresh trial + grade.
+5. Only then `RUN_MODE = "bulk"`: the notebook refuses to start without a
+   passing marker at the current fingerprint.
+
+### Time and units (planning estimate, trial replaces it)
+
+At the planning rates above and about 22,000 prompt + 5,000 completion
+characters per document: **about 8-15 minutes per 1,000 reports (about 2-3 A100
+units at ~12/hour), so priority 0 (790 reports) is roughly 6-12 minutes plus
+one model download/load per fresh runtime** (about 18-20 GB, a few minutes).
+The full 36,365 would be roughly 6-9 session-hours (about 70-110 units):
+inside the remaining budget only if nothing else runs, which is why resumable
+priority order (strategy universe first) protects the value either way. The
+notebook prints elapsed minutes per shard and an `estimate_units` projection
+from the manifests it has written.
+
+### Bringing results back (laptop loader)
+
+`python -m reality_engine.ingestion.ar_extract_vllm` rclone-pulls
+`outputs/ar_extract/` and builds a **new dated store**
+`D:/RealityEngine/w4_sources/ar_extract_vllm_2010_2020_<date>.db` by SSD
+Protocol A (fresh `.tmp`, journal off, sorted insert, indexes after load,
+`build_run` row; `--shards-dir` for local shards, `--remote` for the trial
+folder). Schema: `docs/W4_DATED_SOURCES.md` (AR vLLM extraction store).
+
+**Rule for using these rows.** Every row loads as `status = 'unverified'`,
+labelled as a model read over the BSE PDF. They are never served as verified
+filed numbers: promotion needs an independent check against filed
+results/XBRL within 1% (row contract), which this ticket deliberately does
+not do. Forecasts that use them must carry the unverified label.
+
 ## Colab MCP server (laptop, 10 Dec 2026)
 
 T3 gives agents on the laptop Google's Colab MCP server (`colab-mcp`), registered with `t3_mcp_server_update`: `uvx --from git+https://github.com/googlecolab/colab-mcp@b9ab3899e0f1fa493390b1fd6d54aa2e464ecdf1 colab-mcp` (`uv` 0.13.1 installed with `pip install --user uv`; `uvx.exe` in `C:/Users/agarw/AppData/Roaming/Python/Python314/Scripts/`). It lets an agent add, run and read cells of a Colab notebook that is open in a browser tab (Chrome or Edge) signed in to the Antigravity Neo Google account, so agents can run and resume these notebooks without Shivam pressing Run all. It needs a client that refreshes its tool list while running (Claude Code is named by Google; OpenCode and Antigravity are untested). The first start was blocked by Windows Smart App Control; Shivam turned Smart App Control off on 10 Dec.
@@ -333,3 +453,13 @@ notebook runs it with `--start 2010-01-01` (set `FORECASTER_START`).
   `reality_engine/tests/test_colab_notebooks.py` (T-312: execs the marked
   resolver/stage-0 blocks from the notebook JSON against temp folders and
   tiny parquets; offline, no Colab imports).
+
+## Colab is driven from the PC (Shivam, 10 Dec 2026, about 13:00 IST)
+
+The laptop's lid stays closed, so Colab jobs are driven from the PC (Perfect_Machine): `colab-mcp` is registered there for T3 agents (`C:/Users/warri/AppData/Roaming/Python/Python314/Scripts/uvx.exe`, same pinned commit), and switched off on the laptop. The Colab tab opens in the PC's default browser, which must be signed in to the Neo Google account. Notebooks write their results to the shared Drive folder; the laptop pulls them from Drive and builds its stores. Nothing is stored on the PC's SSD.
+
+Every MCP connection opens the same Colab "scratchpad" notebook, so all drivers share one notebook and one runtime: run one Colab job at a time, and change the runtime type only between jobs. On 10 Dec a runtime switch for one job stopped another job running in the same scratchpad.
+
+### Opening Colab in the Neo account (10 Dec 2026)
+
+`colab-mcp` opens the scratchpad with no account in the URL, so the browser used its first Google account instead of Neo. `reality_engine/scripts/colab_mcp_launcher.py` adds `?authuser=<COLAB_AUTHUSER>` (Neo is account 6 in the PC's browser) and then starts the server unchanged. The PC's T3 config runs the same few lines inline, so it needs no file on the PC: `uv.exe run --no-project --python 3.14 --with git+https://github.com/googlecolab/colab-mcp@b9ab3899e0f1fa493390b1fd6d54aa2e464ecdf1 python -c "<the launcher's main() body>"`, with env `COLAB_AUTHUSER=6`. Keep the inline code and `colab_mcp_launcher.py` identical; change both together. `--python 3.14` is required: colab-mcp needs Python 3.13 or newer, and without it uv picked the PC's Python 3.12. After any change to an MCP server, restart T3 Code on that machine, because OpenCode loads MCP servers only when it starts. Test: `reality_engine/tests/test_colab_mcp_launcher.py`.

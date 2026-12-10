@@ -59,6 +59,7 @@ One row per line, kept in its section.
 - T-238 | OPEN Wolf | P1 | Close hy4 coverage gaps found in T-237: OCR-routed deck pages, call transcripts, measure disagreements | accept: Shivam | from: Shivam 22 Nov | opened 2026-11-22
 - T-242 | OPEN Wolf+Eagle | P1 | hy4 free window: read decks, transcripts, useful AR sections and order filings, verified, into objective rows | accept: python -m reality_engine.v2.read_gate status | from: Shivam 24 Nov ~14:00 | opened 2026-11-24
 - T-254 | OPEN Claude | P2 | T-227 option 2 re-aimed: verified script_cell quarters fill fin quarters that neither XBRL nor a printed row holds (183 line-period pairs on the measured 10); arm B behind REALITY_SCRIPT_PRECEDENCE stays off until a frozen-set answer test | accept: python -m pytest -q plugins/reality-data/tests/test_lookups_pilot3.py reality_engine/tests/test_v2_script_cells.py | from: Claude 2026-12-05 (split from T-227) | opened 2026-12-05
+- T-313 | OPEN | P1 | W8 Colab item 4: AR 2010-2020 vLLM extraction on A100 (financial lines + operating quantities, 40-doc graded trial first) | accept: python -m pytest -q reality_engine/tests/test_ar_extract_vllm.py | from: OBJECTIVE sec 9 W8 item 4 | opened 2026-12-10
 
 ## Schema and question map
 
