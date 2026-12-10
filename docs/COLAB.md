@@ -167,9 +167,11 @@ minutes and an estimated units used (hours × 12).
   `compute_placebos` (cost-only fast path, `placebo_basis=
   pre_tax_cost_only` — the ledger placebo basis, read its caveats in
   `docs/research/FACTOR_LOOP.md`). Observed excesses use the uploaded
-  13-source forecaster scores so they match the stored ledger books; the
-  stage-(a) GPU predictions are a separate deliverable and are *not* fed
-  back into these books (that would be new trials, run on the laptop).
+  13-source forecaster scores (the rebuilt `truth_2026-12-10` set by
+  default), so they match the stored ledger books only for the 12-08
+  input set — see the caveat under Inputs; the stage-(a) GPU predictions
+  are a separate deliverable and are *not* fed back into these books
+  (that would be new trials, run on the laptop).
 
 ## Cost estimate (about 100 units budgeted)
 
@@ -185,7 +187,9 @@ estimate says so; the reserve stays untouched unless Shivam re-runs.
 Outputs land on Drive after every stage (and the placebo batch writes
 after every wave):
 
-- `InfoDiffusion_archive/colab/outputs/forecaster_gpu/stage0/`
+- `InfoDiffusion_archive/colab/outputs/forecaster_gpu_<INPUT_TAG>/stage0/`
+  (default `forecaster_gpu_truth_2026-12-10/`; the tag suffix keeps a
+  12-08 run and a rebuilt run from skipping each other's stages)
 - `.../stage_a_forecaster/`, `.../stage_b_attribution/`,
   `.../stage_c_placebo/`
 
@@ -212,8 +216,31 @@ would load from the snapshot.
 | `frames/px_cache.parquet` | 105.7 MB |
 | `frames/index_closes.parquet` | 0.1 MB |
 | `frames/tax_rules.json` | <1 KB |
+| `panel_features_truth_2026-12-10.parquet` (rebuilt) | 30.8 MB |
+| `forward_panel_2026-12-10.parquet` (rebuilt) | 32.8 MB |
+| `insider_features_truth_2026-12-10.parquet` (rebuilt) | 4.0 MB |
+| `forecaster_scores_13src_truth_2026-12-10.parquet` (rebuilt; same 14 columns as the 12-08 file, no `target_*`) | 10.3 MB |
+| `frames_truth_2026-12-10/px_cache.parquet` (rebuilt) | 107.5 MB |
+| `frames_truth_2026-12-10/index_closes.parquet` (rebuilt) | 0.1 MB |
+| `frames_truth_2026-12-10/tax_rules.json` (rebuilt) | 1.7 KB |
 
-Total ≈ 184 MB. No keys, no `.env`, nothing from `D:/Shivam_Private`.
+Rebuilt set total ≈ 186 MB (12-08 set ≈ 184 MB, still on Drive untouched
+for comparison). No keys, no `.env`, nothing from `D:/Shivam_Private`.
+
+The notebook's default input set is `truth_2026-12-10` (T-310, the W1
+rebuilt snapshot inputs); set `FORECASTER_INPUT_TAG=truth_2026-12-08`
+to switch every input back to the 12-08 names above. All stages resolve
+inputs through the `INPUTS` dict in cell 1, and outputs land under
+`outputs/forecaster_gpu_<INPUT_TAG>/`. The code pin stays `911be8e3`:
+the forecaster/attribution/placebo code is unchanged on `main` since
+then except doc-string path defaults, and the Round 7 changes in
+`forecaster_targets.py` / `factor_weights.py` only affect panel
+*building* — Colab takes the panel as an input file.
+
+Stage (c) caveat: observed excesses now come from the rebuilt panel and
+scores, so they will not equal the 12-08 ledger values of
+W3-0115/0169-0171/0180/0184 until W3 re-runs those books on the rebuilt
+snapshot.
 
 ## The 2010 start: exposed, not yet fed
 
@@ -234,9 +261,9 @@ notebook runs it with `--start 2010-01-01` (set `FORECASTER_START`).
 
 ## Bringing results back to the laptop
 
-1. Download `outputs/forecaster_gpu/` from Drive (rclone:
-   `rclone copy gdrive:InfoDiffusion_archive/colab/outputs/forecaster_gpu
-   D:/RealityEngine/colab_outputs/forecaster_gpu`).
+1. Download `outputs/forecaster_gpu_truth_2026-12-10/` from Drive (rclone:
+   `rclone copy gdrive:InfoDiffusion_archive/colab/outputs/forecaster_gpu_truth_2026-12-10
+   D:/RealityEngine/colab_outputs/forecaster_gpu_truth_2026-12-10`).
 2. Verify before trusting: `score_report.json` shows `engine=xgb-gpu` and
    `leak_rows=0` with `fit_log_max_known_date < 2026-01-01`;
    `placebo_summary.json` shows `n_done=1000` per book; observed excesses
@@ -244,8 +271,10 @@ notebook runs it with `--start 2010-01-01` (set `FORECASTER_START`).
 3. Merge study outputs into the laptop stores only through the normal
    reviewed path (new predictions are new evidence, not a store swap;
    placebo batches are descriptive statistics for the named trials, not
-   new ledger trials). Re-running on the rebuilt W1 snapshot uses the
-   reserve units and the same notebook with rebuilt inputs.
+   new ledger trials). The default input set is now the rebuilt W1
+   snapshot (`truth_2026-12-10`); set
+   `FORECASTER_INPUT_TAG=truth_2026-12-08` to reproduce the 12-08 run
+   (outputs then land under `forecaster_gpu_truth_2026-12-08/`).
 
 ## Code map (T-309)
 
