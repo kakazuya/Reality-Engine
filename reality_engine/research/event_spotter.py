@@ -27,6 +27,18 @@ Two entry points:
   generated, fitted or selected on; forward-return measurement for late
   events uses the panel's own forward columns only.
 
+Round 2 (same entry points): direction-0 policy edges define exposure only
+and never carry a sign; events hitting >50% of the same companies within a
+calendar month are deduped to one representative; the pass rule uses the
+neutralised spread -- winners minus losers inside matched (sector x size
+tercile x edge-count tercile) buckets, computed for all 4 methods -- so a
+composition confound shared by every method cannot masquerade as graph
+signal; black-swan anchors are validated against graph nodes (single-sign
+cases report exposed vs unexposed); per-event spots run on 6 workers.
+Signs are fixed by economics before scoring and never flipped after
+seeing results; a significant negative neutralised spread is reported as
+a finding, not flipped into a pass.
+
 Scoring (sign from edge direction, size from held quantities, hop decay):
 - policy 1-hop: ``direction * weight`` (rank score; no held quantity sizes a
   policy edge, so ``sized_effect`` is empty and unit is ``rank_score``).
@@ -183,7 +195,7 @@ def load_macro(db_path) -> pd.DataFrame:
 
 
 def load_panel(panel_path) -> pd.DataFrame:
-    cols = ["entity_id", "isin", "date", "sector", "adv_20d",
+    cols = ["entity_id", "isin", "date", "sector", "adv_20d", "mcap",
             "ret_ex_6m", "ret_ex_12m", "ret_ex_24m", "ttm_rev", "op_margin"]
     df = pd.read_parquet(panel_path, columns=cols)
     df["date"] = pd.to_datetime(df["date"]).dt.normalize()
@@ -251,6 +263,7 @@ class SpotterData:
     sector_members: dict = field(default_factory=dict, repr=False)
     supplier_adj: dict = field(default_factory=dict, repr=False)
     sector_io_down: dict = field(default_factory=dict, repr=False)
+    company_edge_known: dict = field(default_factory=dict, repr=False)
 
     def __post_init__(self):
         e = self.edges.copy()
@@ -343,6 +356,18 @@ class SpotterData:
                 np.array([k for k, _ in lst_sorted], dtype="datetime64[ns]"),
                 [v for _, v in lst_sorted])
 
+        # PIT incident-edge counts per company (dated edges where the company
+        # is either endpoint), for the round-2 edge-count neutralisation.
+        edge_lists: dict[str, list] = {}
+        for r in dated.itertuples(index=False):
+            kn = pd.Timestamp(r.known_at).value
+            for endpoint in (str(r.src_node_id), str(r.dst_node_id)):
+                if endpoint.startswith("company:"):
+                    edge_lists.setdefault(endpoint, []).append(kn)
+        for node, lst in edge_lists.items():
+            self.company_edge_known[node] = np.array(sorted(lst),
+                                                     dtype="datetime64[ns]")
+
         # Static sector_io priors: always-known exception (see module docstring).
         io = e[e["edge_type"] == "sector_io"]
         for r in io.itertuples(index=False):
@@ -369,6 +394,14 @@ class SpotterData:
         k = int(np.searchsorted(known, np.datetime64(pd.Timestamp(t), "ns"),
                                 side="right"))
         return members[:k]
+
+    def edge_count(self, company_node: str, t) -> int:
+        """Dated graph edges incident to the company with known_at <= t."""
+        known = self.company_edge_known.get(str(company_node))
+        if known is None or len(known) == 0:
+            return 0
+        return int(np.searchsorted(known, np.datetime64(pd.Timestamp(t), "ns"),
+                                   side="right"))
 
     def entity_of(self, company_node: str) -> str:
         return self.company_entity.get(str(company_node),
@@ -470,6 +503,10 @@ def spot(event: dict, as_of, data: SpotterData, include_paths: bool = True) -> p
         for rec in data._pit_slice(data.policy_by_theme.get(node), t):
             direction = rec["direction"]
             w = _clip01(rec["weight"], 1.0)
+            # Round-2 sign rule: direction-0 edges define exposure only and
+            # never carry a sign (base == 0). Signed scores come only from
+            # direction != 0 edges; 2-hop groups below propagate direct
+            # scores, so a direction-0-only company transmits 0.
             base = direction * w
             path = (f"{rec['src']}-[policy_exposure dir={direction} w={w:g}]->{node}"
                     if include_paths else "")
@@ -812,6 +849,117 @@ def half_of(date) -> str:
     return "2021-2023" if pd.Timestamp(date) < pd.Timestamp("2024-01-01") else "2024-2025"
 
 
+def assign_terciles(values) -> list[int]:
+    """Rank-based tercile labels (0/1/2) for a sequence of numbers.
+
+    NaN/non-finite values get the middle tercile (1) -- never a sign-like
+    extreme. Ties are broken by input order (callers pass a sorted key
+    order), so labels are deterministic.
+    """
+    vals = [float(v) if v is not None else np.nan for v in values]
+    finite = [(v, i) for i, v in enumerate(vals) if math.isfinite(v)]
+    labels = [1] * len(vals)
+    if not finite:
+        return labels
+    finite.sort(key=lambda x: (x[0], x[1]))
+    n = len(finite)
+    for rank, (_v, i) in enumerate(finite):
+        labels[i] = min(2, (3 * rank) // n)
+    return labels
+
+
+class NeutralisedAccumulator:
+    """Streaming (sector x size-tercile x edge-count-tercile) matched spreads.
+
+    Pairs are per-event quintile-labelled winners/losers. Within each
+    event-month, buckets holding both a winner and a loser contribute
+    (mean winner return - mean loser return), weighted by the harmonic
+    count 2/(1/nW + 1/nL); the monthly neutralised spread is the weighted
+    mean over those buckets. Between-bucket composition (the round-1 common
+    confound) therefore cannot move the monthly number.
+    """
+
+    def __init__(self):
+        self.buckets: dict = {}
+        self.month_events: dict = {}
+        self.event_nret: dict = {}
+
+    def add_pair(self, month, half, horizon, event_id, sector, size_t,
+                 edge_t, is_winner, ret, n_ret=None):
+        key = (str(month), str(half), str(horizon), sector, int(size_t), int(edge_t))
+        b = self.buckets.setdefault(key, [0.0, 0, 0.0, 0])
+        if is_winner:
+            b[0] += float(ret)
+            b[1] += 1
+        else:
+            b[2] += float(ret)
+            b[3] += 1
+        self.month_events.setdefault((str(month), str(half), str(horizon)),
+                                     set()).add(str(event_id))
+        if n_ret is not None:
+            self.event_nret[(str(event_id), str(horizon))] = int(n_ret)
+
+    def monthly(self) -> dict:
+        """(month, half, horizon) -> neutralised spread for that month."""
+        grouped: dict = {}
+        for (month, half, horizon, _sec, _sz, _ed), (sw, nw, sl, nl) \
+                in self.buckets.items():
+            if nw == 0 or nl == 0:
+                continue
+            spread_b = sw / nw - sl / nl
+            weight = 2.0 / (1.0 / nw + 1.0 / nl)
+            grouped.setdefault((month, half, horizon), []).append((spread_b, weight))
+        out = {}
+        for key, items in grouped.items():
+            wsum = sum(w for _s, w in items)
+            out[key] = float(sum(s * w for s, w in items) / wsum) if wsum > 0 else np.nan
+        return out
+
+
+def dedupe_events(events, exposed_by_id: dict, overlap_threshold: float = 0.5,
+                  ) -> tuple[list[str], dict]:
+    """Merge same-calendar-month events hitting >threshold of the same companies.
+
+    Overlap coefficient |A∩B| / min(|A|,|B|) against the cluster
+    representative (the earliest event in the cluster). Returns
+    (representative event_ids in input order, {event_id: representative_id}).
+    Events with no exposed set are always their own representative.
+    """
+    reps: list[str] = []
+    assignment: dict[str, str] = {}
+    clusters: list[tuple[str, str, set]] = []  # (month, rep_id, rep_set)
+    for ev in events:
+        eid = ev["event_id"]
+        month = str(pd.Timestamp(ev["date"]).strftime("%Y-%m"))
+        companies = set(exposed_by_id.get(eid) or set())
+        placed = None
+        if companies:
+            for c_month, rep_id, rep_set in clusters:
+                if c_month != month or not rep_set:
+                    continue
+                overlap = len(companies & rep_set) / min(len(companies), len(rep_set))
+                if overlap > overlap_threshold:
+                    placed = rep_id
+                    break
+        if placed is None:
+            reps.append(eid)
+            assignment[eid] = eid
+            clusters.append((month, eid, companies))
+        else:
+            assignment[eid] = placed
+    return reps, assignment
+
+
+def validate_anchors(node_ids, anchors=BLACK_SWANS) -> list[str]:
+    """Raise ValueError unless every black-swan anchor node exists in nodes."""
+    have = {str(n) for n in node_ids}
+    missing = [a["node_id"] for a in anchors if a["node_id"] not in have]
+    if missing:
+        raise ValueError(f"black-swan anchors missing from graph nodes: {missing} "
+                         "(check every commodity/FX anchor name against nodes)")
+    return [a["node_id"] for a in anchors]
+
+
 # --------------------------------------------------------------------------- #
 # Forward-return evaluation
 # --------------------------------------------------------------------------- #
@@ -828,7 +976,11 @@ class PanelData:
         self.dates = sorted(f["date"].unique().tolist())
         self.by_key = {}
         for r in f.itertuples(index=False):
-            self.by_key[(str(r.entity_id), pd.Timestamp(r.date))] = r
+            # SimpleNamespace (not the itertuples row class) so PanelData
+            # pickles cleanly for the spawn-based worker pool.
+            from types import SimpleNamespace
+            self.by_key[(str(r.entity_id), pd.Timestamp(r.date))] = \
+                SimpleNamespace(**r._asdict())
         self.universe_mean = {}
         adv = f[f["adv_20d"] >= ADV_MIN]
         for d, g in adv.groupby("date"):
@@ -860,16 +1012,23 @@ class PanelData:
         return self.by_key.get((str(entity), dates[j]))
 
 
+def _quintile_labels(pairs: list[tuple[str, float, float]]):
+    """(winner entities, loser entities, k) by score; ties by entity_id."""
+    if len(pairs) < 10:
+        return set(), set(), 0
+    k = max(1, int(0.2 * len(pairs)))
+    winners = {p[0] for p in sorted(pairs, key=lambda x: (-x[1], x[0]))[:k]}
+    losers = {p[0] for p in sorted(pairs, key=lambda x: (x[1], x[0]))[:k]}
+    return winners, losers, k
+
+
 def _quintile_spread(pairs: list[tuple[str, float, float]]):
     """pairs: (entity, score, ret). Returns (spread, winner_ret, loser_ret, n)."""
     if len(pairs) < 10:
         return None
-    k = max(1, int(0.2 * len(pairs)))
-    ranked = sorted(pairs, key=lambda x: (-x[1], x[0]))
-    winners = ranked[:k]
-    losers = sorted(pairs, key=lambda x: (x[1], x[0]))[:k]
-    w = float(np.mean([p[2] for p in winners]))
-    l = float(np.mean([p[2] for p in losers]))
+    winners, losers, k = _quintile_labels(pairs)
+    w = float(np.mean([p[2] for p in pairs if p[0] in winners]))
+    l = float(np.mean([p[2] for p in pairs if p[0] in losers]))
     return {"spread": w - l, "winner_ret": w, "loser_ret": l, "n": len(pairs), "k": k}
 
 
@@ -898,6 +1057,7 @@ def _evaluate_scores(scores: dict, sectors: dict, panel: PanelData, panel_date,
         out[h] = {"graph": _quintile_spread(pairs),
                   "sector": _quintile_spread(sector_pairs_by_h[h]) if want_sector else None,
                   "universe": uni_by_h.get(h, np.nan), "n_ret": len(pairs),
+                  "pairs": pairs, "sector_pairs": sector_pairs_by_h[h],
                   "n_nonzero": int(sum(1 for p in pairs if p[1] != 0)),
                   "n_distinct": int(len({p[1] for p in pairs}))}
     return out
@@ -930,6 +1090,88 @@ def _aggregate(records: list[dict], method: str, horizon: str, half: str):
     }
 
 
+def _aggregate_neutralised(acc: NeutralisedAccumulator, horizon: str, half: str):
+    """Event-month clustered stats for one neutralised (horizon, half)."""
+    monthly_map = acc.monthly()
+    series = {m: s for (m, hf, hz), s in monthly_map.items()
+              if hf == half and hz == horizon and math.isfinite(s)}
+    event_ids = {eid for (m, hf, hz), ids in acc.month_events.items()
+                 if hf == half and hz == horizon for eid in ids}
+    nrets = [acc.event_nret[(eid, horizon)] for eid in event_ids
+             if (eid, horizon) in acc.event_nret]
+    if not series:
+        return {"horizon": horizon, "half": half, "n_events": int(len(event_ids)),
+                "n_months": 0, "median_exposed": None, "mean_spread": None,
+                "tstat": None, "hit_rate": None}
+    monthly = pd.Series([series[m] for m in sorted(series)])
+    lags = min(NW_LAGS.get(horizon, 5), max(0, len(monthly) - 1))
+    tstat = float(newey_west_tstat(monthly, lags)) if len(monthly) >= 3 else np.nan
+    return {
+        "horizon": horizon, "half": half,
+        "n_events": int(len(event_ids)), "n_months": int(len(monthly)),
+        "median_exposed": float(np.median(nrets)) if nrets else None,
+        "mean_spread": float(monthly.mean()),
+        "tstat": (float(tstat) if math.isfinite(tstat) else None),
+        "hit_rate": float((monthly > 0).mean()),
+    }
+
+
+# --------------------------------------------------------------------------- #
+# Parallel per-event spot (6 workers; SpotterData/PanelData pickled once per
+# worker via the pool initializer, worker globals thereafter)
+# --------------------------------------------------------------------------- #
+_WORKER: dict = {}
+
+
+def _init_worker(data, panel):
+    _WORKER["data"] = data
+    _WORKER["panel"] = panel
+
+
+def _spot_task(task):
+    event_id, event, eval_date_iso = task
+    data, panel = _WORKER["data"], _WORKER["panel"]
+    eval_date = pd.Timestamp(eval_date_iso)
+    pdate = panel.next_panel_date(eval_date)
+    if pdate is None:
+        return {"event_id": event_id, "reason": "no_panel_date_after_event"}
+    try:
+        sdf = spot(event, eval_date, data, include_paths=False)
+    except ValueError:
+        return {"event_id": event_id, "reason": "no_pit_change"}
+    scores = {str(r.company): float(r.score) for r in sdf.itertuples(index=False)}
+    node_of = dict(zip(sdf["company"], sdf["company_node"])) if len(sdf) else {}
+    sectors = {}
+    for ent in scores:
+        prow = panel.row(ent, pdate)
+        sec = getattr(prow, "sector", None) if prow is not None else None
+        if pd.notna(sec) and str(sec):
+            sectors[ent] = slugify_sector(sec)
+        else:
+            sectors[ent] = data.company_sector_slug.get(node_of.get(ent, ""))
+    sized_rows = [(str(r.company), float(r.sized_effect), str(r.unit),
+                   str(r.company_node))
+                  for r in sdf.itertuples(index=False)
+                  if math.isfinite(float(r.sized_effect))]
+    return {"event_id": event_id, "panel_date": str(pd.Timestamp(pdate).date()),
+            "scores": scores, "sectors": sectors, "sized_rows": sized_rows,
+            "node_of": node_of, "reason": ""}
+
+
+def _spot_all(data, panel, tasks, workers=6):
+    """Run spot tasks (event_id, event, eval_date) -> {event_id: result}."""
+    if workers and workers > 1 and len(tasks) >= 50:
+        import multiprocessing as mp
+        ctx = mp.get_context("spawn")
+        with ctx.Pool(processes=int(workers), initializer=_init_worker,
+                      initargs=(data, panel)) as pool:
+            results = pool.map(_spot_task, tasks, chunksize=16)
+    else:
+        _init_worker(data, panel)
+        results = [_spot_task(t) for t in tasks]
+    return {r["event_id"]: r for r in results}
+
+
 def _jsonable(v):
     if isinstance(v, float) and not math.isfinite(v):
         return None
@@ -945,7 +1187,8 @@ def _jsonable(v):
 # --------------------------------------------------------------------------- #
 def run_event_study(graph_db=DEFAULT_GRAPH_DB, qty_db=DEFAULT_QTY_DB,
                     panel_path=DEFAULT_PANEL, out_json=DEFAULT_OUT_JSON,
-                    out_parquet=DEFAULT_OUT_PARQUET, max_events=None) -> dict:
+                    out_parquet=DEFAULT_OUT_PARQUET, max_events=None,
+                    workers=6) -> dict:
     t0 = time.time()
     edges, nodes = load_graph(graph_db)
     qty = QuantityStore(load_quantities(qty_db))
@@ -969,40 +1212,26 @@ def run_event_study(graph_db=DEFAULT_GRAPH_DB, qty_db=DEFAULT_QTY_DB,
     sizing_rows: list[dict] = []
     event_rows: list[dict] = []
 
-    def _run_method(method, spot_data, ev_list, date_of):
+    accumulators = {m: NeutralisedAccumulator()
+                    for m in ("graph", "sector", "shuffled", "shifted")}
+
+    def _evaluate_method(method, count_data, ev_list, spot_results, date_of):
         per_event = {}
         for ev in ev_list:
             eval_date = date_of(ev)
-            pdate = panel.next_panel_date(eval_date)
-            if pdate is None:
-                per_event[ev["event_id"]] = {"reason": "no_panel_date_after_event"}
+            res = spot_results.get(ev["event_id"]) or {}
+            if res.get("reason") or "scores" not in res:
+                per_event[ev["event_id"]] = {"reason": res.get("reason", "missing_spot")}
                 continue
-            try:
-                sdf = spot(ev, eval_date, spot_data, include_paths=False)
-            except ValueError:
-                per_event[ev["event_id"]] = {"reason": "no_pit_change"}
-                continue
-            scores = {str(r.company): float(r.score) for r in sdf.itertuples(index=False)}
-            # Sector label: panel sector at pdate, else graph node sector.
-            node_of = dict(zip(sdf["company"], sdf["company_node"])) if len(sdf) else {}
-            sectors = {}
-            for ent in scores:
-                prow = panel.row(ent, pdate)
-                sec = getattr(prow, "sector", None) if prow is not None else None
-                if pd.notna(sec) and str(sec):
-                    sectors[ent] = slugify_sector(sec)
-                else:
-                    sectors[ent] = data.company_sector_slug.get(node_of.get(ent, ""))
+            pdate = pd.Timestamp(res["panel_date"])
+            scores, sectors = res["scores"], res["sectors"]
+            node_of = res.get("node_of") or {}
             ev_res = _evaluate_scores(scores, sectors, panel, pdate,
                                        want_sector=(method == "graph"))
             if method == "graph":
-                # Sizing check rows extracted inline (sized rows only) so the
-                # per-event spot frames are not retained for the full study.
-                for r in sdf.itertuples(index=False):
-                    if not math.isfinite(float(r.sized_effect)):
-                        continue
-                    base = panel.row(r.company, pdate)
-                    fut = panel.future_outcome(r.company, pdate, months=12)
+                for company, sized, unit, _cnode in res.get("sized_rows", []):
+                    base = panel.row(company, pdate)
+                    fut = panel.future_outcome(company, pdate, months=12)
                     if base is None or fut is None:
                         continue
                     rev0 = _num(getattr(base, "ttm_rev"))
@@ -1011,16 +1240,26 @@ def run_event_study(graph_db=DEFAULT_GRAPH_DB, qty_db=DEFAULT_QTY_DB,
                     mgn1 = _num(getattr(fut, "op_margin"))
                     rev_chg = float(math.log(rev1 / rev0)) if rev0 > 0 and rev1 > 0 else np.nan
                     mgn_chg = float(mgn1 - mgn0) if math.isfinite(mgn0) and math.isfinite(mgn1) else np.nan
-                    actual = rev_chg if r.unit == "expected_revenue_fraction" else mgn_chg
+                    actual = rev_chg if unit == "expected_revenue_fraction" else mgn_chg
                     if math.isfinite(actual):
                         sizing_rows.append({
                             "event_id": ev["event_id"], "half": ev["half"],
-                            "event_type": ev["event_type"], "company": r.company,
-                            "unit": r.unit, "sized": float(r.sized_effect),
+                            "event_type": ev["event_type"], "company": company,
+                            "unit": unit, "sized": float(sized),
                             "actual": float(actual)})
+            ents = sorted(scores)
+            mcaps, ecounts = [], []
+            for ent in ents:
+                prow = panel.row(ent, pdate)
+                mcaps.append(_num(getattr(prow, "mcap", np.nan)) if prow is not None else np.nan)
+                ecounts.append(count_data.edge_count(node_of.get(ent, ""), eval_date))
+            size_t = {e: t for e, t in zip(ents, assign_terciles(mcaps))}
+            edge_t = {e: t for e, t in zip(ents, assign_terciles(ecounts))}
             per_event[ev["event_id"]] = {"panel_date": pdate, "eval": ev_res,
                                          "n_exposed": int(len(scores)),
                                          "eval_date": eval_date}
+            month = str(pd.Timestamp(eval_date).strftime("%Y-%m"))
+            half = half_of(eval_date)
             for h in HORIZONS:
                 # Degeneracy guard (outcome-blind): quintile spread needs
                 # >=10 names with returns, >=5 nonzero scores, >=2 distinct.
@@ -1029,39 +1268,119 @@ def run_event_study(graph_db=DEFAULT_GRAPH_DB, qty_db=DEFAULT_QTY_DB,
                 for meth, reskey in (("graph", "graph"), ("sector", "sector")):
                     if method != "graph" and meth == "sector":
                         continue  # sector baseline is defined on graph scores only
-                    res = ev_res[h][reskey]
-                    if res is None:
+                    res_h = ev_res[h][reskey]
+                    if res_h is None:
                         continue
                     uni = ev_res[h]["universe"]
                     records.append({
                         "event_id": ev["event_id"], "method": method if meth == "graph" else "sector",
-                        "horizon": h, "half": half_of(ev["date"]),
-                        "event_month": str(pd.Timestamp(eval_date).strftime("%Y-%m")),
-                        "spread": float(res["spread"]),
-                        "winner_minus_universe": float(res["winner_ret"] - uni)
+                        "horizon": h, "half": half,
+                        "event_month": month,
+                        "spread": float(res_h["spread"]),
+                        "winner_minus_universe": float(res_h["winner_ret"] - uni)
                         if uni is not None and math.isfinite(float(uni)) else np.nan,
-                        "n_ret": int(res["n"]), "n_exposed": int(len(scores)),
+                        "n_ret": int(res_h["n"]), "n_exposed": int(len(scores)),
                     })
+                # Neutralised pairs: this method's own quintile labels
+                # (sector labels for the sector-only baseline).
+                acc = accumulators[method]
+                pairs = ev_res[h]["pairs"]
+                winners, losers, _k = _quintile_labels(pairs)
+                ret_of = {p[0]: p[2] for p in pairs}
+                for ent in winners:
+                    acc.add_pair(month, half, h, ev["event_id"], sectors.get(ent),
+                                 size_t.get(ent, 1), edge_t.get(ent, 1), True,
+                                 ret_of[ent], n_ret=len(pairs))
+                for ent in losers:
+                    acc.add_pair(month, half, h, ev["event_id"], sectors.get(ent),
+                                 size_t.get(ent, 1), edge_t.get(ent, 1), False,
+                                 ret_of[ent], n_ret=len(pairs))
+                if method == "graph":
+                    spairs = ev_res[h]["sector_pairs"]
+                    swinners, slosers, _sk = _quintile_labels(spairs)
+                    sret_of = {p[0]: p[2] for p in spairs}
+                    for ent in swinners:
+                        accumulators["sector"].add_pair(
+                            month, half, h, ev["event_id"], sectors.get(ent),
+                            size_t.get(ent, 1), edge_t.get(ent, 1), True,
+                            sret_of[ent], n_ret=len(spairs))
+                    for ent in slosers:
+                        accumulators["sector"].add_pair(
+                            month, half, h, ev["event_id"], sectors.get(ent),
+                            size_t.get(ent, 1), edge_t.get(ent, 1), False,
+                            sret_of[ent], n_ret=len(spairs))
         return per_event
 
-    graph_per = _run_method("graph", data, events, lambda ev: ev["date"])
-    # Placebos are evaluated on the graph-included event set (events passing
-    # the outcome-blind degeneracy guard for at least one horizon on graph
-    # scores); each placebo then applies the same guards independently.
+    def _tasks(ev_list, date_of):
+        return [(ev["event_id"], ev, str(pd.Timestamp(date_of(ev))))
+                for ev in ev_list]
+
+    # Parallel spot for every generated event (graph wiring), then dedupe:
+    # same-calendar-month events hitting >50% of the same companies merge.
+    graph_spots = _spot_all(data, panel, _tasks(events, lambda ev: ev["date"]), workers)
+    exposed_by_id = {eid: set(r.get("scores") or {}) for eid, r in graph_spots.items()}
+    rep_ids, dedupe_assign = dedupe_events(events, exposed_by_id)
+    rep_set = set(rep_ids)
+    rep_events = [e for e in events if e["event_id"] in rep_set]
+    graph_per = _evaluate_method("graph", data, rep_events, graph_spots,
+                                 lambda ev: ev["date"])
+    # Placebos are evaluated on the graph-included event set (deduped
+    # representatives passing the outcome-blind degeneracy guard for at
+    # least one horizon on graph scores); same guards apply independently.
     included_ids = {
         eid for eid, got in graph_per.items()
         if isinstance(got, dict) and "eval" in got
         and any(got["eval"][h]["n_nonzero"] >= 5 and got["eval"][h]["n_distinct"] >= 2
                 and got["eval"][h]["graph"] is not None for h in HORIZONS)}
-    placebo_events = [e for e in events if e["event_id"] in included_ids]
-    shuffled_per = _run_method("shuffled", shuffled_data, placebo_events,
-                                lambda ev: ev["date"])
+    placebo_events = [e for e in rep_events if e["event_id"] in included_ids]
+    shuffled_spots = _spot_all(shuffled_data, panel,
+                                _tasks(placebo_events, lambda ev: ev["date"]), workers)
+    shuffled_per = _evaluate_method("shuffled", shuffled_data, placebo_events,
+                                     shuffled_spots, lambda ev: ev["date"])
     shifted_events = []
     for ev in placebo_events:
         sev = dict(ev)
         sev["date"] = pd.Timestamp(ev["date"]) + pd.DateOffset(months=12)
         shifted_events.append(sev)
-    shifted_per = _run_method("shifted", data, shifted_events, lambda ev: ev["date"])
+    shifted_spots = _spot_all(data, panel,
+                               _tasks(shifted_events, lambda ev: ev["date"]), workers)
+    shifted_per = _evaluate_method("shifted", data, shifted_events, shifted_spots,
+                                    lambda ev: ev["date"])
+
+    # Sign audit (round 2): deterministic first included representatives --
+    # earliest 5 policy, earliest 3 commodity/FX -- top/bottom 3 by score
+    # with full paths, for hand-checking sign economics in the report.
+    audit_events = []
+    for want_types, take in ((("policy",), 5), (("commodity", "fx"), 3)):
+        pool = [e for e in rep_events if e["event_id"] in included_ids
+                and e["event_type"] in want_types]
+        audit_events.extend(pool[:take])
+    sign_audit = []
+    for ev in audit_events:
+        try:
+            sdf = spot(ev, ev["date"], data, include_paths=True)
+        except ValueError:
+            continue
+        def _audit_rows(frame):
+            out = []
+            for r in frame.itertuples(index=False):
+                out.append({"company": r.company, "isin": r.isin,
+                            "score": float(r.score), "sign": int(r.sign),
+                            "sized_effect": _jsonable(float(r.sized_effect)),
+                            "unit": r.unit, "path": r.path,
+                            "source_docs": r.source_docs})
+            return out
+        bottom = sdf.sort_values(["score", "company"], ascending=[True, True],
+                                   kind="mergesort").reset_index(drop=True)
+        sign_audit.append({
+            "event_id": ev["event_id"], "event_type": ev["event_type"],
+            "label": ev.get("label", ""), "node_id": ev["node_id"],
+            "date": str(pd.Timestamp(ev["date"]).date()),
+            "change": _jsonable(float(ev["change"])) if ev.get("change") is not None else None,
+            "top_winners": _audit_rows(sdf.head(3)),
+            "top_losers": _audit_rows(bottom.head(3)),
+        })
+
 
     # Event list (one row per generated event, graph spreads wide).
     spread_lookup = {}
@@ -1070,14 +1389,21 @@ def run_event_study(graph_db=DEFAULT_GRAPH_DB, qty_db=DEFAULT_QTY_DB,
     for ev in events:
         got = graph_per.get(ev["event_id"], {})
         evres = got.get("eval", {}) if isinstance(got, dict) else {}
+        spot_res = graph_spots.get(ev["event_id"], {})
+        rep_id = dedupe_assign.get(ev["event_id"], ev["event_id"])
+        reason = got.get("reason", "") if isinstance(got, dict) else "missing"
+        if rep_id != ev["event_id"]:
+            reason = f"deduped_into:{rep_id}"
         row = {
             "event_id": ev["event_id"], "event_type": ev["event_type"],
             "label": ev.get("label", ""), "node_id": ev["node_id"],
             "date": pd.Timestamp(ev["date"]), "half": ev["half"],
             "change": float(ev["change"]) if ev.get("change") is not None else np.nan,
             "n_touched": int(ev.get("n_touched", 0)),
-            "n_exposed": int(got.get("n_exposed", 0)) if isinstance(got, dict) else 0,
-            "reason": got.get("reason", "") if isinstance(got, dict) else "missing",
+            "n_exposed": int(len((spot_res or {}).get("scores") or {})),
+            "is_representative": bool(rep_id == ev["event_id"]),
+            "representative_id": rep_id,
+            "reason": reason,
         }
         for h in HORIZONS:
             row[f"n_ret_{h}"] = int(evres.get(h, {}).get("n_ret", 0)) if evres else 0
@@ -1085,7 +1411,10 @@ def run_event_study(graph_db=DEFAULT_GRAPH_DB, qty_db=DEFAULT_QTY_DB,
                 row[f"{meth}_spread_{h}"] = spread_lookup.get(ev["event_id"], {}).get((meth, h), np.nan)
         event_rows.append(row)
 
-    # Black-swan case studies (never in the pass test).
+    # Black-swan case studies (never in the pass test). Every anchor must
+    # exist in the graph nodes table (round-1 Russia-Ukraine bug: the
+    # crude_brent node does not exist; edges sit on commodity:crude).
+    validated_anchors = validate_anchors(data.node_name.keys())
     black_swans = []
     for bs in BLACK_SWANS:
         ev = {"event_type": bs["event_type"], "node_id": bs["node_id"],
@@ -1108,9 +1437,41 @@ def run_event_study(graph_db=DEFAULT_GRAPH_DB, qty_db=DEFAULT_QTY_DB,
                     "ret_ex_12m": _jsonable(_num(getattr(row, "ret_ex_12m"))) if row is not None else None,
                 })
             return out
+        # Single-sign anchors (e.g. Red Sea manual -1) have no winners/losers
+        # separation: report exposed vs unexposed mean forward returns.
+        ev_vs_unexp = None
+        if len(sdf):
+            scores_arr = sdf["score"].to_numpy(dtype=float)
+            single_sign = bool(np.all(scores_arr >= 0) or np.all(scores_arr <= 0))
+            if single_sign and pdate is not None:
+                exposed_ents = {str(c) for c in sdf["company"]}
+                month_frame = panel.frame[(panel.frame["date"] == pdate)
+                                          & (panel.frame["adv_20d"] >= ADV_MIN)]
+                def _mean_ret(frame, col):
+                    v = pd.to_numeric(frame[col], errors="coerce")
+                    return _jsonable(float(v.mean())) if v.notna().any() else None
+                def _diff(frame_a, frame_b, col):
+                    va = pd.to_numeric(frame_a[col], errors="coerce")
+                    vb = pd.to_numeric(frame_b[col], errors="coerce")
+                    if not va.notna().any() or not vb.notna().any():
+                        return None
+                    return _jsonable(float(va.mean() - vb.mean()))
+                exp_frame = month_frame[month_frame["entity_id"].isin(exposed_ents)]
+                unexp_frame = month_frame[~month_frame["entity_id"].isin(exposed_ents)]
+                ev_vs_unexp = {
+                    "n_exposed_ret6": int(exp_frame["ret_ex_6m"].notna().sum()),
+                    "mean_ret6_exposed": _mean_ret(exp_frame, "ret_ex_6m"),
+                    "mean_ret6_unexposed": _mean_ret(unexp_frame, "ret_ex_6m"),
+                    "diff6": _diff(exp_frame, unexp_frame, "ret_ex_6m"),
+                    "n_exposed_ret12": int(exp_frame["ret_ex_12m"].notna().sum()),
+                    "mean_ret12_exposed": _mean_ret(exp_frame, "ret_ex_12m"),
+                    "mean_ret12_unexposed": _mean_ret(unexp_frame, "ret_ex_12m"),
+                    "diff12": _diff(exp_frame, unexp_frame, "ret_ex_12m"),
+                }
         black_swans.append({
             "label": bs["label"], "date": str(t.date()), "node_id": bs["node_id"],
             "anchor": bs["anchor"], "n_exposed": int(len(sdf)),
+            "exposed_vs_unexposed": ev_vs_unexp,
             "top_winners": _with_rets(sdf),
             "top_losers": _with_rets(sdf.sort_values(["score", "company"],
                                                      ascending=[True, True],
@@ -1124,20 +1485,32 @@ def run_event_study(graph_db=DEFAULT_GRAPH_DB, qty_db=DEFAULT_QTY_DB,
         for h in HORIZONS:
             for meth in methods:
                 results.append(_aggregate(records, meth, h, half))
-
-    def _cell(method, horizon, half):
-        return next((r for r in results if r["method"] == method
-                     and r["horizon"] == horizon and r["half"] == half), {})
-
-    pass_cells = {}
+    results_neutralised = []
     for half in ("2021-2023", "2024-2025"):
         for h in HORIZONS:
-            g = _cell("graph", h, half)
-            ok = bool(g.get("mean_spread") is not None
-                      and (g.get("tstat") or -9) > 2
-                      and all((g["mean_spread"] or -9) > (_cell(m, h, half).get("mean_spread") or -9)
-                              for m in ("sector", "shuffled", "shifted")))
-            pass_cells[f"{half}|{h}"] = ok
+            for meth in methods:
+                row = _aggregate_neutralised(accumulators[meth], h, half)
+                row = {"method": meth, **row}
+                results_neutralised.append(row)
+
+    def _cell(rows, method, horizon, half):
+        return next((r for r in rows if r["method"] == method
+                     and r["horizon"] == horizon and r["half"] == half), {})
+
+    def _passes(rows):
+        cells = {}
+        for half in ("2021-2023", "2024-2025"):
+            for h in HORIZONS:
+                g = _cell(rows, "graph", h, half)
+                ok = bool(g.get("mean_spread") is not None
+                          and (g.get("tstat") or -9) > 2
+                          and all((g["mean_spread"] or -9) > (_cell(rows, m, h, half).get("mean_spread") or -9)
+                                  for m in ("sector", "shuffled", "shifted")))
+                cells[f"{half}|{h}"] = ok
+        return cells
+
+    pass_cells_raw = _passes(results)
+    pass_cells = _passes(results_neutralised)  # round-2 pass rule: neutralised
 
     sizing = {}
     sdf_sizing = pd.DataFrame(sizing_rows)
@@ -1165,28 +1538,43 @@ def run_event_study(graph_db=DEFAULT_GRAPH_DB, qty_db=DEFAULT_QTY_DB,
 
     summary = {
         "ticket": "T-315",
+        "round": 2,
         "generated_events": _counts(events),
         "generated_by_half": {half: _counts([e for e in events if e["half"] == half])
                               for half in ("2021-2023", "2024-2025")},
+        "deduped_representatives": int(len(rep_events)),
+        "deduped_representatives_by_half": {
+            half: _counts([e for e in rep_events if e["half"] == half])
+            for half in ("2021-2023", "2024-2025")},
         "included_graph_events": int(sum(1 for r in event_rows
                                          if math.isfinite(r.get("graph_spread_6m", np.nan)))),
+        "workers": int(workers),
+        "validated_anchors": validated_anchors,
+        "sign_audit": sign_audit,
         "results": results,
+        "results_neutralised": results_neutralised,
         "sizing_rank_correlation": sizing,
         "black_swans": black_swans,
+        "pass_cells_raw": pass_cells_raw,
         "pass_cells": pass_cells,
         "pass_overall": bool(pass_cells and all(pass_cells.values())),
         "runtime_seconds": round(time.time() - t0, 1),
         "inputs": {"graph_db": str(graph_db), "quantities_db": str(qty_db),
                    "panel": str(panel_path)},
-        "notes": ("Strict PIT: dated edges/quantities/series with known_at <= event "
-                  "date only; 12 static sector_io priors excepted (undated). "
-                  "2026 events never generated/fitted/selected; forward returns are "
-                  "the panel's own ret_ex columns measured from the first panel "
-                  "month-end after the event. Placebos are evaluated on the "
-                  "graph-included event set (outcome-blind degeneracy guard) with "
-                  "the same guards applied independently. Shifted placebo moves "
-                  "each such event +12 months (measurement months may fall in "
-                  "2026; no fitting or selection on 2026)."),
+        "notes": ("Round 2: strict PIT (dated edges/quantities/series with "
+                  "known_at <= event date; 12 static sector_io priors excepted). "
+                  "Direction-0 policy edges define exposure only, never a sign. "
+                  "Events deduped within calendar month at >50% company overlap "
+                  "(overlap coefficient vs cluster representative). Pass rule "
+                  "uses the neutralised (sector x size-tercile x edge-count-"
+                  "tercile matched-bucket) spread for all 4 methods; raw "
+                  "spreads kept under results/pass_cells_raw for continuity "
+                  "with round 1. Placebos run on the deduped graph-included "
+                  "representatives with the same outcome-blind guards. 2026 "
+                  "events never generated/fitted/selected; shifted placebo "
+                  "measurement months may fall in 2026 (no fitting on 2026). "
+                  "Signs fixed by economics before scoring; never flipped "
+                  "after seeing results."),
     }
 
     out_json = Path(out_json)
@@ -1213,18 +1601,20 @@ def main(argv=None) -> int:
     ap.add_argument("--out-json", default=str(DEFAULT_OUT_JSON))
     ap.add_argument("--out-parquet", default=str(DEFAULT_OUT_PARQUET))
     ap.add_argument("--max-events", type=int, default=None)
+    ap.add_argument("--workers", type=int, default=6)
     args = ap.parse_args(argv)
     summary = run_event_study(args.graph_db, args.qty_db, args.panel,
                               args.out_json, args.out_parquet,
-                              max_events=args.max_events)
+                              max_events=args.max_events, workers=args.workers)
     print(f"events generated: {summary['generated_events']} "
-          f"(runtime {summary['runtime_seconds']}s)")
-    for r in summary["results"]:
+          f"deduped reps: {summary['deduped_representatives']} "
+          f"(runtime {summary['runtime_seconds']}s, workers={summary['workers']})")
+    for r in summary["results_neutralised"]:
         if r["method"] == "graph":
-            print(f"graph {r['half']} {r['horizon']}: n={r['n_events']} "
+            print(f"neutralised graph {r['half']} {r['horizon']}: n={r['n_events']} "
                   f"months={r['n_months']} spread={r['mean_spread']} "
                   f"t={r['tstat']} hit={r['hit_rate']}")
-    print(f"pass_overall={summary['pass_overall']} cells={summary['pass_cells']}")
+    print(f"pass_overall(neutralised)={summary['pass_overall']} cells={summary['pass_cells']}")
     print(f"wrote {args.out_json} and {args.out_parquet}")
     return 0
 

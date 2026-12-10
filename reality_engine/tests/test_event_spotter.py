@@ -9,13 +9,18 @@ import pandas as pd
 import pytest
 
 from reality_engine.research.event_spotter import (
+    BLACK_SWANS,
+    NeutralisedAccumulator,
     QuantityStore,
     SpotterData,
+    assign_terciles,
+    dedupe_events,
     generate_commodity_events,
     generate_policy_events,
     sector_only_scores,
     shuffle_edges_by_type,
     spot,
+    validate_anchors,
 )
 
 T = pd.Timestamp("2022-06-01")
@@ -223,6 +228,89 @@ def test_policy_event_generation_grouping(data):
     assert len(events) == 1
     assert events[0]["date"] == pd.Timestamp("2022-01-01")
     assert events[0]["n_touched"] >= 2
+
+
+def test_anchor_names_exist():
+    nodes = ["commodity:crude", "commodity:usdinr", "supply_theme:logistics"]
+    assert validate_anchors(nodes)  # real BLACK_SWANS anchors all present
+    assert {a["node_id"] for a in BLACK_SWANS} <= set(nodes)
+    with pytest.raises(ValueError, match="crude_brent"):
+        validate_anchors(["commodity:usdinr"],
+                         anchors=[{"node_id": "commodity:crude_brent"}])
+
+
+def test_direction_zero_never_carries_sign():
+    rows = [
+        _edge("company:INE000A01001", "policy_theme:test_policy",
+              "policy_exposure", 0, 1.0),
+        _edge("company:INE000B01002", "policy_theme:test_policy",
+              "policy_exposure", 0, 1.0),
+        _edge("sector:textiles", "policy_theme:test_policy",
+              "policy_exposure", 0, 1.0),
+        _edge("company:INE000A01001", "sector:textiles", "sector_membership"),
+        _edge("company:INE000F01006", "sector:textiles", "sector_membership"),
+        _edge("company:INE000A01001", "company:INE000C01003", "supplier_customer"),
+    ]
+    data = SpotterData(pd.DataFrame(rows), _nodes(), QuantityStore(_qty()), None)
+    df = spot({"event_type": "policy", "node_id": "policy_theme:test_policy"},
+              T, data)
+    assert len(df) > 0  # exposure exists...
+    assert (df["score"] == 0).all()  # ...but no sign anywhere, incl. 2-hop C
+    assert (df["sign"] == 0).all()
+
+
+def test_neutralisation_removes_planted_size_effect():
+    acc = NeutralisedAccumulator()
+    # Large size tercile returns +10% for everyone; small tercile 0%.
+    # Winners concentrate in large, losers in small (raw spread +8pp), but
+    # within every bucket winners == losers, so neutralised spread is 0.
+    for i in range(18):
+        acc.add_pair("2022-01", "2021-2023", "6m", "e1", "textiles", 2, 1, True, 0.10)
+        acc.add_pair("2022-01", "2021-2023", "6m", "e1", "textiles", 0, 1, False, 0.0)
+    for i in range(2):
+        acc.add_pair("2022-01", "2021-2023", "6m", "e1", "textiles", 2, 1, False, 0.10)
+        acc.add_pair("2022-01", "2021-2023", "6m", "e1", "textiles", 0, 1, True, 0.0)
+    monthly = acc.monthly()
+    assert monthly[("2022-01", "2021-2023", "6m")] == pytest.approx(0.0, abs=1e-12)
+    # Tercile helper: NaN lands in the middle, ranks are monotone.
+    assert assign_terciles([1.0, np.nan, 3.0, 2.0]) == [0, 1, 2, 1]
+
+
+def test_event_dedupe_merges_same_month_overlap():
+    def ev(eid, date):
+        return {"event_id": eid, "date": pd.Timestamp(date)}
+    events = [ev("e1", "2022-01-05"), ev("e2", "2022-01-20"),
+              ev("e3", "2022-01-10"), ev("e4", "2022-02-05")]
+    exposed = {"e1": {"a", "b", "c", "d"}, "e2": {"a", "b", "c", "x"},
+               "e3": {"y", "z"}, "e4": {"a", "b", "c", "d"}}
+    reps, assign = dedupe_events(events, exposed)
+    assert reps == ["e1", "e3", "e4"]
+    assert assign["e2"] == "e1" and assign["e4"] == "e4"
+
+
+def test_panel_data_pickles_for_workers():
+    import pickle
+    from reality_engine.research.event_spotter import PanelData
+    frame = pd.DataFrame([
+        {"entity_id": "ENT_A", "isin": "INE000A01001",
+         "date": pd.Timestamp("2022-01-31"), "sector": "Textiles",
+         "adv_20d": 1e7, "mcap": 5e9, "ret_ex_6m": 0.1, "ret_ex_12m": 0.2,
+         "ret_ex_24m": 0.3, "ttm_rev": 1e8, "op_margin": 0.1},
+    ])
+    loaded = pickle.loads(pickle.dumps(PanelData(frame)))
+    row = loaded.row("ENT_A", pd.Timestamp("2022-01-31"))
+    assert row.sector == "Textiles" and row.mcap == 5e9
+
+
+def test_spotter_data_pickles_for_workers(data):
+    import pickle
+    loaded = pickle.loads(pickle.dumps(data))
+    a = spot({"event_type": "commodity", "node_id": "commodity:crude_brent",
+              "change": 0.10}, T, data)
+    b = spot({"event_type": "commodity", "node_id": "commodity:crude_brent",
+              "change": 0.10}, T, loaded)
+    assert list(a["company"]) == list(b["company"])
+    assert list(a["score"]) == list(b["score"])
 
 
 def test_commodity_event_generation_pit():

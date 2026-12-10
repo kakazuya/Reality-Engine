@@ -66,22 +66,98 @@ Scoring -- sign from edge direction, size from held quantities, decay by hops:
 | supplier 2-hop | company with no direct path, dated `supplier_customer` neighbour direct | `0.5 * mean(neighbour direct scores)` | none (same-sign propagation) |
 | sector_io 2-hop | downstream-sector member with no direct path | `0.5 * upstream sector mean direct score` | none; sign flipped for commodity/FX (cost passed downstream), same sign for policy |
 
-`policy_instrument` edges carry no company endpoint and are not scored. Duplicate evidence edges for the same company/node/path are averaged within their (channel, hop) group before groups are summed, so source-document mention counts do not masquerade as exposure size. Output columns: `company` (entity_id), `isin`, `company_node`, `score`, `sign`, `sized_effect`, `unit`, `hops`, `sector`, `path`, `source_docs`, sorted by score desc (entity tie-break).
+`policy_instrument` edges carry no company endpoint and are not scored. Direction-0 policy edges define exposure only and never carry a sign (round-2 sign rule): signed scores come only from `direction != 0` edges, and 2-hop groups propagate direct scores, so a direction-0-only company transmits 0. Duplicate evidence edges for the same company/node/path are averaged within their (channel, hop) group before groups are summed, so source-document mention counts do not masquerade as exposure size. Output columns: `company` (entity_id), `isin`, `company_node`, `score`, `sign`, `sized_effect`, `unit`, `hops`, `sector`, `path`, `source_docs`, sorted by score desc (entity tie-break).
 
 ## Events (mechanical, no hindsight picking)
 
 1. **Policy events:** each dated `policy_theme` cluster in 2021-2025 touching at least 5 companies PIT (direct `policy_exposure` company edges plus sector edges expanded through PIT `sector_membership`). Same-theme edges within 5 trading days (~7 calendar days) are grouped into one event at the cluster's first date. Note on the data: only 7 themes touch >=5 companies through direct company edges alone; sector-mediated exposure is what makes the policy universe usable, and most W4/SEBI notice themes are unsigned (`direction=0`), which the study's degeneracy guard below handles explicitly.
 2. **Commodity/FX shocks:** a PIT-available macro series whose 1-month log change has |z| >= 2 against its own trailing 36-month history of 1-month changes (only `known_at <= t` data; minimum history 60 changes for daily series, 12 for monthly). Event date = first date the move is known; a 30-day per-series cooldown keeps one event per move episode.
-3. **Named black swans (case studies only, never in the pass test):** Russia-Ukraine (24 Feb 2022, `commodity:crude` PIT 1m change anchor -- the graph's crude node; `commodity:crude_brent` does not exist), Red Sea shipping (15 Dec 2023, `supply_theme:logistics` with manual sign -1; no shipping-cost series is held), Apr 2025 US tariffs (2 Apr 2025, USDINR anchor) and Aug 2025 US tariffs on India (6 Aug 2025, USDINR anchor). Every anchor is validated against the graph `nodes` table before use. Anchors are the closest graph representation, documented per case in the JSON.
+3. **Named black swans (case studies only, never in the pass test):** Russia-Ukraine (24 Feb 2022, `commodity:crude` PIT 1m change anchor -- the graph's crude node; `commodity:crude_brent` does not exist), Red Sea shipping (15 Dec 2023, `supply_theme:logistics` with manual sign -1; no shipping-cost series is held), Apr 2025 US tariffs (2 Apr 2025, USDINR anchor) and Aug 2025 US tariffs on India (6 Aug 2025, USDINR anchor). Every anchor is validated against the graph `nodes` table before use (`validate_anchors` raises on a missing node). Single-sign anchors (Red Sea, manual -1: every exposed score <= 0, so winners/losers do not separate) are reported exposed-vs-unexposed: mean 6m/12m excess returns of exposed ADV-universe companies minus the same month's unexposed ADV-universe mean. Anchors are the closest graph representation, documented per case in the JSON.
 
 ## Event study design
 
 - For each event, exposed companies are ranked by `spot()` score. Winners = top quintile, losers = bottom quintile (ties broken by entity_id). Forward excess returns are the panel's `ret_ex_6m/12m/24m` at the first panel month-end strictly after the event date (the monthly-panel approximation to "from the next trading day"), restricted to ADV >= Rs 50 lakh names at that month. Winners-minus-universe is also reported (long-only cash book).
 - **Degeneracy guard (outcome-blind, applied before any return is looked at):** an event-horizon spread is computed only when >=10 exposed companies have a forward return, >=5 have nonzero scores and scores take >=2 distinct values. Unsigned notice themes (all-zero scores) are generated and counted in `event_list.parquet` but cannot form a quintile spread. Placebos are evaluated on the graph-included event set (events passing this guard on graph scores for at least one horizon), with the same guards applied independently inside each placebo.
+- **Event dedupe (round 2):** generated events are spotted on the graph first; events within the same calendar month whose exposed-company sets overlap by more than 50% (overlap coefficient |A∩B|/min(|A|,|B|) against the cluster representative, the earliest event) merge into that representative. Only representatives enter evaluation; `event_list.parquet` carries `is_representative`/`representative_id`/`reason=deduped_into:<rep>` for every generated event, and counts before/after are reported per half. Round 1's 22,455 policy events overlapped heavily (the same companies in many same-month events); dedupe is mechanical and outcome-blind (uses exposed sets only).
+- **Neutralised spread (round 2, the pass-rule quantity):** per event, exposed companies are split into size terciles (panel market cap at the event's panel date, PIT) and edge-count terciles (dated graph edges incident to the company with `known_at <= t`), and labelled by sector (our label). Quintile winners/losers (per event, per method, from that method's own scores; sector-score labels for the sector-only baseline) are then compared inside matched `sector x size-tercile x edge-count-tercile` buckets within each event-month: each bucket with both a winner and a loser contributes (mean winner return - mean loser return), weighted by harmonic count 2/(1/nW+1/nL); the monthly neutralised spread is the weighted mean over buckets. Month series then aggregate exactly like the raw spreads (mean, Newey-West t, hit = share of months with neutralised spread > 0, median exposed from the contributing events). The same neutralisation is run on the sector-only, shuffled and shifted arms. Raw spreads are retained in the JSON (`results`, `pass_cells_raw`) for continuity with round 1; the pass rule below uses the neutralised spread.
+- **Sign audit (round 2):** the earliest 5 included policy representatives and earliest 3 included commodity/FX representatives (by date) are re-spotted with full paths; top-3 winners and top-3 losers per event are stored in the JSON (`sign_audit`) and hand-checked in the round-2 notes below. Signs are fixed by economics before scoring and never flipped after seeing results; a significant negative neutralised spread would be reported as a finding (possible over-reaction / "sell the news"), not flipped into a pass.
+- **Speed (round 2):** per-event spots run on a 6-worker spawn pool (graph/quantities/panel pickled once per worker via the initializer); `--workers` controls it, 1 = sequential. Round 1 took 2,211 s on one core.
 - **Baselines:** (a) sector-only -- each company's score replaced by its sector-mean graph score (no company-level edges or quantities differentiate names; constant within sector); (b) shuffled-link placebo -- company ends of edges permuted within edge type, seed 42, dates/weights/directions untouched; (c) shifted-date placebo -- each event moved +12 months, re-spotted PIT at the shifted date.
 - **Statistics:** per half (2021-2023, 2024-2025), spreads are averaged within event-month first (event-month clustering; overlapping events share returns), then the mean across months is reported with a Newey-West t-stat (`NW_LAGS` 5/11/23 by horizon) on the monthly series, the hit rate (share of events with winners > losers), event/month counts and median exposed companies.
 - **Sizing check:** for graph rows with a sized effect, the sized effect is ranked against the actual change over the next 4 reported quarters approximated from the panel (+12 panel-months): log revenue change (`ttm_rev`) for revenue-unit rows, operating-margin change (`op_margin`) for margin-unit rows. Spearman rank correlation, pooled per half (and per unit where n >= 20).
-- **Pass (W7 acceptance):** per half and horizon, the graph winners-minus-losers spread beats sector-only and both placebos, with t-stat > 2 on the graph spread. 2026 events are never generated, fitted or selected on; forward-return measurement for late-2025 events necessarily uses the panel's forward columns (24m returns for most of 2025 are not yet in the panel at all -- see results).
+- **Pass (W7 acceptance, round 2 form):** per half and horizon, the graph **neutralised** spread beats sector-only and both placebos (also neutralised), with t-stat > 2 on the graph neutralised spread. 2026 events are never generated, fitted or selected on; forward-return measurement for late-2025 events necessarily uses the panel's forward columns (24m returns for most of 2025 are not yet in the panel at all -- see results).
+
+## Round 2 results (run 2026-12-10, 402.1 s, 6 workers; `event_study.json` is now the round-2 output, round 1 preserved in `event_study_round1.json`)
+
+Counts: generated 22,565 (policy 22,455; commodity/FX 110) -> deduped representatives 420 (policy 401: 239 + 162 by half; commodity/FX 19: 11 + 8) -> graph-included representatives 150 at 6m (86 in 2021-2023, 64 in 2024-2025), 143 at 12m, 115 at 24m. Dedupe is aggressive because same-month sector-notice themes share most exposed companies; that is the mechanical rule working as specified, and the representative counts are reported so the shrinkage is visible, not hidden.
+
+Neutralised spreads (sector x size-tercile x edge-count-tercile matched buckets; event-month clustered; t = Newey-West on monthly neutralised spreads; hit = share of months > 0):
+
+| half | horizon | method | events | months | median exposed | neutralised spread | t | hit |
+|---|---|---|---|---|---|---|---|---|
+| 2021-2023 | 6m | graph | 86 | 27 | 58 | -0.24% | -0.12 | 0.519 |
+| 2021-2023 | 6m | sector-only | 86 | 20 | 58 | +3.16% | +0.99 | 0.500 |
+| 2021-2023 | 6m | shuffled | 86 | 28 | 165 | -5.71% | -2.93 | 0.357 |
+| 2021-2023 | 6m | shifted | 58 | 19 | 56 | -1.20% | -0.30 | 0.421 |
+| 2021-2023 | 12m | graph | 86 | 27 | 58 | -2.31% | -0.64 | 0.444 |
+| 2021-2023 | 12m | sector-only | 86 | 20 | 58 | +0.71% | +0.31 | 0.600 |
+| 2021-2023 | 12m | shuffled | 86 | 28 | 164 | -6.78% | -1.76 | 0.321 |
+| 2021-2023 | 12m | shifted | 58 | 19 | 56 | -18.60% | -5.11 | 0.263 |
+| 2021-2023 | 24m | graph | 86 | 27 | 58 | -12.97% | -1.74 | 0.370 |
+| 2021-2023 | 24m | sector-only | 86 | 20 | 58 | +5.96% | +2.78 | 0.600 |
+| 2021-2023 | 24m | shuffled | 86 | 28 | 163 | -3.82% | -0.83 | 0.464 |
+| 2021-2023 | 24m | shifted | 58 | 19 | 56 | -35.63% | -2.79 | 0.368 |
+| 2024-2025 | 6m | graph | 64 | 18 | 68.5 | +0.95% | +0.73 | 0.611 |
+| 2024-2025 | 6m | sector-only | 64 | 12 | 68.5 | +1.39% | +1.23 | 0.667 |
+| 2024-2025 | 6m | shuffled | 64 | 20 | 275 | -0.22% | -0.50 | 0.400 |
+| 2024-2025 | 6m | shifted | 80 | 21 | 71 | -1.94% | -0.97 | 0.571 |
+| 2024-2025 | 12m | graph | 57 | 15 | 68 | +2.22% | +3.24 | 0.667 |
+| 2024-2025 | 12m | sector-only | 57 | 10 | 68 | +3.70% | +2.53 | 0.800 |
+| 2024-2025 | 12m | shuffled | 57 | 17 | 274 | -0.97% | -1.91 | 0.353 |
+| 2024-2025 | 12m | shifted | 56 | 16 | 75 | -0.63% | -0.57 | 0.375 |
+| 2024-2025 | 24m | graph | 29 | 8 | 68 | +2.19% | +1.48 | 0.500 |
+| 2024-2025 | 24m | sector-only | 29 | 5 | 68 | +6.54% | +4.11 | 0.800 |
+| 2024-2025 | 24m | shuffled | 29 | 8 | 275 | -3.53% | -1.61 | 0.375 |
+| 2024-2025 | 24m | shifted | 25 | 7 | 84 | -1.37% | -1.85 | 0.286 |
+
+Raw (un-neutralised) spreads on the deduped representatives (same event-month clustering; w-u = winners minus universe):
+
+| half | horizon | method | events | months | median exposed | raw spread | t | hit | w-u |
+|---|---|---|---|---|---|---|---|---|---|
+| 2021-2023 | 6m | graph | 86 | 28 | 58 | -3.96% | -1.96 | 0.442 | -2.73% |
+| 2021-2023 | 6m | sector-only | 86 | 28 | 58 | -2.17% | -1.35 | 0.500 | -1.44% |
+| 2021-2023 | 6m | shuffled | 86 | 28 | 165 | -1.41% | -2.97 | 0.430 | -0.12% |
+| 2021-2023 | 6m | shifted | 58 | 19 | 56 | -5.17% | -3.28 | 0.466 | -2.92% |
+| 2021-2023 | 12m | graph | 86 | 28 | 58 | -5.91% | -1.67 | 0.419 | +0.13% |
+| 2021-2023 | 12m | sector-only | 86 | 28 | 58 | -3.32% | -1.27 | 0.430 | -0.91% |
+| 2021-2023 | 12m | shuffled | 86 | 28 | 164 | -2.52% | -2.38 | 0.488 | -0.99% |
+| 2021-2023 | 12m | shifted | 58 | 19 | 56 | -10.27% | -3.55 | 0.448 | -1.76% |
+| 2021-2023 | 24m | graph | 86 | 28 | 58 | -13.15% | -6.15 | 0.430 | -5.12% |
+| 2021-2023 | 24m | sector-only | 86 | 28 | 58 | -7.60% | -2.00 | 0.430 | -4.64% |
+| 2021-2023 | 24m | shuffled | 86 | 28 | 163 | +0.24% | +0.14 | 0.465 | -4.73% |
+| 2021-2023 | 24m | shifted | 58 | 19 | 56 | -12.09% | -1.72 | 0.414 | +2.53% |
+| 2024-2025 | 6m | graph | 64 | 20 | 68.5 | -1.79% | -1.82 | 0.438 | -1.80% |
+| 2024-2025 | 6m | sector-only | 64 | 20 | 68.5 | -1.24% | -0.87 | 0.406 | -0.86% |
+| 2024-2025 | 6m | shuffled | 64 | 20 | 275 | +0.40% | +0.74 | 0.594 | -1.53% |
+| 2024-2025 | 6m | shifted | 80 | 22 | 71 | -0.07% | -0.04 | 0.525 | -1.69% |
+| 2024-2025 | 12m | graph | 57 | 17 | 68 | -5.45% | -3.33 | 0.316 | -5.14% |
+| 2024-2025 | 12m | sector-only | 57 | 17 | 68 | -5.37% | -2.57 | 0.351 | -2.67% |
+| 2024-2025 | 12m | shuffled | 57 | 17 | 274 | -0.30% | -0.73 | 0.597 | -3.32% |
+| 2024-2025 | 12m | shifted | 56 | 16 | 75 | -5.67% | -7.39 | 0.321 | -2.58% |
+| 2024-2025 | 24m | graph | 29 | 8 | 68 | -8.74% | -5.98 | 0.379 | -8.66% |
+| 2024-2025 | 24m | sector-only | 29 | 8 | 68 | -6.43% | -2.29 | 0.414 | -3.79% |
+| 2024-2025 | 24m | shuffled | 29 | 8 | 275 | -4.40% | -2.68 | 0.414 | -8.36% |
+| 2024-2025 | 24m | shifted | 25 | 7 | 84 | -11.20% | -2.53 | 0.120 | -12.49% |
+
+Raw graph spreads stay negative everywhere, consistent with round 1's direction. Neutralisation shrinks the 2021-2023 6m graph spread from -3.96% raw to -0.24% neutralised -- most of the short-horizon round-1 spread was indeed the common composition confound -- but the 2021-2023 24m neutralised spread remains -12.97% (t -1.74), and the sector-only arm beats the graph arm in all 6 neutralised cells.
+
+Sizing check (round 2, deduped representatives only): pooled Spearman(sized, actual +12m change) -0.443 (n=526; 2021-2023 -0.498, n=369; 2024-2025 +0.207, n=157; margin-unit -0.180, revenue-unit -0.433). No stable sizing relation; the pooled negative is driven by the first half on 19 commodity/FX representatives. Reported as found.
+
+Sign audit (hand-checked, 5 policy + 3 commodity printed in full in the JSON `sign_audit`): signs match economics in all 8 events -- policy `direction=+1` favours direct (+1.0) and sector (+0.5) companies with supplier neighbours at half the direct score, `direction=-1` hurts them symmetrically (in the two all-negative events the "winners" are merely the least-negative 2-hop names, correctly ranked by decay); steel +22.8%: producers +0.228 revenue-sized top, buyers bottom; iron ore -15.9% and coal -52.1%: buyers top (rank fallback `+weight` / margin-sized), producers bottom at `-0.159` / `-0.521` revenue-sized. Two magnitude defects found, signs unaffected: (1) `raw_material_to_rev` outliers > 1 in the quantity panel produce absurd sized effects (steel-event loser sized -4.52, i.e. a 452% margin fraction; coal-event winner +1.00) -- documented here, not clipped after the fact; (2) several audited "policy" themes are notices/bulletins rather than shocks (e.g. the RBI weekly bulletin extract), a data-quality limit of the theme universe.
+
+Black swans (round 2; anchors validated against `nodes`): Russia-Ukraine (24 Feb 2022, `commodity:crude`, +11.6% 1m): 296 exposed, producers top at +0.116 (e.g. INE103A, +71.1% 6m / +27.6% 12m excess), buyers bottom (e.g. INE043C -0.79). Red Sea (15 Dec 2023, logistics, single-sign so exposed-vs-unexposed): exposed beat unexposed by +7.49pp at 6m (+9.94% vs +2.45%, n=635 with returns) and trail by -1.38pp at 12m -- the manual -1 sign does not validate at 6m. US tariffs Apr 2025 (2 Apr 2025, USDINR -2.15%): 3,776 exposed; importers top (+1, INR appreciation helps importers), exporters bottom (-1). US tariffs on India Aug 2025 (6 Aug 2025, USDINR +2.97%): 3,828 exposed; exporters top (+1), importers bottom (-1) -- scores are now bounded mention-averaged values (+/-1), not round-1's +/-59.
+
+**Round 2 verdict: FAIL (honest), 0 of 6 neutralised pass cells.** Neutralising removes the common negative confound: the graph neutralised spread is about 0 in 2021-2023 at 6m/12m (-0.24% / -2.31%) and mildly positive in 2024-2025 (12m +2.22%, t +3.24; 6m +0.95%, 24m +2.19%), while both placebos are flat or negative after neutralisation (shuffled -0.22% to -6.78%; shifted -0.63% to -35.63%). But the W7 acceptance test is graph-beats-sector-only, and the sector-only arm beats the graph in every neutralised cell (86 / 64 neutralised events by half; sector 24m +5.96% t +2.78 in 2021-2023 and +6.54% t +4.11 in 2024-2025, vs graph -12.97% and +2.19%). So the sector-level event mapping carries real signal and the company-level links currently add noise, not edge. The 2021-2023 negative neutralised 24m spread (-12.97%) is reported as a finding (graph-predicted winners underperformed matched losers over two years in the learn half), not flipped. No sign was changed after seeing results; the only post-round-1 code changes are the pre-registered round-2 items (direction-0 rule, duplicate-edge averaging, dedupe, neutralisation, anchor fix, parallel spot).
 
 ## Limitations
 
