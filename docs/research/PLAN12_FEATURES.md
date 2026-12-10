@@ -1,20 +1,23 @@
 # Plan 12 features (W3/W5, pre-registered 10 Dec 2026)
 
 Definitions are binding from `docs/research/TRIAL_SYNTHESIS.md` section
-"Plan 12" (commit `18adcb06`). This builder changes none of them and runs
-no trial (`factor_loop run` is a separate, later step).
+"Plan 12" (commit `18adcb06`) as amended by the Plan 12 amendment
+(commit `6d47d06f`, price-hygiene NaN rule). This builder changes none
+of them and runs no trial (`factor_loop run` is a separate, later step).
 
 Builder: `reality_engine/research/plan12_features.py`
 (CLI: `--snapshot --panel --out [--coverage] [--min-date]`, snapshot opened
 read-only, outputs written once unless `--overwrite`).
-Tests: `reality_engine/tests/test_plan12_features.py` (13 synthetic tests:
+Tests: `reality_engine/tests/test_plan12_features.py` (19 synthetic tests:
 hand-computed values per feature, point-in-time exclusion, deal sign,
-SAST sign mapping, blind-period row filter).
+SAST sign mapping, blind-period row filter, hygiene (a)/(b)/(c), the
+S4-S6 hygiene mask, and the widened 2014 lookback).
 
 Output keys match `insider_features_holdout_2015_2020.parquet` exactly:
 `entity_id` (string), `date` (`datetime64[us]`, the panel month-end),
-one row per panel entity-month, plus `sast_net_126` as `int64` and the
-other five features as `float64`. Builder provenance is stored in the
+one row per panel entity-month. All six features are `float64`
+(`sast_net_126` is float because hygiene can make it NaN), plus the
+boolean `px_hygiene_fail`. Builder provenance is stored in the
 parquet metadata (`plan12_builder`).
 
 ## Features S1-S6
@@ -29,9 +32,36 @@ parquet metadata (`plan12_builder`).
 | S6 | `sast_net_126` | acquisition disclosures minus disposal disclosures over 126 | `nse_sast` |
 
 Full windows are required: shorter history is NaN (never padded), except
-S5/S6 where no event in the window is a true 0 (S5 NaN only when the
-panel `adv_20d` is missing or not positive). The signal at panel date D
+S5/S6 where no event in the window is a true 0. The signal at panel date D
 uses the last observation on or before D.
+
+Price hygiene (Plan 12 amendment): a feature value is NaN when, inside
+that feature's own lookback window of price observations, (a) any
+observation-to-observation adjusted return is above +900% or below -90%
+(strict), (b) any gap between consecutive observations exceeds 60
+calendar days, or (c) `cum_price_factor` changes more than 3 times with
+no `corp_action` row for the entity in the window. Windows (observation
+indices relative to the last observation on/before D; transitions are
+those strictly inside the window): `mom_12_1` [t-252, t-21],
+`neg_vol_252` [t-252, t], `high52_prox` [t-251, t]. For
+`deliv_shift_20_120`, `deal_net_63_to_adv` and `sast_net_126` the
+252-observation price window ending at D applies. `px_hygiene_fail` is
+true exactly when (a)-(c) trips on that 252 window, and is counted per
+period in the coverage JSON. Factors come from `px_daily`
+(`cum_price_factor`, same NSE-preferred dedupe as the price loader);
+corporate actions from `corp_action.ex_date` by entity.
+
+Loads start 2014-01-01 for prices, delivery, factors, sessions and
+deals (MINOR-2: widened from the old panel-relative windows so sparse
+names with >=253 observations since 2014-01-01 get values; no reads
+before 2014-01-01).
+
+BSE mapping limit (MINOR-1): `bse_code_isin` windows start 2019-01-01
+in both snapshots, so `deal_net_63_to_adv` is effectively NSE-only for
+2016-18. The independent check counts 1,155 of the 4,636 holdout
+entities as always 0 on the first build (no mapped NSE or BSE deal ever
+reaches them in the window logic). Current mapped-entity counts are in
+the coverage JSONs.
 
 Point in time: an event counts at D only when its known day is on or
 before D and lies in the last N market sessions including D (sessions =
@@ -72,11 +102,13 @@ statistics are computed by this builder.
 | Holdout | `C:/Users/warri/Downloads/Info_Diffusion_Model/reality_engine/data/snapshots/truth_2026-12-08.duckdb` | `D:/RealityEngine/w3/features/minimal_panel_2015_2020.parquet` | `D:/RealityEngine/w3/features/plan12_features_holdout_2015_2020.parquet` | `..._coverage.json` beside it |
 | Recent | `D:/RealityEngine/rebuild_2026-12/truth_2026-12-11.duckdb` | `D:/RealityEngine/rebuild_2026-12/panel_2026-12-11/forward_panel.parquet` | `D:/RealityEngine/w3/features/plan12_features_truth_2026-12-11.parquet` | `..._coverage.json` beside it |
 
-Coverage JSON per build: load stats (mapped/excluded deal and SAST rows,
-sessions, delivery entities) and, per period (2016-07..2020-12, 2021-23,
+Coverage JSON per build: load stats (history start, corp-action counts,
+mapped/excluded deal and SAST rows, sessions, delivery entities,
+`px_hygiene_fail` true rows) and, per period (2016-07..2020-12, 2021-23,
 2024-25), the share of panel entity-months with a non-null value per
-feature plus min/median/max. A feature under 60% coverage in any period
-is reported as not testable under Plan 12, not run.
+feature plus min/median/max, and the `px_hygiene_fail` count/share. A
+feature under 60% coverage in any period is reported as not testable
+under Plan 12, not run.
 
 Built rows: holdout 173,072 (panel 175,997 minus the 2,925 rows dated
 2015-12-31 dropped by `--min-date 2016-01-01`; 4,636 entities,
@@ -88,37 +120,42 @@ holdout panel ends in 2020 and the recent panel starts in 2019, so the
 empty cells are out of panel range (coverage JSON records them null).
 Min/median/max per feature and period are in the coverage JSONs.
 
-| Build | Period | Panel months | mom_12_1 | neg_vol_252 | high52_prox | deliv_shift_20_120 | deal_net_63_to_adv | sast_net_126 |
-|---|---|---|---|---|---|---|---|---|
-| Holdout | 2016-07..2020-12 | 156,521 | 92.87% | 92.87% | 92.91% | 53.59% | 100% | 100% |
-| Holdout | 2021-23 / 2024-25 | 0 / 0 | — | — | — | — | — | — |
-| Recent | 2016-07..2020-12 | 13,645 | 99.96% | 99.96% | 99.97% | 98.63% | 100% | 100% |
-| Recent | 2021-23 | 36,972 | 99.91% | 99.91% | 99.94% | 96.03% | 100% | 100% |
-| Recent | 2024-25 | 33,158 | 99.85% | 99.85% | 99.90% | 92.26% | 100% | 100% |
+| Build | Period | Panel months | mom_12_1 | neg_vol_252 | high52_prox | deliv_shift_20_120 | deal_net_63_to_adv | sast_net_126 | px_hygiene_fail |
+|---|---|---|---|---|---|---|---|---|---|
+| Holdout | 2016-07..2020-12 | 156,521 | 89.02% | 88.68% | 88.71% | 52.95% | 93.89% | 93.89% | 6.11% (9,565) |
+| Holdout | 2021-23 / 2024-25 | 0 / 0 | — | — | — | — | — | — | — |
+| Recent | 2016-07..2020-12 | 13,645 | 99.93% | 99.93% | 99.93% | 98.60% | 99.96% | 99.96% | 0.04% (5) |
+| Recent | 2021-23 | 36,972 | 99.82% | 99.82% | 99.85% | 95.99% | 99.91% | 99.91% | 0.09% (33) |
+| Recent | 2024-25 | 33,158 | 99.79% | 99.78% | 99.83% | 92.20% | 99.90% | 99.90% | 0.10% (32) |
 
 Testability under the Plan 12 rule (under 60% in any period = not
-testable, not run): `deliv_shift_20_120` is 53.59% on the holdout grid,
+testable, not run): `deliv_shift_20_120` is 52.95% on the holdout grid,
 so S4 is not testable for 2016-20 from this file; it clears 60% in every
 recent-panel period. Every other feature clears 60% wherever its panel
-has rows. S5/S6 are 100% by construction (a true zero when no event is
-in the window; S5 is null only if panel `adv_20d` is missing, which did
-not occur). Delivery covers 1,906 of 4,636 holdout entities (2,053 of
-2,305 recent): `px_nse` EQ delivery rows resolve only for those names.
+has rows. S5/S6 are true zeros when no event is in the window, and NaN
+where hygiene trips (or, for S5, when panel `adv_20d` is missing).
+Delivery covers 1,905 of 4,636 holdout entities (2,055 of 2,305
+recent): `px_nse` EQ delivery rows resolve only for those names.
 
-Load/mapping counts (coverage JSONs carry the full stats). Holdout:
-NSE deals mapped 138,633 of 213,940 rows (2,164 entities), BSE deals
-35,861 of 284,839 (1,947 entities); no excluded deal types, no unpriced
-rows. Recent: NSE 130,543 mapped, BSE 12,733 mapped. Unmapped rows are
+Load/mapping counts (coverage JSONs carry the full stats; deal loads
+start 2014-01-01). Holdout: NSE deals mapped 124,829 of 176,336 rows
+(2,131 entities), BSE deals 35,861 of 199,704 (1,947 entities); no
+excluded deal types, no unpriced rows. Recent: NSE 122,234 mapped
+(1,978 entities), BSE 12,733 mapped (839 entities). Unmapped rows are
 keys with no ISIN window covering the known day or no `isin_entity` row;
 they are excluded, never guessed. SAST mapped 48,057 of 52,454 rows
 (holdout; 1,887 entities) and 43,099 (recent; 1,714 entities); sign
-counts in both snapshots: +1 31,103, -1 18,623, 0 2,728.
+counts in both snapshots: +1 31,103, -1 18,623, 0 2,728. Corp actions
+loaded from 2014-01-01: 23,592 rows / 2,761 entities (holdout panel),
+19,006 / 1,907 (recent panel).
 
-Extreme values come from the source adjusted-price series itself (for
-example holdout `mom_12_1` max 786,431 and `neg_vol_252` min -6.53):
-the builder applies the pre-registered definitions to
-`forward_backtest`'s `tr_close` series with no extra cleaning, so those
-rows are faithfully carried and visible in the coverage JSON min/max.
+Hygiene effect: the checker's named broken series are now NaN on the
+dates their windows trip (holdout INE861A, INE655I, INE292A, INE213M,
+INE744I, INE533D, INE462D, INE551C, INE140C; recent INE861A, INE292A,
+INE224E). Holdout `mom_12_1` max falls from 786,431 (first build) to
+90.12; the top-20 list no longer contains any checker-named entity.
+Remaining extremes are ordinary large moves in the source series and
+stay visible in the coverage JSON min/max.
 
 Run example:
 

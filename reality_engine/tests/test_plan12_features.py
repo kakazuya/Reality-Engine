@@ -7,8 +7,8 @@ import pandas as pd
 import pytest
 
 from reality_engine.research.plan12_features import (
-    deal_sign, delivery_feature_values, event_window_sums,
-    filter_keys_min_date, known_days,
+    apply_hygiene_mask, deal_sign, delivery_feature_values, event_window_sums,
+    filter_keys_min_date, history_start, known_days,
     price_feature_values, sast_sign, signed_deal_value,
 )
 
@@ -130,6 +130,105 @@ def test_sast_net_is_signed_count_over_window():
     signs = np.array([1.0, 1.0, -1.0, 1.0])  # last one before the 126 window (starts at 74)
     out = event_window_sums(known, signs, pd.DatetimeIndex([d]), sessions, 126)
     assert out[0] == pytest.approx(1.0)
+
+
+def _flat(n=300, level=100.0):
+    return np.full(n, level, dtype=float)
+
+
+def test_hygiene_big_return_up_trips_all_price_features():
+    dates = bdays(300)
+    prices = _flat()
+    prices[150:] = 2000.0  # +1900% single return at index 150
+    out = price_feature_values(dates, prices, dates[-1:])
+    assert out["mom_12_1"].isna().iloc[0]
+    assert out["neg_vol_252"].isna().iloc[0]
+    assert out["high52_prox"].isna().iloc[0]
+    assert bool(out["px_hygiene_fail"].iloc[0])  # break inside the 252 window
+
+
+def test_hygiene_big_return_down_and_boundary():
+    dates = bdays(300)
+    prices = _flat()
+    prices[150:] = 5.0  # -95% single return
+    out = price_feature_values(dates, prices, dates[260:261])
+    assert out["mom_12_1"].isna().iloc[0]
+    assert out["high52_prox"].isna().iloc[0]
+    # Exactly +900% (100 -> 1000) is not above +900%: no trip.
+    prices2 = _flat()
+    prices2[150:] = 1000.0
+    out2 = price_feature_values(dates, prices2, dates[260:261])
+    assert not out2["high52_prox"].isna().iloc[0]
+
+
+def test_hygiene_gap_over_60_days_trips():
+    dates = bdays(300)
+    prices = _flat()
+    # Shift index 151.. by +61 days: a 62-day gap at 151.
+    shifted = dates.values.copy()
+    shifted[151:] = shifted[151:] + np.timedelta64(61, "D")
+    dates_gap = pd.DatetimeIndex(shifted)
+    out = price_feature_values(dates_gap, prices, dates_gap[-1:])
+    assert out["high52_prox"].isna().iloc[0]
+    assert bool(out["px_hygiene_fail"].iloc[0])
+    # A 60-calendar-day gap exactly does not trip (+59d shift over a 1d step).
+    shifted60 = dates.values.copy()
+    shifted60[151:] = shifted60[151:] + np.timedelta64(59, "D")
+    dates60 = pd.DatetimeIndex(shifted60)
+    gap_days = (dates60[151] - dates60[150]).days
+    assert gap_days == 60
+    out60 = price_feature_values(dates60, prices, dates60[-1:])
+    assert not out60["high52_prox"].isna().iloc[0]
+
+
+def test_hygiene_factor_changes_over_3_no_corp_trips():
+    dates = bdays(300)
+    prices = _flat()
+    factors = np.ones(300)
+    factors[100:] = 2.0
+    factors[110:] = 3.0
+    factors[120:] = 4.0
+    factors[130:] = 5.0  # 4 step changes inside the windows below
+    out = price_feature_values(dates, prices, dates[-1:], factors=factors)
+    assert out["high52_prox"].isna().iloc[0]
+    assert bool(out["px_hygiene_fail"].iloc[0])
+    # Same changes with a corp_action row in the window: (c) does not trip.
+    corp = pd.DatetimeIndex([dates[150]])
+    out2 = price_feature_values(dates, prices, dates[-1:], factors=factors,
+                                corp_dates=corp)
+    assert not out2["high52_prox"].isna().iloc[0]
+    assert not bool(out2["px_hygiene_fail"].iloc[0])
+    # Exactly 3 changes, no corp row: does not trip.
+    factors3 = np.ones(300)
+    factors3[100:] = 2.0
+    factors3[110:] = 3.0
+    factors3[120:] = 4.0
+    out3 = price_feature_values(dates, prices, dates[-1:], factors=factors3)
+    assert not out3["high52_prox"].isna().iloc[0]
+
+
+def test_hygiene_mask_sets_s4_s6_nan():
+    frame = pd.DataFrame({
+        "deliv_shift_20_120": [1.0, 2.0],
+        "deal_net_63_to_adv": [0.5, -0.5],
+        "sast_net_126": [1.0, 2.0],
+        "px_hygiene_fail": [True, False],
+    })
+    out = apply_hygiene_mask(frame.copy())
+    assert out.loc[0, ["deliv_shift_20_120", "deal_net_63_to_adv",
+                       "sast_net_126"]].isna().all()
+    assert out.loc[1, "sast_net_126"] == 2.0
+
+
+def test_history_start_widened_to_2014_floor():
+    assert history_start("2016-01-29") == pd.Timestamp("2014-01-01")
+    assert history_start("2019-01-31") == pd.Timestamp("2014-01-01")
+    # Sparse name: 253 observations spaced 7 days from 2014-01-01 gets values.
+    dates = pd.date_range("2014-01-01", periods=260, freq="7D")
+    prices = 100.0 + np.arange(260, dtype=float)
+    out = price_feature_values(dates, prices, dates[-1:])
+    assert not out["mom_12_1"].isna().iloc[0]
+    assert not out["neg_vol_252"].isna().iloc[0]
 
 
 def test_min_date_filter_drops_blind_period_rows():

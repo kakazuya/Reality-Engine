@@ -1383,4 +1383,9 @@ extra-feature parquet per snapshot/panel pair, point-in-time as of each
 panel date, with a coverage JSON beside it. Definitions, sources,
 entity mapping, blind-period guard (no holdout rows before 2016-01-01),
 output paths and coverage numbers: `docs/research/PLAN12_FEATURES.md`.
-No `factor_loop run` was made by the builder.
+No `factor_loop run` was made by the builder. Fix round (Plan 12
+amendment): the builder applies the price-hygiene NaN rule (single
+returns beyond +900%/-90%, gaps over 60 days, or >3 `cum_price_factor`
+changes with no `corp_action` in the window) to all six features, adds
+`px_hygiene_fail`, and loads prices/delivery from 2014-01-01; both
+parquets were rebuilt in place at the same paths.
