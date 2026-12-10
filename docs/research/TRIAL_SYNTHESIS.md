@@ -364,3 +364,5 @@ Ranking each results season's surprises (P10a) fixed P9c's first-come fill (2024
 ### Pre-registered 10 Dec 2026 (before the run): smoothed forecaster score in the insider + forecaster family
 
 W2 merged 3-month smoothed scores (`40bf282f`; `score_*_smooth3` = mean of t, t-1, t-2 in `forecaster_scores_stable_truth_2026-12-11.parquet`; top-50 overlap 55% to about 71%). One counted trial: W3-0233's spec exactly, with `score_rev_4q` replaced by `score_rev_4q_smooth3`. It replaces W3-0233 in the lock queue only if, before W3-0233's 2026 look, it (a) passes both halves under the new bar and (b) beats W3-0233 on 2021-25 on CAGR and on Sharpe with a worst fall no deeper (W3-0233: +34.9% / 1.79 / -17.8%). Otherwise W3-0233 stays. The two queued lock specs (W3-0232, W3-0233) are not changed.
+
+Result (W3-0235): +42.1% / +24.3% / +34.4% (2021-23 / 2024-25 / 2021-25), Sharpe 1.80, worst fall -14.6%; passes both halves under both bars. It does **not** replace W3-0233 under the rule above: 2021-25 CAGR is 0.5 point lower (+34.4% vs +34.9%), although its Sharpe is 0.01 higher and its worst fall 3.2 points shallower. W3-0233 stays in the lock queue.
