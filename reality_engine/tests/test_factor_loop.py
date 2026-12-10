@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 from typing import Any, Dict, List
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -1344,3 +1345,231 @@ def test_two_sleeve_book_attribution_handcomputed(synth_data):
     assert v4["unattributed_pnl_inr"] == pytest.approx(0.0, abs=1e-6)
     assert len(v4["daily_attributed_value_inr"]) == 2
     assert len(v4["daily_attributed_value_inr"][0]) == len(out["result"]["dates"])
+
+
+# --------------------------------------------------------------------------- #
+# corr_skip: correlation-aware selection (W3/W5 v2 option, default off)
+# --------------------------------------------------------------------------- #
+_CORR_CFG: Dict[str, Any] = {"lookback": 20, "max_mean_corr": 0.5, "min_obs": 10}
+
+
+def _corr_data(*, missing_e01=(), after_drift=None, sectors=None):
+    """Synthetic book where E01 exactly duplicates E00's returns.
+
+    Returns in the 20 sessions ending 2020-12-31 come from orthonormal,
+    zero-mean columns (QR of a centred random matrix): E00 gets column 0,
+    E02..E19 the others, and E01 copies E00. So any later candidate's mean
+    correlation with the already-selected names is 0, while E01's against
+    [E00] is exactly 1. Prices are flat outside that window unless
+    ``after_drift`` (entity -> per-session slope) moves them after the
+    signal date only. ``missing_e01`` drops E01 closes (NaN) on those day
+    indices while its traded-value rows stay, so ADV still passes.
+    """
+    days = [d.strftime("%Y-%m-%d") for d in pd.bdate_range("2020-12-01", "2021-03-31")]
+    sig_i = days.index("2020-12-31")
+    win = np.arange(sig_i - 19, sig_i + 1)  # 20 return sessions ending at signal
+    basis_ents = ["E00"] + [f"E{i:02d}" for i in range(2, 20)]
+    rng = np.random.default_rng(20261210)
+    mat = rng.normal(size=(len(win), len(basis_ents)))
+    mat = mat - mat.mean(axis=0, keepdims=True)
+    q_mat, _ = np.linalg.qr(mat)
+    rets: Dict[str, np.ndarray] = {ent: np.zeros(len(days)) for ent in ENTS}
+    for j, ent in enumerate(basis_ents):
+        rets[ent][win] = 0.01 * q_mat[:, j]
+    rets["E01"] = rets["E00"].copy()
+    prices: Dict[str, np.ndarray] = {}
+    for ent in ENTS:
+        px = np.empty(len(days))
+        px[0] = 100.0
+        for t in range(1, len(days)):
+            px[t] = px[t - 1] * (1.0 + rets[ent][t])
+        prices[ent] = px
+    miss = set(missing_e01)
+
+    def price_fn(ent, d, i):
+        if ent == "E01" and i in miss:
+            return float("nan")
+        px = float(prices[ent][i])
+        if after_drift is not None and i > sig_i:
+            px *= max(0.05, 1.0 + float(after_drift.get(ent, 0.0)) * (i - sig_i))
+        return px
+
+    return _v2_data(price_fn=price_fn, sectors=sectors)
+
+
+def test_corr_skip_validation_and_serialisation():
+    s = _spec(corr_skip={"lookback": 60, "max_mean_corr": 0.5, "min_obs": 40})
+    assert s.corr_skip == {"lookback": 60, "max_mean_corr": 0.5, "min_obs": 40}
+    assert _spec(corr_skip={}).corr_skip == {"lookback": 60, "max_mean_corr": 0.5, "min_obs": 40}
+    assert _spec(corr_skip={"max_mean_corr": 0.7}).corr_skip == {
+        "lookback": 60, "max_mean_corr": 0.7, "min_obs": 40}
+    # A whole-number float lookback is stored as an int (JSON-friendly).
+    assert _spec(corr_skip={"lookback": 60.0}).corr_skip["lookback"] == 60
+    rt = fl.TrialSpec.from_dict(json.loads(json.dumps(s.to_dict())))
+    assert rt.corr_skip == s.corr_skip
+    assert rt.spec_hash() == s.spec_hash()
+    assert fl.locked_signature(rt) == fl.locked_signature(s)
+    assert s.spec_hash() != _spec().spec_hash()
+    assert fl.locked_signature(s) != fl.locked_signature(_spec())
+    # Absent / explicit None: hash and locked signature are the plain spec's.
+    assert _spec().corr_skip is None
+    assert _spec(corr_skip=None).spec_hash() == _spec().spec_hash()
+    assert fl.locked_signature(_spec(corr_skip=None)) == fl.locked_signature(_spec())
+    bads = [
+        0.5, True, "corr", {"lookback": 19}, {"lookback": 60.5}, {"lookback": "60"},
+        {"lookback": True}, {"max_mean_corr": 0}, {"max_mean_corr": 1},
+        {"max_mean_corr": 1.5}, {"max_mean_corr": -0.1}, {"max_mean_corr": "0.5"},
+        {"max_mean_corr": True}, {"min_obs": 9}, {"min_obs": 61},
+        {"lookback": 30, "min_obs": 40}, {"min_obs": 10.5}, {"min_obs": True},
+        {"lookback": 60, "bogus": 1},
+    ]
+    for bad in bads:
+        with pytest.raises(ValueError, match="corr_skip"):
+            _spec(corr_skip=bad)
+
+
+def test_corr_skip_skips_correlated_candidate_and_backfills():
+    data = _corr_data()
+    # Direct _select (the function the fast placebo path also uses).
+    ranked = [(ent, float(100 - k)) for k, ent in enumerate(ENTS)]
+    desired, diag = fl._select(
+        _spec(corr_skip=dict(_CORR_CFG)), data, "2020-12-31", ranked,
+        frozenset(), frozenset(), 10_000_000.0, 1.0)
+    expected = ["E00"] + [f"E{i:02d}" for i in range(2, 16)]
+    assert diag["selected"] == expected
+    assert set(desired.keys()) == set(expected)
+    assert diag["corr_skipped"] == 1
+    assert diag["corr_skipped_names"] == ["E01"]
+    # Full run: plain book holds E00..E14; corr book drops E01, backfills E15.
+    plain = fl.run_trial(_spec(), _corr_data(), write_ledger=False,
+                         write_postmortem=False, placebo_draws=0)
+    corr = fl.run_trial(_spec(corr_skip=dict(_CORR_CFG)), data, write_ledger=False,
+                        write_postmortem=False, placebo_draws=0)
+    assert plain["status"] == "ok" and corr["status"] == "ok", (plain["error"], corr["error"])
+    assert set(plain["result"]["entity_pnl"].keys()) == {f"E{i:02d}" for i in range(15)}
+    assert set(corr["result"]["entity_pnl"].keys()) == set(expected)
+    assert "E01" not in corr["result"]["entity_pnl"]
+    # (e) Skips per run are reported in the result.
+    assert corr["result"]["counts"]["corr_skipped"] == 1
+    assert corr["result"]["corr_skip"] == {
+        "enabled": True, "config": dict(_CORR_CFG),
+        "skipped": 1, "skipped_names": ["E01"],
+    }
+    assert plain["result"]["counts"]["corr_skipped"] == 0
+    assert plain["result"]["corr_skip"]["enabled"] is False
+    assert plain["result"]["corr_skip"]["skipped"] == 0
+
+
+def test_corr_skip_no_lookahead_from_later_closes():
+    drift = {ent: (0.02 if k % 2 == 0 else -0.01) for k, ent in enumerate(ENTS)}
+    data_a = _corr_data()
+    data_b = _corr_data(after_drift=drift)  # differs only after 2020-12-31
+    cfg = dict(_CORR_CFG)
+    mean_a = fl._mean_pairwise_corr_with_selected(data_a, "E01", ["E00"], "2020-12-31", cfg)
+    mean_b = fl._mean_pairwise_corr_with_selected(data_b, "E01", ["E00"], "2020-12-31", cfg)
+    assert mean_a == pytest.approx(1.0)
+    assert mean_b == pytest.approx(mean_a)
+    outs = []
+    for data in (data_a, data_b):
+        out = fl.run_trial(_spec(corr_skip=dict(cfg)), data, write_ledger=False,
+                           write_postmortem=False, placebo_draws=0)
+        assert out["status"] == "ok", out["error"]
+        outs.append(out["result"])
+    for res in outs:
+        assert res["corr_skip"]["skipped_names"] == ["E01"]
+        assert set(res["entity_pnl"].keys()) == {"E00"} | {f"E{i:02d}" for i in range(2, 16)}
+    # The later closes do move the later NAV path (the change bites, later only).
+    assert outs[0]["nav_after_tax"][-1] != pytest.approx(outs[1]["nav_after_tax"][-1])
+
+
+def test_corr_skip_min_obs_pair_left_out_of_mean():
+    # E01 closes missing on day indices 5..11: 12 overlapping valid returns
+    # with E00 inside the 20-session window, all identical to E00's. With
+    # min_obs=10 the pair counts (and skips); with min_obs=15 it is left
+    # out of the mean, so E01 has no valid pair and is taken.
+    missing = set(range(5, 12))
+    data = _corr_data(missing_e01=missing)
+    cfg_in = {"lookback": 20, "max_mean_corr": 0.5, "min_obs": 10}
+    cfg_out = {"lookback": 20, "max_mean_corr": 0.5, "min_obs": 15}
+    assert fl._mean_pairwise_corr_with_selected(
+        data, "E01", ["E00"], "2020-12-31", cfg_in) == pytest.approx(1.0)
+    assert fl._mean_pairwise_corr_with_selected(
+        data, "E01", ["E00"], "2020-12-31", cfg_out) is None  # 12 < 15: pair excluded
+    taken = fl.run_trial(_spec(corr_skip=dict(cfg_out)), _corr_data(missing_e01=missing),
+                         write_ledger=False, write_postmortem=False, placebo_draws=0)
+    skipped = fl.run_trial(_spec(corr_skip=dict(cfg_in)), _corr_data(missing_e01=missing),
+                           write_ledger=False, write_postmortem=False, placebo_draws=0)
+    assert taken["status"] == "ok" and skipped["status"] == "ok", (taken["error"], skipped["error"])
+    assert "E01" in taken["result"]["entity_pnl"]  # no valid pair -> not skipped
+    assert "E01" not in taken["result"]["corr_skip"]["skipped_names"]
+    assert "E01" not in skipped["result"]["entity_pnl"]
+    assert skipped["result"]["corr_skip"]["skipped_names"] == ["E01"]
+    assert set(skipped["result"]["entity_pnl"].keys()) == (
+        {"E00"} | {f"E{i:02d}" for i in range(2, 16)})
+
+
+def test_corr_skip_absent_keeps_v1_hashes_and_identical_nav():
+    assert _spec().spec_hash() == _spec(corr_skip=None).spec_hash()
+    assert fl.locked_signature(_spec()) == fl.locked_signature(_spec(corr_skip=None))
+    v1_path = Path("D:/RealityEngine/w3/specs/v1_final_20261211_single.json")
+    if v1_path.exists():
+        raw = json.loads(v1_path.read_text(encoding="utf-8"))
+        item = raw[0] if isinstance(raw, list) else (
+            raw["specs"][0] if isinstance(raw, dict) and "specs" in raw else raw)
+        spec = fl.TrialSpec.from_dict(dict(item))
+        assert spec.corr_skip is None
+        assert spec.spec_hash() == "a4f7ee96ceb7"
+        assert fl.locked_signature(spec) == "e451befc97e3ff85"
+        spec_none = fl.TrialSpec.from_dict(dict(item, corr_skip=None))
+        assert spec_none.spec_hash() == spec.spec_hash()
+        assert fl.locked_signature(spec_none) == fl.locked_signature(spec)
+        lock_path = Path("D:/RealityEngine/w3/locks/v1.json")
+        if lock_path.exists():
+            lock = json.loads(lock_path.read_text(encoding="utf-8"))
+            assert lock.get("engine_signature") == "e451befc97e3ff85"
+            assert fl.locked_signature(spec) == lock["engine_signature"]
+    navs = []
+    for kw in ({}, {"corr_skip": None}):
+        out = fl.run_trial(_spec(**kw), _corr_data(), write_ledger=False,
+                           write_postmortem=False, placebo_draws=0)
+        assert out["status"] == "ok", out["error"]
+        navs.append((out["result"]["nav_after_tax"], out["result"]["nav_pre_tax"]))
+    assert navs[0] == navs[1]  # byte-identical NAV path with the key absent
+
+
+def test_corr_skip_after_sector_cap_first():
+    # Sector cap 2 with A = E00,E01,E02,E03. E01 passes the cap check (A has
+    # 1) then is corr-skipped, so it consumes no A slot and E02 is taken;
+    # E03 is then sector-capped. B contributes E04, E05.
+    sectors = {ent: ("A" if ent in {"E00", "E01", "E02", "E03"} else "B") for ent in ENTS}
+    out = fl.run_trial(_spec(corr_skip=dict(_CORR_CFG), sector_cap=2),
+                       _corr_data(sectors=sectors), write_ledger=False,
+                       write_postmortem=False, placebo_draws=0)
+    assert out["status"] == "ok", out["error"]
+    res = out["result"]
+    assert set(res["entity_pnl"].keys()) == {"E00", "E02", "E04", "E05"}
+    assert res["corr_skip"]["skipped_names"] == ["E01"]
+    assert res["counts"]["corr_skipped"] == 1
+    assert res["counts"]["sector_capped"] >= 1
+
+
+def test_corr_skip_within_each_sleeve_only():
+    # Sleeve A (sig): E01 corr-skipped against E00. Sleeve B (sig <= 99, so
+    # E00 filtered out): E01 is B's first name and is never skipped there.
+    # Merged unique E00..E10 = 11 < 15, so the under-15 fill adds E11..E14
+    # from sleeve A. E01 is still held (via B) despite the A-sleeve skip.
+    spec = _sleeve_spec([
+        {"score": (("sig", 1, 1.0),), "n_stocks": 10, "weight": 0.5},
+        {"score": (("sig", 1, 1.0),), "n_stocks": 10, "weight": 0.5,
+         "filters": ({"column": "sig", "op": "<=", "value": 99.0},)},
+    ], corr_skip=dict(_CORR_CFG))
+    out = fl.run_trial(spec, _corr_data(), write_ledger=False,
+                       write_postmortem=False, placebo_draws=0)
+    assert out["status"] == "ok", out["error"]
+    res = out["result"]
+    assert res["corr_skip"]["skipped_names"] == ["E01"]
+    assert res["counts"]["corr_skipped"] == 1
+    assert set(res["entity_pnl"].keys()) == {f"E{i:02d}" for i in range(15)}
+    assert res["v4"]["rebalances"][0]["unique_count"] == 15
+    assert "E01" in res["v4"]["per_sleeve"][1]["names_ever"]
+    assert "E01" not in res["v4"]["per_sleeve"][0]["names_ever"]
