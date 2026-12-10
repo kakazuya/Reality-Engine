@@ -78,13 +78,13 @@ def test_ember_chains_until_15_dec(tmp_path):
     assert out["maker"] == out["pick"] and out["task_chain"] == []  # no Ember provider on: verifier pick
     _cache(tmp_path, "opencode", [])
     out = hq.choose(tmp_path, NOW, claude_first_until=None)
-    assert [l["model"] for l in out["task_chain"]] == ["opencode/muse-ember-1.1-free", "opencode-go/muse-ember-1.1-free"]
+    assert [l["model"] for l in out["task_chain"]] == ["opencode-go/muse-ember-1.1-free", "opencode/muse-ember-1.1-free"]
     assert out["pick"]["instanceId"] == "antigravity"  # verifiers unchanged
     _cache(tmp_path, "muse", [])
     out = hq.choose(tmp_path, NOW, claude_first_until=None)
     assert [l["instanceId"] for l in out["task_chain"]] == ["muse", "opencode", "opencode"]
-    assert [l["model"] for l in out["ember_chain"]] == ["opencode/muse-ember-1.1-free",
-                                                       "opencode-go/muse-ember-1.1-free", "muse-ember-1.1"]
+    assert [l["model"] for l in out["ember_chain"]] == ["opencode-go/muse-ember-1.1-free",
+                                                       "opencode/muse-ember-1.1-free", "muse-ember-1.1"]
     assert out["maker"]["options"] == {"reasoningEffort": "max"} and out["maker_alt"]["options"] == {"variant": "max"}
     assert all(l["options"] in ({"variant": "max"}, {"reasoningEffort": "max"}) for l in out["ember_chain"])
     after = dt.datetime(2026, 12, 16, 0, 0, tzinfo=dt.timezone.utc)

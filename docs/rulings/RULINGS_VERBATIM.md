@@ -182,3 +182,7 @@ Rule: Orchestrators run on paid lanes by quota budget (Claude Sonnet high, Antig
 Rule: Use the 200 Colab compute units (Antigravity Neo account, reset 13 Dec) for (1) GPU forecaster, attribution and placebo runs and (2) 2010-2020 annual report text and OCR; `tasks/OBJECTIVE.md` section 9.
 > I have 200 compute units present in anti-gravity neo subscription in Colab, Google AI Colab. ... that will reset on 13th of December. So we have like 3 days. I want you to tell me how can we utilize those compute units regarding this project to maximize our value extraction from those compute units and benefiting the project in any way, shape or form we can do.
 > go for both
+
+## 2026-12-10 | Models and keys
+Rule: OpenCode Go before Zen in both Muse Ember orders (tasks Meta > Go > Zen; else Go > Zen > Meta): Zen's free tier capped out twice on 10 Dec, Go never.
+> agreed (to: put Go first in both Ember orders. For running tasks that would be Meta (Muse Code), then Go, then Zen.)

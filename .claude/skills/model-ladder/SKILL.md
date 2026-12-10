@@ -14,8 +14,8 @@ current sign-ins really have. Settings (model, effort) go in `target.options`.
 
 **Orchestrators (Shivam 10 Dec 03:30 IST):** paid lanes only, chosen by budget: `harness_quota` key `orchestrator` (Claude Sonnet high, Antigravity SV or Neo Hydrogen high, Antigravity Neo `claude-sonnet-5-5` thought_level high), each lane spending its weekly remainder evenly to its reset; hand over below 15% of a 5-hour window (`lanes[].handover`). No Ember orchestrators until Shivam decides. Workers stay on the Ember task chain (9 Dec evening's Claude-for-new-threads rule is superseded).
 - Most work (errands, code to a brief, extraction, grading, reading) goes to **Muse Ember 1.1, free**:
-  `opencode` / `opencode/muse-ember-1.1-free` (Zen), second choice `opencode-go/muse-ember-1.1-free` when Zen
-  rate-limits. Both answered at cost 0 on 9 Dec and pass `free_model_check`. Kilo is not used (Shivam 9 Dec: direct providers only);
+  `opencode` / `opencode-go/muse-ember-1.1-free` (Go) first, then `opencode/muse-ember-1.1-free` (Zen), whose
+  free tier caps out (10 Dec). Both answered at cost 0 on 9 Dec and pass `free_model_check`. Kilo is not used (Shivam 9 Dec: direct providers only);
   never the openrouter / tokenharbor / non-free ids. `variant` up to `max`. Also the Muse Code CLI: T3 provider `muse`, model `muse-ember-1.1`
   (a custom model in T3, since Muse's own catalog comes back empty). Both machines passed a smoke test on 9 Dec: laptop
   `%LOCALAPPDATA%\Programs\muse\muse.cmd`; PC the same path under `C:\Users\warri`, with a Bitdefender exception for
@@ -29,8 +29,8 @@ current sign-ins really have. Settings (model, effort) go in `target.options`.
     --reasoning-effort max ...` (Muse also has `ultra`; Shivam said max)
   The picker (`harness_quota.py`) returns `maker` (OpenCode) and `maker_alt` (Muse Code), both at max.
 - **Ember fallback order** (Shivam 9 Dec), from `harness_quota.py`; move to the next lane only when one is unavailable:
-  - running tasks (workers): `task_chain` = Meta (Muse Code) -> OpenCode Zen -> OpenCode Go
-  - everything else on Ember (heartbeat thread, short calls): `ember_chain` = OpenCode Zen -> OpenCode Go -> Meta
+  - running tasks (workers): `task_chain` = Meta (Muse Code) -> OpenCode Go -> OpenCode Zen (Go before Zen since 10 Dec: Zen's free tier capped out twice, Go never)
+  - everything else on Ember (heartbeat thread, short calls): `ember_chain` = OpenCode Go -> OpenCode Zen -> Meta
 - **No DeepSeek** until after 15 Dec. No peak/off-peak split this week.
 - **Orchestrator / reviewer** (Shivam 9 Dec correction): `gemini-4-hydrogen` at high through `antigravity_neo` or
   `antigravity` (SV), or `claudeAgent` `claude-sonnet-5-5` at high. No Opus and no Neon as orchestrator until 15 Dec.
