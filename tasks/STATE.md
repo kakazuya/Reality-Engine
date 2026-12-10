@@ -8,6 +8,7 @@ History `docs/state_history/` (previous: `STATE_2026-12-06_1554.md`); method `do
 - Results gates: laptop r3h; fix loop `docs/FIX_LOOP.md`. 5 Dec: results, fund_raise PASS; AR r7 merged.
 - Readers (T-234 r3): Kilo revoked (401); OpenRouter `:free` 50/day (`OPS_PAUSED.txt`); OpenCode Go one key works (8 Dec). read_gate: transcript BLOCKED; deck/AR/results pass.
 - T-275 `factor_loop.py` (`FACTOR_LOOP.md`): T-289/291/292/293/295/304+clean-room merged; 206 trials. v1 LOCKED on `truth_2026-12-11` (`w3/locks/v1.json`, prove +29.9%/-14.2% 5/5); blind 2026 W3-0206 -9.9%, 0/5: FAILED; v2 from 2021-25 only (gate re-entry, `corr_skip`, composite gate, event sleeve merged).
+- T-314 annual forecaster variant (branch `t3/annual-forecaster-variant`, not merged): `reality_engine/research/annual_forecaster.py` + tests, outputs `D:/RealityEngine/forecaster/annual_2026-12-11/` (panel 419,747 rows 2015-12..2025-12, 5,738 entities incl. 812 delisted; fit_log 0 leak rows). Validation 2021-25 in `docs/research/GROWTH_FORECASTER.md` "Annual variant (T-314)": beats naive 8/8 cells; rev IC loss vs quarterly score on same annual target -0.104/-0.187. 2016-2020 coverage is survivor-only today (W4 quarterly, delisted target cov 0.000 in 2016-19); re-run with `--ar-store` when T-313 lands.
 
 ## Next action
 1. T-242 swapped 6 Dec: `obs_results_fy27.db` <- r4, `obs_ar_fy27.db` <- r8 (0 broken); backups `*_before_r4/r8_2026-12-06.db`; reload 636/636 ok.
