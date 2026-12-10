@@ -75,6 +75,7 @@ import numpy as np
 import pandas as pd
 
 from reality_engine.db.readonly import connect_ro
+from reality_engine.identity import entity_for_isin
 from reality_engine.research import factor_weights as fw
 from reality_engine.research.factor_weights import pit_sessions, spearman_ic, newey_west_tstat
 from reality_engine.research.forecaster_sources import (
@@ -123,6 +124,19 @@ def ist_utc(series: pd.Series) -> pd.Series:
     if getattr(ts.dt, "tz", None) is None:
         return ts.dt.tz_localize("Asia/Kolkata").dt.tz_convert("UTC")
     return ts.dt.tz_convert("UTC")
+
+
+def _timed_entity(isins: pd.Series, utc_stamps: pd.Series, ent_map: dict,
+                  isin_windows: dict | None) -> pd.Series:
+    """isin+UTC stamp -> segment entity (T-307 r3): window holding the IST day.
+
+    ``isin_windows=None`` keeps the legacy dateless dict map (tests/single-segment).
+    """
+    if not isin_windows:
+        return isins.astype(str).map(ent_map)
+    days = fw.ist_date(utc_stamps)
+    return pd.Series([entity_for_isin(isin_windows, isin, day)
+                      for isin, day in zip(isins, days)], index=isins.index, dtype=object)
 
 
 def fy_end_years(period_ends: pd.Series) -> np.ndarray:
@@ -327,7 +341,8 @@ def _fy_from_quarter_rows(long_q: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=FY_LINE_COLS)
 
 
-def w4_fy_lines(path, sessions: pd.DatetimeIndex, ent_map: dict) -> tuple[pd.DataFrame, pd.DataFrame]:
+def w4_fy_lines(path, sessions: pd.DatetimeIndex, ent_map: dict,
+                isin_windows: dict | None = None) -> tuple[pd.DataFrame, pd.DataFrame]:
     """W4 quarterly sums. Returns (fy_lines, quarters) like the snapshot loader."""
     empty_q = pd.DataFrame(columns=QUARTER_COLS)
     if path is None or not Path(path).exists():
@@ -342,7 +357,7 @@ def w4_fy_lines(path, sessions: pd.DatetimeIndex, ent_map: dict) -> tuple[pd.Dat
         con.close()
     if raw.empty:
         return pd.DataFrame(columns=FY_LINE_COLS), empty_q
-    raw["entity_id"] = raw["isin"].astype(str).map(ent_map)
+    raw["entity_id"] = _timed_entity(raw["isin"], ist_utc(raw["published_at"]), ent_map, isin_windows)
     raw = raw.dropna(subset=["entity_id"]).copy()
     raw["basis"] = raw["consolidated"].astype(str).map(
         {"Consolidated": "Consolidated", "Standalone": "Standalone"})
@@ -404,7 +419,8 @@ def _ar_fy_end_year(period, period_kind, year_col) -> int | None:
     return None
 
 
-def ar_fy_lines(path, sessions: pd.DatetimeIndex, ent_map: dict) -> pd.DataFrame:
+def ar_fy_lines(path, sessions: pd.DatetimeIndex, ent_map: dict,
+                isin_windows: dict | None = None) -> pd.DataFrame:
     """Annual lines from the T-313 `extracted_rows` store.
 
     Returns an empty frame when the store is absent, has no `extracted_rows`
@@ -443,8 +459,6 @@ def ar_fy_lines(path, sessions: pd.DatetimeIndex, ent_map: dict) -> pd.DataFrame
     raw = raw[raw["segment"].astype(str).str.strip().eq("")]
     raw = raw[~raw["entity_scope"].astype(str).str.lower().isin(
         ("subsidiary", "group", "segment", "associate"))]
-    raw["entity_id"] = raw["isin"].astype(str).map(ent_map)
-    raw = raw.dropna(subset=["entity_id"])
     raw["basis"] = raw["basis"].astype(str).str.lower().map(
         {"consolidated": "Consolidated", "standalone": "Standalone", "stand alone": "Standalone"})
     raw = raw.dropna(subset=["basis"])
@@ -458,6 +472,9 @@ def ar_fy_lines(path, sessions: pd.DatetimeIndex, ent_map: dict) -> pd.DataFrame
     stamp = raw["published_at"].where(raw["published_at"].astype(str).str.strip().ne(""), raw["known_at"])
     raw["avail_date"] = pit_sessions(ist_utc(stamp), sessions)
     raw = raw.dropna(subset=["avail_date"])
+    # Time-aware (T-307 r3): segment whose window holds the filing stamp IST day.
+    raw["entity_id"] = _timed_entity(raw["isin"], ist_utc(stamp.loc[raw.index]), ent_map, isin_windows)
+    raw = raw.dropna(subset=["entity_id"])
     if raw.empty:
         return pd.DataFrame(columns=FY_LINE_COLS)
     raw = (raw.sort_values("avail_date")
@@ -877,7 +894,7 @@ def _insider_features(con, panel: pd.DataFrame, sessions: pd.DatetimeIndex,
 
 
 def _promoter_w4_features(panel: pd.DataFrame, path, sessions: pd.DatetimeIndex,
-                          ent_map: dict) -> pd.DataFrame:
+                          ent_map: dict, isin_windows: dict | None = None) -> pd.DataFrame:
     """promoter_pct / promoter_chg_1q / promoter_chg_4q from W4 shp (NaN if store absent)."""
     cols = ["promoter_pct", "promoter_chg_1q", "promoter_chg_4q"]
     out = pd.DataFrame({c: np.nan for c in cols}, index=panel.index)
@@ -893,9 +910,9 @@ def _promoter_w4_features(panel: pd.DataFrame, path, sessions: pd.DatetimeIndex,
         con.close()
     if raw.empty:
         return out
-    raw["entity_id"] = raw["isin"].astype(str).map(ent_map)
     raw["quarter_end"] = pd.to_datetime(raw["quarter_end"], errors="coerce").dt.normalize()
     raw["known_raw"] = ist_utc(raw["broadcast_at"])
+    raw["entity_id"] = _timed_entity(raw["isin"], raw["known_raw"], ent_map, isin_windows)
     raw = raw.dropna(subset=["entity_id", "quarter_end", "known_raw"])
     raw = raw[raw["quarter_end"].dt.month.isin([3, 6, 9, 12])]
     if raw.empty:
@@ -929,12 +946,14 @@ def build_panel(snapshot, w4_results, w4_shp, ar_store) -> tuple[pd.DataFrame, p
         con.execute("SET preserve_insertion_order=false")
         sess_df = con.execute("SELECT DISTINCT date FROM px_daily ORDER BY date").df()
         sessions = pd.DatetimeIndex(pd.to_datetime(sess_df["date"])).normalize()
-        ent_map = {str(k): str(v) for k, v in
-                   zip(_isin_entity(con)["isin"], _isin_entity(con)["entity_id"])}
+        # Time-aware segment windows (T-307 r3); ent_map is the dateless-latest fallback.
+        isin_windows = fw._isin_windows(con)
+        ent_map = {str(k): entity_for_isin(isin_windows, k, None, dateless="latest")
+                   for k in isin_windows}
         grid = build_universe_grid(con, sessions)
         lines_snap, q_snap = snapshot_fy_lines(con, sessions)
-        lines_w4, q_w4 = w4_fy_lines(w4_results, sessions, ent_map)
-        lines_ar = ar_fy_lines(ar_store, sessions, ent_map)
+        lines_w4, q_w4 = w4_fy_lines(w4_results, sessions, ent_map, isin_windows)
+        lines_ar = ar_fy_lines(ar_store, sessions, ent_map, isin_windows)
         lines, conflicts = merge_fy_lines([lines_snap, lines_w4, lines_ar])
         quarters_all = pd.concat([q for q in (q_snap, q_w4) if q is not None and len(q)],
                                  ignore_index=True)
@@ -964,7 +983,7 @@ def build_panel(snapshot, w4_results, w4_shp, ar_store) -> tuple[pd.DataFrame, p
         ins = _insider_features(con, panel, sessions, panel["mcap"])
         for c in ins.columns:
             panel[c] = ins[c].to_numpy()
-        prom = _promoter_w4_features(panel, w4_shp, sessions, ent_map)
+        prom = _promoter_w4_features(panel, w4_shp, sessions, ent_map, isin_windows)
         for c in prom.columns:
             panel[c] = prom[c].to_numpy()
         flows = _market_flows(con, sessions, pd.DatetimeIndex(panel["date"].unique()))

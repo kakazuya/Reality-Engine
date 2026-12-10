@@ -60,7 +60,8 @@ from reality_engine.harness.stats import student_p
 from reality_engine.processing import trading_limits as tl
 from reality_engine.research import forward_backtest as fb
 from reality_engine.research import strategy_runner as sr
-from reality_engine.research.factor_weights import BENCHMARK, newey_west_tstat
+from reality_engine.identity import entity_for_isin
+from reality_engine.research.factor_weights import BENCHMARK, _isin_windows, _panel_isin_windows, newey_west_tstat
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BOOK_SET = "w3_factor_loop"
@@ -1696,12 +1697,16 @@ def pit_join_features(
     panel: pd.DataFrame,
     extra: pd.DataFrame,
     isin_to_entity: Optional[Mapping[str, str]] = None,
+    isin_windows: Optional[dict] = None,
 ) -> pd.DataFrame:
     """Join extra features point-in-time: latest row with known_at <= signal date.
 
     ``extra`` is keyed by (date, entity_id) or (date, isin) and carries a
     ``known_at`` column (falling back to ``date`` when absent). Values whose
-    known_at is after the month-end signal date are never used.
+    known_at is after the month-end signal date are never used. Isin-keyed
+    extras pick their segment by their known date when ``isin_windows`` is
+    given (T-307 r3, factor_weights._panel_isin_windows); ``isin_to_entity``
+    remains the legacy dateless fallback.
     """
     if extra is None or extra.empty:
         return panel
@@ -1709,13 +1714,28 @@ def pit_join_features(
     if "entity_id" in ex.columns:
         ex["entity_id"] = ex["entity_id"].astype(str)
     elif "isin" in ex.columns:
-        if not isin_to_entity:
+        if isin_windows:
+            known_pre = "known_at" if "known_at" in ex.columns else "date" if "date" in ex.columns else None
+            if known_pre is None:
+                raise ValueError("extra features must carry known_at or date")
+            days = pd.to_datetime(ex[known_pre], errors="coerce")
+            mapped = pd.Series(
+                [entity_for_isin(isin_windows, isin, day)
+                 for isin, day in zip(ex["isin"].astype(str), days)],
+                index=ex.index, dtype=object)
+            if mapped.isna().all():
+                raise ValueError("extra features keyed by isin: no isin maps to a panel entity")
+            keep = mapped.notna()
+            ex = ex.loc[keep].copy()
+            ex["entity_id"] = mapped[keep].astype(str)
+        elif isin_to_entity:
+            mapped = ex["isin"].astype(str).map(isin_to_entity)
+            if mapped.isna().all():
+                raise ValueError("extra features keyed by isin: no isin maps to a panel entity")
+            ex["entity_id"] = mapped
+            ex = ex.dropna(subset=["entity_id"])
+        else:
             raise ValueError("extra features keyed by isin need an isin->entity map")
-        mapped = ex["isin"].astype(str).map(isin_to_entity)
-        if mapped.isna().all():
-            raise ValueError("extra features keyed by isin: no isin maps to a panel entity")
-        ex["entity_id"] = mapped
-        ex = ex.dropna(subset=["entity_id"])
     else:
         raise ValueError("extra features must carry entity_id or isin")
     known_col = "known_at" if "known_at" in ex.columns else "date"
@@ -2218,6 +2238,7 @@ def build_engine_data(
     try:
         index_closes = fb.load_index_closes_from_duckdb(con, start=str(index_start)[:10], end=DATA_END)
         tax_rules = load_tax_rules(con)
+        snap_windows = _isin_windows(con)  # true px segment windows (T-307 r3)
     finally:
         con.close()
     ih_meta: Optional[Dict[str, Any]] = None
@@ -2234,7 +2255,8 @@ def build_engine_data(
     isin_map = _isin_entity_map(prep)
     for xp in extra_feature_paths or ():
         extra = pd.read_parquet(Path(xp))
-        prep = pit_join_features(prep, extra, isin_to_entity=isin_map)
+        prep = pit_join_features(prep, extra, isin_to_entity=isin_map,
+                                 isin_windows=snap_windows or _panel_isin_windows(prep))
         prep = _normalize_panel(prep)
     daily = _load_daily_market_cached(snapshot, entities, Path(cache_dir), str(market_start)[:10])
     ctx = fb._build_stage3_market_context(

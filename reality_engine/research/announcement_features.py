@@ -49,6 +49,9 @@ import duckdb
 import numpy as np
 import pandas as pd
 
+from reality_engine.identity import entity_for_isin, isin_entity_windows_sql
+from reality_engine.research.factor_weights import _windows_from_map
+
 CLASSIFIER_VERSION = "announcement_features_v1"
 IST_OFFSET = pd.Timedelta(hours=5, minutes=30)
 CUTOFF_UTC = pd.Timedelta(hours=10)  # 15:30 IST
@@ -1274,7 +1277,7 @@ def load_windows_and_entities(con) -> tuple[pd.DataFrame, pd.DataFrame]:
     windows = windows.dropna(subset=["first_date", "last_date"])
     windows = windows.groupby(["sc_code_key", "isin"], as_index=False).agg(
         first_date=("first_date", "min"), last_date=("last_date", "max"))
-    entities = con.execute("SELECT isin, entity_id FROM isin_entity").df()
+    entities = con.execute(isin_entity_windows_sql(con)).df()
     return windows, entities
 
 
@@ -1349,8 +1352,10 @@ def build_events(snapshot: str | Path) -> tuple[pd.DataFrame, dict]:
     stats["pre_window_fallback_rows"] = int(len(missing_idx) - int((raw["isin"] == "").sum())) \
         if len(missing_idx) else 0
     raw = raw.drop(columns=["sc_code_key", "_idx"])
-    ent = dict(zip(entities["isin"].astype(str), entities["entity_id"].astype(str)))
-    raw["entity_id"] = raw["isin"].map(ent)
+    # Time-aware (T-307 r3): segment whose window holds the announcement IST day.
+    _wins = _windows_from_map(entities)
+    raw["entity_id"] = [entity_for_isin(_wins, isin, day)
+                        for isin, day in zip(raw["isin"], raw["ist_day"])]
     stats["no_entity_rows"] = int(raw["entity_id"].isna().sum())
     ev = raw.dropna(subset=["entity_id"]).copy()
     ev["scrip_cd"] = ev["SCRIP_CD"].astype(str)

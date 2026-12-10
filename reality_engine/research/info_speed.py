@@ -34,7 +34,7 @@ import pandas as pd
 
 from reality_engine.identity import isin_entity_sql
 from reality_engine.research.factor_weights import (
-    BENCHMARK, IST, connect, default_snapshot, newey_west_tstat, pit_sessions,
+    BENCHMARK, IST, _attach_entity, connect, default_snapshot, newey_west_tstat, pit_sessions,
 )
 from reality_engine.research.flow_events import bh_adjust, two_sided_p
 
@@ -335,12 +335,25 @@ def isin_entity(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
     return con.execute(f"SELECT isin, entity_id AS company FROM ({isin_entity_sql(con)})").df()
 
 
-def symbol_entity(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
-    """NSE symbol -> entity, using the symbol's ISIN history (latest ISIN wins for a symbol reused over time)."""
-    return con.execute(f"""
-        SELECT s.symbol, any_value(p.entity_id ORDER BY s.last_date DESC) AS company
-        FROM nse_symbol_isin s JOIN ({isin_entity_sql(con)}) p ON p.isin = s.isin
+def symbol_isin(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
+    """NSE symbol -> ISIN (the symbol's latest ISIN wins for a symbol reused over time)."""
+    return con.execute("""
+        SELECT s.symbol, any_value(s.isin ORDER BY s.last_date DESC) AS isin
+        FROM nse_symbol_isin s
         GROUP BY s.symbol""").df()
+
+
+def symbol_entity(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
+    """NSE symbol -> entity, dateless-latest segment of the symbol's latest ISIN (T-307 r3).
+
+    Kept for compatibility; dated loaders use ``symbol_isin`` + ``_attach_entity`` so a
+    trade lands on the segment whose window holds its known_at_utc.
+    """
+    rows = symbol_isin(con)
+    if rows.empty:
+        return rows.assign(company=pd.Series(dtype=object))
+    return _attach_entity(rows, con, isin_col="isin", date_col=None,
+                          how="inner", out_col="company", dateless="latest")[["symbol", "company"]]
 
 
 def clean_shares(pu: pd.Series, fv: pd.Series) -> pd.Series:
@@ -373,7 +386,8 @@ def load_results(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
         FROM results_key
         WHERE known_at_utc IS NOT NULL AND trading_isin IS NOT NULL
           AND date_diff('day', CAST(period_start AS DATE), CAST(period_end AS DATE)) BETWEEN 80 AND 100""").df()
-    rows = rows.merge(isin_entity(con).rename(columns={"company": "entity_id"}), on="isin", how="inner")  # F12: by entity
+    # Time-aware (T-307 r3): segment whose window holds known_at_utc; no fan-out.
+    rows = _attach_entity(rows, con, isin_col="isin", date_col="known_at_utc", how="inner")  # F12: by entity
     picked = pick_results(rows)
     picked["rid"] = np.arange(len(picked))
     con.register("ts_res_df", picked[["rid", "isin", "known_at_utc"]])
@@ -398,7 +412,9 @@ def load_results(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
         _acc = picked["revision_reason"].eq("value_accepted")
         picked.loc[_acc, "known_at_utc"] = picked.loc[_acc, "xbrl_at"]
     picked["shares"] = clean_shares(picked["pu"], picked["fv"])
-    out = picked.merge(isin_entity(con), on="isin", how="inner")
+    # Segment already picked by the filing's known_at_utc above; the known_at_utc here
+    # may have been pulled earlier to the announcement time, so do not re-pick by it.
+    out = picked.rename(columns={"entity_id": "company"})
     out["etype"] = "results"
     out["direction"] = np.sign(out["d_pat"]).fillna(0).astype(int)
     return out[["company", "etype", "known_at_utc", "direction", "d_pat", "pat", "shares", "period_end", "xbrl_at"]]
@@ -412,7 +428,7 @@ def load_announcements(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
         WHERE e.kind = 'announcement' AND b.SUBCATNAME IN ({subs})""").df()
     rows["etype"] = rows["sub"].map(ANNOUNCEMENT_TYPES)
     rows["direction"] = 0
-    out = rows.merge(isin_entity(con), on="isin", how="inner")
+    out = _attach_entity(rows, con, isin_col="isin", date_col="known_at_utc", how="inner", out_col="company")
     return out[["company", "etype", "known_at_utc", "direction"]]
 
 
@@ -427,7 +443,8 @@ def load_promoter_trades(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
         WHERE person_category IN ({cats}) AND known_at_utc IS NOT NULL
           AND ((transaction_type = 'Buy' AND acquisition_mode = 'Market Purchase')
             OR (transaction_type = 'Sell' AND acquisition_mode = 'Market Sale'))""").df()
-    rows = rows.merge(symbol_entity(con), on="symbol", how="inner").dropna(subset=["value"])
+    rows = _attach_entity(rows.merge(symbol_isin(con), on="symbol", how="inner"),
+                          con, isin_col="isin", date_col="known_at_utc", how="inner", out_col="company").dropna(subset=["value"])
     rows["day"] = pd.to_datetime(rows["known_at_utc"]).dt.tz_localize("UTC").dt.tz_convert(IST).dt.date
     g = net_by_day(rows, ["company", "day"])
     g["etype"] = np.where(g["direction"] > 0, "promoter_buy", "promoter_sell")
@@ -439,7 +456,8 @@ def load_deals(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
         SELECT symbol, date, deal_type, known_at_utc,
                CASE WHEN upper(buy_sell) = 'BUY' THEN 1 ELSE -1 END * quantity * price AS value
         FROM nse_deals WHERE known_at_utc IS NOT NULL AND quantity > 0 AND price > 0""").df()
-    rows = rows.merge(symbol_entity(con), on="symbol", how="inner")
+    rows = _attach_entity(rows.merge(symbol_isin(con), on="symbol", how="inner"),
+                          con, isin_col="isin", date_col="known_at_utc", how="inner", out_col="company")
     g = net_by_day(rows, ["company", "date", "deal_type"])
     g["etype"] = np.where(g["deal_type"].str.upper().eq("BLOCK"), "block_deal", "bulk_deal")
     return g[["company", "etype", "known_at_utc", "direction"]]
@@ -450,7 +468,8 @@ def load_sast(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
         SELECT symbol, known_at_utc, sale_or_acq FROM nse_sast
         WHERE known_at_utc IS NOT NULL AND lower(acquisition_mode) = 'open market'
           AND sale_or_acq IN ('Acquisition', 'Sale')""").df()
-    rows = rows.merge(symbol_entity(con), on="symbol", how="inner")
+    rows = _attach_entity(rows.merge(symbol_isin(con), on="symbol", how="inner"),
+                          con, isin_col="isin", date_col="known_at_utc", how="inner", out_col="company")
     rows["etype"] = np.where(rows["sale_or_acq"].eq("Acquisition"), "sast_acq", "sast_sale")
     rows["direction"] = np.where(rows["sale_or_acq"].eq("Acquisition"), 1, -1)
     return rows[["company", "etype", "known_at_utc", "direction"]]

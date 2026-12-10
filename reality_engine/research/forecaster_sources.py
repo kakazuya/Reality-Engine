@@ -45,7 +45,13 @@ import numpy as np
 import pandas as pd
 
 from reality_engine.db.readonly import QueryTimeout, connect_ro
-from reality_engine.research.factor_weights import pit_sessions
+from reality_engine.identity import entity_for_isin, isin_entity_windows_sql
+from reality_engine.research.factor_weights import (
+    _attach_entity,
+    _attach_entity_df,
+    _windows_from_map,
+    pit_sessions,
+)
 
 W3M, W6M, W90D, W1Y = 91, 183, 90, 365
 W1M = 31  # W4 1-month window: (date - 31d, date]
@@ -309,11 +315,13 @@ def _tables(con) -> set[str]:
 
 
 def _isin_entity(con) -> pd.DataFrame:
-    if "isin_entity" in _tables(con):
-        return con.execute("SELECT isin, entity_id FROM isin_entity").df()
-    from reality_engine.identity import isin_entity_sql
+    """(isin, entity_id, valid_from, valid_to) segment windows (T-307 r3).
 
-    return con.execute(isin_entity_sql(con)).df()
+    Every consumer in this module picks its segment through the shared
+    time-aware pick (factor_weights._attach_entity/_attach_entity_df) on these
+    windows, so a reused ISIN's dated row lands on exactly one segment.
+    """
+    return con.execute(isin_entity_windows_sql(con)).df()
 
 
 def _symbol_windows(con) -> pd.DataFrame:
@@ -359,7 +367,9 @@ def _map_via_windows(events: pd.DataFrame, windows: pd.DataFrame, key: str,
     ev["_day"] = pd.to_datetime(ev["_ist_day"])
     m = ev.merge(windows, left_on=key, right_on=key, how="inner")
     m = m[(m["_day"] >= m["first_date"]) & (m["_day"] <= m["last_date"])]
-    m = m.merge(isin_entity, on="isin", how="inner")
+    # Time-aware (T-307 r3): segment whose window holds the event IST day; no fan-out.
+    m = _attach_entity_df(m, _windows_from_map(isin_entity), isin_col="isin",
+                          day_col="_day", how="inner")
     return m
 
 
@@ -569,8 +579,10 @@ def _pit_insider_events(con, sessions, isin_entity, windows) -> pd.DataFrame:
     det["isin"] = det["ISINCode"].fillna(det["ISINCode_y"]) \
         if "ISINCode_y" in det.columns else det["ISINCode"]
     m = det.copy()
-    ent_by_isin = isin_entity.set_index("isin")["entity_id"]
-    m["entity_id"] = m["isin"].map(ent_by_isin)
+    # Time-aware (T-307 r3): segment whose window holds the filing avail date.
+    _wins = _windows_from_map(isin_entity)
+    m["entity_id"] = [entity_for_isin(_wins, isin, day)
+                      for isin, day in zip(m["isin"], m["_avail"])]
     need = m["entity_id"].isna()
     if need.any():
         w_in = m.loc[need, ["symbol"]].copy()
@@ -675,7 +687,8 @@ def _bse_insider_events(con, sessions, isin_entity) -> pd.DataFrame:
     # 15:30 IST session rule (midnight UTC of that date is pre-close IST).
     known = (r["dep_date"] + pd.Timedelta(days=7)).dt.tz_localize("UTC")
     r["avail_date"] = pit_sessions(known, sessions)
-    r = r.merge(isin_entity, on="isin", how="inner").dropna(subset=["avail_date"])
+    r = _attach_entity_df(r, _windows_from_map(isin_entity), isin_col="isin",
+                          day_col="avail_date", how="inner").dropna(subset=["avail_date"])
     out = pd.DataFrame({
         "entity_id": r["entity_id"].astype(str),
         "avail_date": r["avail_date"].to_numpy(),
@@ -754,7 +767,7 @@ def _promoter_facts(con, sessions, isin_entity) -> pd.DataFrame:
         " AND known_at_utc IS NOT NULL").df()
     if s.empty:
         return pd.DataFrame(columns=cols)
-    s = s.merge(isin_entity, on="isin", how="inner")
+    s = _attach_entity(s, con, isin_col="isin", date_col="known_at_utc", how="inner")
     s["quarter_end"] = pd.to_datetime(s["quarter_end"], errors="coerce")
     s = s.dropna(subset=["quarter_end", "entity_id"])
     s = s[s["quarter_end"].dt.month.isin([3, 6, 9, 12])]
@@ -843,7 +856,7 @@ def _tg_order_events(con, sessions, isin_entity) -> pd.DataFrame:
     if t.empty:
         return pd.DataFrame()
     t["avail_date"] = pit_sessions(t["known_at_utc"], sessions)
-    t = t.merge(isin_entity, on="isin", how="inner").dropna(subset=["avail_date"])
+    t = _attach_entity(t, con, isin_col="isin", date_col="known_at_utc", how="inner").dropna(subset=["avail_date"])
     return pd.DataFrame({
         "entity_id": t["entity_id"].astype(str),
         "avail_date": t["avail_date"].to_numpy(),
@@ -885,7 +898,7 @@ def _cc_doc_stats(con, sessions, isin_entity) -> pd.DataFrame:
     docs["filed_at"] = pd.to_datetime(docs["filed_at"], errors="coerce")
     docs = docs[docs["filed_at"].isna() | docs["period_end"].isna()
                 | (docs["filed_at"] >= docs["period_end"])]
-    docs = docs.merge(isin_entity, on="isin", how="inner").dropna(subset=["avail_date"])
+    docs = _attach_entity(docs, con, isin_col="isin", date_col="known_at_utc", how="inner").dropna(subset=["avail_date"])
     if docs.empty:
         return pd.DataFrame()
     cc_cols = {r[0] for r in con.execute("DESCRIBE cc_items").fetchall()}
@@ -1201,31 +1214,37 @@ def _policy_frames(con, sessions, panel, isin_entity):
                              "pos": pos, "neg": neg})
     sector_events = pd.DataFrame(rows)
     # Direct company events: match entries against isin/entity/symbol/name.
-    ent_map = dict(zip(isin_entity["isin"], isin_entity["entity_id"]))
-    lookup = {}
+    # Lookup values are ISINs (or a segment entity_id matching itself); the segment
+    # pick is timed by the event avail_date (T-307 r3) -- never a dateless dict.
+    wins = _windows_from_map(isin_entity)
+    isin_set = set(wins)
+    lookup: dict[str, str] = {}
     if "company_industry" in _tables(con):
         ci = con.execute("SELECT isin, symbol FROM company_industry").df()
         for isin, sym in zip(ci["isin"], ci["symbol"]):
-            ent = ent_map.get(isin)
-            if ent is not None:
-                lookup[normalize_text(sym)] = str(ent)
-                lookup[normalize_text(isin)] = str(ent)
-    for isin, ent in ent_map.items():
-        lookup[normalize_text(isin)] = str(ent)
-        lookup[normalize_text(ent)] = str(ent)
+            if isin in isin_set:
+                lookup[normalize_text(sym)] = str(isin)
+                lookup[normalize_text(isin)] = str(isin)
+    for segs in wins.values():
+        for _vf, _vt, ent in segs:
+            lookup[normalize_text(ent)] = str(ent)
+    for isin in isin_set:
+        lookup.setdefault(normalize_text(isin), str(isin))
     if "shp_index" in _tables(con) and "name" in {
             r[0] for r in con.execute("DESCRIBE shp_index").fetchall()}:
         nm = con.execute(
             "SELECT isin, name FROM shp_index ORDER BY known_at_utc DESC").df()
         nm = nm.drop_duplicates("isin")
         for isin, name in zip(nm["isin"], nm["name"]):
-            ent = ent_map.get(isin)
-            if ent is not None and isinstance(name, str):
-                lookup.setdefault(normalize_text(name), str(ent))
+            if isin in isin_set and isinstance(name, str):
+                lookup.setdefault(normalize_text(name), str(isin))
     drows = []
     for comps, wt, av in zip(ev["company_list"], ev["weight"], ev["avail_date"]):
         for c in comps:
-            ent = lookup.get(normalize_text(c))
+            hit = lookup.get(normalize_text(c))
+            if hit is None:
+                continue
+            ent = entity_for_isin(wins, hit, av) if hit in isin_set else hit
             if ent is not None:
                 drows.append({"entity_id": ent, "avail_date": av, "weight": wt})
     direct_events = pd.DataFrame(drows)
@@ -1356,7 +1375,13 @@ def _w4_rows(path: Path, sql: str, params=()) -> pd.DataFrame | None:
 
 
 def _entity_by_isin(isin_entity: pd.DataFrame) -> dict[str, str]:
-    return dict(zip(isin_entity["isin"].astype(str), isin_entity["entity_id"].astype(str)))
+    """isin -> entity for DATELESS lookups only (T-307 r3): latest segment per ISIN.
+
+    Dated consumers must pick by their row date via ``entity_for_isin`` on
+    ``_windows_from_map(isin_entity)`` instead of this dict.
+    """
+    wins = _windows_from_map(isin_entity)
+    return {str(isin): entity_for_isin(wins, isin, None, dateless="latest") for isin in wins}
 
 
 def _sector_frame(panel: pd.DataFrame) -> pd.DataFrame:
@@ -1368,7 +1393,7 @@ def _sector_frame(panel: pd.DataFrame) -> pd.DataFrame:
 
 
 # ---- W4 news -------------------------------------------------------------- #
-def _w4_news_events(w4_root: Path, sessions, ent_by_isin) -> pd.DataFrame | None:
+def _w4_news_events(w4_root: Path, sessions, isin_windows) -> pd.DataFrame | None:
     df = _w4_rows(
         w4_root / "news_dated.db",
         "SELECT published_at, title, COALESCE(body, '') AS body, isins_json"
@@ -1385,7 +1410,8 @@ def _w4_news_events(w4_root: Path, sessions, ent_by_isin) -> pd.DataFrame | None
     boi_ok: dict[int, bool] = {}
     for i, raw in enumerate(df["isins_json"].to_numpy()):
         for isin in _json_list(raw):
-            ent = ent_by_isin.get(isin)
+            # Time-aware (T-307 r3): segment whose window holds the item avail_date.
+            ent = entity_for_isin(isin_windows, isin, df["avail_date"].iat[i])
             if ent is None:
                 continue
             if isin == BANKINDIA_ISIN:
@@ -1411,8 +1437,8 @@ def _w4_news_events(w4_root: Path, sessions, ent_by_isin) -> pd.DataFrame | None
     return ev.reset_index(drop=True)
 
 
-def _w4_news_features(w4_root: Path, sessions, panel, ent_by_isin) -> pd.DataFrame | None:
-    ev = _w4_news_events(w4_root, sessions, ent_by_isin)
+def _w4_news_features(w4_root: Path, sessions, panel, isin_windows) -> pd.DataFrame | None:
+    ev = _w4_news_events(w4_root, sessions, isin_windows)
     if ev is None:
         return None
     cols = list(SOURCE_GROUPS["w4_news"])
@@ -1476,7 +1502,7 @@ def _company_name_lookup(con, isin_entity: pd.DataFrame) -> dict[str, str]:
     return {k: next(iter(v)) for k, v in by_key.items() if len(v) == 1}
 
 
-def _w4_crisil_events(w4_root: Path, sessions, ent_by_isin, name_lookup) -> pd.DataFrame | None:
+def _w4_crisil_events(w4_root: Path, sessions, isin_windows, name_lookup) -> pd.DataFrame | None:
     df = _w4_rows(
         w4_root / "policy_dated.db",
         "SELECT published_at, title, isins_json, sectors_json, extra_json FROM dated_items"
@@ -1498,7 +1524,8 @@ def _w4_crisil_events(w4_root: Path, sessions, ent_by_isin, name_lookup) -> pd.D
         for isin in _json_list(isins):
             if isin == CRISIL_ISIN and not is_crisil:
                 continue  # 'CRISIL B/Stable' in the rating string is not CRISIL Ltd
-            ent = ent_by_isin.get(isin)
+            # Time-aware (T-307 r3): segment whose window holds the item avail_date.
+            ent = entity_for_isin(isin_windows, isin, df["avail_date"].iat[i])
             if ent is not None:
                 ents.add(ent)
         if not _is_private_entity(company):
@@ -1522,8 +1549,8 @@ def _w4_crisil_events(w4_root: Path, sessions, ent_by_isin, name_lookup) -> pd.D
     })
 
 
-def _w4_crisil_features(w4_root: Path, sessions, panel, ent_by_isin, name_lookup):
-    ev = _w4_crisil_events(w4_root, sessions, ent_by_isin, name_lookup)
+def _w4_crisil_features(w4_root: Path, sessions, panel, isin_windows, name_lookup):
+    ev = _w4_crisil_events(w4_root, sessions, isin_windows, name_lookup)
     if ev is None:
         return None
     r = _rolling_sums(panel, ev, [("n", "net", W1Y), ("u", "up", W1Y),
@@ -1827,11 +1854,12 @@ def _w4_nsdl_features(w4_root: Path, sessions, panel) -> pd.DataFrame | None:
 def _w4_features(w4_root: Path, con, sessions, panel, isin_entity) -> dict[str, pd.Series]:
     """All 4 W4 groups; a missing store leaves its columns out (-> NaN)."""
     feats: dict[str, pd.Series] = {}
-    ent_by_isin = _entity_by_isin(isin_entity)
+    ent_by_isin = _entity_by_isin(isin_entity)  # dateless-latest; reg/sector lookups only
+    isin_windows = _windows_from_map(isin_entity)  # dated picks (news/crisil, T-307 r3)
     name_lookup = _company_name_lookup(con, isin_entity)
     for frame in (
-        _w4_news_features(w4_root, sessions, panel, ent_by_isin),
-        _w4_crisil_features(w4_root, sessions, panel, ent_by_isin, name_lookup),
+        _w4_news_features(w4_root, sessions, panel, isin_windows),
+        _w4_crisil_features(w4_root, sessions, panel, isin_windows, name_lookup),
         _w4_reg_features(w4_root, sessions, panel, ent_by_isin),
         _w4_nsdl_features(w4_root, sessions, panel),
     ):

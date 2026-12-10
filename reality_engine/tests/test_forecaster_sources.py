@@ -151,7 +151,8 @@ def test_source_groups_eight_original_plus_four_w4():
     assert names[:8] == [
         "insider_buying", "promoter_selling", "order_wins", "fund_raises",
         "guidance_calls", "holdings_flows", "price_momentum", "policy"]
-    assert names[8:] == W4_GROUPS and len(names) == 12
+    # w7_quantities landed in 911be8e3 after this assertion was written (r3 fix of test drift).
+    assert names[8:12] == W4_GROUPS and names[12:] == ["w7_quantities"] and len(names) == 13
     assert all(isinstance(v, tuple) and v for v in fs.SOURCE_GROUPS.values())
     assert fs.SOURCE_GROUPS["policy"] == (
         "policy_sector_net_6m", "policy_sector_pos_6m", "policy_sector_neg_6m",
