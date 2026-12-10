@@ -35,7 +35,7 @@ Tickets and standing rules matter more than code tests: each was raised after a 
 | Zero-token watchdog `tree_watch.py` (replaces the 55-min heartbeat, paused 11 Dec 03:25 IST) | T-318, T-320 | `docs/ops/tree_watch.md` | merged (dry-run; not yet scheduled) |
 | Neon quota reservation in `harness_quota.py` | T-317 | `docs/HEARTBEAT_MANAGER.md` | merged 39b0b1e5 |
 | Dumb Ember relay (`foreman_dispatch.py` queue -> `delegate_task`, no design authority) | T-318 | `docs/ops/foreman_dispatch.md` | built 11 Dec (branch `t3/foreman-dispatch-queue`, tests green); relay thread not started |
-| Rules store `rules.jsonl`, `rules_for.py`, `render_rulings.py` | T-321 | `docs/rulings/RULES_STORE.md` | draft merged (128 rows, 75 without a why); Neon curation next |
+| Rules store `rules.jsonl`, `rules_for.py`, `render_rulings.py` | T-321 | `docs/rulings/RULES_STORE.md` | curated by Neon (111 live, 12 core, 8 retire proposals, 22 NEEDS_SHIVAM); rules_for reads rules.jsonl; tasks/RULINGS.md not yet switched |
 | Front desk (tickets + Shivam's answers) `front_desk_intake.py` | T-319 | `docs/FRONT_DESK.md` | merged b31e7a71; thread not started |
 | Docs keeper (wakes on `docs_dirty.flag` + non-keeper commits) | T-320 | `docs/ops/tree_watch.md` | gate merged; keeper thread not started |
 | Colab priorities + blind guard | T-322 | `docs/COLAB.md` | merged; P2 OCR queued; P0 forecaster lacks Drive inputs; runner needs notebook refresh |
