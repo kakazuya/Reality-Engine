@@ -1215,6 +1215,9 @@ def main():
     ap.add_argument("--also-primary", default=",".join(ALSO_PRIMARY), help="comma list; '' to use the primary alone")
     ap.add_argument("--also-second", default=",".join(ALSO_SECOND), help="comma list; '' to use the second reader alone")
     ap.add_argument("--workers", type=int, default=0, help="starting parallel requests for the primary (default: its ceiling)")
+    ap.add_argument("--ceiling", type=int, default=0,
+                    help="override the per-lane parallel ceiling of every primary/second reader (Ember week: step 3 -> 12 -> 24 "
+                         "while 429s and the wrong-rate stay flat; the adaptive limiter still cuts on 429)")
     ap.add_argument("--min-workers", type=int, default=10)
     ap.add_argument("--enqueue-second", action="store_true", help="queue new pages for the second reader (paused by default)")
     ap.add_argument("--redo-deferred", action="store_true",
@@ -1267,6 +1270,9 @@ def main():
             store.execute(f"UPDATE OR IGNORE {t} SET prompt_version=? WHERE prompt_version=?", (PROMPT_VERSION, old))
     ledger = SpendLedger(store, a.cap_margin)
     limiters = {}
+    if a.ceiling:
+        for m in dict.fromkeys(primaries + seconds):
+            MODELS[m]["ceiling"] = a.ceiling
     for m in primaries + seconds:
         c = MODELS[m]["ceiling"]
         start = min(a.workers or c, c) if m == PRIMARY else c
