@@ -2314,7 +2314,9 @@ def apply_truncated_returns(panel: pd.DataFrame, con, sessions: pd.DatetimeIndex
     exits (delisted, merged, long suspension) weeks before its 6m/12m date gets NULL even
     though its exit return is fully known. Here those rows get the excess return to the
     entity's last traded session instead: tr_close(last)/tr_close(panel date) minus the
-    benchmark TRI over the same span, and known_<h> = that last session. Rows still trading
+    benchmark TRI over the same span, and known_<h> = that last session. A delisting_events
+    terminal_tr_close (F40: realised value, 0 for extinguished equity) replaces the last
+    traded tr_close as the exit value when present. Rows still trading
     at the horizon (return missing for another reason) and rows whose last trade is the
     panel date itself stay NULL. Returns (panel, {label: rows filled}).
     """
@@ -2325,6 +2327,19 @@ def apply_truncated_returns(panel: pd.DataFrame, con, sessions: pd.DatetimeIndex
         "SELECT entity_id, max(date) last_date, arg_max(tr_close, date) last_tr "
         "FROM px_daily WHERE tr_close > 0 GROUP BY 1"
     ).df()
+    # F40 (T-307): a delisting_events terminal_tr_close (realised value per share in tr terms,
+    # 0 where the equity was extinguished for nil, e.g. DHFL) replaces the last traded tr_close
+    # as the exit value; NULL terminals keep the F11 last-trade behaviour.
+    if con.execute("SELECT 1 FROM information_schema.tables WHERE table_name = 'delisting_events'").fetchone():
+        _term = con.execute(
+            "SELECT entity_id, terminal_tr_close FROM delisting_events "
+            "WHERE terminal_tr_close IS NOT NULL"
+        ).df()
+        if not _term.empty:
+            _term["entity_id"] = _term["entity_id"].astype(str)
+            _m = last["entity_id"].astype(str).isin(set(_term["entity_id"]))
+            _tmap = dict(zip(_term["entity_id"], _term["terminal_tr_close"]))
+            last.loc[_m, "last_tr"] = [float(_tmap[str(e)]) for e in last.loc[_m, "entity_id"]]
     last["last_date"] = pd.to_datetime(last["last_date"])
     tri = con.execute(
         f"SELECT CAST(date AS DATE) date, tri FROM index_tri WHERE index_name = '{fw.BENCHMARK}' "
@@ -2340,7 +2355,7 @@ def apply_truncated_returns(panel: pd.DataFrame, con, sessions: pd.DatetimeIndex
     tri_at = tri.reindex(panel["date"]).ffill().to_numpy(dtype=float)
     tri_last = tri.reindex(panel["last_date"]).ffill().to_numpy(dtype=float)
     have_exit = (panel["last_date"] > panel["date"]).to_numpy() & np.isfinite(last_tr := panel["last_tr"].to_numpy(dtype=float)) \
-        & (last_tr > 0) & np.isfinite(tri_at) & np.isfinite(tri_last) & (tri_at > 0) & (tri_last > 0)
+        & (last_tr >= 0) & np.isfinite(tri_at) & np.isfinite(tri_last) & (tri_at > 0) & (tri_last > 0)
     stock_ret = last_tr / panel["tr_close"].to_numpy(dtype=float) - 1.0
     bm_ret = tri_last / tri_at - 1.0
     truncated = stock_ret - bm_ret
