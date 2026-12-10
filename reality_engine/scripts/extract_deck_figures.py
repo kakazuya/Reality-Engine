@@ -382,7 +382,9 @@ def parse_number(s):
     if re.fullmatch(r"-?\d+,\d{1,2}", tok):
         tok = tok.replace(",", ".")
     v = float(tok.replace(",", "").rstrip(".") or "nan")
-    return -abs(v) if s.startswith("(") and s.rstrip("%").endswith(")") else v
+    # Bracket-negative with a trailing unit: '(17.8)%' and '(463) Bps' are both negative (F20 check 2, 10 Dec 2026).
+    t = re.sub(r"(bps|%|cr|mn|lakhs?|crores?)?\s*$", "", s, flags=re.I).rstrip()
+    return -abs(v) if t.startswith("(") and t.endswith(")") else v
 
 
 def parse_facts(output):

@@ -12,6 +12,9 @@ class ParseTests(unittest.TestCase):
     def test_numbers_keep_sign_and_lakh_grouping(self):
         self.assertEqual(x.parse_number("28,00,000"), 2800000.0)
         self.assertEqual(x.parse_number("(1.44)"), -1.44)
+        self.assertEqual(x.parse_number("(463) Bps"), -463.0)   # bracket-negative with trailing unit (F20 check 2)
+        self.assertEqual(x.parse_number("(17.8)%"), -17.8)
+        self.assertEqual(x.parse_number("(41.1%) share"), 41.1)  # explanatory bracket, not a sign
         self.assertEqual(x.parse_number("₹4.8"), 4.8)
         self.assertEqual(x.parse_number("18.2%"), 18.2)
         self.assertEqual(x.parse_number("9,7"), 9.7)        # decimal comma
