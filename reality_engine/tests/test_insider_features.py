@@ -216,3 +216,14 @@ def test_clip_companions_winsorise_extreme_ratios():
     row2 = at(feats([ev()]), "2024-03-31")
     assert row2["insider_net_3m_to_mcap_clip"] == pytest.approx(
         row2["insider_net_3m_to_mcap"])
+
+
+def test_bse_acq_date_formats_day_first_dash_and_us_slash():
+    from reality_engine.research.insider_features import parse_bse_acq_date
+    got = parse_bse_acq_date(pd.Series([
+        "4/20/2022 12:00:00 AM", "05-06-2019 00:00:00", "13-06-2019 00:00:00",
+        "05-06-2019", "05-Jun-2019", None]))
+    assert list(got[:5]) == [pd.Timestamp("2022-04-20"), pd.Timestamp("2019-06-05"),
+                             pd.Timestamp("2019-06-13"), pd.Timestamp("2019-06-05"),
+                             pd.Timestamp("2019-06-05")]
+    assert pd.isna(got[5])

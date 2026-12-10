@@ -368,6 +368,29 @@ def _bse_shard_end(file_name: str) -> pd.Timestamp:
     return end_ist - IST_OFFSET
 
 
+def parse_bse_acq_date(values: pd.Series) -> pd.Series:
+    """BSE depository credit/debit date in the formats the snapshot holds.
+
+    ``M/D/YYYY h:mm:ss AM`` (US, 85% of rows) and ``DD-MM-YYYY HH:MM:SS``
+    (day first, 15%: 2018-19 and some 2021-22 shards). A bare dateutil parse
+    reads the dashed form month first and swapped 9,284 of 26,732 rows in
+    truth_2026-12-10, which broke the BSE/NSE duplicate key. Each format is
+    parsed explicitly; anything else falls back to day-first, as
+    ``silo_holdings.parse_date_mixed`` does.
+    """
+    s = values.astype("string").str.strip()
+    out = pd.to_datetime(s, format="%m/%d/%Y %I:%M:%S %p", errors="coerce")
+    for fmt in ("%d-%m-%Y %H:%M:%S", "%d-%m-%Y", "%d-%b-%Y"):
+        miss = out.isna()
+        if not miss.any():
+            break
+        out[miss] = pd.to_datetime(s[miss], format=fmt, errors="coerce")
+    miss = out.isna() & s.notna()
+    if miss.any():
+        out[miss] = pd.to_datetime(s[miss], errors="coerce", dayfirst=True, format="mixed")
+    return out
+
+
 def load_bse_insider(con, entities) -> pd.DataFrame:
     """BSE promoter disclosures from ``bse_insider.raw_json``.
 
@@ -400,7 +423,7 @@ def load_bse_insider(con, entities) -> pd.DataFrame:
         if t == "Invocation":
             return classify_txn("Pledge Invoke", "Invocation of pledge")
         return classify_txn(t, mode)
-    acq = pd.to_datetime(raw["acq_date"], errors="coerce", dayfirst=False)
+    acq = parse_bse_acq_date(raw["acq_date"])
     out = pd.DataFrame({
         "entity_id": raw["entity_id"], "isin": raw["isin"], "symbol_src": np.nan,
         "person": raw["person"], "person_norm": raw["person"].map(norm_person),
