@@ -242,11 +242,13 @@ instead of driven from a notebook cell. Runbook: `docs/COLAB.md`
   engine-start failures — 24,393 tokens needed 3.73 GiB KV / 3.52 GiB
   available, then 18,944 needed 2.89 GiB / 2.49 GiB available, vLLM
   keeping 1.6 GiB for transient activations + CUDA graphs after
-  warmup, graphs on; at those inputs the plan now funds 9,984 ≤
-  16,320, chunk 9,096, head+chunk+completion fitting exactly.
-  Measured 14B kernel weights 9.44 GiB are recorded in the
-  `T4_WEIGHTS_EST_BYTES` comment; the plan keeps the conservative
-  total-footprint estimate. `--max-model-len N` caps the funded
+  warmup, graphs on). Fix 3 (same day) sizes the 14B entry from
+  measured kernel weights 9.44 GiB + 0.69 GiB residual runtime derived
+  from the second failure log, reserve separate — the old ~11.7 GB
+  total-footprint estimate double-counted overhead beside the
+  reserve; at those inputs the plan now funds 14,592 (≥ 14,000 and
+  ≤ 16,320), chunk 27,528, head+chunk+completion fitting exactly.
+  `--max-model-len N` caps the funded
   length, never raises it.) The plan arithmetic
   is the shared `_memory_plan` core the T4 plan also uses (T4 numbers
   unchanged; A100 fingerprint byte-identical).

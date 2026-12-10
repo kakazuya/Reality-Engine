@@ -144,12 +144,13 @@ def test_t4_memory_plan_ok_and_capped(monkeypatch):
 
 
 def test_t4_weights_rederived_from_measurement():
-    # 8B measured in the driver smoke trial; 14B entry is the conservative
-    # total-footprint estimate (9.5 GB components + ~2.2 GB overhead).
-    # L4 smoke measured bare kernel weights 9.44 GiB (non-KV total
-    # 11.10 GiB); the entry stays - see module comment (KV margin fix).
+    # 8B measured 7.7 GB in the driver smoke trial (entry unchanged).
+    # 14B entry (KV margin fix 3): measured kernel weights 9.44 GiB
+    # (L4 smoke log) + 0.69 GiB residual runtime derived from the
+    # second failure log; the 2.0 GiB activation reserve is separate.
     assert ext.T4_WEIGHTS_EST_BYTES["Qwen/Qwen3-8B-AWQ"] == 7_700_000_000
-    assert ext.T4_WEIGHTS_EST_BYTES["Qwen/Qwen3-14B-AWQ"] == 11_700_000_000
+    assert ext.T4_WEIGHTS_EST_BYTES["Qwen/Qwen3-14B-AWQ"] == (
+        int(9.44 * 1024 ** 3) + int(0.69 * 1024 ** 3))
     assert ext.T4_KV_BYTES_PER_TOKEN["Qwen/Qwen3-8B-AWQ"] == 36 * 8 * 128 * 2 * 2
     assert ext.T4_KV_BYTES_PER_TOKEN["Qwen/Qwen3-14B-AWQ"] == 40 * 8 * 128 * 2 * 2
 
@@ -158,9 +159,9 @@ def test_t4_weights_rederived_from_measurement():
 # high = 14.8 GB free, mid = 11 GB, low = 9 GB (T4 total 15.84 GB).
 MEMORY_LEVELS = [14_800_000_000, 11_000_000_000, 9 * GB]
 # (model, per-level ok flags at MEMORY_LEVELS)
-# KV margin fixes: 14B funds at NO T4 free level (raw KV pool already
-# negative at the 13.5 GB cap under the 2.0 GiB reserve); 8B funds at
-# full free memory only. Both honest refusals otherwise.
+# KV margin fix 3: 14B funds at NO T4 free level (funded pool 2,560
+# tokens at full free memory, below the 8,710 minimum viable); 8B
+# funds at full free memory only. Both honest refusals otherwise.
 MEMORY_EXPECTED = [
     ("Qwen/Qwen3-14B-AWQ", [False, False, False]),
     ("Qwen/Qwen3-8B-AWQ", [True, False, False]),
@@ -193,11 +194,12 @@ def test_t4_memory_plan_both_models_three_levels(model, expected_ok):
 
 def test_t4_memory_plan_caps_shrink_chunk(monkeypatch):
     monkeypatch.delenv("AR_EXTRACT_T4_MODEL_ID", raising=False)
-    # KV margin fix 2 (2.0 GiB reserve): 14B raw KV pool is negative at
-    # the 13.5 GB cap even at full free memory - honest refusal.
+    # KV margin fix 3 (measured weights): 14B funded pool is only
+    # 2,560 tokens at the 13.5 GB cap even at full free memory - below
+    # the minimum viable config, honest refusal.
     p14 = ext.t4_memory_plan(T4_TOTAL, 14_800_000_000,
                              model_id="Qwen/Qwen3-14B-AWQ")
-    assert not p14["ok"] and p14["kv_pool_tokens"] == 0
+    assert not p14["ok"] and p14["kv_pool_tokens"] == 2560
     assert p14["max_request_chars"] == 0
     # 8B at full free memory: funded 22,272, chunk at ceiling.
     p8 = ext.t4_memory_plan(T4_TOTAL, 14_800_000_000,

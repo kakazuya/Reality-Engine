@@ -1624,28 +1624,26 @@ T4_READER = "ar-extract-vllm-t4"
 T4_READ_GATEWAY = "colab-t4"
 T4_READ_HARNESS = "colab/ar_extract_vllm.ipynb T4 profile (vLLM offline LLM.chat, background runner)"
 # Model pick by memory math on a ~15 GB T4 with ~1 GB already held by OCR
-# (vLLM budget <= ~13.5 GB). Weight footprints re-derived after the driver
-# smoke trial (10 Dec 2026 fix round 1): Qwen3-8B-AWQ MEASURED ~7.7 GB on
-# the GPU (not the old 5.5 GB component estimate: 4-bit linears + scales +
-# tied 16-bit embeddings ~5.5 GB, plus ~2.2 GB runtime overhead - CUDA
-# context, graphs and activations). Qwen3-14B-AWQ re-derived the same way:
-# old component estimate ~9.5 GB (14.8B params: 4-bit linears ~7.4 GB +
-# scales + tied 16-bit embeddings ~1.5 GB) + the same measured ~2.2 GB
-# runtime overhead = ~11.7 GB. Source for the overhead: the PC driver's
-# smoke-trial measurement of the 8B footprint (brief T313_t4_fix_brief.md
-# item 3); it is a fixed-cost transfer, so the 14B figure stays an
-# estimate (conservative direction: underfunded plans refuse or cap).
-# L4 smoke (10 Dec 2026, KV margin fix): vLLM engine start measured
-# 14B kernel weights 9.44 GiB with 3.52 GiB KV available at util
-# 0.6634 (total non-KV footprint 11.10 GiB), so the 11.7 GB entry
-# stays as the conservative total-footprint estimate; substituting
-# the bare 9.44 GiB would overfund KV and fail engine start again
-# (funded 27,392 > vLLM's measured 23,040-token ceiling at those
-# inputs, vs 18,944 with the activation reserve + 0.9x margin below).
+# (vLLM budget <= ~13.5 GB). Weight entries below are measured non-KV
+# footprints EXCLUDING the activation reserve (counted once, separately):
+# - 8B: 7.7 GB measured in the driver smoke trial (entry unchanged).
+# - 14B (KV margin fix 3, 10 Dec 2026): entry = measured kernel weights
+#   9.44 GiB (L4 smoke log) + residual runtime overhead 0.69 GiB derived
+#   from the second failure log: smoke budget 14.62 GiB (util 0.6634 on
+#   the 23.65e9 test total) - weights 9.44 GiB - vLLM available KV
+#   2.49 GiB - activation reserve 2.0 GiB = 0.69 GiB (CUDA context /
+#   allocator, in neither weights nor the reserve). The old 11.7 GB
+#   entry (component estimate + transferred ~2.2 GB overhead) is gone:
+#   beside the now-measured 2.0 GiB reserve it double-counted overhead
+#   and funded only 9,984 tokens at the smoke inputs, where vLLM itself
+#   estimated 16,320 fit. Bare weights + reserve + 0.9x alone would
+#   fund 18,688 (> 16,320, needs 2.85 GiB > 2.49 GiB available - the
+#   repeat failure); with the residual counted once the smoke inputs
+#   fund 14,592 tokens (chunk 27,528 chars).
 # Fix 2 (same day): the reserve rose to 2.0 GiB after the second
 # engine-start failure (18,944 needed 2.89 GiB, 2.49 GiB available;
 # vLLM keeps 1.6 GiB for transient activations + CUDA graphs after
-# warmup) - funded 9,984 tokens at those inputs.
+# warmup) - with the old entry that funded 9,984 tokens.
 # KV bytes/token (float16): layers x KV heads x head dim x 2 (K+V) x 2 B:
 # 14B = 40 x 8 x 128 x 2 x 2 = 163,840; 8B = 36 x 8 x 128 x 2 x 2 = 147,456.
 # The trial measured the 8B beside OCR capping at 12,352 tokens; the plan
@@ -1676,7 +1674,7 @@ T4_SAFETY_BYTES = 512 * 1024 * 1024
 T4_ACTIVATION_GRAPH_BYTES = 2 * 1024 ** 3
 T4_MAX_VLLM_BYTES = 13_500_000_000
 T4_WEIGHTS_EST_BYTES = {
-    "Qwen/Qwen3-14B-AWQ": 11_700_000_000,  # total-footprint est.; measured kernel weights 9.44 GiB (block comment)
+    "Qwen/Qwen3-14B-AWQ": int(9.44 * 1024 ** 3) + int(0.69 * 1024 ** 3),  # measured weights + residual runtime (block comment)
     "Qwen/Qwen3-8B-AWQ": 7_700_000_000,  # measured in the driver smoke trial
 }
 T4_KV_BYTES_PER_TOKEN = {
@@ -2005,9 +2003,10 @@ def stop_requested(stop_path: str | Path) -> bool:
 # as T4 over the Drive job queue. An L4 (sm89, ~23 GB) usually already runs
 # the OCR worker (~7 GB on the card), so the vLLM budget keeps a 7 GiB OCR
 # reserve: budget = min(free - 0.5 GiB safety, total - 7 GiB reserve) with
-# NO hard cap like the T4's 13.5 GB. Same model and conservative weights/KV
-# arithmetic as T4 (11.7 GB est. for 14B-AWQ incl. the measured T4 runtime
-# overhead; 163,840 B/token float16 KV) - the L4 simply funds a larger pool.
+# NO hard cap like the T4's 13.5 GB. Same model and measured weights/KV
+# arithmetic as T4 (14B-AWQ entry = 9.44 GiB measured weights + 0.69 GiB
+# residual runtime, activation reserve separate; 163,840 B/token
+# float16 KV) - the L4 simply funds a larger pool.
 # Serving length is capped to the funded pool and the per-request chunk
 # shrunk to fit, exactly as T4; below the minimum viable config the plan
 # refuses. Ember stays the main reader; L4 is a second reader (no
