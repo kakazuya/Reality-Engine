@@ -7,11 +7,16 @@ import pandas as pd
 import pytest
 
 from reality_engine.research.forecaster_stability import (
+    REVISION_COLS,
+    add_revisions,
+    build_realised_vs_forecast,
+    build_surprise_panel,
     choose_config,
     cross_run_stability,
     feature_swap_decomposition,
     rank_stability,
     refit_noise_decomposition,
+    stripped_frame,
 )
 from reality_engine.research.growth_forecaster import (
     smooth_scores,
@@ -205,6 +210,110 @@ def test_refit_noise_decomposition_small_panel():
     assert summ["n_months"] >= 8
     assert np.isfinite(summ["mean_model_top_overlap"])
     assert np.isfinite(summ["refit_noise_share_top"])
+
+
+def test_revisions_gap_and_past_only():
+    dates = pd.to_datetime(["2021-01-31", "2021-02-28", "2021-04-30", "2021-05-31"])
+    rows = []
+    for e, base in (("A", 1.0), ("B", 10.0)):
+        for t in dates:
+            rows.append({"date": t, "entity_id": e, "pred_rev_4q": base + t.month})
+    pred = pd.DataFrame(rows)
+    out = add_revisions(pred, cols=("pred_rev_4q",))
+    a = out[out["entity_id"] == "A"].sort_values("date")
+    rev1 = a["rev1m_pred_rev_4q"].tolist()
+    assert rev1[0] != rev1[0]  # NaN first row (no earlier row)
+    assert rev1[1] == pytest.approx(1.0)
+    assert rev1[2] != rev1[2]  # March missing -> gap -> NaN
+    assert rev1[3] == pytest.approx(1.0)
+    # Past-only: changing a future row's value must not change earlier revisions.
+    attacked = pred.copy()
+    attacked.loc[(attacked["entity_id"] == "A") & (attacked["date"] == "2021-05-31"),
+                 "pred_rev_4q"] = 999.0
+    out2 = add_revisions(attacked, cols=("pred_rev_4q",))
+    early = out2[(out2["entity_id"] == "A") & (out2["date"] <= "2021-02-28")]
+    assert early.sort_values("date")["rev1m_pred_rev_4q"].tolist()[1] == pytest.approx(1.0)
+    assert out2[(out2["entity_id"] == "A") & (out2["date"] == "2021-05-31")] \
+        .iloc[0]["rev1m_pred_rev_4q"] == pytest.approx(999.0 - 5.0)
+
+
+def _surprise_fixture():
+    months = pd.to_datetime(["2021-01-31", "2021-02-28", "2021-03-31", "2021-04-30"])
+    pred_rows, panel_rows = [], []
+    realised = {"A": 0.5, "B": 0.1}
+    for e in ("A", "B"):
+        for t in months:
+            row = {"date": t, "entity_id": e}
+            prow = {"date": t, "entity_id": e,
+                    "target_rev_4q": np.nan, "known_date_4q": pd.NaT,
+                    "known_date_2q": pd.NaT, "target_rev_2q": np.nan,
+                    "target_pat_2q": np.nan, "target_pat_4q": np.nan,
+                    "known_date_8q": pd.NaT, "target_rev_8q": np.nan,
+                    "target_pat_8q": np.nan}
+            for tgt in ("rev_2q", "rev_4q", "pat_2q", "pat_4q", "rev_8q", "pat_8q"):
+                prow[f"pred_{tgt}"] = 0.2
+                prow[f"score_{tgt}"] = 0.1
+                prow[f"naive_{tgt}"] = 0.0
+            if e == "A" and t == pd.Timestamp("2021-01-31"):
+                prow["target_rev_4q"] = realised[e]
+                prow["known_date_4q"] = pd.Timestamp("2021-03-15")
+            if e == "B" and t == pd.Timestamp("2021-01-31"):
+                prow["target_rev_4q"] = realised[e]
+                prow["known_date_4q"] = pd.Timestamp("2021-03-16")
+            panel_rows.append(prow)
+            pred_rows.append(row | {k: v for k, v in prow.items()
+                                    if k.startswith(("pred_", "score_", "naive_"))})
+    return pd.DataFrame(pred_rows), pd.DataFrame(panel_rows)
+
+
+def test_surprise_panel_pit_and_rank():
+    pred, panel = _surprise_fixture()
+    events = build_realised_vs_forecast(pred, panel)
+    ev = events[(events["metric"] == "rev") & (events["horizon"] == "4q")]
+    assert len(ev) == 2
+    a = ev[ev["entity_id"] == "A"].iloc[0]
+    assert a["surprise"] == pytest.approx(0.3)
+    assert a["surprise_rank"] == pytest.approx(0.75)  # rank 2 of 2 in known month
+    panel_out = build_surprise_panel(pred, events)
+    feb = panel_out[(panel_out["entity_id"] == "A")
+                    & (panel_out["date"] == "2021-02-28")].iloc[0]
+    assert pd.isna(feb["fc_surprise_rev_4q"])  # known 2021-03-15: invisible in Feb
+    mar = panel_out[(panel_out["entity_id"] == "A")
+                    & (panel_out["date"] == "2021-03-31")].iloc[0]
+    assert mar["fc_surprise_rev_4q"] == pytest.approx(0.296)  # winsorized at known-month q99
+    assert mar["fc_surprise_age_days_rev_4q"] == 16.0
+    assert mar["fc_surprise_age_days"] == 16.0
+
+
+def test_surprise_winsorises_outlier():
+    pred, panel = _surprise_fixture()
+    # Add a huge realised outlier in the same known month for entity A origin Feb.
+    pred2 = pred
+    panel2 = panel.copy()
+    idx = panel2[(panel2["entity_id"] == "A") & (panel2["date"] == "2021-02-28")].index[0]
+    panel2.loc[idx, "target_rev_4q"] = 1935.0
+    panel2.loc[idx, "known_date_4q"] = pd.Timestamp("2021-03-20")
+    events = build_realised_vs_forecast(pred2, panel2)
+    ev = events[(events["metric"] == "rev") & (events["horizon"] == "4q")]
+    tuned = build_surprise_panel(pred2, events)
+    mar = tuned[(tuned["entity_id"] == "A") & (tuned["date"] == "2021-03-31")].iloc[0]
+    assert mar["fc_surprise_rev_4q"] < 1934.8  # winsorized below the raw outlier
+    assert mar["fc_surprise_rank_rev_4q"] == pytest.approx(2.5 / 3.0)
+
+
+def test_stripped_frame_has_no_targets_and_revisions():
+    pred, panel = _surprise_fixture()
+    for tgt in ("rev_2q", "rev_4q", "rev_8q", "pat_2q", "pat_4q", "pat_8q"):
+        pred[f"score_{tgt}"] = 0.1
+        pred[f"pred_{tgt}"] = 0.2
+    with_revs = add_revisions(pred)
+    events = build_realised_vs_forecast(pred, panel)
+    surprise = build_surprise_panel(pred, events)
+    stripped = stripped_frame(with_revs, surprise)
+    assert not [c for c in stripped.columns if c.startswith("target_")]
+    for c in REVISION_COLS:
+        assert f"rev1m_{c}" in stripped.columns and f"rev3m_{c}" in stripped.columns
+    assert "fc_surprise_rev_4q" in stripped.columns
 
 
 def test_feature_swap_decomposition_small_panel():

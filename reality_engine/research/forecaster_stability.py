@@ -26,6 +26,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from reality_engine.research.factor_weights import pit_sessions
 from reality_engine.research.forecaster_targets import TARGET_NAMES
 from reality_engine.research.growth_forecaster import (
     ALL_SOURCES,
@@ -47,6 +48,9 @@ PERIODS = {
     "2026": ("2026-01-01", None),
 }
 CORE_TARGETS = ("rev_4q", "pat_4q")
+REVISION_COLS = ("pred_rev_2q", "pred_rev_4q", "pred_pat_2q", "pred_pat_4q",
+                 "score_rev_2q", "score_rev_4q", "score_pat_2q", "score_pat_4q")
+SURPRISE_COMBOS = (("rev", "2q"), ("rev", "4q"), ("pat", "2q"), ("pat", "4q"))
 
 
 def _period_of(date) -> str | None:
@@ -407,8 +411,13 @@ def feature_swap_decomposition(panel_new: pd.DataFrame, panel_old: pd.DataFrame,
     groups["sector"] = ["sector"] if "sector" in work_new.columns else []
     rows_out = []
     top_movers: dict = {}
+    panel_dates = pd.DatetimeIndex(pd.to_datetime(work_new["date"]).dt.normalize().unique()).sort_values()
     for fit_date in fit_dates:
-        t = pd.Timestamp(fit_date)
+        requested = pd.Timestamp(fit_date)
+        eligible = panel_dates[panel_dates <= requested]
+        if not len(eligible):
+            continue
+        t = pd.Timestamp(eligible[-1])  # nearest panel month-end at/before the requested example date
         idx_t = _date_slice(work_new, t)
         if not len(idx_t):
             continue
@@ -503,6 +512,231 @@ def feature_swap_decomposition(panel_new: pd.DataFrame, panel_old: pd.DataFrame,
         top_movers[str(t.date())] = top_rank_movers(
             pred_new, pred_old, "score_rev_4q", t, panel_new, panel_old, k=k, n=20)
     return {"rows": rows_out, "top_movers_rev_4q": top_movers, "k": int(k)}
+
+
+# --------------------------------------------------------------------------- #
+# Month-on-month revisions (T-311 addition A) and realised-vs-forecast
+# surprise panel (addition B, point in time)
+# --------------------------------------------------------------------------- #
+def add_revisions(pred: pd.DataFrame, cols=REVISION_COLS) -> pd.DataFrame:
+    """``rev1m_<col>`` / ``rev3m_<col>`` per (entity, month): value at ``t``
+    minus the same entity's value 1 (resp. 3) calendar months earlier.
+
+    NaN when that earlier row is absent (month-index gap != 1 resp. 3) or
+    either value is NaN. Only current/past prediction rows are used, so a
+    revision at ``t`` is known at ``t``. Row order = input order restored
+    after the per-entity computation; output sorted by (date, entity_id)
+    like the forecaster predictions when the input is so sorted.
+    """
+    out = pred.copy()
+    out["date"] = pd.to_datetime(out["date"]).dt.normalize()
+    out["entity_id"] = out["entity_id"].astype(str)
+    out["_ord"] = np.arange(len(out))
+    work = out.sort_values(["entity_id", "date", "_ord"], kind="mergesort").copy()
+    month_idx = (work["date"].dt.year * 12 + work["date"].dt.month).astype(int)
+    work["_month_idx"] = month_idx.to_numpy()
+    ent = work["entity_id"]
+    for col in cols:
+        if col not in work.columns:
+            work[f"rev1m_{col}"] = np.nan
+            work[f"rev3m_{col}"] = np.nan
+            continue
+        vals = pd.to_numeric(work[col], errors="coerce")
+        work["_v"] = vals.to_numpy(dtype=float)
+        for lag, prefix in ((1, "rev1m"), (3, "rev3m")):
+            shifted_v = work.groupby(ent, sort=False)["_v"].shift(lag)
+            shifted_m = work.groupby(ent, sort=False)["_month_idx"].shift(lag)
+            gap_ok = (work["_month_idx"] - shifted_m) == lag
+            work[f"{prefix}_{col}"] = np.where(gap_ok, work["_v"] - shifted_v, np.nan)
+    work = work.drop(columns=["_v", "_month_idx"])
+    work = work.sort_values("_ord", kind="mergesort")
+    return work.drop(columns=["_ord"]).reset_index(drop=True)
+
+
+def _sessions_for(panel: pd.DataFrame) -> pd.DatetimeIndex:
+    dates = set(pd.to_datetime(panel["date"]).dt.normalize().unique())
+    for col in [c for c in panel.columns if c.startswith("known_date_")]:
+        vals = pd.to_datetime(panel[col], errors="coerce").dt.normalize().dropna().unique()
+        dates.update(pd.Timestamp(v) for v in vals)
+    return pd.DatetimeIndex(sorted(dates))
+
+
+def build_realised_vs_forecast(pred: pd.DataFrame, panel: pd.DataFrame) -> pd.DataFrame:
+    """One row per (entity, origin month, horizon in {2q,4q}, metric in {rev,pat})
+    where the forward target realised (finite target and known date).
+
+    ``pred_*`` and ``target_*`` are both realised-style growth levels (the
+    prediction is the training median/IQR mapping of the within-date rank
+    score; see ``forecaster_targets`` for target/known-date definitions,
+    where ``known_date`` is already the first usable session under the
+    15:30 IST rule). ``pit_known_date`` re-applies ``pit_sessions`` to the
+    stored known date. ``surprise = realised - predicted``.
+    ``surprise_rank`` is the within-known-month (pit session month, per
+    metric/horizon) average-rank percentile ``(rank - 0.5) / n`` in (0, 1);
+    ``surprise_winsorized`` clips surprise to that known month's [1%, 99%]
+    percentiles — both rules make the 1935x target outliers unable to dominate.
+    """
+    sessions = _sessions_for(panel)
+    pred_w = pred.copy()
+    pred_w["date"] = pd.to_datetime(pred_w["date"]).dt.normalize()
+    pred_w["entity_id"] = pred_w["entity_id"].astype(str)
+    frames = []
+    for metric, horizon in SURPRISE_COMBOS:
+        tgt = f"{metric}_{horizon}"
+        known_col = _known_col(panel, tgt)
+        base = panel[["date", "entity_id", _target_col(tgt), known_col]].copy()
+        base["date"] = pd.to_datetime(base["date"]).dt.normalize()
+        base["entity_id"] = base["entity_id"].astype(str)
+        base = base.rename(columns={_target_col(tgt): "realised", known_col: "known_date"})
+        want = [c for c in (f"pred_{tgt}", f"score_{tgt}", f"naive_{tgt}")
+                if c in pred_w.columns]
+        merged = base.merge(pred_w[["date", "entity_id"] + want].copy(),
+                            on=["date", "entity_id"], how="inner")
+        merged = merged[np.isfinite(pd.to_numeric(merged["realised"], errors="coerce")) \
+            & pd.to_datetime(merged["known_date"], errors="coerce").notna()].copy()
+        if not len(merged):
+            continue
+        merged["realised"] = pd.to_numeric(merged["realised"], errors="coerce")
+        merged["known_date"] = pd.to_datetime(merged["known_date"], errors="coerce").dt.normalize()
+        merged["pit_known_date"] = pit_sessions(
+            merged["known_date"], sessions).astype("datetime64[ns]")
+        for c in want:
+            merged[c] = pd.to_numeric(merged[c], errors="coerce")
+        merged["predicted"] = merged.get(f"pred_{tgt}", np.nan)
+        merged["score"] = merged.get(f"score_{tgt}", np.nan)
+        merged["naive"] = merged.get(f"naive_{tgt}", np.nan)
+        merged["surprise"] = merged["realised"] - merged["predicted"]
+        merged["horizon"] = horizon
+        merged["metric"] = metric
+        merged["origin_date"] = merged["date"]
+        frames.append(merged)
+    if not frames:
+        return pd.DataFrame(columns=["entity_id", "origin_date", "horizon", "metric",
+                                     "known_date", "pit_known_date", "realised",
+                                     "predicted", "score", "naive", "surprise",
+                                     "surprise_winsorized", "surprise_rank"])
+    events = pd.concat(frames, ignore_index=True)
+    known_month_src = events["pit_known_date"].where(events["pit_known_date"].notna(),
+                                                     events["known_date"])
+    events["_known_month"] = known_month_src.dt.year.astype(str) + "-" + \
+        known_month_src.dt.month.astype(str).str.zfill(2)
+    gcols = ["metric", "horizon", "_known_month"]
+    events["surprise_rank"] = events.groupby(gcols, sort=False)["surprise"].transform(
+        lambda s: (s.rank(method="average") - 0.5) / max(1, int(s.notna().sum())))
+    def _wins(s):
+        if s.notna().sum() < 2:
+            return s
+        lo, hi = np.nanpercentile(s.to_numpy(dtype=float), [1, 99])
+        return s.clip(lo, hi)
+    events["surprise_winsorized"] = events.groupby(gcols, sort=False)["surprise"].transform(_wins)
+    events = events.drop(columns=["date", "_known_month"])
+    cols = ["entity_id", "origin_date", "horizon", "metric", "known_date",
+            "pit_known_date", "realised", "predicted", "score", "naive",
+            "surprise", "surprise_winsorized", "surprise_rank"]
+    return events[cols].sort_values(
+        ["entity_id", "metric", "horizon", "pit_known_date", "origin_date"],
+        kind="mergesort").reset_index(drop=True)
+
+
+def build_surprise_panel(grid: pd.DataFrame, events: pd.DataFrame) -> pd.DataFrame:
+    """PIT monthly join: at month-end ``m`` the latest event (per metric/horizon)
+    with ``pit_known_date <= m``. No event enters before its known date.
+
+    Columns per combo: ``fc_surprise_<metric>_<h>`` (winsorized surprise),
+    ``fc_surprise_rank_<metric>_<h>``, ``fc_surprise_age_days_<metric>_<h>``
+    (``m - pit_known_date`` in days), plus ``fc_surprise_age_days`` = age of
+    the most recent of the four latest events.
+    """
+    base = grid[["date", "entity_id"]].copy()
+    base["date"] = pd.to_datetime(base["date"]).dt.normalize().astype("datetime64[ns]")
+    base["entity_id"] = base["entity_id"].astype(str)
+    base = base.sort_values(["date", "entity_id"], kind="mergesort").reset_index(drop=True)
+    out = base.copy()
+    pit_dates: dict[str, pd.Series] = {}
+    for metric, horizon in SURPRISE_COMBOS:
+        suffix = f"{metric}_{horizon}"
+        ev = events[(events["metric"] == metric) & (events["horizon"] == horizon)
+                    & events["pit_known_date"].notna()].copy()
+        ev["pit_known_date"] = pd.to_datetime(
+            ev["pit_known_date"]).dt.normalize().astype("datetime64[ns]")
+        ev["entity_id"] = ev["entity_id"].astype(str)
+        ev = ev.sort_values("pit_known_date", kind="mergesort")
+        left = base.sort_values("date", kind="mergesort").reset_index(drop=True)
+        joined = pd.merge_asof(left, ev, left_on="date", right_on="pit_known_date",
+                               by="entity_id", direction="backward",
+                               allow_exact_matches=True)
+        joined = joined.sort_values(["date", "entity_id"], kind="mergesort")
+        out[f"fc_surprise_{suffix}"] = joined["surprise_winsorized"].to_numpy()
+        out[f"fc_surprise_rank_{suffix}"] = joined["surprise_rank"].to_numpy()
+        ages = (joined["date"] - joined["pit_known_date"]).dt.days.astype(float)
+        out[f"fc_surprise_age_days_{suffix}"] = ages.to_numpy()
+        pit_dates[suffix] = joined["pit_known_date"].reset_index(drop=True)
+    stacked = pd.concat(pit_dates.values(), axis=1)
+    latest_pit = stacked.max(axis=1, skipna=True)
+    out["fc_surprise_age_days"] = (out["date"] - latest_pit).dt.days.astype(float).to_numpy()
+    out.loc[latest_pit.isna().to_numpy(), "fc_surprise_age_days"] = np.nan
+    return out.sort_values(["date", "entity_id"], kind="mergesort").reset_index(drop=True)
+
+
+def augment_predictions(pred: pd.DataFrame, panel: pd.DataFrame):
+    """Revisions + surprise panel for a predictions frame: returns
+    (pred_with_revisions, realised_vs_forecast events, surprise panel)."""
+    with_revs = add_revisions(pred)
+    events = build_realised_vs_forecast(pred, panel)
+    surprise = build_surprise_panel(pred, events)
+    return with_revs, events, surprise
+
+
+def stripped_frame(pred_with_revs: pd.DataFrame, surprise_panel: pd.DataFrame) -> pd.DataFrame:
+    """W3 stripped frame: date, entity_id, score_*, pred_* (6 targets each),
+    rev1m_/rev3m_* revision columns, then fc_surprise_* columns. No target_*."""
+    cols = (["date", "entity_id"]
+            + [f"score_{t}" for t in TARGET_NAMES]
+            + [f"pred_{t}" for t in TARGET_NAMES]
+            + [f"rev1m_{c}" for c in REVISION_COLS]
+            + [f"rev3m_{c}" for c in REVISION_COLS])
+    have = [c for c in cols if c in pred_with_revs.columns]
+    out = pred_with_revs[have].copy()
+    fc_cols = [c for c in surprise_panel.columns if c.startswith("fc_surprise")]
+    out = out.merge(surprise_panel[["date", "entity_id"] + fc_cols],
+                    on=["date", "entity_id"], how="left")
+    out = out.sort_values(["date", "entity_id"], kind="mergesort").reset_index(drop=True)
+    assert not [c for c in out.columns if c.startswith("target_")]
+    return out
+
+
+def column_coverage(df: pd.DataFrame, cols, start: str = "2021-01-01",
+                    end: str = "2026-01-01") -> dict:
+    sub = df[(pd.to_datetime(df["date"]) >= start) & (pd.to_datetime(df["date"]) < end)]
+    return {c: (float(pd.to_numeric(sub[c], errors="coerce").notna().mean())
+                if c in sub.columns and len(sub) else float("nan")) for c in cols}
+
+
+def gpu_averaging_comparison(pred_hgb: pd.DataFrame, pred_gpu: pd.DataFrame,
+                             k: int = 50) -> dict:
+    """Extra (non-selected) line: same-date agreement of the HGB/GPU average
+    score with each learner alone, and HGB-vs-GPU directly (T-311 orchestrator note)."""
+    score_cols = [f"score_{t}" for t in CORE_TARGETS]
+    merged = pred_hgb[["date", "entity_id"] + score_cols].merge(
+        pred_gpu[["date", "entity_id"] + score_cols], on=["date", "entity_id"],
+        suffixes=("_hgb", "_gpu"), how="inner")
+    avg = merged[["date", "entity_id"]].copy()
+    hgb = merged[["date", "entity_id"]].copy()
+    gpu = merged[["date", "entity_id"]].copy()
+    for c in score_cols:
+        avg[c] = 0.5 * (pd.to_numeric(merged[f"{c}_hgb"], errors="coerce")
+                        + pd.to_numeric(merged[f"{c}_gpu"], errors="coerce"))
+        hgb[c] = pd.to_numeric(merged[f"{c}_hgb"], errors="coerce")
+        gpu[c] = pd.to_numeric(merged[f"{c}_gpu"], errors="coerce")
+    def brief(a, b, col):
+        r = cross_run_stability(a, b, col, k)
+        return {p: {"mean_rho": v["mean_rho"], "mean_top_overlap": v["mean_top_overlap"],
+                    "min_top_overlap": v["min_top_overlap"]}
+                for p, v in r["periods"].items()}
+    return {"k": int(k), "note": "non-selected extra line; averaging HGB and GPU scores",
+            "periods": {c: {"hgb_vs_gpu": brief(hgb, gpu, c),
+                            "avg_vs_hgb": brief(avg, hgb, c),
+                            "avg_vs_gpu": brief(avg, gpu, c)} for c in score_cols}}
 
 
 # --------------------------------------------------------------------------- #
@@ -612,7 +846,7 @@ def _jsonable(value):
 def run_all(panel_path: Path, panel_1210_path: Path, panel_1208_path: Path,
             pred_1210_path: Path, pred_1208_path: Path, out_dir: Path,
             stripped_path: Path, workers: int = 4,
-            do_decomposition: bool = True) -> dict:
+            do_decomposition: bool = True, gpu_pred_path: Path | None = None) -> dict:
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     stripped_path = Path(stripped_path)
@@ -669,6 +903,17 @@ def run_all(panel_path: Path, panel_1210_path: Path, panel_1208_path: Path,
             diff = max(diff, float(np.max(np.abs(a[ok] - b[ok]))))
     print(f"[T-311] chosen derived-vs-rerun max abs score diff = {diff:.3e}", flush=True)
     chosen_pred = chosen_pred.sort_values(["date", "entity_id"]).reset_index(drop=True)
+    print("[T-311] revisions + realised-vs-forecast surprise panel", flush=True)
+    chosen_pred, events, surprise_panel = augment_predictions(chosen_pred, panel)
+    rev_cols = [c for c in chosen_pred.columns if c.startswith(("rev1m_", "rev3m_"))]
+    fc_cols = [c for c in surprise_panel.columns if c.startswith("fc_surprise")]
+    coverage = {**column_coverage(chosen_pred, rev_cols),
+                **column_coverage(surprise_panel, fc_cols)}
+    for name, frame in (("realised_vs_forecast", events),
+                        ("surprise_panel", surprise_panel)):
+        tmp_ev = out_dir / f"{name}.tmp.parquet"
+        frame.to_parquet(tmp_ev, index=False)
+        os.replace(tmp_ev, out_dir / f"{name}.parquet")
     tmp = out_dir / "predictions.tmp.parquet"
     chosen_pred.to_parquet(tmp, index=False)
     os.replace(tmp, out_dir / "predictions.parquet")
@@ -699,7 +944,17 @@ def run_all(panel_path: Path, panel_1210_path: Path, panel_1208_path: Path,
         "chosen": {f"score_{t}": rank_stability(chosen_pred, f"score_{t}")
                    for t in CORE_TARGETS},
         "cross_run_12-08_vs_12-10": {},
-        "refit_noise": {}}
+        "refit_noise": {},
+        "revisions_and_surprise": {
+            "event_rows": int(len(events)),
+            "coverage_2021_2025": coverage,
+            "revision_cols": rev_cols, "fc_surprise_cols": fc_cols,
+            "surprise_rule": "surprise_rank = within-known-month (pit session month, "
+                             "per metric/horizon) average-rank percentile (rank-0.5)/n; "
+                             "fc_surprise_* = surprise winsorized to that known month's "
+                             "[1%,99%] percentiles; panel join = latest event with "
+                             "pit_known_date <= month-end"},
+        "gpu_averaging_extra": {}}
     if do_decomposition:
         print("[T-311] refit-noise decomposition", flush=True)
         stability_report["refit_noise"] = refit_noise_decomposition(panel)
@@ -713,14 +968,15 @@ def run_all(panel_path: Path, panel_1210_path: Path, panel_1208_path: Path,
         stability_report["cross_run_12-08_vs_12-10"] = {
             f"score_{t}": cross_run_stability(pred08, pred10, f"score_{t}")
             for t in CORE_TARGETS}
+        if gpu_pred_path is not None and Path(gpu_pred_path).exists():
+            print("[T-311] GPU averaging comparison (extra, non-selected)", flush=True)
+            stability_report["gpu_averaging_extra"] = gpu_averaging_comparison(
+                pred10, pd.read_parquet(gpu_pred_path))
     tmp = out_dir / "stability_report.tmp.json"
     tmp.write_text(json.dumps(stability_report, indent=2, default=_jsonable),
                    encoding="utf-8")
     os.replace(tmp, out_dir / "stability_report.json")
-    stripped_cols = (["date", "entity_id"]
-                     + [f"score_{t}" for t in TARGET_NAMES]
-                     + [f"pred_{t}" for t in TARGET_NAMES])
-    stripped = chosen_pred[stripped_cols].copy()
+    stripped = stripped_frame(chosen_pred, surprise_panel)
     tmp = stripped_path.with_suffix(".tmp.parquet")
     stripped.to_parquet(tmp, index=False)
     os.replace(tmp, stripped_path)
@@ -740,11 +996,14 @@ def main(argv=None) -> int:
     ap.add_argument("--stripped", default="D:/RealityEngine/w3/features/forecaster_scores_stable_truth_2026-12-11.parquet")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--skip-decomposition", action="store_true")
+    ap.add_argument("--gpu-pred", default=None,
+                    help="optional GPU-run predictions for the non-selected averaging line")
     args = ap.parse_args(argv)
     result = run_all(Path(args.panel), Path(args.panel_12_10), Path(args.panel_12_08),
                      Path(args.pred_12_10), Path(args.pred_12_08), Path(args.out_dir),
                      Path(args.stripped), workers=args.workers,
-                     do_decomposition=not args.skip_decomposition)
+                     do_decomposition=not args.skip_decomposition,
+                     gpu_pred_path=Path(args.gpu_pred) if args.gpu_pred else None)
     print(json.dumps(result, indent=2))
     return 0
 
