@@ -424,3 +424,21 @@ Sub-periods (after cost and tax, return / worst fall):
 | 2020 crash and recovery | +22.2% / -15.6% | +13.0% / -20.6% | +25.5% / -43.5% | +25.1% / -38.5% | +16.6% / -38.0% |
 
 **Decision (pre-registered rule): Plan 11 CLOSED, no v3 candidate.** Neither gate passes 2016-20 (0/5 each). The segment gate cuts the 2018-19 loss by 15 points but still loses more than Midcap 150 and misses part of the 2020 rebound. The binding problem in 2016-20 is v1's insider signal itself, not the gate: with either gate it earns +2.6% to +5.0% a year against +6.6% to +21.0% for the indices. The gate family is closed for v1's signal; next, per the pre-registration, is price / delivery / deal / NSE insider + SAST signals tested on 2016-20 first (fundamentals before 2021 = survivor-only). No 2026 look.
+
+## Plan 12 (pre-registered 10 Dec 2026 19:30 IST, before features are built or any run): non-fundamental signals, 2016-20 first
+
+Why: Plan 11 showed v1's insider signal fails 2016-20 under either gate. Rules: `FACTOR_LOOP.md` multi-regime protocol. Data held from 2010 (checked on `truth_2026-12-08`): NSE delivery % 2010-2026 (7.1M rows), NSE deals 2010-2026 (214k), BSE deals 2010-2026 (285k), NSE SAST from 2015-04 (52k). No fundamentals (survivor-only before 2021).
+
+Features, one value per (entity, panel date), using only data known on or before that date (`known_at_utc` where the table has it, else the trade date), same code on both snapshots:
+| Member | Feature | Definition (sessions) |
+|---|---|---|
+| S1 | `mom_12_1` | adjusted close return from t-252 to t-21 |
+| S2 | `neg_vol_252` | minus the standard deviation of daily adjusted returns over 252 (low volatility scores high) |
+| S3 | `high52_prox` | adjusted close / max adjusted close over 252 |
+| S4 | `deliv_shift_20_120` | mean NSE delivery % over 20 minus mean over 120 (EQ series) |
+| S5 | `deal_net_63_to_adv` | (bulk + block buy value minus sell value, NSE + BSE, by ISIN) over 63, divided by 63 x `adv_20d` |
+| S6 | `sast_net_126` | count of NSE SAST acquisition disclosures minus disposal disclosures over 126 |
+
+Book for every member: v1 economics (top 20, equal weight, staged 2% / 10 sessions, cost and tax), direction +1, gate = composite [NIFTY MIDCAP 150, NIFTY SMALLCAP 250] 200d all-cash (the Plan 11 gate with the smaller 2016-20 worst fall; fixed now, not tuned per member). Periods: holdout 2016-07-29..2020-12-31 (`truth_2026-12-08`, `minimal_panel_2015_2020`, `--index-history`), learn 2021-23 and check 2024-25 (`truth_2026-12-11`, `panel_2026-12-11`).
+
+Decision: a member is a v3 candidate only if it passes all three periods under the 10 Dec bar. If several pass, take the highest of min(2016-20 Sharpe, 2021-23 Sharpe); 2024-25 only checks. A feature with under 60% coverage of panel entity-months in any period is reported as not testable, not run. Six trials, counted in the family-wise BH test. No combination trials until single signals are read; no 2026 look unless all three periods pass.
