@@ -69,6 +69,12 @@ All DuckDB inputs are opened read-only; outputs are written atomically via
 ``.tmp`` + ``os.replace`` (json/parquet only, no new store).
 
     python -m reality_engine.research.event_spotter
+
+Feature mode (T-315, 10 Dec 2026): ``feature`` subcommand builds the
+monthly W7 sector-event feature parquet for ``factor_loop --extra-feature``
+from the study's deduped events (see ``sector_event_feature``).
+
+    python -m reality_engine.research.event_spotter feature --out D:/.../w7_sector_event_feature.parquet
 """
 
 from __future__ import annotations
@@ -79,6 +85,7 @@ import json
 import math
 import os
 import re
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -94,6 +101,10 @@ DEFAULT_QTY_DB = Path("D:/RealityEngine/ontology/economy_quantities.duckdb")
 DEFAULT_PANEL = Path("D:/RealityEngine/t260_v5/forward_panel.parquet")
 DEFAULT_OUT_JSON = Path("D:/RealityEngine/ontology/event_study.json")
 DEFAULT_OUT_PARQUET = Path("D:/RealityEngine/ontology/event_list.parquet")
+DEFAULT_FEATURE_OUT = Path("D:/RealityEngine/ontology/w7_sector_event_feature.parquet")
+FEATURE_START = pd.Timestamp("2019-01-01")  # earliest feature month (panel start)
+FEATURE_COLUMNS = ("w7_sector_event_6m", "w7_sector_event_12m",
+                   "w7_sector_event_n12m")
 
 STUDY_START = pd.Timestamp("2021-01-01")
 STUDY_END = pd.Timestamp("2026-01-01")  # exclusive; 2026 events never generated
@@ -1593,7 +1604,312 @@ def run_event_study(graph_db=DEFAULT_GRAPH_DB, qty_db=DEFAULT_QTY_DB,
     return summary
 
 
+# --------------------------------------------------------------------------- #
+# Monthly sector event feature for W3 (T-315, pre-declared 10 Dec 2026)
+# --------------------------------------------------------------------------- #
+def asof_sector_assignments(panel_frame: pd.DataFrame, event_date) -> dict:
+    """Entity -> panel sector slug at the latest panel date <= event date.
+
+    Fix round 1 (T-315, 10 Dec 2026): one taxonomy only -- the panel's
+    ``sector`` column, as of the event. Companies with no panel row at
+    that as-of date, or with a missing sector there, are absent from the
+    result (excluded from the event's sector means); there is no graph
+    fallback and no label from a panel date after the event is ever used.
+    ``panel_frame`` needs columns ``date``, ``entity_id``, ``sector``.
+    """
+    if panel_frame is None or len(panel_frame) == 0:
+        return {}
+    dates = pd.to_datetime(panel_frame["date"]).dt.normalize()
+    uniq = np.array(sorted(dates.unique()), dtype="datetime64[ns]")
+    if len(uniq) == 0:
+        return {}
+    j = int(np.searchsorted(uniq, np.datetime64(pd.Timestamp(event_date)),
+                            side="right")) - 1
+    if j < 0:
+        return {}
+    adate = pd.Timestamp(uniq[j])
+    at = panel_frame[dates == adate]
+    out: dict[str, str] = {}
+    for r in at.itertuples(index=False):
+        sec = getattr(r, "sector", None)
+        if pd.notna(sec) and str(sec):
+            out[str(r.entity_id)] = slugify_sector(sec)
+    return out
+
+
+def _sector_mean_scores(scores: dict, sectors: dict) -> dict:
+    """Sector -> mean collapsed score over exposed companies in that sector.
+
+    This is the sector aggregate behind ``sector_only_scores`` (each exposed
+    company maps to its sector mean). Companies with no sector (``None``)
+    cannot attach to a panel sector and are dropped here.
+    """
+    groups: dict = {}
+    for ent, score in scores.items():
+        sec = sectors.get(ent)
+        if sec:
+            groups.setdefault(sec, []).append(float(score))
+    return {sec: float(np.mean(vals)) for sec, vals in groups.items() if vals}
+
+
+def monthly_sector_event_feature(panel_frame: pd.DataFrame,
+                                 event_sector_scores) -> pd.DataFrame:
+    """Roll per-event sector means into monthly PIT feature rows.
+
+    ``panel_frame``: columns ``date``, ``entity_id``, ``isin``, ``sector``
+    (panel sector label). ``event_sector_scores``: iterable of
+    ``(event_date, {sector_slug: mean_score})`` with event dates as known
+    (``known_at`` of the event build). For each panel month-end ``D`` and
+    each company in the panel that month, with ``S`` the company's panel
+    sector slug at the latest panel date <= ``D`` (fix round 1; panel
+    taxonomy only, no graph fallback):
+
+    - ``w7_sector_event_6m``: sum of ``S`` sector means over events with
+      date in ``(D - 6 months, D]`` where ``S`` was scored;
+    - ``w7_sector_event_12m``: same over 12 months;
+    - ``w7_sector_event_n12m``: count of such 12-month events.
+
+    A sector never scored in the window gives NaN for that window's values
+    (never imputed to 0); a scored sector whose means sum to 0 gives 0.0.
+    ``known_at`` is ``D`` itself: every event used is dated ``<= D``.
+    """
+    per_sector: dict[str, list[tuple[pd.Timestamp, float]]] = {}
+    for ev_date, means in event_sector_scores:
+        t = pd.Timestamp(ev_date)
+        for sec, mean in (means or {}).items():
+            if sec and mean is not None and math.isfinite(float(mean)):
+                per_sector.setdefault(str(sec), []).append((t, float(mean)))
+    idx: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+    for sec, rows in per_sector.items():
+        rows.sort(key=lambda r: r[0])
+        dates = np.array([t for t, _v in rows], dtype="datetime64[ns]")
+        csum = np.concatenate([[0.0], np.cumsum([v for _t, v in rows])])
+        idx[sec] = (dates, csum)
+
+    def _window(sec, d, months):
+        hit = idx.get(sec)
+        if hit is None:
+            return np.nan, 0
+        dates, csum = hit
+        lo = np.datetime64(pd.Timestamp(d) - pd.DateOffset(months=months), "ns")
+        hi = np.datetime64(pd.Timestamp(d), "ns")
+        left = int(np.searchsorted(dates, lo, side="right"))
+        right = int(np.searchsorted(dates, hi, side="right"))
+        if right <= left:
+            return np.nan, 0
+        return float(csum[right] - csum[left]), int(right - left)
+
+    panel = panel_frame.copy()
+    panel["date"] = pd.to_datetime(panel["date"]).dt.normalize()
+    panel["entity_id"] = panel["entity_id"].astype(str)
+    panel["isin"] = panel["isin"].astype(str)
+    # Rule 3 (fix round 1): sector at the latest panel date <= D, panel
+    # taxonomy only. For rows emitted from panel rows this is the row's own
+    # month; a missing sector there is unscored-side NaN, never a later
+    # label and never a graph fallback.
+    _pdates = np.array(sorted(panel["date"].unique()), dtype="datetime64[ns]")
+    _sector_at: dict = {}
+    for _r in panel[["date", "entity_id", "sector"]].itertuples(index=False):
+        _sector_at[(str(_r.entity_id), pd.Timestamp(_r.date))] = (
+            slugify_sector(_r.sector)
+            if pd.notna(_r.sector) and str(_r.sector) else None)
+
+    def _slug_asof(ent, d):
+        j = int(np.searchsorted(_pdates, np.datetime64(pd.Timestamp(d)),
+                                side="right")) - 1
+        if j < 0:
+            return None
+        return _sector_at.get((str(ent), pd.Timestamp(_pdates[j])))
+
+    panel["sector_slug_feat"] = [
+        _slug_asof(e, d) for e, d in zip(panel["entity_id"], panel["date"])]
+    out_rows = []
+    for d, grp in panel.groupby("date", sort=True):
+        vals: dict = {}
+        for sec in grp["sector_slug_feat"].unique():
+            s6, _n6 = _window(sec, d, 6) if sec else (np.nan, 0)
+            s12, n12 = _window(sec, d, 12) if sec else (np.nan, 0)
+            vals[sec] = (s6, s12, float(n12) if math.isfinite(s12) else np.nan)
+        for r in grp.itertuples(index=False):
+            s6, s12, n12 = vals[r.sector_slug_feat]
+            out_rows.append({
+                "date": pd.Timestamp(d), "known_at": pd.Timestamp(d),
+                "entity_id": str(r.entity_id), "isin": str(r.isin),
+                "w7_sector_event_6m": s6, "w7_sector_event_12m": s12,
+                "w7_sector_event_n12m": n12,
+            })
+    cols = ["date", "known_at", "entity_id", "isin", *FEATURE_COLUMNS]
+    out = pd.DataFrame(out_rows, columns=cols)
+    if len(out):
+        out = out.sort_values(["date", "entity_id"], kind="mergesort") \
+            .reset_index(drop=True)
+    return out
+
+
+def sector_event_feature(graph_db=DEFAULT_GRAPH_DB, qty_db=DEFAULT_QTY_DB,
+                         panel_path=DEFAULT_PANEL,
+                         out_path=DEFAULT_FEATURE_OUT, workers=6,
+                         feature_start=FEATURE_START,
+                         feature_end=STUDY_END) -> tuple[pd.DataFrame, dict]:
+    """Build the monthly W7 sector-event feature for ``factor_loop``.
+
+    Pre-declared rules (fixed 10 Dec 2026, before any W3 trial sees them;
+    no return is read into the feature):
+
+    1. Events are the round-2 study's deduped 2021-2025 representatives
+       (policy + commodity/FX, same dates), plus the 4 named black swans,
+       plus 2019-2020 events from the same mechanical generators when the
+       inputs allow (flagged by date only: months before 2021).
+    2. Per event, company scores are ``spot()`` with the study's entity
+       collapse (``_spot_task``: last node row per company in spot order,
+       i.e. the lowest node score), then sector means over companies with
+       a panel row at the latest panel date <= the event date, grouped by
+       their panel sector on that date (fix round 1, 10 Dec 2026: panel
+       taxonomy only -- no graph fallback, no next-panel-date label; the
+       study's own sector arm keeps its original assignment). Only sector
+       means enter the feature.
+    3. Monthly sums/counts per ``monthly_sector_event_feature``; a sector
+       unscored in the window is NaN, never 0.
+    4. ``known_at`` = the panel month-end ``D``; no event after ``D`` is
+       used. Writes parquet atomically when ``out_path`` is given.
+
+    Returns ``(feature_frame, stats)``.
+    """
+    t0 = time.time()
+    edges, nodes = load_graph(graph_db)
+    qty = QuantityStore(load_quantities(qty_db))
+    macro = load_macro(qty_db)
+    panel = PanelData(load_panel(panel_path))
+    data = SpotterData(edges, nodes, qty, macro)
+
+    def _generate(start, end):
+        evs = generate_policy_events(data, start=start, end=end) \
+            + generate_commodity_events(macro, start=start, end=end)
+        evs.sort(key=lambda e: (e["date"], e["node_id"], e["event_type"]))
+        for i, ev in enumerate(evs):
+            ev["event_id"] = f"{ev['event_type'][:3]}-{ev['date'].date()}-{i:05d}"
+        return evs
+
+    main_events = _generate(STUDY_START, STUDY_END)
+    ext_events = _generate(pd.Timestamp(feature_start), STUDY_START) \
+        if pd.Timestamp(feature_start) < STUDY_START else []
+
+    def _tasks(ev_list):
+        return [(ev["event_id"], ev, str(pd.Timestamp(ev["date"])))
+                for ev in ev_list]
+
+    spots = _spot_all(data, panel, _tasks(ext_events + main_events), workers)
+
+    def _reps(ev_list):
+        exposed = {eid: set((spots.get(eid) or {}).get("scores") or {})
+                   for eid in (e["event_id"] for e in ev_list)}
+        rep_ids, _assign = dedupe_events(ev_list, exposed)
+        return [e for e in ev_list if e["event_id"] in set(rep_ids)]
+
+    rep_events = _reps(ext_events) + _reps(main_events)
+
+    validate_anchors(data.node_name.keys())
+    bs_events = []
+    for i, bs in enumerate(BLACK_SWANS):
+        ev = {"event_type": bs["event_type"], "node_id": bs["node_id"],
+              "label": bs["label"], "date": pd.Timestamp(bs["date"]),
+              "event_id": f"bs-{pd.Timestamp(bs['date']).date()}-{i:02d}"}
+        if "sign" in bs:
+            ev["sign"] = bs["sign"]
+        bs_events.append(ev)
+    bs_spots = _spot_all(data, panel, _tasks(bs_events), workers)
+
+    # Fix round 1: sector means use panel sectors as of the event date
+    # only (latest panel date <= event; no graph fallback, no next-date
+    # label). The study's own sector assignment in _spot_task is untouched;
+    # only its collapsed scores are reused here.
+    panel_frame = load_panel(panel_path)
+    panel_frame = panel_frame[
+        (panel_frame["date"] >= pd.Timestamp(feature_start))
+        & (panel_frame["date"] < pd.Timestamp(feature_end))]
+
+    def _means_asof(res, ev_date):
+        secs = asof_sector_assignments(panel_frame, ev_date)
+        return _sector_mean_scores(res["scores"], secs)
+
+    event_sector_scores = []
+    for ev in sorted(rep_events, key=lambda e: e["date"]):
+        res = spots.get(ev["event_id"]) or {}
+        if res.get("reason") or "scores" not in res:
+            continue
+        means = _means_asof(res, ev["date"])
+        if means:
+            event_sector_scores.append((pd.Timestamp(ev["date"]), means))
+    n_bs_scored = 0
+    for ev in bs_events:
+        res = bs_spots.get(ev["event_id"]) or {}
+        if res.get("reason") or "scores" not in res:
+            continue
+        means = _means_asof(res, ev["date"])
+        if means:
+            event_sector_scores.append((pd.Timestamp(ev["date"]), means))
+            n_bs_scored += 1
+    event_sector_scores.sort(key=lambda r: r[0])
+    frame = monthly_sector_event_feature(panel_frame, event_sector_scores)
+
+    per_month = frame.groupby("date").size() if len(frame) else pd.Series([], dtype=int)
+    stats = {
+        "generated_main": len(main_events),
+        "generated_ext": len(ext_events),
+        "reps_main": sum(1 for e in rep_events if e["date"] >= STUDY_START),
+        "reps_ext": sum(1 for e in rep_events if e["date"] < STUDY_START),
+        "black_swans_scored": n_bs_scored,
+        "events_with_sector_scores": len(event_sector_scores),
+        "rows": int(len(frame)),
+        "months": int(frame["date"].nunique()) if len(frame) else 0,
+        "companies_per_month_min": int(per_month.min()) if len(per_month) else 0,
+        "companies_per_month_median": float(per_month.median()) if len(per_month) else None,
+        "companies_per_month_max": int(per_month.max()) if len(per_month) else 0,
+        "share_non_nan": {c: (float(frame[c].notna().mean()) if len(frame) else None)
+                          for c in FEATURE_COLUMNS},
+        "runtime_seconds": round(time.time() - t0, 1),
+    }
+    if out_path is not None:
+        out = Path(out_path)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        tmp = out.with_suffix(".tmp.parquet")
+        frame.to_parquet(tmp, index=False)
+        os.replace(tmp, out)
+        stats["out_path"] = str(out)
+    return frame, stats
+
+
+def _feature_main(argv=None) -> int:
+    ap = argparse.ArgumentParser(
+        description="T-315 monthly W7 sector event feature for factor_loop")
+    ap.add_argument("--graph-db", default=str(DEFAULT_GRAPH_DB))
+    ap.add_argument("--qty-db", default=str(DEFAULT_QTY_DB))
+    ap.add_argument("--panel", default=str(DEFAULT_PANEL))
+    ap.add_argument("--out", default=str(DEFAULT_FEATURE_OUT))
+    ap.add_argument("--workers", type=int, default=6)
+    args = ap.parse_args(argv)
+    _frame, stats = sector_event_feature(
+        args.graph_db, args.qty_db, args.panel, args.out,
+        workers=args.workers)
+    print(f"generated main={stats['generated_main']} ext(2019-2020)="
+          f"{stats['generated_ext']} reps_main={stats['reps_main']} "
+          f"reps_ext={stats['reps_ext']} black_swans_scored="
+          f"{stats['black_swans_scored']} events_scored="
+          f"{stats['events_with_sector_scores']}")
+    print(f"rows={stats['rows']} months={stats['months']} "
+          f"companies/month min={stats['companies_per_month_min']} "
+          f"median={stats['companies_per_month_median']} "
+          f"max={stats['companies_per_month_max']} "
+          f"non-NaN={stats['share_non_nan']} "
+          f"(runtime {stats['runtime_seconds']}s)")
+    print(f"wrote {args.out}")
+    return 0
+
+
 def main(argv=None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "feature":
+        return _feature_main(argv[1:])
     ap = argparse.ArgumentParser(description="T-315 event spotter study")
     ap.add_argument("--graph-db", default=str(DEFAULT_GRAPH_DB))
     ap.add_argument("--qty-db", default=str(DEFAULT_QTY_DB))

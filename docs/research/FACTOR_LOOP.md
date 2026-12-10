@@ -35,7 +35,11 @@ Inputs are explicit: snapshot (read-only DuckDB), panel parquet, optional
 extra feature parquets keyed `(date, entity_id)` or `(date, isin)`. Extra
 features join point-in-time: the latest row with `known_at <= signal date`
 (`date` when `known_at` is absent) is used, so a value known after the
-month-end signal never leaks into that month's selection.
+month-end signal never leaks into that month's selection. Available extra
+feature: the W7 sector event feature
+(`D:/RealityEngine/ontology/w7_sector_event_feature.parquet`, columns
+`w7_sector_event_6m`, `w7_sector_event_12m`, `w7_sector_event_n12m`; see
+`docs/research/EVENT_SPOTTER.md`, "Monthly sector event feature for W3").
 
 Future-outcome columns are refused everywhere a signal input is taken
 (`TrialSpec` construction, signal preparation, filter/veto masks and
