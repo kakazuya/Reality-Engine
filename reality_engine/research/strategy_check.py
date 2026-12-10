@@ -25,6 +25,17 @@ silently ignored):
   trading session's open (TR open, falling back to TR close);
 - ``filters`` restrict the ranked pool (ranks are still computed on the full
   panel first), ``vetoes`` drop names at selection with backfill;
+- optional score ``sleeves`` (engine v4, equal weight only): each sleeve
+  ``{score, filters, vetoes, n_stocks 1..30, weight}`` selects monthly with
+  its own ranking (a sleeve score may name several ``(column, sign, weight)``
+  entries, percentile-rank composited exactly like the one-score path);
+  sleeve weights sum to 1 and a name picked by several sleeves holds the sum
+  of its ``sleeve_weight x within_weight`` contributions (within weight
+  ``1/n_stocks``); the merged book is filled to 15 unique names from the
+  largest sleeve and trimmed to 30 by combined raw weight, then ADV-capped
+  once per name and run through the same daily gate/staged/cost/tax book.
+  Top-level ``score``/``n_stocks``/``filters``/``vetoes`` must be empty when
+  sleeves are set;
 - universe: ADV20 (mean of the last 20 valid traded-value sessions, present
   only with >= 5 valid sessions in the deque) backed by >= 15 valid sessions
   and >= Rs 50 lakh, raw price >= Rs 10 at the signal; daily re-entry checks
@@ -44,11 +55,13 @@ silently ignored):
   (ADV20 fallback), unfilled buys dropped and sells force-sold after ``m``
   sessions, later decisions resize pending orders on the same side.
 
-Refused (non-default or set): inv_vol weighting, rank buffer, cash_rule
-regime/drawdown and its tuning fields, stop rules, breadth/dd-brake/vol/
-sector-cap/tax-aware rules, extended warm-up, phase live/stress, multiple
-score columns, unknown spec keys, and future-outcome columns anywhere a
-signal input is taken. ``phase`` learn/check/prove all run the one
+Refused (non-default or set): inv_vol weighting (top-level or per sleeve),
+rank buffer (top-level or per sleeve), cash_rule regime/drawdown and its
+tuning fields, stop rules, breadth/dd-brake/vol/sector-cap/tax-aware/
+corr_skip rules, extended warm-up, phase live/stress, multiple top-level
+score columns, event-triggered sleeves, unknown spec keys, and
+future-outcome columns anywhere a signal input is taken (sleeve scores,
+filters, vetoes and extra features included). ``phase`` learn/check/prove all run the one
 2021-2025 path and slice it, exactly as the engine does.
 
 Windowed runs (T-295): ``check ... --window live --lock-file LOCK.json``
@@ -193,7 +206,7 @@ _SPEC_KEYS = frozenset({
     "regime_bear_scale", "regime_sma_window", "dd_brake_start", "dd_brake_full",
     "dd_brake_min_scale", "dd_brake_power", "index_gate", "breadth_gate",
     "dd_brake_daily", "vol_target", "sector_cap", "tax_aware_hold",
-    "execution", "extended_warmup", "trial_id",
+    "execution", "extended_warmup", "trial_id", "sleeves", "corr_skip",
 })
 
 
@@ -206,13 +219,30 @@ class CheckedSpec:
     score_weight: float = 1.0
     filters: Tuple[Dict[str, Any], ...] = ()
     vetoes: Tuple[Dict[str, Any], ...] = ()
-    n_stocks: int = 20
+    n_stocks: Optional[int] = 20
     phase: str = "prove"
     index_gate: Optional[Dict[str, Any]] = None
     execution: Optional[Dict[str, Any]] = None
     trial_id: Optional[str] = None
+    sleeves: Optional[Tuple[Dict[str, Any], ...]] = None
 
     def to_dict(self) -> Dict[str, Any]:
+        if self.sleeves is not None:
+            return {
+                "hypothesis": self.hypothesis,
+                "expected": self.expected,
+                "score": [],
+                "filters": [],
+                "vetoes": [],
+                "n_stocks": None,
+                "weighting": "equal",
+                "phase": self.phase,
+                "cash_rule": "none",
+                "index_gate": dict(self.index_gate) if self.index_gate else None,
+                "execution": dict(self.execution) if self.execution else None,
+                "trial_id": self.trial_id,
+                "sleeves": [_sleeve_to_dict(s) for s in self.sleeves],
+            }
         return {
             "hypothesis": self.hypothesis,
             "expected": self.expected,
@@ -324,6 +354,133 @@ def _norm_rules(raw: Any, where: str) -> Tuple[Dict[str, Any], ...]:
     return tuple(out)
 
 
+_SLEEVE_KEYS = frozenset({
+    "score", "filters", "vetoes", "n_stocks", "weight", "weighting",
+    "rank_buffer", "event",
+})
+
+
+def _sleeve_to_dict(s: Mapping[str, Any]) -> Dict[str, Any]:
+    """Serialise one normalised score sleeve exactly as the engine does:
+    ``{score, filters, vetoes, n_stocks, weight, weighting, rank_buffer}``
+    with score entries and rules as lists."""
+    return {
+        "score": [[str(c), int(sg), float(w)] for c, sg, w in s.get("score") or ()],
+        "filters": [dict(r) for r in s.get("filters") or ()],
+        "vetoes": [dict(r) for r in s.get("vetoes") or ()],
+        "n_stocks": int(s["n_stocks"]),
+        "weight": float(s["weight"]),
+        "weighting": s.get("weighting"),
+        "rank_buffer": int(s.get("rank_buffer", 0)),
+    }
+
+
+def _norm_score_entries(score: Any, where: str) -> Tuple[Tuple[str, int, float], ...]:
+    if not isinstance(score, (list, tuple)) or len(score) == 0:
+        raise ValueError(
+            f"{where} must name at least one (column, sign, weight), got {score!r}")
+    out: List[Tuple[str, int, float]] = []
+    for entry in score:
+        if not isinstance(entry, (list, tuple)) or len(entry) != 3:
+            raise ValueError(f"{where} entry must be (column, sign, weight), got {entry!r}")
+        col, sign, weight = str(entry[0]), entry[1], entry[2]
+        _reject_future(col, "score")
+        try:
+            sign_ok = int(sign) in (1, -1) and float(sign) == int(sign)
+        except (TypeError, ValueError):
+            sign_ok = False
+        if isinstance(sign, bool) or not sign_ok:
+            raise ValueError(f"score sign for {col!r} must be +1 or -1, got {sign!r}")
+        try:
+            wt = float(weight)
+        except (TypeError, ValueError):
+            wt = float("nan")
+        if not (math.isfinite(wt) and wt > 0.0):
+            raise ValueError(f"score weight for {col!r} must be positive, got {weight!r}")
+        out.append((col, int(sign), float(weight)))
+    return tuple(out)
+
+
+def _norm_sleeves(v: Any) -> Tuple[Dict[str, Any], ...]:
+    """Validate/normalise score sleeves (engine v4 subset: equal weight,
+    no rank buffer). Event sleeves stay refused with a clear error."""
+    if isinstance(v, (str, bytes)) or not isinstance(v, (list, tuple)):
+        raise ValueError(f"sleeves must be a list of dicts or None, got {v!r}")
+    if len(v) == 0:
+        raise ValueError("sleeves must name at least one sleeve (or None for a plain spec)")
+    out: List[Dict[str, Any]] = []
+    total = 0.0
+    for i, s in enumerate(v):
+        if not isinstance(s, Mapping):
+            raise ValueError(f"sleeves[{i}] must be a dict, got {s!r}")
+        bad = set(s) - _SLEEVE_KEYS
+        if bad:
+            raise ValueError(f"sleeves[{i}] keys must be {sorted(_SLEEVE_KEYS)}, got {sorted(bad)}")
+        if s.get("event") is not None:
+            raise ValueError(
+                "unsupported spec: event-triggered sleeve (sleeves[].event); "
+                "the checker refuses event sleeves — it recomputes only the "
+                "locked single-score subset, never event-triggered entries")
+        if "score" not in s:
+            raise ValueError(f"sleeves[{i}] needs score")
+        if "n_stocks" not in s:
+            raise ValueError(f"sleeves[{i}] needs n_stocks")
+        if "weight" not in s:
+            raise ValueError(f"sleeves[{i}] needs weight (sleeve capital weight)")
+        score = _norm_score_entries(s["score"], f"sleeves[{i}] score")
+        n_raw = s["n_stocks"]
+        try:
+            n_int = int(n_raw)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            n_int = -1
+        if isinstance(n_raw, bool) or n_int != n_raw or not (1 <= n_int <= 30):
+            raise ValueError(f"sleeves[{i}] n_stocks must be 1..30, got {n_raw!r}")
+        wt_raw = s["weight"]
+        try:
+            wt = float(wt_raw)  # type: ignore[arg-type]
+        except (TypeError, ValueError):
+            wt = float("nan")
+        if isinstance(wt_raw, bool) or not (math.isfinite(wt) and wt > 0.0):
+            raise ValueError(f"sleeves[{i}] weight must be positive, got {wt_raw!r}")
+        total += wt
+        weighting = s.get("weighting", None)
+        if weighting == "inv_vol":
+            raise ValueError(
+                f"unsupported spec: sleeves[{i}] weighting='inv_vol' "
+                "(inv_vol weighting is engine-only); the checker supports only "
+                "equal weight (top-level or per sleeve)")
+        if weighting is not None and weighting != "equal":
+            raise ValueError(
+                f"sleeves[{i}] weighting must be equal/inv_vol or omitted, got {weighting!r}")
+        rb_raw = s.get("rank_buffer", 0)
+        if rb_raw is None:
+            rb = 0
+        else:
+            try:
+                rb = int(rb_raw)  # type: ignore[arg-type]
+            except (TypeError, ValueError):
+                raise ValueError(
+                    f"sleeves[{i}] rank_buffer must be 0 (off) or >= its "
+                    f"n_stocks ({n_int}), got {rb_raw!r}") from None
+        if rb != 0:
+            raise ValueError(
+                f"unsupported spec: sleeves[{i}] rank_buffer={rb} "
+                "(rank_buffer is engine-only); the checker supports sleeve "
+                "selection without a rank buffer")
+        out.append({
+            "score": score,
+            "filters": _norm_rules(s.get("filters"), f"sleeves[{i}] filters"),
+            "vetoes": _norm_rules(s.get("vetoes"), f"sleeves[{i}] vetoes"),
+            "n_stocks": n_int,
+            "weight": wt,
+            "weighting": weighting,
+            "rank_buffer": 0,
+        })
+    if abs(total - 1.0) > 1e-6:
+        raise ValueError(f"sleeve weights must sum to 1, got {total!r}")
+    return tuple(out)
+
+
 def _refuse_unless(field_name: str, value: Any, allowed: Any, why: str) -> None:
     if value != allowed:
         raise ValueError(
@@ -360,26 +517,49 @@ def parse_spec(raw: Any) -> CheckedSpec:
             f"unsupported spec keys {sorted(unknown)}: the checker refuses spec fields it "
             f"does not support (supported keys: {sorted(_SPEC_KEYS)})")
 
-    score = raw.get("score")
-    if not score:
-        raise ValueError("score must name exactly one (column, sign, weight)")
-    if len(score) != 1:
-        raise ValueError(
-            f"unsupported spec: score has {len(score)} columns; the checker supports "
-            "exactly one score column (top-N by one score)")
-    entry = score[0]
-    if not isinstance(entry, (list, tuple)) or len(entry) != 3:
-        raise ValueError(f"score entry must be (column, sign, weight), got {entry!r}")
-    col, sign, weight = str(entry[0]), entry[1], entry[2]
-    _reject_future(col, "score")
-    if isinstance(sign, bool) or int(sign) not in (1, -1) or float(sign) != int(sign):
-        raise ValueError(f"score sign for {col!r} must be +1 or -1, got {sign!r}")
-    if not (math.isfinite(float(weight)) and float(weight) > 0.0):
-        raise ValueError(f"score weight for {col!r} must be positive, got {weight!r}")
+    sleeves_norm: Optional[Tuple[Dict[str, Any], ...]] = None
+    if raw.get("sleeves") is not None:
+        if raw.get("score"):
+            raise ValueError(
+                "when sleeves is set, top-level score must be empty (); "
+                "put each sleeve's score inside its sleeve dict")
+        if raw.get("n_stocks") is not None:
+            raise ValueError(
+                "when sleeves is set, top-level n_stocks must be empty (None); "
+                "set n_stocks inside each sleeve dict")
+        if raw.get("filters"):
+            raise ValueError(
+                "when sleeves is set, top-level filters must be empty; "
+                "set filters inside each sleeve dict")
+        if raw.get("vetoes"):
+            raise ValueError(
+                "when sleeves is set, top-level vetoes must be empty; "
+                "set vetoes inside each sleeve dict")
+        sleeves_norm = _norm_sleeves(raw["sleeves"])
+        col, sign, weight = "", 1, 1.0
+        n_stocks = None
+    else:
+        score = raw.get("score")
+        if not score:
+            raise ValueError("score must name exactly one (column, sign, weight)")
+        if len(score) != 1:
+            raise ValueError(
+                f"unsupported spec: score has {len(score)} columns; the checker supports "
+                "exactly one score column (top-N by one score)")
+        entry = score[0]
+        if not isinstance(entry, (list, tuple)) or len(entry) != 3:
+            raise ValueError(f"score entry must be (column, sign, weight), got {entry!r}")
+        col, sign, weight = str(entry[0]), entry[1], entry[2]
+        _reject_future(col, "score")
+        if isinstance(sign, bool) or int(sign) not in (1, -1) or float(sign) != int(sign):
+            raise ValueError(f"score sign for {col!r} must be +1 or -1, got {sign!r}")
+        if not (math.isfinite(float(weight)) and float(weight) > 0.0):
+            raise ValueError(f"score weight for {col!r} must be positive, got {weight!r}")
 
-    n_stocks = raw.get("n_stocks", 20)
-    if isinstance(n_stocks, bool) or int(n_stocks) != n_stocks or not (15 <= int(n_stocks) <= 30):
-        raise ValueError(f"n_stocks must be 15..30, got {n_stocks!r}")
+        n_stocks = raw.get("n_stocks", 20)
+        if isinstance(n_stocks, bool) or int(n_stocks) != n_stocks or not (15 <= int(n_stocks) <= 30):
+            raise ValueError(f"n_stocks must be 15..30, got {n_stocks!r}")
+        n_stocks = int(n_stocks)
 
     phase = str(raw.get("phase", "prove"))
     if phase not in ("learn", "check", "prove"):
@@ -418,6 +598,10 @@ def parse_spec(raw: Any) -> CheckedSpec:
         raise ValueError(
             "unsupported spec: extended_warmup=True needs early-start engine data; "
             "the checker builds from the legacy starts (market 2020-09-01, indices 2019-01-01)")
+    if raw.get("corr_skip") is not None:
+        raise ValueError(
+            f"unsupported spec: corr_skip={raw.get('corr_skip')!r}; "
+            "correlation-aware selection is engine-only")
 
     return CheckedSpec(
         hypothesis=str(raw.get("hypothesis") or ""),
@@ -427,11 +611,12 @@ def parse_spec(raw: Any) -> CheckedSpec:
         score_weight=float(weight),
         filters=_norm_rules(raw.get("filters"), "filters"),
         vetoes=_norm_rules(raw.get("vetoes"), "vetoes"),
-        n_stocks=int(n_stocks),
+        n_stocks=(None if sleeves_norm is not None else int(n_stocks)),
         phase=phase,
         index_gate=_norm_index_gate(raw.get("index_gate")),
         execution=_norm_execution(raw.get("execution")),
         trial_id=(str(raw["trial_id"]) if raw.get("trial_id") else None),
+        sleeves=sleeves_norm,
     )
 
 
@@ -441,6 +626,117 @@ def canonical_json(obj: Any) -> str:
 
 def spec_sha256(spec: CheckedSpec) -> str:
     return hashlib.sha256(canonical_json(spec.to_dict()).encode("utf-8")).hexdigest()
+
+
+# Engine-hash mirror (factor_loop TrialSpec.spec_hash / locked_signature).
+# The checker refuses every non-default value for the omitted fields, so the
+# full TrialSpec-shaped payload is reconstructible from CheckedSpec plus the
+# TrialSpec defaults below. Sleeves serialise exactly as the engine does
+# (see _sleeve_to_dict), and the JSON encoding mirrors the engine's dumps
+# call byte for byte. These hashes are not written to the lock record (that
+# keeps spec_sha256 above, plus the engine_signature factor_loop lock adds);
+# they exist so tests can prove checker and engine hash the same economic
+# spec identically, for plain and sleeve specs alike.
+_V2_HASH_FIELDS = ("index_gate", "breadth_gate", "dd_brake_daily",
+                   "vol_target", "sector_cap", "tax_aware_hold")
+
+
+# The checker canonicalises gate names to upper case; the engine stores the
+# two BSE names in its own spelling, which enters its spec hash. The hash
+# payload maps them back so the mirror hashes equal the engine's (check D1).
+_ENGINE_GATE_SPELLING = {"BSE SENSEX": "BSE Sensex",
+                         "BSE 250 SMALLCAP": "BSE 250 SmallCap"}
+
+
+def _engine_gate(gate: Any) -> Any:
+    if not isinstance(gate, Mapping) or "index" not in gate:
+        return gate
+    g = dict(gate)
+    idx = g["index"]
+    if isinstance(idx, (list, tuple)):
+        g["index"] = [_ENGINE_GATE_SPELLING.get(str(x), x) for x in idx]
+    else:
+        g["index"] = _ENGINE_GATE_SPELLING.get(str(idx), idx)
+    return g
+
+
+def trial_payload(spec: CheckedSpec) -> Dict[str, Any]:
+    """Full TrialSpec-shaped dict for a supported-subset CheckedSpec."""
+    d = spec.to_dict()
+    d["index_gate"] = _engine_gate(d["index_gate"])
+    return {
+        "hypothesis": spec.hypothesis,
+        "expected": spec.expected,
+        "score": d["score"],
+        "filters": d["filters"],
+        "vetoes": d["vetoes"],
+        "n_stocks": spec.n_stocks,
+        "weighting": "equal",
+        "rank_buffer": 0,
+        "cash_rule": "none",
+        "stop_rule": None,
+        "phase": spec.phase,
+        "lock_id": None,
+        "regime_bear_scale": 0.50,
+        "regime_sma_window": 200,
+        "dd_brake_start": None,
+        "dd_brake_full": None,
+        "dd_brake_min_scale": 0.10,
+        "dd_brake_power": 1.5,
+        "index_gate": d["index_gate"],
+        "breadth_gate": None,
+        "dd_brake_daily": None,
+        "vol_target": None,
+        "sector_cap": None,
+        "tax_aware_hold": None,
+        "execution": d["execution"],
+        "extended_warmup": False,
+        "sleeves": d.get("sleeves"),
+        "corr_skip": None,
+        "trial_id": spec.trial_id,
+    }
+
+
+def _engine_hash(payload: Mapping[str, Any]) -> str:
+    blob = json.dumps(payload, sort_keys=True, default=str)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def spec_hash(spec: CheckedSpec) -> str:
+    """12-hex mirror of ``TrialSpec.spec_hash()`` for the supported subset."""
+    payload = trial_payload(spec)
+    payload.pop("trial_id", None)
+    for k in _V2_HASH_FIELDS:
+        if payload.get(k) is None:
+            payload.pop(k, None)
+    if payload.get("execution") is None:
+        payload.pop("execution", None)
+    if payload.get("sleeves") is None:
+        payload.pop("sleeves", None)
+    if not payload.get("extended_warmup"):
+        payload.pop("extended_warmup", None)
+    if payload.get("corr_skip") is None:
+        payload.pop("corr_skip", None)
+    return _engine_hash(payload)[:12]
+
+
+def locked_signature(spec: CheckedSpec) -> str:
+    """16-hex mirror of ``factor_loop.locked_signature`` (the record's
+    ``engine_signature``): economic fields only (hypothesis, expected,
+    phase, lock_id, trial_id excluded; sleeves kept, even when null)."""
+    payload = trial_payload(spec)
+    for k in ("hypothesis", "expected", "phase", "lock_id", "trial_id"):
+        payload.pop(k, None)
+    for k in _V2_HASH_FIELDS:
+        if payload.get(k) is None:
+            payload.pop(k, None)
+    if payload.get("execution") is None:
+        payload.pop("execution", None)
+    if payload.get("corr_skip") is None:
+        payload.pop("corr_skip", None)
+    if not payload.get("extended_warmup"):
+        payload.pop("extended_warmup", None)
+    return _engine_hash(payload)[:16]
 
 
 # --------------------------------------------------------------------------- #
@@ -858,13 +1154,66 @@ def _eval_rule_mask(df: pd.DataFrame, rules: Sequence[Mapping[str, Any]]) -> pd.
     return mask
 
 
+def _prepare_sleeve_signals(sleeve: Mapping[str, Any], panel: pd.DataFrame):
+    """Ranked/vetoed names per date for one sleeve's score+filters+vetoes.
+
+    The sleeve score is the percentile-rank composite over its entries
+    (signed weights folded in, exactly the ``prepare_signals`` formula
+    generalised to several entries); ranks are on the full panel, filters
+    then restrict the pool, ties break by entity_id ascending.
+    """
+    entries = list(sleeve.get("score") or ())
+    needed = [str(c) for c, _, _ in entries] \
+        + [str(r["column"]) for r in sleeve.get("filters") or ()] \
+        + [str(r["column"]) for r in sleeve.get("vetoes") or ()]
+    missing = [c for c in dict.fromkeys(needed) if c not in panel.columns]
+    if missing:
+        raise ValueError(f"panel lacks signal column(s) {missing} for this spec")
+    total = pd.Series(0.0, index=panel.index, dtype=np.float64)
+    w_sum = pd.Series(0.0, index=panel.index, dtype=np.float64)
+    for col, sign, wt in entries:
+        signed_w = float(sign) * float(wt)
+        ranks = panel.groupby("date")[str(col)].rank(pct=True)
+        ok = ranks.notna()
+        total = total.add(ranks.fillna(0.0) * signed_w, fill_value=0.0)
+        w_sum = w_sum.add(np.where(ok, abs(signed_w), 0.0), fill_value=0.0)
+    scores = total.where(w_sum > 0) / w_sum.where(w_sum > 0)
+    filt = _eval_rule_mask(panel, sleeve.get("filters") or ())
+    work = panel.assign(_score=scores, _filt=filt)
+    ranked_by_date: Dict[str, List[str]] = {}
+    veto_by_date: Dict[str, frozenset] = {}
+    for s_date, g in work.groupby("date", sort=True):
+        g = g[g["_filt"] & g["_score"].notna()]
+        if g.empty:
+            ranked_by_date[str(s_date)] = []
+            veto_by_date[str(s_date)] = frozenset()
+            continue
+        if sleeve.get("vetoes"):
+            veto_mask = _eval_rule_mask(g, sleeve.get("vetoes") or ())
+            veto_by_date[str(s_date)] = frozenset(g.loc[~veto_mask, "entity_id"].astype(str))
+        else:
+            veto_by_date[str(s_date)] = frozenset()
+        gg = g.sort_values(["_score", "entity_id"], ascending=[False, True], kind="mergesort")
+        ranked_by_date[str(s_date)] = [str(e) for e in gg["entity_id"]]
+    return ranked_by_date, veto_by_date
+
+
 def prepare_signals(spec: CheckedSpec, panel: pd.DataFrame):
     """Ranked entity lists per signal date (score desc, entity asc on ties).
 
     Ranks are percentile ranks on the full panel; filters then restrict the
     pool and vetoes are recorded per date for selection-time backfill.
     Every panel date is a key, even when its ranked list is empty.
+    Sleeve specs return one (ranked, vetoed) dict pair per sleeve instead.
     """
+    if getattr(spec, "sleeves", None) is not None:
+        ranked_list: List[Dict[str, List[str]]] = []
+        veto_list: List[Dict[str, frozenset]] = []
+        for sleeve in spec.sleeves or ():
+            r_i, v_i = _prepare_sleeve_signals(sleeve, panel)
+            ranked_list.append(r_i)
+            veto_list.append(v_i)
+        return ranked_list, veto_list
     needed = [spec.score_col] + [str(r["column"]) for r in spec.filters] \
         + [str(r["column"]) for r in spec.vetoes]
     missing = [c for c in dict.fromkeys(needed) if c not in panel.columns]
@@ -1003,6 +1352,7 @@ def run_book(spec: CheckedSpec, panel: pd.DataFrame, market: Market,
     if first_signal not in FIRST_SIGNAL_MODES:
         raise ValueError(f"first_signal must be one of {FIRST_SIGNAL_MODES}, got {first_signal!r}")
     ranked_by_date, veto_by_date = prepare_signals(spec, panel)
+    sleeve_mode = getattr(spec, "sleeves", None) is not None
     windowed = window is not None
     if windowed:
         lo, hi = str(window[0])[:10], str(window[1])[:10]
@@ -1012,7 +1362,10 @@ def run_book(spec: CheckedSpec, panel: pd.DataFrame, market: Market,
     if len(days) < 2:
         raise ValueError(f"insufficient trading days in window {lo}..{hi}: {len(days)}")
     exec_by_day: Dict[str, str] = {}
-    for s_date in sorted(ranked_by_date):
+    _signal_dates = (
+        sorted({d for rd in ranked_by_date for d in rd}) if sleeve_mode
+        else sorted(ranked_by_date))
+    for s_date in _signal_dates:
         if windowed and first_signal == "in_window" and not (lo <= str(s_date)[:10] <= hi):
             continue
         pos = bisect.bisect_right(days, s_date)
@@ -1105,6 +1458,114 @@ def run_book(spec: CheckedSpec, panel: pd.DataFrame, market: Market,
                     per_day = diag_build_fraction * adv
                     sessions_needed.append(int(math.ceil(tgt / per_day)) if per_day > 0 else 5)
         return desired
+
+    def _select_sleeves(s_date: str, open_nav: float):
+        """Merged sleeve selection for one signal (engine v4, equal only).
+
+        Each sleeve walks its own ranked stream (full scan: veto, ADV
+        >= Rs 50 lakh with 15 sessions, price >= Rs 10) and takes its first
+        ``n_stocks`` eligible names at within weight ``1/n_stocks``. A name
+        in several sleeves holds the summed ``sleeve_weight x within``
+        contributions. Below 15 unique names, fill in ranked order from the
+        largest-weight sleeve's remaining eligible candidates (that sleeve's
+        within weights rescale over the enlarged membership, so its capital
+        share is unchanged). Above 30 unique names, keep the 30 largest
+        combined raw weights (tie entity asc), drop the rest from every
+        membership, and rescale the kept raw weights to the pre-trim total.
+        The combined target is ADV-capped once per name (10% of ADV20).
+        """
+        sleeves = list(spec.sleeves or [])
+        streams: List[List[Tuple[str, float]]] = []
+        memberships: List[List[Tuple[str, float]]] = []
+        adv_by_ent: Dict[str, float] = {}
+        for i, sleeve in enumerate(sleeves):
+            vetoed_i = veto_by_date[i].get(s_date, frozenset()) \
+                if isinstance(veto_by_date, list) else frozenset()
+            ranked_i = ranked_by_date[i].get(s_date, []) \
+                if isinstance(ranked_by_date, list) else []
+            stream: List[Tuple[str, float]] = []
+            for ent in ranked_i:
+                if ent in vetoed_i:
+                    counts["vetoed"] += 1
+                    continue
+                adv = _adv_at(ent, s_date)
+                if adv is None or adv < ADV_MIN_INR:
+                    counts["adv_reject"] += 1
+                    continue
+                raw = _raw_at(ent, s_date)
+                if raw is None or raw < PENNY_PRICE_INR:
+                    counts["penny_reject"] += 1
+                    continue
+                stream.append((ent, float(adv)))
+                adv_by_ent.setdefault(ent, float(adv))
+            streams.append(stream)
+            memberships.append(list(stream[:int(sleeve["n_stocks"])]))
+
+        def _unique(mems: Sequence[Sequence[Tuple[str, float]]]) -> set:
+            return {ent for m in mems for ent, _ in m}
+
+        def _within(idx: int, mem: Sequence[Tuple[str, float]]) -> Dict[str, float]:
+            top = int(sleeves[idx]["n_stocks"])
+            n = len(mem)
+            if n == 0:
+                return {}
+            w = (1.0 / float(top)) if n <= top else (1.0 / float(n))
+            return {ent: float(w) for ent, _ in mem}
+
+        def _combined(mems):
+            combined: Dict[str, float] = {}
+            for j, sl in enumerate(sleeves):
+                for ent, w in _within(j, mems[j]).items():
+                    combined[ent] = combined.get(ent, 0.0) + float(sl["weight"]) * float(w)
+            return combined
+
+        unique = _unique(memberships)
+        if sleeves and len(unique) < 15:
+            filler_idx = 0
+            for j in range(1, len(sleeves)):
+                if float(sleeves[j]["weight"]) > float(sleeves[filler_idx]["weight"]):
+                    filler_idx = j
+            member_set = {ent for ent, _ in memberships[filler_idx]}
+            for cand in streams[filler_idx]:
+                if len(unique) >= 15:
+                    break
+                ent = cand[0]
+                if ent in unique or ent in member_set:
+                    continue
+                memberships[filler_idx].append(cand)
+                member_set.add(ent)
+                unique.add(ent)
+
+        combined = _combined(memberships)
+        if len(unique) > 30:
+            pre_total = float(sum(combined.values()))
+            keep = sorted(unique, key=lambda e: (-float(combined.get(e, 0.0)), e))[:30]
+            keep_set = set(keep)
+            memberships = [[c for c in m if c[0] in keep_set] for m in memberships]
+            combined = _combined(memberships)
+            kept_total = float(sum(combined.values()))
+            if kept_total > 0.0 and pre_total > 0.0:
+                rescale = pre_total / kept_total
+                combined = {e: float(v) * rescale for e, v in combined.items()}
+            unique = keep_set
+
+        desired2: Dict[str, float] = {}
+        if combined and open_nav > 0.0:
+            for ent in sorted(combined, key=lambda e: (-float(combined[e]), e)):
+                adv = adv_by_ent.get(ent)
+                if adv is None:
+                    continue
+                tgt = open_nav * float(combined[ent])
+                cap = ADV_CAP_FRACTION * float(adv)
+                if tgt > cap:
+                    counts["adv_capped"] += 1
+                    tgt = cap
+                if tgt > 0.0:
+                    desired2[ent] = float(tgt)
+                    per_day = diag_build_fraction * float(adv)
+                    sessions_needed.append(
+                        int(math.ceil(tgt / per_day)) if per_day > 0 else 5)
+        return desired2
 
     tax = FiscalYearTax(market.tax_rules)
     cash_at = CAPITAL_INR
@@ -1424,7 +1885,8 @@ def run_book(spec: CheckedSpec, panel: pd.DataFrame, market: Market,
             folded_changed = list(pending_changed) if pending_scale is not None else []
             pending_scale = None
             pending_changed = []
-            desired = _select(s_date, open_nav)
+            desired = _select_sleeves(s_date, open_nav) if sleeve_mode \
+                else _select(s_date, open_nav)
             if gate and open_nav > 0.0:
                 last_target_weights = {e: float(v) / float(open_nav)
                                         for e, v in desired.items()}

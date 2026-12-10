@@ -70,7 +70,7 @@ chosen by the caller, and is excluded from the hash.
 | `stop_rule` | Optional `{"pct": ...}` and/or `{"atr_mult": ...}` trailing stop (reuses `_compute_trailing_stop_dist`) |
 | `phase` | `learn`, `check`, or `prove` (one 2021-2025 path, sliced for the verdict); `live` needs `lock_id` |
 | `index_gate`, `breadth_gate`, `dd_brake_daily`, `vol_target`, `sector_cap`, `tax_aware_hold` | Engine v2 daily risk rules, all default off; see "Engine v2" below. `index_gate` takes an optional `reentry_sma_days` (int, `< sma_days`) for an asymmetric re-entry; absent/`None` is off and byte-identical. Its `index` may also be a list of 2–5 names (composite gate, see below); a single string (the default form) is unchanged |
-| `sleeves` | Engine v4 (T-292), default off (`None`): tuple of `{score, filters, vetoes, n_stocks, weight[, weighting, rank_buffer]}` dicts, weights summing to 1; when set, top-level `score` must be `()` and `n_stocks` must be `None` (top-level filters/vetoes must also be empty); see "Engine v4" below. A sleeve may instead be an event-triggered sleeve `{event, weight}` (P9c, default off); see "event-triggered sleeves" below |
+| `sleeves` | Engine v4 (T-292), default off (`None`): tuple of `{score, filters, vetoes, n_stocks, weight[, weighting, rank_buffer]}` dicts, weights summing to 1; when set, top-level `score` must be `()` and `n_stocks` must be `None` (top-level filters/vetoes must also be empty); see "Engine v4" below. A sleeve may instead be an event-triggered sleeve `{event, weight}` (P9c, default off); see "event-triggered sleeves" below. `strategy_check` recomputes score sleeves independently (equal weighting only; per-sleeve `inv_vol`/`rank_buffer`, `corr_skip` and event sleeves stay refused there); see "Independent check of sleeve books" below |
 | `corr_skip` | W3/W5 v2 engine option, default off (`None`, dropped from `spec_hash()`/`locked_signature()`): `{lookback, max_mean_corr, min_obs}` (missing keys default to 60 / 0.5 / 40); correlation-aware selection inside `_select` (and per sleeve), see "corr_skip" below |
 
 ## Money, universe and sizing
@@ -578,6 +578,66 @@ tax and unattributed holdings). A first version divided by the all-time
 peak NAV and understated the contributions about threefold; the second
 check found it (T-292).
 
+Independent check of sleeve books (`strategy_check`, 10 Dec 2026):
+the independent checker now recomputes score-sleeve specs with its own
+code (no engine imports). Supported subset: equal weighting only
+(top-level and per sleeve; a sleeve weighting of `inv_vol` or any
+non-zero `rank_buffer`, top-level or per sleeve, and any `corr_skip`
+are refused, as are `sector_cap`/breadth/dd/vol/tax-aware rules as
+before). Each sleeve ranks with its own score (several
+`(column, sign, weight)` entries percentile-composited exactly like the
+one-score path), filters and vetoes; its eligible stream applies the
+usual ADV/price tests and takes the first `n_stocks` (1..30) names at
+within weight `1/n_stocks`. Contributions `sleeve_weight x within`
+sum per name; below 15 unique names the book fills from the
+largest-weight sleeve's remaining eligible candidates (its within
+weights rescale over the enlarged membership); above 30 it keeps the
+30 largest combined raw weights (tie entity asc), drops the rest from
+every membership and rescales to the pre-trim total; the combined
+target is ADV-capped once per name, then runs through the checker's
+own daily index gate, staged 2% execution, costs and tax exactly as a
+single-score book. Top-level `score`/`n_stocks`/`filters`/`vetoes`
+must be empty when sleeves are set, sleeve weights must sum to 1
+(within 1e-6), and future-outcome columns are refused in sleeve scores,
+filters and vetoes too. Sleeves serialise in the checker record
+exactly as `TrialSpec.to_dict()` serialises them, and the checker's
+`spec_hash`/`locked_signature` mirror functions reproduce the engine's
+`TrialSpec.spec_hash()`/`locked_signature()` byte-for-byte on the
+supported subset (unit-tested for sleeve and plain specs and for all six gate indices; the checker's upper-case BSE gate names are mapped back to the engine's spelling in the hash payload, `strategy_check._engine_gate`), so
+`factor_loop lock` (checker lock plus the engine signature) and
+checker `verify`/`verify --recompute` work unchanged for sleeve specs.
+Agreement on real inputs (checker vs engine, after cost and tax):
+
+P10b / W3-0230 (`D:/RealityEngine/w3/specs/v2_p10b_single.json`:
+insider20 50% + insider10 25% + R3 10 25%, NIFTY 500/200 gate, staged;
+snapshot `truth_2026-12-11`, panel_2026-12-11, insider features
+2026-12-11 + growth_vs_price features; checker spec_hash
+`eec778b5b954`, locked signature `3df9cf35535d4e05`):
+
+| Window | Engine CAGR / Sharpe / MaxDD (beaten) | Checker CAGR / Sharpe / MaxDD (beaten) |
+|---|---|---|
+| Learn 2021-2023 | +35.0% / 1.93 / −13.8% (5/5) | +34.989% / 1.925 / −13.85% (5/5) |
+| Check 2024-2025 | +20.6% / 1.20 / −11.6% (5/5) | +20.580% / 1.197 / −11.62% (5/5) |
+| Prove 2021-2025 | +29.0% / 1.63 / −13.8% (5/5) | +28.956% / 1.627 / −13.85% (5/5) |
+
+Checker prove costs Rs 18,46,498, tax Rs 53,63,279, 4,962 trades
+(2,424 staged orders, 380 dropped buys); every cell matches the
+engine at its displayed rounding (learn Sharpe 1.9250 sits on the
+1.93 rounding boundary).
+
+W3-0191 (first spec of `D:/RealityEngine/w3/specs/v2_rebuilt_20261210.json`:
+insider10 60% + 13-source forecaster10 40%, same gate/staged; snapshot
+`truth_2026-12-10`, panel_2026-12-10, insider features 2026-12-10 +
+`forecaster_scores_13src_rebuilt_20261210`; checker spec_hash
+`b370b813cd59`, locked signature `d3757013a175e0d6`): prove engine
++34.6% / 1.79 / −19.6% vs checker +34.580% / 1.790 / −19.63% — exact
+at display rounding (checker learn +43.239% / 2.156 / −19.63%, 4/5;
+check +22.965% / 1.263 / −13.05%, 5/5). Locked v1 is byte-identical:
+`strategy_check verify D:/RealityEngine/w3/locks/v1.json --recompute`
+PASS with `numbers_sha256`
+`a9502e95f07c8fde83bef77e62530cefb57800eac368f27d666f1b9c73ec7dd8`
+before and after this change.
+
 Demo evidence (9 Dec 2026, **temp ledger only** — real
 `D:/RealityEngine/backtest_ledger/` untouched; `placebo_draws=0`;
 snapshot truth_2026-12-08, panel t260_v5 plus insider, forecaster-score
@@ -629,8 +689,8 @@ and score-sleeve specs) is unchanged: locked v1 keeps `spec_hash`
 and byte-identical NAVs (`strategy_check verify D:/RealityEngine/w3/locks/v1.json`
 PASS). `strategy_check` does **not** support event sleeves: `parse_spec`
 refuses any spec whose sleeves carry `event` with a clear
-"checker refuses event sleeves" error (score sleeves are already refused
-there as an unknown key).
+"checker refuses event sleeves" error (score sleeves are supported
+there; see "Independent check of sleeve books" above).
 
 Spec shape (pre-registered in Plan 9, `docs/research/TRIAL_SYNTHESIS.md`):
 
@@ -1172,6 +1232,13 @@ target weights, a one-sleeve spec equal to the plain spec numerically,
 hand-computed sleeve P&L attribution on the synthetic winner, and the
 `target_rev_*`/`target_pat_*` blocklist against the real
 `predictions.parquet` column list (`score_*`/`pred_*`/`naive_*` allowed);
+independent-checker sleeve hand checks — summed sleeve contributions
+with the under-15 fill on a 16-name synthetic (hand NAV, costs, tax and
+trade count), event/inv_vol/rank_buffer/corr_skip/future-column sleeve
+refusals, checker `spec_hash`/`locked_signature` equality with the
+engine for sleeve and plain specs, a sleeve lock + `verify
+--recompute` round-trip on tiny inputs, and the P10b/W3-0191 real-data
+recomputations above;
 `corr_skip` hand checks — an identical-returns candidate (correlation
 exactly 1) is skipped and the next ranked name backfills (exact held
 names, direct `_select` and full run), closes after the signal date
@@ -1191,6 +1258,7 @@ trials still get a row. Live stores under `reality_engine/data/*.db`
 are not touched; the snapshot is read-only.
 
 ## Fix log
+- 10 Dec 2026 (No-ticket, W3/W5 v2 lock): independent checker (`strategy_check`) score-sleeve support (equal-weight sleeves only; summed `sleeve_weight x within` contributions, under-15 fill from the largest sleeve, over-30 trim/rescale, one ADV cap, then its own gate/staged/cost/tax book; event/`inv_vol`/`rank_buffer`/`corr_skip` sleeves refused, as before for plain specs). Checker `spec_hash`/`locked_signature` mirror equals the engine's for sleeve and plain specs, and sleeves serialise exactly as `TrialSpec.to_dict()`, so `factor_loop lock` + checker `verify` work for sleeve specs (the v2 lock). Locked v1 byte-identical (`verify --recompute` PASS, `numbers_sha256` `a9502e95…ec7dd8` before and after). P10b/W3-0230 and W3-0191 recomputed to the engine's displayed rounding in every compared window (see "Independent check of sleeve books"). See `docs/research/STRATEGY_CHECK.md`.
 - 10 Dec 2026 (No-ticket, W3/W5 v2 engine option): optional event-sleeve `"mode": "season_batch"` for pre-registered trial P10a — ranked results-season batches (`season_days` by quarter-end month, defaults 60/45/45/45), one ranked name per company, eligibility strictly before the batch entry session, previous batch exited at the next batch entry, hold-expiry vs replacement exits counted, gate-off batch skipped; absent `mode` is the P9c first-come mode byte-identical (locked v1 hashes unchanged). See "`season_batch` mode (P10a option)" above.
 - 10 Dec 2026 (No-ticket, W3/W5 v2 engine option): `index_gate.index` may be a list of 2–5 distinct names for a daily-rebalanced equal-weight composite gate (dates with any member missing dropped, returns spanning the gap, same SMA/mode/confirm/re-entry logic and next-open timing; order stored as given). A string index is byte-identical, so locked v1 `spec_hash`/`engine_signature`/checker `spec_sha256` and NAVs are unchanged (see the composite note under Engine v2).
 - 10 Dec 2026 (No-ticket, W3/W5 v2 engine option): optional `corr_skip` correlation-aware selection (`{lookback, max_mean_corr, min_obs}`, defaults 60 / 0.5 / 40; default off, dropped from both hashes when unset, so locked v1 `spec_hash`/`engine_signature`/checker `spec_sha256` and NAVs are unchanged) — mean pairwise return correlation vs already-selected names in `_select`, sector cap first, per-sleeve application with sleeves, skip counts reported in the result (see "corr_skip" above).
@@ -1211,4 +1279,11 @@ The clean-room reimplementation (`strategy_cleanroom.py`, written from the rules
 `reality_engine/research/placebo_batch.py` runs N same-date-shuffle replications per spec from `colab/placebo_books.json` (W3-0115, W3-0169/0170/0171, W3-0180, W3-0184) and writes one parquet per book plus `placebo_summary.json`. Each replication is one `compute_placebos(draws=1, seed=...)` call on this engine's fast cost-only path (observed exec scales reused, `placebo_basis=pre_tax_cost_only`, staged execution not re-simulated in the null — same basis/caveats as the ledger placebo above), so batch p-values are the ledger placebo test with more draws. Parallel via joblib (fork shares EngineData; loky fallback), resumable per wave (existing reps skipped), no ledger or post-mortem writes, `phase="live"` and any window ending in 2026 refused. EngineData comes from a duckdb snapshot (`--snapshot`, laptop) or exported frames (`--frames-dir`: px cache + index closes + tax rules, built by `placebo_batch.export_frames`) for Colab, where the snapshot is not uploaded. Runbook: `docs/COLAB.md`.
 
 ## Locking a strategy and the one 2026 look (T-275, 10 Dec 2026)
-`python -m reality_engine.research.factor_loop lock SPEC.json --version v1 --snapshot ... --panel ... [--extra-feature ...]` runs the independent checker's lock command (`strategy_check lock`: spec hash, input file hashes, recomputed learn/check/prove numbers) and adds `engine_signature`, a hash of the spec's economic fields (text, phase, lock id and trial id are excluded), to the record `D:/RealityEngine/w3/locks/<version>.json`. The 2026 guard (`check_live_guard`) refuses a live run unless that record exists, carries an `engine_signature` equal to the live spec's, and no live look has been logged for the lock id in `D:/RealityEngine/objective/live_looks.jsonl`; a second look at 2026 needs a new locked version. `phase="live"` runs also write the usual ledger row.
+`python -m reality_engine.research.factor_loop lock SPEC.json --version v1 --snapshot ... --panel ... [--extra-feature ...]` runs the independent checker's lock command (`strategy_check lock`: spec hash, input file hashes, recomputed learn/check/prove numbers) and adds `engine_signature`, a hash of the spec's economic fields (text, phase, lock id and trial id are excluded), to the record `D:/RealityEngine/w3/locks/<version>.json`. The 2026 guard (`check_live_guard`) refuses a live run unless that record exists, carries an `engine_signature` equal to the live spec's, and no live look has been logged for the lock id in `D:/RealityEngine/objective/live_looks.jsonl`; a second look at 2026 needs a new locked version. `phase="live"` runs also write the usual ledger row. Score-sleeve specs
+lock the same way (the v2 candidate P10b/W3-0230): the checker
+recomputes the sleeve book (`spec_sha256` over its canonical spec,
+sleeves serialised exactly as in `TrialSpec.to_dict()`), and its
+`spec_hash`/`locked_signature` mirror equals the engine's for the same
+spec, so the `engine_signature` this command adds is the signature a
+checker-only computation would produce (see "Independent check of
+sleeve books").
