@@ -1029,6 +1029,9 @@ def main():
     ap.add_argument("--symbols", help="comma-separated symbols to keep (dry-run slice)")
     ap.add_argument("--date-from", help="first px date to keep (dry-run slice)")
     ap.add_argument("--date-to", help="last px date to keep (dry-run slice)")
+    ap.add_argument("--copy-sources", action="store_true",
+                    help="copy SQLite sources through Python sqlite3 (native=False) instead of DuckDB's sqlite extension; "
+                         "needed when the extension loads but breaks on a source view (EI shareholding LIKE -> ~~ pushdown, T-307)")
     args = ap.parse_args()
     if args.silo:
         if not args.out:
@@ -1046,13 +1049,13 @@ def main():
     tmp = SNAP_DIR / f"truth_{args.date}.duckdb.building"   # renamed only when complete: readers never see a half file
     tmp.unlink(missing_ok=True)
     t0 = datetime.now()
-    rep = build(tmp)
+    rep = build(tmp, native=False if args.copy_sources else None)
     if not args.prices_only:
         from reality_engine.scripts.snapshot_research_tables import add_research_tables
         con = duckdb.connect(str(tmp))
         con.execute("SET memory_limit='4GB'")
         con.execute(f"SET temp_directory='{(SNAP_DIR / 'duckdb_tmp').as_posix()}'")
-        research = add_research_tables(con)
+        research = add_research_tables(con, native=False if args.copy_sources else None)
         rep["research_tables"] = len(research)
         rep["research_count_fail"] = [r[0] for r in research if r[4] is False]
         rep["research_time_unparsed"] = [r[0] for r in research if r[7]]
