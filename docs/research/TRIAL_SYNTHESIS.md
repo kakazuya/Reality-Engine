@@ -366,3 +366,13 @@ Ranking each results season's surprises (P10a) fixed P9c's first-come fill (2024
 W2 merged 3-month smoothed scores (`40bf282f`; `score_*_smooth3` = mean of t, t-1, t-2 in `forecaster_scores_stable_truth_2026-12-11.parquet`; top-50 overlap 55% to about 71%). One counted trial: W3-0233's spec exactly, with `score_rev_4q` replaced by `score_rev_4q_smooth3`. It replaces W3-0233 in the lock queue only if, before W3-0233's 2026 look, it (a) passes both halves under the new bar and (b) beats W3-0233 on 2021-25 on CAGR and on Sharpe with a worst fall no deeper (W3-0233: +34.9% / 1.79 / -17.8%). Otherwise W3-0233 stays. The two queued lock specs (W3-0232, W3-0233) are not changed.
 
 Result (W3-0235): +42.1% / +24.3% / +34.4% (2021-23 / 2024-25 / 2021-25), Sharpe 1.80, worst fall -14.6%; passes both halves under both bars. It does **not** replace W3-0233 under the rule above: 2021-25 CAGR is 0.5 point lower (+34.4% vs +34.9%), although its Sharpe is 0.01 higher and its worst fall 3.2 points shallower. W3-0233 stays in the lock queue.
+
+### Blind 2026 runs of the two v2 locks (10 Dec 2026)
+
+| Lock | Book | 2021-25 / Sharpe / worst fall | 2026 (to 4 Dec) / Sharpe / worst fall | Indices beaten in 2026 | 2026 P&L by sleeve (Rs) |
+|---|---|---|---|---|---|
+| v1 (W3-0206) | insider top 20 | +29.9% / 1.68 / -14.2% | -9.9% / -0.93 / -14.7% | 0/5 | one sleeve |
+| v2a (W3-0236) | P10b-S: v1 50% + insider top 10 25% + stable surprise 25% | +30.8% / 1.74 / -13.5% | -11.2% / -1.11 / -16.1% | 0/5 | v1 half -4,07,562; insider top 10 -75,339; surprise -4,75,852 |
+| v2b (W3-0237) | insider top 10 60% + stable forecaster 40% | +34.9% / 1.79 / -17.8% | -5.8% / -0.47 / -13.1% | 0/5 | insider -1,05,289; forecaster -3,37,554 |
+
+2026 indices: NIFTY Smallcap 250 +9.4%, BSE 250 SmallCap +6.8%, NIFTY Midcap 150 +2.3%, BSE Sensex -0.9%, BSE IPO +33.1%. Both v2 results were recomputed independently by `strategy_check` (identical); v2a's v1 half was not blind (v1's 2026 path was known). All three locked versions lost money in 2026 while the small and mid-cap indices rose; the shared elements are the small/mid growth exposure and the NIFTY 500 200-day gate, which held cash through both 2026 rebounds. Combining the 2021-23 signal (insider) with the 2024-25 signals (surprise, forecaster) did not produce a book that survives a third regime. Next versions need evidence from more regimes (the 2016-2020 inputs in the standing note), not more combinations tested on the same two.
