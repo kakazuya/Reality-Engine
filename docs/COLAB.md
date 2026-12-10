@@ -142,7 +142,15 @@ prompt fingerprint), so the notebook needs no repo clone.
 
 ### Model choice
 
-**`Qwen/Qwen3-32B-AWQ`**, the official Qwen AWQ 4-bit build
+Reader is config (T-313 Addendum 1): preferred **`Qwen/Qwen4-35B-A3B-FP8`**
+(39.7 GB FP8 + 20.5 GB N-gram table in host RAM; vLLM ≥0.36 nightly; Hopper/
+Blackwell listed, A100 sm80 not — KV cache fp16 on sm80), fallback
+`Qwen/Qwen3-32B-AWQ`. **Probe Qwen4 first** with `colab/qwen4_probe.ipynb`
+(GPU check, load, 5 sample pages, tokens/s; thinking off via both
+`enable_thinking=false` and `reasoning_effort=none`). A model switch changes
+the fingerprint: fresh trial + grade either way.
+
+Fallback build: **`Qwen/Qwen3-32B-AWQ`**, the official Qwen AWQ 4-bit build
 (https://huggingface.co/Qwen/Qwen3-32B-AWQ): Apache-2.0 licence (commercial
 research use permitted, keep the notice), 32.8B parameters in 4-bit AWQ
 weights (about 18-20 GB), served by vLLM (`vllm>=0.8.5` per the model card).
@@ -169,16 +177,23 @@ tokens/s aggregate at batch 16 (the shared prompt head is prefix-cached).
    `python -m reality_engine.ingestion.ar_extract_vllm --export-seed-shards <dir> --seed-db D:/RealityEngine/w4_sources/ar_2010_2020.db`,
    then `rclone copy <dir> gdrive:InfoDiffusion_archive/colab/inputs/ar_text_seed`.
    Seed rows cite page 0 (page honestly unknown) and say so in their manifest.
-2. **Candidate pages (script, no model).** Keyword-scored financial pages
-   (top 6), operating/MD&A pages (top 6) and their neighbours, capped at
-   36,000 characters per document with page markers. The model never reads a
-   whole report.
-3. **Extraction (vLLM).** One prompt per document (financial lines:
-   revenue from operations, other income, total income, EBITDA only when
-   stated, finance cost, depreciation, PBT, tax expense, PAT, total equity,
-   total borrowings; standalone/consolidated and current/previous year as
-   separate rows; operating: installed capacity, production/sales volume,
-   capacity utilisation, order book, segment revenue, major raw materials).
+2. **Candidate pages (script, no model; contract v2, T-313).** Keyword-scored
+   buckets — financial (top 8), cash-flow (3), notes (4), auditor (2),
+   operating/MD&A (8) — plus neighbours of each bucket's top 2, capped at
+   52,000 characters per document with page markers. The model never reads a
+   whole report. See `docs/AR_ATOM_CONTRACT.md`.
+3. **Extraction (vLLM).** One prompt per document, contract v2 (`docs/AR_ATOM_CONTRACT.md`):
+   the v1 P&L/balance lines **plus** balance-sheet detail, cash-flow lines,
+   per-share (EPS/dividend/shares/face value), bank/NBFC and insurance sets,
+   segment detail, governance/audit text facts, related-party/contingent
+   lines and operating additions — 86 codes, plus `NEW:<words>` for printed
+   off-list facts (kept, labelled). Every row also carries `statement`,
+   `period_end_date` (+reason when unstated), `fiscal_year_end`,
+   `table_or_text`; `value_inr` is script-computed and `restated` is
+   loader-stamped (previous figure vs earlier report), never model-read.
+   The loader stamps a script-built `atom_context` table (PIT sector by ISIN,
+   close on/before `known_at`, ADV60, filing-late flag; later-delisted kept
+   in separate `uses_future=1` columns).
    `other_income`/`tax_expense` are supporting lines so the arithmetic below
    can run. Every row carries doc id, page, verbatim snippet, model
    name/version, prompt version + fingerprint, extraction `run_id` and time,
@@ -210,6 +225,15 @@ tokens/s aggregate at batch 16 (the shared prompt head is prefix-cached).
    grades R/P/W/J per `docs/grading/number_rubric.md`, recomputing the
    arithmetic and checking period, basis and unit against the page. Bar
    (>= 70% R and <= 5% W+J of 60, checkpoint-grade skill).
+3b. **RECALL check (T-313 step 5, mandatory).** The same non-author grader
+   lists every gold fact on N sampled trial pages (5-10 pages across the
+   trial docs) that the selected-page chunk delivered, and counts how many
+   the extraction actually produced. Bar: **>= 90% recall** of gold facts on
+   selected pages. Record `recall_found`/`recall_total` in the grade marker
+   (`write_grade_marker(..., recall_found=, recall_total=)`); the bulk gate
+   refuses a marker without a passing recall check. R/P/W/J alone gates
+   nothing in v2 — a reader can be precise on a narrow slice and still miss
+   whole categories (v1 measured 17.1% reachable on the 12-report test).
 4. Record a pass two ways: the notebook's marker cell writes
    `outputs/ar_extract/GRADE_PASS.json` (fingerprint, counts, reviewer,
    evidence), and on the laptop
@@ -222,15 +246,21 @@ tokens/s aggregate at batch 16 (the shared prompt head is prefix-cached).
 
 ### Time and units (planning estimate, trial replaces it)
 
-At the planning rates above and about 22,000 prompt + 5,000 completion
-characters per document: **about 8-15 minutes per 1,000 reports (about 2-3 A100
-units at ~12/hour), so priority 0 (790 reports) is roughly 6-12 minutes plus
-one model download/load per fresh runtime** (about 18-20 GB, a few minutes).
-The full 36,365 would be roughly 6-9 session-hours (about 70-110 units):
-inside the remaining budget only if nothing else runs, which is why resumable
-priority order (strategy universe first) protects the value either way. The
-notebook prints elapsed minutes per shard and an `estimate_units` projection
-from the manifests it has written.
+Contract v2 (T-313, measured on the 12-report sample): about 56,000 prompt
+characters per document at the widened 52k chunk cap, which at the planning
+rates above is **priority 0 (790) in about 4 units**, but the **full 36,365
+at roughly 177 units — over the ~120 remaining (expiring 13 Dec)**. Priority
+proposal (no silent field cuts): priority 0 all, then priority 1 (mapped)
+in worklist order until the unit meter nears the budget (~24k docs), with
+priority 2 only if units remain; the 36k-cap fallback (v1-equivalent
+selection) is quoted in `docs/AR_ATOM_CONTRACT.md` if the trial shows
+context overflow. The Qwen4 probe's measured tokens/s replaces the planning
+rates before bulk. The notebook prints elapsed minutes per shard and an
+`estimate_units` projection from the manifests it has written. Two readers:
+Ember (free) reads the same selected pages for the priority set in
+parallel; the loader matches both reads into `atoms` with a documented
+confidence score and a `review_queue` for disagreements
+(`--second-reader-dir`), never overwriting either raw read.
 
 ### Bringing results back (laptop loader)
 
@@ -459,6 +489,8 @@ notebook runs it with `--start 2010-01-01` (set `FORECASTER_START`).
 The laptop's lid stays closed, so Colab jobs are driven from the PC (Perfect_Machine): `colab-mcp` is registered there for T3 agents (`C:/Users/warri/AppData/Roaming/Python/Python314/Scripts/uvx.exe`, same pinned commit), and switched off on the laptop. The Colab tab opens in the PC's default browser, which must be signed in to the Neo Google account. Notebooks write their results to the shared Drive folder; the laptop pulls them from Drive and builds its stores. Nothing is stored on the PC's SSD.
 
 Every MCP connection opens the same Colab "scratchpad" notebook, so all drivers share one notebook and one runtime: run one Colab job at a time, and change the runtime type only between jobs. On 10 Dec a runtime switch for one job stopped another job running in the same scratchpad.
+
+**One tab only (Shivam, 10 Dec 18:20 IST).** Every `open_colab_browser_connection` call opens a NEW browser tab with its own proxy port, so a driver must not call it when Shivam already has the scratchpad open (authuser=6): reuse the live connection through the run/add/update cell tools. The editing tools (`add_code_cell`, `run_code_cell`, ...) appear only after `open_colab_browser_connection` succeeds in the driver's own MCP process, and a tab opened by an earlier connection cannot be re-attached (its proxy port no longer listens). So per job: Shivam closes old Colab tabs, the driver calls it exactly once, uses the tab it opens for the whole job, and stops on `false` without retrying. Drive mounting cannot be done through colab-mcp (the permission popup needs a click): Shivam mounts Drive once from the Files sidebar.
 
 ### Opening Colab in the Neo account (10 Dec 2026)
 

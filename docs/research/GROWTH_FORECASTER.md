@@ -310,3 +310,57 @@ Measured on the chosen (`monotone`) run itself — unsmoothed → `smooth3` (mea
 
 Smoothing the chosen scores buys top-50 overlap 0.55 → 0.71 on 2021-2023 at a small IC cost (`rev_4q` −0.016, `pat_4q` −0.004) — the same trade the grid measured on baseline. The 2026 IC rests on 1 scored month (targets realised so far); its overlap/rho use 11 month pairs. Tests: `test_smooth3_calendar_gap_and_min_months`, `test_smooth3_never_uses_future_rows`, `test_smooth3_existing_columns_unchanged_all_targets`, `test_smooth3_cli_roundtrip_preserves_columns` in `reality_engine/tests/test_forecaster_stability.py`.
 
+## Annual variant (T-314)
+
+Code map: `reality_engine/research/annual_forecaster.py` (panel builder + CLI), tests `reality_engine/tests/test_annual_forecaster.py`. Outputs: `D:/RealityEngine/forecaster/annual_2026-12-11/` (`panel_features.parquet` 419,747 rows, `predictions.parquet` 416,683 rows from 2016-01, `fit_log.parquet` 480 rows, `score_report.json`, `coverage_by_year.csv`, `fy_conflicts.csv` 145 rows).
+
+**Why:** the quarterly panel starts 2019-01 because `truth_2026-12-11` holds no quarterly results known before 2019-01-11. The annual variant rebuilds the same expanding rank forecaster on fiscal-year lines so 2016-2020 regimes (2018-19 small-cap fall) can be scored. It reuses `growth_forecaster.fit_predict_expanding`/`score_predictions` unchanged (`FIT_CUTOFF` 2026-01-01; the 10 Dec run is non-monotone -- the predeclared T-311 `MONOTONE_SIGNS` apply to the reused column names if `--monotone` is set).
+
+**Inputs.** Universe grid: month-end sessions 2015-12..2025-12, every entity with >=100 trading days in `px_daily` (snapshot, read-only) over the prior 12 months -- 5,738 entities, 812 delisted before 2026 (`is_delisted`, a reporting flag only, never a feature). FY lines (44,059 kept): (a) 4-quarter sums from snapshot `results_key` via `forecaster_targets._load_filings`/`_quarantine` (bitemporal as-of emission: an FY is emitted at the first session its 4 quarters are all public, later restatements never rewrite it; PAT is recurring PAT) and from W4 `quarterly_results` (`results_2010_2020.db`, values in crore -> INR, earliest published version per quarter); (b) T-313 AR lines via `--ar-store` (adapter reads `extracted_rows`, measures `revenue_from_operations`/`profit_after_tax`, unit-scaled to INR, only `status` in {accepted, verified}; the loader writes `unverified`, so the adapter returns nothing until rows are independently promoted; absent store -> no AR lines).
+
+**PIT rules.** `known_at` of an FY line = the session the 4th quarter became public (`factor_weights.pit_sessions`, 15:30 IST rule; naive W4 stamps read as IST). Per (entity, basis, FY, metric) the earliest public value wins; a later source differing by >2% is kept out and written to `fy_conflicts.csv` (145 rows today, mostly PAT snapshot-vs-W4). Basis is causal exactly as `forecaster_targets`: Consolidated iff >=4 Consolidated quarters are public by the month-end, else Standalone; growth/targets never mix bases and need consecutive fiscal years (keyed by actual `fy_end` date, so March/December year-ends do not collide). Features at month-end `t` see only lines with `known_at <= t` (stale if known >450 days ago). Targets: `target_*_4q` = next FY over last known FY, `*_8q` = FY+2 (PAT scaled by `max(|pat0|, 2% rev0)`); `known_date_4q/8q` = when the realising FY became public (max over metrics present, conservative); targets blank unless `known_date > t` (0 leak rows in the built panel; `fit_log` max known 2025-11-19, 0 rows >= 2026-01-01). Naive = last FY growth carried forward (8Q naive as in `forecaster_targets`). Feature columns reuse quarterly names so the quarterly feature matrix consumes them: `ttm_rev_yoy`/`ttm_pat_yoy_rec` = last FY growth, `rev_accel`/`pat_accel` = growth change (second leg also stored as `fy_rev_g2`/`fy_pat_g2`), `pat_margin_rec`/`pat_margin_chg`, `log_ttm_rev`, `mom_12_1`/`mom_6_1` (NSE adj_close, `_px_features` definitions), `size` = log mcap (`share_counts_clean` as-of period-end +60d), `ps_ratio`/`pe_ratio`/`earnings_yield_recurring` on annual sales/PAT, insider buying (`forecaster_sources` NSE helpers + price validation; NSE feed from 2015-11), `promoter_pct`/`promoter_chg_1q`/`_4q` from W4 `shp_history`, `mkt_fii_net_3m`/`mkt_dii_net_3m` trailing 91d.
+
+**Survivorship (plain statement).** The grid keeps delisted names (812 entities; 2016 grid rows: 6,893 delisted of 35,834). But today's inputs cannot fill them: pre-2021 FY lines come from W4 quarterly results (355 survivor-mapped entities, 0 delisted before 2026) plus snapshot XBRL (known from 2019-01-11, and Jun/Sep-2018 quarters are sparse, so FY2018/FY2019 lines are thin). Of 1,152 entities with a known FY revenue line by end-2020, 73 are delisted and 1,079 survive; `target_rev_4q` coverage for delisted rows is 0.000 in 2016-2019 and 0.101 in 2020 (vs 0.052-0.199 surviving). **Today's 2016-2020 run is survivor-only wherever it relies on W4 quarterly data** and must not be used as a strategy holdout until the T-313 AR store lands. Two further holes: `size` and the insider-mcap ratios need shares, and `share_counts_clean` only reaches back to late 2018 for most entities, so `cov_size` is 0.000 in 2016-2017 and 0.9% in 2018 (43.9% in 2019).
+
+**Validation first (2021-2025, annual variant vs naive; `score_predictions` rows).** Model beats naive on IC in 8/8 cells:
+
+| Period | Target | Months | Model IC | Naive IC | Model Q5 | Naive Q5 | Model Q1 | Naive Q1 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 2021-2023 | rev_4q | 36 | 0.236 | 0.013 | 66.1% | 50.9% | 63.2% | 49.9% |
+| 2021-2023 | rev_8q | 36 | 0.202 | -0.044 | 61.6% | 45.0% | 61.5% | 48.2% |
+| 2021-2023 | pat_4q | 36 | 0.384 | -0.142 | 73.9% | 40.4% | 75.7% | 35.7% |
+| 2021-2023 | pat_8q | 36 | 0.284 | -0.181 | 67.2% | 41.8% | 72.8% | 35.3% |
+| 2024-2025 | rev_4q | 24 | 0.372 | 0.187 | 73.0% | 59.7% | 73.5% | 57.8% |
+| 2024-2025 | rev_8q | 18 | 0.382 | 0.161 | 73.6% | 57.0% | 73.2% | 58.5% |
+| 2024-2025 | pat_4q | 24 | 0.395 | -0.054 | 73.2% | 47.7% | 77.9% | 41.8% |
+| 2024-2025 | pat_8q | 19 | 0.369 | -0.145 | 67.6% | 41.4% | 79.1% | 38.6% |
+
+Same-rows comparison vs the quarterly stable model (`stable_2026-12-11/predictions.parquet`, intersection rows with both targets+scores finite; each score also read against the annual FY target so the target is identical):
+
+| Period | Target | Rows | Annual score IC (vs annual target) | Quarterly score IC (vs annual target) | Quarterly score IC (vs own target) | Annual naive IC |
+|---|---|---:|---:|---:|---:|---:|
+| 2021-2023 | rev_4q | 21,653 | 0.306 | 0.410 | 0.286 | 0.038 |
+| 2021-2023 | pat_4q | 21,170 | 0.444 | 0.322 | 0.340 | -0.095 |
+| 2024-2025 | rev_4q | 25,001 | 0.381 | 0.568 | 0.429 | 0.244 |
+| 2024-2025 | pat_4q | 24,494 | 0.418 | 0.375 | 0.366 | -0.006 |
+
+Read: on revenue the annual-only inputs lose IC vs the quarterly score scored on the same annual target (-0.104 in 2021-23, -0.187 in 2024-25) -- that gap is the IC cost of annual-only inputs for revenue. On PAT the annual model beats the quarterly score against the annual target (+0.122, +0.043), because it is trained on the FY-PAT target definition itself; do not read that as annual inputs beating quarterly inputs for PAT. (Intersection subsets are the quarterly panel's larger, better-covered names; all-rows annual ICs above are lower for rev_4q.)
+
+**Coverage 2016-2020 and IC by year** (from `coverage_by_year.csv` / `score_report.json`; IC = mean monthly Spearman IC, model/naive, months with >=20 target rows):
+
+| Year | Grid rows | Delisted rows | cov rev growth | cov PAT growth | cov PAT margin | cov mom_12_1 | cov size | cov promoter% | cov target rev_4q (surv/delist) | cov target pat_4q | rev_4q IC | pat_4q IC | rev_8q IC | pat_8q IC |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 2016 | 35,834 | 6,893 | 6.8% | 6.8% | 7.6% | 49.7% | 0.0% | 43.3% | 9.0% / 0.0% | 7.3% | 0.058 / 0.107 | 0.315 / 0.027 | -0.125 / -0.059 | 0.312 / -0.070 |
+| 2017 | 36,578 | 6,100 | 7.0% | 7.1% | 7.8% | 50.5% | 0.0% | 46.3% | 7.8% / 0.0% | 6.5% | 0.104 / 0.049 | 0.356 / -0.049 | 0.043 / -0.064 | 0.255 / -0.187 |
+| 2018 | 36,508 | 4,850 | 7.0% | 7.0% | 7.5% | 52.2% | 0.9% | 48.4% | 5.5% / 0.0% | 4.8% | 0.220 / 0.286 | 0.382 / -0.056 | 0.178 / 0.082 | 0.364 / -0.182 |
+| 2019 | 35,526 | 4,103 | 5.5% | 5.5% | 6.7% | 56.2% | 43.9% | 50.9% | 5.2% / 0.0% | 4.6% | 0.223 / 0.226 | 0.326 / -0.010 | 0.239 / -0.038 | 0.233 / -0.161 |
+| 2020 | 35,100 | 3,167 | 2.9% | 2.9% | 20.7% | 57.6% | 54.9% | 51.5% | 19.9% / 10.1% | 18.0% | 0.158 / -0.065 | 0.308 / -0.126 | 0.189 / -0.160 | 0.228 / -0.166 |
+
+Early-year ICs rest on the survivor subset above (target coverage 5-9% of grid rows) and on fits trained from a few hundred rows; PAT ICs are positive every year, revenue ICs are not reliable before 2020 (rev_4q loses to naive in 2016 and 2018).
+
+**Re-run with the T-313 AR store** (unchanged code; needs no panel rebuild flag -- a full rebuild is the point once AR lines exist):
+
+    python -m reality_engine.research.annual_forecaster --ar-store D:/RealityEngine/w4_sources/ar_extract_vllm_2010_2020_<day>.db --out-dir D:/RealityEngine/forecaster/annual_2026-12-11 --workers 4
+
+`--panel-features <parquet>` reuses a built panel for the fit/scoring stage only. Verification: `REALITY_DATA_ROOT='' python -m pytest -q reality_engine/tests/test_annual_forecaster.py reality_engine/tests/test_growth_forecaster.py` (11 new tests: FY invisible before `known_at`, target blank unless `known_date > t`, delisted row kept with NaN features, causal basis switch, AR adapter absent/status/scale, >2% conflict keeps earlier, Dec year-end `fy_end`); `ssd_write_lint` 0 findings; `fit_log` 0 rows with `max_known_date >= 2026-01-01`.
+
