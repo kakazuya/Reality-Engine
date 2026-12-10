@@ -376,3 +376,20 @@ Result (W3-0235): +42.1% / +24.3% / +34.4% (2021-23 / 2024-25 / 2021-25), Sharpe
 | v2b (W3-0237) | insider top 10 60% + stable forecaster 40% | +34.9% / 1.79 / -17.8% | -5.8% / -0.47 / -13.1% | 0/5 | insider -1,05,289; forecaster -3,37,554 |
 
 2026 indices: NIFTY Smallcap 250 +9.4%, BSE 250 SmallCap +6.8%, NIFTY Midcap 150 +2.3%, BSE Sensex -0.9%, BSE IPO +33.1%. Both v2 results were recomputed independently by `strategy_check` (identical); v2a's v1 half was not blind (v1's 2026 path was known). All three locked versions lost money in 2026 while the small and mid-cap indices rose; the shared elements are the small/mid growth exposure and the NIFTY 500 200-day gate, which held cash through both 2026 rebounds. Combining the 2021-23 signal (insider) with the 2024-25 signals (surprise, forecaster) did not produce a book that survives a third regime. Next versions need evidence from more regimes (the 2016-2020 inputs in the standing note), not more combinations tested on the same two.
+
+## Gate study 2016-20 (descriptive, no trial; 10 Dec 2026)
+
+The NIFTY 500 200-day all-cash gate is the element shared by all three failed 2026 looks. Studied on the new index TRI history (`D:/RealityEngine/w3/indices/index_history_2010_2026.parquet`, `INDEX_HISTORY.md`); state at the close, traded at the next open as in the engine. It is studied here only; it is never tuned on 2026.
+
+| Episode | NIFTY 500 trough | Gate back on | Days after trough | Rise missed before re-entry: NIFTY 500 / Smallcap 250 / Midcap 150 |
+|---|---|---|---|---|
+| 2018-19 small-cap fall | 2018-10-26 | 2018-12-19 | 54 | +9.9% / +9.7% / +10.6% |
+| 2020 crash | 2020-03-23 | 2020-07-17 | 116 | +42.9% / +41.6% / +39.4% |
+| 2026 (for reference only) | 2026-03-30 | 2026-05-06 | 37 | +12.7% / +20.6% / +16.1% |
+
+Gate off on 273 of 1,096 sessions in 2016-07-29..2020-12-31, 199 in 2021-25 and 111 in 2026 (to 4 Dec). Findings:
+1. **It misses small-cap-only falls.** In 2018-19 the Smallcap 250 fell 42% (Jan 2018 to Aug 2019) while the NIFTY 500 gate stayed mostly on (its long off spell began only on 2018-09-24): a NIFTY 500 trend does not see a small-cap bear, the failure mode of v1's 2016-20 holdout (-60.6%).
+2. **It re-enters late after V-shaped bottoms.** After the 2020 crash it waited 116 days and missed about +40% across all three indices; in 2026 it missed +13% to +21%.
+3. These are properties of a slow trend filter in fast regimes; any gate change for v3 must be justified on 2016-20 and 2021-25 under the multi-regime protocol (`FACTOR_LOOP.md`), never on 2026.
+
+Next (for v3, pre-register before running): engine holdout runs need the 2016-20 indices in the snapshot `index_tri` (requested from W1) or a `factor_loop --index-history` override; then test, on 2016-20 + 2021-23 + 2024-25 together, a small/mid-segment gate (composite of Midcap 150 + Smallcap 250, already an engine option) against the NIFTY 500 gate with v1's signal and with price / delivery / NSE insider / SAST signals.
