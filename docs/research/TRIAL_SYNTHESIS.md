@@ -393,3 +393,18 @@ Gate off on 273 of 1,096 sessions in 2016-07-29..2020-12-31, 199 in 2021-25 and 
 3. These are properties of a slow trend filter in fast regimes; any gate change for v3 must be justified on 2016-20 and 2021-25 under the multi-regime protocol (`FACTOR_LOOP.md`), never on 2026.
 
 Next (for v3, pre-register before running): engine holdout runs need the 2016-20 indices in the snapshot `index_tri` (requested from W1) or a `factor_loop --index-history` override; then test, on 2016-20 + 2021-23 + 2024-25 together, a small/mid-segment gate (composite of Midcap 150 + Smallcap 250, already an engine option) against the NIFTY 500 gate with v1's signal and with price / delivery / NSE insider / SAST signals.
+
+## Plan 11 (pre-registered 10 Dec 2026 18:45 IST, before any run): v3 gate family under the multi-regime protocol
+
+Rules: `FACTOR_LOOP.md` "Multi-regime protocol for v3 and later". Signal and economics fixed to v1 (`D:/RealityEngine/w3/specs/v1_final_20261211_single.json`: `buy_to_prior_holding_3m` top 20, equal weight, staged 2% / 10 sessions); only the gate differs.
+
+| Member | Gate (`index_gate`, all_cash, confirm 1) |
+|---|---|
+| P11a | NIFTY 500, 200-day SMA (v1 as locked) |
+| P11b | composite [NIFTY MIDCAP 150, NIFTY SMALLCAP 250], 200-day SMA |
+
+Periods, all three required to pass the 10 Dec bar (CAGR and Sharpe above all five indices after cost and tax; worst fall no deeper than the shallower of Midcap 150 / Smallcap 250):
+1. Holdout 2016-07-29..2020-12-31 (`phase="holdout"`): snapshot `truth_2026-12-08`, panel `D:/RealityEngine/w3/features/minimal_panel_2015_2020.parquet`, features `insider_features_holdout_2015_2020.parquet`, indices from `--index-history D:/RealityEngine/w3/indices/index_history_2010_2026.parquet` (or the snapshot `index_tri` if W1 has ingested it first; the verdict names which). Proxies and price-only series labelled as in `INDEX_HISTORY.md`. Sub-periods 2018-01-01..2019-08-31 and 2020 reported, not bars.
+2. Learn 2021-23 and check 2024-25: snapshot `truth_2026-12-11`, panel `panel_2026-12-11`, insider features `insider_features_truth_2026-12-11.parquet`.
+
+Decision: a member is a v3 candidate only if it passes all three. If both pass, take P11a (base) unless P11b beats it on CAGR and Sharpe in both 2016-20 and 2021-23 with no deeper worst fall. If neither passes, the gate family is closed for v1's signal and the next family is price / delivery / deal / NSE insider + SAST signals on 2016-20 (fundamentals pre-2021 = survivor-only). No 2026 look unless all three pass; any 2026 look states that 2026 has been seen three times by this family. Each run counts as one trial.
