@@ -62,7 +62,7 @@ chosen by the caller, and is excluded from the hash.
 |---|---|
 | `hypothesis`, `expected` | Free text carried into the ledger and post-mortem |
 | `score` | List of `(column, sign, weight)`; percentile ranks per date, signed weights folded in exactly like `forward_backtest.compute_composite_score` |
-| `filters`, `vetoes` | `{column, op, value}` rules (`>= <= > < == != in`); filters restrict the ranked pool, vetoes drop names at selection (slots backfill) |
+| `filters`, `vetoes` | `{column, op, value}` rules (`>= <= > < == != in`); filters restrict the ranked pool, vetoes drop names at selection (slots backfill). Both are KEEP-conditions: a name stays only if it passes every rule (`eval_rule_mask`), so "veto names with an adverse event" is written `{"column": "adverse_any_6m", "op": "==", "value": false}`, not `>= 1` (that inverted form made W3-0199 and W3-0202, 10 Dec) |
 | `n_stocks` | 15 to 30 (validated) |
 | `weighting` | `equal`, or `inv_vol` capped (reuses `forward_backtest` capped inverse-vol weights) |
 | `rank_buffer` | 0 = off; else hold a name until its rank falls below this (at least `n_stocks`) |
