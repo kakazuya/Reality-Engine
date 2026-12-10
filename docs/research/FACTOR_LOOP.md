@@ -14,8 +14,12 @@ $env:PYTHONPATH = '.'
 python -m reality_engine.research.factor_loop run specs.json `
   --snapshot D:/.../truth_2026-12-08.duckdb `
   --panel D:/RealityEngine/t260_v5/forward_panel.parquet `
-  --extra-feature extra.parquet   # optional, repeatable
+  --extra-feature extra.parquet `
+  --index-history D:/RealityEngine/w3/indices/index_history_2010_2026.parquet   # optional
 ```
+
+`--index-history` is **default off** and byte-identical when absent (see
+"Index-history override" under the multi-regime protocol below).
 
 `specs.json` is a list of trial objects (or `{"specs": [...]}`). In Python:
 
@@ -166,6 +170,57 @@ Rules for any v3 candidate:
 4. **Data honesty**: fundamentals before 2021 are survivor-biased until W1 joins W4's `results_2010_2020.db` / `shp_2015_2020.db` with delisted ISINs into a truth snapshot (W2 T-314: FY coverage 3-7%, delisted coverage 0). Any 2016-20 result that uses fundamentals on today's data is labelled "survivor-only, not a pass". Price, volume, delivery, deal, corporate-action and NSE insider / SAST signals (insider from 2015-11) are usable now.
 5. **2026 is no longer fully blind for this family**: it has been looked at three times (v1, v2a, v2b). A v3 that passes 1-3 gets one 2026 run; its report states that discount, and the family-wise BH test counts all 2026 looks.
 6. **The NIFTY 500 200-day gate** (the shared element of the three 2026 failures, which held cash through both 2026 rebounds) is studied on 2016-20 only; it is never tuned on 2026.
+
+### Index-history override (`--index-history`, optional, default off)
+
+`factor_loop run --index-history <parquet>` (Python: `run_trials(...,
+index_history_path=...)` / `run_trial(...)` / `build_engine_data(...,
+index_history_path=...)`; `run_grid` forwards it) reads every index series
+the engine loads — the five FRAMEWORK indices plus NIFTY 500 (the gate) —
+from the parquet instead of the snapshot's `index_tri`. The parquet
+(`index_name, date, value, kind, source, proxy`; names `NIFTY 500`,
+`NIFTY MIDCAP 150`, `NIFTY SMALLCAP 250`, `BSE Sensex`, `BSE 250 SmallCap`,
+`BSE IPO`; shipped file
+`D:/RealityEngine/w3/indices/index_history_2010_2026.parquet`, see
+`docs/research/INDEX_HISTORY.md`) is loaded in full; the legacy warm-up
+slices downstream still apply to non-extended specs.
+
+Overlap is asserted at build time and fails loudly: on dates both sources
+cover in 2019-01-01..2026-12-04 the parquet must equal `index_tri` exactly
+(no tolerance; the parquet may fill snapshot gaps, e.g. the NIFTY
+2026-10-16..11-11 gap). Non-TRI rows, unknown/duplicate/missing series
+also raise. Default off is byte-identical: spec hashes (locked v1 keeps
+`a4f7ee96ceb7` / `e451befc97e3ff85`), ledger rows/schema and the locks
+`v1.json`/`v2a.json`/`v2b.json` are unchanged.
+
+**Holdout verdict (5 indices when covered).** For `phase="holdout"` the
+verdict counts all five indices when every one has data for the whole
+2016-07-29..2020-12-31 window (series starts on/before 2016-07-29, ends
+on/after 2020-12-31, no in-window gap over 31 days — true for the shipped
+parquet, false for legacy snapshot coverage). Otherwise the legacy rule
+stands: only BSE SENSEX and BSE IPO count (`n_indices=2`, BSE 250 SmallCap
+information only), and `n_indices` always states how many were assessed.
+Proxy rows are recorded in the verdict (`index_proxies`) and the
+post-mortem: BSE 250 SmallCap before 2017-12-01 is the stated
+`NIFTY SMALLCAP 250` proxy (1,967 rows in the shipped file), with its
+first/last proxy dates and row count.
+
+**Sub-periods (information only).** Every holdout verdict also carries
+`sub_periods` — 2018-01-01..2019-08-31 and 2020-01-01..2020-12-31, book vs
+each of the five indices (total return and worst fall) — mirrored as a
+"Holdout sub-periods (information only, not pass bars)" table in the
+post-mortem. They never count toward `n_beaten`/`passes_all_five`.
+
+**Binding the file.** When the override is used, its sha256 is recorded in
+the trial fingerprint parts (hence the ledger fingerprint and the
+`runs.jsonl` components), in the ledger row (`index_history_path`,
+`index_history_sha256` columns, added only when used), in the verdict and
+post-mortem, and — for `factor_loop lock --index-history <parquet>` — as an
+`index_history` file record sealed into the lock's `record_sha256`
+(`strategy_check verify` then also checks that file's hash/size; legacy
+locks without the field keep their exact sealed payload). Passing
+`index_history_path` together with pre-built `data` raises instead of
+being silently ignored.
 
 ## Speed and cache
 

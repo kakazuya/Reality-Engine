@@ -2518,8 +2518,13 @@ def _diff_paths(a: Any, b: Any, prefix: str = "", limit: int = 10) -> List[str]:
 
 def _record_payload(record: Mapping[str, Any]) -> Dict[str, Any]:
     """Identity fields sealed by ``record_sha256``: who the lock is
-    (lock_id, engine signature), which spec, and which input files."""
-    return {
+    (lock_id, engine signature), which spec, and which input files.
+
+    ``index_history_sha256`` is included only when the record carries an
+    ``index_history`` file entry (``factor_loop lock --index-history``), so
+    legacy locks without one keep their exact sealed payload and hash.
+    """
+    payload: Dict[str, Any] = {
         "lock_id": record.get("lock_id") or record.get("lock_version"),
         "engine_signature": record.get("engine_signature"),
         "spec_sha256": record.get("spec_sha256"),
@@ -2531,6 +2536,10 @@ def _record_payload(record: Mapping[str, Any]) -> Dict[str, Any]:
             (f or {}).get("sha256") if isinstance(f, Mapping) else None
             for f in record.get("extra_features") or []],
     }
+    ih = record.get("index_history")
+    if isinstance(ih, Mapping) and ih.get("sha256"):
+        payload["index_history_sha256"] = ih.get("sha256")
+    return payload
 
 
 def _record_sha256(record: Mapping[str, Any]) -> str:
@@ -2629,6 +2638,8 @@ def verify_lock(lock_path: Path, recompute: bool = False) -> Dict[str, Any]:
     _check_file("panel", record.get("panel"))
     for i, frec in enumerate(record.get("extra_features") or []):
         _check_file(f"extra_feature[{i}]", frec)
+    if record.get("index_history") is not None:
+        _check_file("index_history", record.get("index_history"))
     stored_spec = record.get("spec") or {}
     try:
         reparsed = parse_spec(stored_spec)
