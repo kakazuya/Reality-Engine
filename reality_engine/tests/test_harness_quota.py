@@ -63,11 +63,12 @@ def test_fixed_order_in_the_claude_first_window(tmp_path):
     _cache(tmp_path, "antigravity", [_w("gemini-5h", 60)], checked=old)
     _cache(tmp_path, "antigravity_neo", [_w("gemini-5h", 0)])
     _cache(tmp_path, "opencode", [_w("go_rolling", 0)])
-    assert hq.choose(tmp_path, NOW, later)["pick"]["instanceId"] == "antigravity"  # before Neo, old reading used
+    # reserved_lanes={} keeps this fixed-order logic test independent of the T-317 reservation (NOW is before it).
+    assert hq.choose(tmp_path, NOW, later, reserved_lanes={})["pick"]["instanceId"] == "antigravity"  # before Neo, old reading used
     _cache(tmp_path, "antigravity", [_w("gemini-5h", 100)])
-    assert hq.choose(tmp_path, NOW, later)["pick"]["instanceId"] == "antigravity_neo"
+    assert hq.choose(tmp_path, NOW, later, reserved_lanes={})["pick"]["instanceId"] == "antigravity_neo"
     _cache(tmp_path, "antigravity_neo", [_w("gemini-5h", 100)])
-    pick = hq.choose(tmp_path, NOW, later)["pick"]
+    pick = hq.choose(tmp_path, NOW, later, reserved_lanes={})["pick"]
     assert pick["instanceId"] == "opencode" and pick["options"] == {"variant": "max"}
     assert hq.choose(tmp_path, later, later)["pick"] is None  # after the window OpenCode is not used
 
@@ -144,3 +145,91 @@ def test_weekly_per_window_is_measured_from_the_log(tmp_path):
     hq.append_log(log, [{**rows[0], "model": "m"}], [])
     hq.append_log(log, [{**rows[0], "model": "m"}], hq._read_log(log))
     assert len(hq._read_log(log)) == 1
+
+
+RESERVED_UNTIL = dt.datetime(2026, 12, 12, 21, 52, 13, tzinfo=dt.timezone.utc)  # 13 Dec 03:22 IST, T-317
+
+
+def _is_neo_hydrogen(row):
+    return bool(row) and row.get("instanceId") == "antigravity_neo" and row.get("model") == "gemini-4-hydrogen"
+
+
+def test_reserved_lane_is_never_a_worker_or_verifier_pick_before_its_time(tmp_path):
+    before = RESERVED_UNTIL - dt.timedelta(hours=1)
+    checked = "2026-12-12T20:30:00Z"
+    _cache(tmp_path, "claudeAgent", [_w("five_hour", 90, "2026-12-13T00:00:00Z"),
+                                     _w("seven_day", 90, "2026-12-20T00:00:00Z")], checked=checked)
+    _cache(tmp_path, "antigravity", [_w("gemini-5h", 50, "2026-12-13T00:00:00Z"),
+                                     _w("gemini-weekly", 50, "2026-12-20T00:00:00Z")], checked=checked)
+    _cache(tmp_path, "antigravity_neo", [_w("gemini-5h", 0, "2026-12-13T00:00:00Z"),
+                                         _w("gemini-weekly", 10, "2026-12-20T00:00:00Z")], checked=checked)
+    assert hq.RESERVED_LANES["neo_hydrogen"][0] == RESERVED_UNTIL
+    # Most-quota mode: Neo (90% left, its tightest window) would win, but the reservation holds it back.
+    out = hq.choose(tmp_path, before, claude_first_until=None)
+    assert out["pick"]["instanceId"] == "antigravity" and not _is_neo_hydrogen(out["pick"])
+    assert not _is_neo_hydrogen(out["maker"]) and not _is_neo_hydrogen(out["new_thread"])
+    assert not any(_is_neo_hydrogen(l) for l in out.get("task_chain", []) + out.get("ember_chain", []))
+    neo_row = next(r for r in out["all"] if r["instanceId"] == "antigravity_neo")
+    assert neo_row["left"] == 90.0  # quota still read, only the pick is held
+    assert neo_row["reserved_until"] == RESERVED_UNTIL.isoformat()
+    assert next(r for r in out["all"] if r["instanceId"] == "antigravity")["reserved_until"] is None
+    # Claude-first mode: Neo is skipped as reserved, so the pick falls through to OpenCode Go.
+    _cache(tmp_path, "opencode", [_w("go_rolling", 0, "2026-12-13T00:00:00Z")], checked=checked)
+    _cache(tmp_path, "claudeAgent", [_w("five_hour", 100, "2026-12-13T00:00:00Z"),
+                                     _w("seven_day", 100, "2026-12-20T00:00:00Z")], checked=checked)
+    _cache(tmp_path, "antigravity", [_w("gemini-5h", 100, "2026-12-13T00:00:00Z"),
+                                     _w("gemini-weekly", 100, "2026-12-20T00:00:00Z")], checked=checked)
+    out = hq.choose(tmp_path, before, claude_first_until=RESERVED_UNTIL + dt.timedelta(days=1))
+    assert out["pick"]["instanceId"] == "opencode" and "antigravity_neo reserved" in out["note"]
+    assert not _is_neo_hydrogen(out["maker"])
+    # At the reserved-until time the lane is pickable again (used-up caches refreshed; OpenCode off so maker = pick).
+    (tmp_path / "opencode.json").unlink()
+    _cache(tmp_path, "antigravity", [_w("gemini-5h", 50, "2026-12-13T00:00:00Z"),
+                                     _w("gemini-weekly", 50, "2026-12-20T00:00:00Z")], checked=checked)
+    out = hq.choose(tmp_path, RESERVED_UNTIL, claude_first_until=None)
+    assert _is_neo_hydrogen(out["pick"]) and _is_neo_hydrogen(out["maker"])
+    assert next(r for r in out["all"] if r["instanceId"] == "antigravity_neo")["reserved_until"] is None
+
+
+def test_reserved_lane_is_never_the_orchestrator_before_its_time(tmp_path):
+    before = RESERVED_UNTIL - dt.timedelta(hours=1)
+    checked = "2026-12-12T20:30:00Z"
+    _cache(tmp_path, "claudeAgent", [_w("five_hour", 50, "2026-12-13T00:00:00Z"),
+                                     _w("seven_day", 50, "2026-12-20T00:00:00Z")], checked=checked)
+    _cache(tmp_path, "antigravity", [_w("gemini-5h", 100, "2026-12-13T00:00:00Z"),
+                                     _w("gemini-weekly", 50, "2026-12-20T00:00:00Z")], checked=checked)
+    _cache(tmp_path, "antigravity_neo", [_w("gemini-5h", 0, "2026-12-13T00:00:00Z"),
+                                         _w("gemini-weekly", 10, "2026-12-20T00:00:00Z"),
+                                         {"id": "3p-5h", "usedPercent": 100, "resetsAt": "2026-12-13T00:00:00Z"},
+                                         {"id": "3p-weekly", "usedPercent": 50, "resetsAt": "2026-12-20T00:00:00Z"}],
+           checked=checked)
+    # Neo would be the only eligible lane, but it is reserved: no orchestrator, reservation reported in lanes.
+    out = hq.orchestrator_budget(tmp_path, before)
+    lanes = {l["lane"]: l for l in out["lanes"]}
+    assert set(lanes) == {"claude", "sv_hydrogen", "neo_hydrogen", "neo_claude"}  # readings kept for every lane
+    assert lanes["neo_hydrogen"]["allowance"] >= 15 and lanes["neo_hydrogen"]["week_used"] == 10
+    assert lanes["neo_hydrogen"]["reserved_until"] == RESERVED_UNTIL.isoformat()
+    assert lanes["neo_claude"]["reserved_until"] is None  # same instance, different lane: not reserved
+    assert out["orchestrator"] is None and "reserved: neo_hydrogen" in out["orchestrator_note"]
+    assert [r["lane"] for r in hq.lane_readings(tmp_path, before) if r["lane"] == "neo_hydrogen"]
+    # At the reserved-until time Neo is pickable again and wins on allowance.
+    out = hq.orchestrator_budget(tmp_path, RESERVED_UNTIL)
+    lanes = {l["lane"]: l for l in out["lanes"]}
+    assert lanes["neo_hydrogen"]["reserved_until"] is None
+    assert out["orchestrator"]["lane"] == "neo_hydrogen"
+
+
+def test_neo_claude_lane_stays_pickable_while_neo_hydrogen_is_reserved(tmp_path):
+    before = RESERVED_UNTIL - dt.timedelta(hours=1)
+    checked = "2026-12-12T20:30:00Z"
+    _cache(tmp_path, "claudeAgent", [_w("five_hour", 100, "2026-12-13T00:00:00Z"),
+                                     _w("seven_day", 100, "2026-12-20T00:00:00Z")], checked=checked)
+    _cache(tmp_path, "antigravity", [_w("gemini-5h", 100, "2026-12-13T00:00:00Z"),
+                                     _w("gemini-weekly", 100, "2026-12-20T00:00:00Z")], checked=checked)
+    _cache(tmp_path, "antigravity_neo", [_w("gemini-5h", 0, "2026-12-13T00:00:00Z"),
+                                         _w("gemini-weekly", 0, "2026-12-13T00:00:00Z"),
+                                         {"id": "3p-5h", "usedPercent": 0, "resetsAt": "2026-12-13T00:00:00Z"},
+                                         {"id": "3p-weekly", "usedPercent": 0, "resetsAt": "2026-12-13T00:00:00Z"}],
+           checked=checked)
+    out = hq.orchestrator_budget(tmp_path, before)
+    assert out["orchestrator"]["lane"] == "neo_claude"
