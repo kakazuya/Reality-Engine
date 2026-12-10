@@ -17,7 +17,8 @@ from pathlib import Path
 
 import pytest
 
-from reality_engine.scripts.merge_main import MainLock, parse_list, resolve_lock_path
+from reality_engine.scripts.merge_main import (MainLock, normalize_carry, parse_list,
+                                               resolve_lock_path)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -221,6 +222,107 @@ def test_dry_run_changes_nothing(main_repo: Path, tmp_path: Path):
     assert not (tmp_path / "flags" / "docs_dirty.flag").exists()
 
 
+def test_carried_dirty_state_is_committed_in_merge(main_repo: Path, tmp_path: Path):
+    state = main_repo / "tasks" / "STATE.md"
+    state.parent.mkdir()
+    state.write_text("state v1\n", encoding="utf-8")
+    git(main_repo, "add", "-A")
+    git(main_repo, "commit", "-m", "state v1")
+    before = head_sha(main_repo)
+    state.write_text("state v2 by the merger\n", encoding="utf-8")
+    done = run_merge(main_repo, tmp_path, extra=("--carry", "tasks/STATE.md"))
+    assert done.returncode == 0, done.stderr
+    payload = summary_of(done)
+    assert payload["status"] == "merged"
+    assert payload["sha"] == head_sha(main_repo) != before
+    assert git(main_repo, "show", "HEAD:tasks/STATE.md").stdout == "state v2 by the merger\n"
+    assert state.read_text(encoding="utf-8") == "state v2 by the merger\n"
+    assert (main_repo / "feature.txt").read_text(encoding="utf-8") == "feature\n"
+    assert git(main_repo, "status", "--porcelain").stdout.strip() == ""
+    flag = tmp_path / "flags" / "docs_dirty.flag"
+    assert json.loads(flag.read_text(encoding="utf-8"))["sha"] == payload["sha"]
+
+
+def test_clean_carried_file_merges(main_repo: Path, tmp_path: Path):
+    done = run_merge(main_repo, tmp_path, extra=("--carry", "keep.txt"))
+    assert done.returncode == 0, done.stderr
+    assert summary_of(done)["status"] == "merged"
+    assert (main_repo / "keep.txt").read_text(encoding="utf-8") == "keep\n"
+    assert git(main_repo, "status", "--porcelain").stdout.strip() == ""
+
+
+def test_other_dirty_file_still_refuses_with_carry(main_repo: Path, tmp_path: Path):
+    before = head_sha(main_repo)
+    (main_repo / "keep.txt").write_text("carried edit\n", encoding="utf-8")
+    (main_repo / "base.txt").write_text("not carried\n", encoding="utf-8")
+    done = run_merge(main_repo, tmp_path, extra=("--carry", "keep.txt"))
+    assert done.returncode == 1
+    payload = summary_of(done)
+    assert payload["status"] == "refused"
+    assert "dirty" in payload["reason"]
+    assert "base.txt" in payload["reason"]
+    assert head_sha(main_repo) == before
+    assert (main_repo / "keep.txt").read_text(encoding="utf-8") == "carried edit\n"
+    assert (main_repo / "base.txt").read_text(encoding="utf-8") == "not carried\n"
+    assert not (main_repo / "feature.txt").exists()
+
+
+def test_branch_touching_carried_file_refused(main_repo: Path, tmp_path: Path):
+    before = head_sha(main_repo)
+    (main_repo / "base.txt").write_text("merger edit\n", encoding="utf-8")
+    done = run_merge(main_repo, tmp_path, extra=("--carry", "base.txt"))
+    assert done.returncode == 1
+    payload = summary_of(done)
+    assert payload["status"] == "refused"
+    assert "carried" in payload["reason"]
+    assert "base.txt" in payload["reason"]
+    assert head_sha(main_repo) == before
+    assert (main_repo / "base.txt").read_text(encoding="utf-8") == "merger edit\n"
+    assert not (main_repo / "feature.txt").exists()
+    assert not (tmp_path / "flags" / "docs_dirty.flag").exists()
+
+
+def test_failing_test_cmd_aborts_and_carried_edit_survives(main_repo: Path, tmp_path: Path):
+    before = head_sha(main_repo)
+    (main_repo / "keep.txt").write_text("carried edit\n", encoding="utf-8")
+    fail_cmd = write_script(tmp_path, "fail.py", "import sys\nsys.exit(7)\n")
+    done = run_merge(main_repo, tmp_path, extra=("--carry", "keep.txt", "--test-cmd", fail_cmd))
+    assert done.returncode == 1, done.stderr
+    payload = summary_of(done)
+    assert payload["tests"] == "failed"
+    assert payload["sha"] == ""
+    assert head_sha(main_repo) == before
+    assert (main_repo / "keep.txt").read_text(encoding="utf-8") == "carried edit\n"
+    assert git(main_repo, "status", "--porcelain").stdout.strip() == "M keep.txt"
+    assert git(main_repo, "diff", "--cached", "--name-only").stdout.strip() == ""
+    assert not (main_repo / ".git" / "MERGE_HEAD").exists()
+    assert not (main_repo / "feature.txt").exists()
+    assert not (tmp_path / "flags" / "docs_dirty.flag").exists()
+
+
+def test_dry_run_with_carried_dirty_file_changes_nothing(main_repo: Path, tmp_path: Path):
+    before = head_sha(main_repo)
+    (main_repo / "keep.txt").write_text("carried edit\n", encoding="utf-8")
+    done = run_merge(main_repo, tmp_path, extra=("--carry", "keep.txt", "--dry-run"))
+    assert done.returncode == 0, done.stderr
+    assert summary_of(done)["status"] == "dry_run"
+    assert head_sha(main_repo) == before
+    assert (main_repo / "keep.txt").read_text(encoding="utf-8") == "carried edit\n"
+    assert not (main_repo / "feature.txt").exists()
+    assert not (tmp_path / "flags" / "docs_dirty.flag").exists()
+
+
+def test_untracked_carried_file_refused(main_repo: Path, tmp_path: Path):
+    before = head_sha(main_repo)
+    (main_repo / "newfile.txt").write_text("untracked\n", encoding="utf-8")
+    done = run_merge(main_repo, tmp_path, extra=("--carry", "newfile.txt"))
+    assert done.returncode == 1
+    payload = summary_of(done)
+    assert payload["status"] == "refused"
+    assert "not tracked" in payload["reason"]
+    assert head_sha(main_repo) == before
+
+
 def add_bare_origin(main_repo: Path, tmp_path: Path) -> Path:
     origin = tmp_path / "origin.git"
     done = subprocess.run(["git", "init", "--bare", "-q", "-b", "main", str(origin)],
@@ -277,3 +379,9 @@ def test_parse_list():
     assert parse_list(None) == []
     assert parse_list("") == []
     assert parse_list("a.py, b.py,,c.py") == ["a.py", "b.py", "c.py"]
+
+
+def test_normalize_carry():
+    assert normalize_carry([]) == []
+    assert normalize_carry(["tasks\\STATE.md", "./tasks/STATE.md", "keep.txt", ""]) == \
+        ["tasks/STATE.md", "keep.txt"]
