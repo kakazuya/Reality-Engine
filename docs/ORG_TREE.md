@@ -30,7 +30,7 @@ Tickets and standing rules matter more than code tests: each was raised after a 
 ## Pieces and where they are documented
 | Piece | Ticket | Page | Status (11 Dec) |
 |---|---|---|---|
-| Locked merge gate `merge_main.py` | T-317 | `docs/ops/merge_main.md` | merged 7811cca4; `--carry` for STATE.md in progress |
+| Locked merge gate `merge_main.py` | T-317 | `docs/ops/merge_main.md` | merged 7811cca4 + `--carry` |
 | Detached job runner `run_detached.py` | T-317 | `docs/ops/run_detached.md` | merged 85d0ba5e; FAILED live test (killed at Muse session end); Task Scheduler launcher in progress |
 | Zero-token watchdog `tree_watch.py` (replaces the 55-min heartbeat, paused 11 Dec 03:25 IST) | T-318, T-320 | `docs/ops/tree_watch.md` | merged (dry-run; not yet scheduled) |
 | Neon quota reservation in `harness_quota.py` | T-317 | `docs/HEARTBEAT_MANAGER.md` | merged 39b0b1e5 |

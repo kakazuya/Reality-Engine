@@ -8,7 +8,7 @@ operation so two merges can never interleave.
     python -m reality_engine.scripts.merge_main --repo <main checkout> \\
         --branch <branch> --message "<merge message>" \\
         [--allowed-files <glob,glob>] [--locked-tests <path,path>] \\
-        [--test-cmd "<cmd>"] [--push] [--dry-run] \\
+        [--carry <path>]... [--test-cmd "<cmd>"] [--push] [--dry-run] \\
         [--lock-path <path>] [--lock-timeout <seconds>] [--flag-path <path>]
 
 Exit codes: 0 merged (or dry-run checks passed), 1 refused or failed (nothing
@@ -162,6 +162,35 @@ def parse_list(value: str | None) -> list[str]:
     return [item.strip() for item in value.split(",") if item.strip()]
 
 
+def normalize_path(path: str) -> str:
+    """A repo-relative path the way git reports it: forward slashes, no leading ./"""
+    out = posix(path.strip())
+    while out.startswith("./"):
+        out = out[2:]
+    return out.rstrip("/")
+
+
+def normalize_carry(paths: list[str] | tuple[str, ...]) -> list[str]:
+    """Carried paths, normalized and de-duplicated, order preserved."""
+    out: list[str] = []
+    for item in paths:
+        norm = normalize_path(item or "")
+        if norm and norm not in out:
+            out.append(norm)
+    return out
+
+
+def dirty_path_of(line: str) -> str:
+    """The path in one `git status --porcelain` line (renames report the new path)."""
+    field = line[3:] if len(line) > 3 else line.strip()
+    if " -> " in field:
+        field = field.rsplit(" -> ", 1)[-1]
+    field = field.strip()
+    if len(field) >= 2 and field.startswith('"') and field.endswith('"'):
+        field = field[1:-1]
+    return normalize_path(field)
+
+
 def branch_diff_files(repo: Path, branch: str) -> list[str]:
     """Files the branch changes relative to its merge base with main (three-dot diff)."""
     done = run_git(repo, "diff", "--name-only", f"main...{branch}")
@@ -174,8 +203,17 @@ class MergeRefusal(Exception):
     """A check refused the merge; nothing has been changed."""
 
 
-def check_refusals(repo: Path, branch: str, allowed: list[str], locked: list[str]) -> list[str]:
-    """Run every refusal check. Returns the branch's changed files or raises MergeRefusal."""
+def check_refusals(repo: Path, branch: str, allowed: list[str], locked: list[str],
+                   carried: list[str] | tuple[str, ...] = ()) -> list[str]:
+    """Run every refusal check. Returns the branch's changed files or raises MergeRefusal.
+
+    ``carried`` names tracked files whose dirty working-tree edits may pass
+    through the merge (they are staged in the merge commit); every other dirty
+    tracked file still refuses, and a branch that changes a carried file
+    refuses too.
+    """
+    carry = normalize_carry(carried)
+    carry_set = set(carry)
     if not repo.is_dir():
         raise MergeRefusal(f"repo not found: {repo}")
     probe = run_git(repo, "rev-parse", "--git-dir")
@@ -190,16 +228,33 @@ def check_refusals(repo: Path, branch: str, allowed: list[str], locked: list[str
         merge_head = repo / merge_head
     if merge_head.exists():
         raise MergeRefusal("a merge is already in progress (.git/MERGE_HEAD exists); refusing")
-    dirty = run_git(repo, "status", "--porcelain", "--untracked-files=no").stdout.strip()
-    if dirty:
-        first = dirty.splitlines()[0][:120]
-        raise MergeRefusal(f"tracked files are dirty (first: {first}); commit or stash them first")
+    for path in carry:
+        probe = run_git(repo, "ls-files", "--error-unmatch", "--", path)
+        if probe.returncode:
+            raise MergeRefusal(f"carried file is not tracked: {path}; "
+                               "--carry only accepts tracked files")
+    # Never strip() the whole output: it eats the leading status column of the
+    # first line (" M path" -> "M path") and corrupts that path.
+    dirty_lines = [line for line in
+                   run_git(repo, "status", "--porcelain", "--untracked-files=no")
+                   .stdout.splitlines() if line.strip()]
+    if dirty_lines:
+        offending = [line for line in dirty_lines if dirty_path_of(line) not in carry_set]
+        if offending:
+            first = offending[0][:120]
+            raise MergeRefusal(f"tracked files are dirty (first: {first}); "
+                               "commit or stash them first")
     resolved = run_git(repo, "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}")
     if resolved.returncode:
         raise MergeRefusal(f"branch not found: {branch}")
     files = branch_diff_files(repo, branch)
     if not files:
         raise MergeRefusal(f"branch {branch} has no changes against main; nothing to merge")
+    overlap = [f for f in files if f in carry_set]
+    if overlap:
+        raise MergeRefusal("branch changes carried file(s): "
+                           + ", ".join(sorted(set(overlap)))
+                           + "; refusing (the carried edits would be overwritten)")
     if allowed:
         offending = [f for f in files
                      if not any(fnmatch.fnmatch(f, posix(pat)) for pat in allowed)]
@@ -216,6 +271,47 @@ def check_refusals(repo: Path, branch: str, allowed: list[str], locked: list[str
 
 def abort_merge(repo: Path) -> None:
     run_git(repo, "merge", "--abort")
+
+
+def save_carried(repo: Path, carried: list[str]) -> tuple[Path | None, dict[str, Path | None]]:
+    """Copy each carried file's working-tree content aside before the merge starts.
+
+    Returns (scratch dir, carried path -> copy path, or None when the file was
+    missing from the working tree). Copies live outside the repo so the merge
+    and its abort can never reach them.
+    """
+    if not carried:
+        return None, {}
+    scratch = Path(tempfile.mkdtemp(prefix="merge_main_carry_"))
+    saved: dict[str, Path | None] = {}
+    for index, rel in enumerate(carried):
+        source = repo / rel
+        if source.is_file():
+            backup = scratch / f"{index}.bak"
+            shutil.copy2(source, backup)
+            saved[rel] = backup
+        else:
+            saved[rel] = None
+    return scratch, saved
+
+
+def restore_carried(repo: Path, saved: dict[str, Path | None]) -> None:
+    """Put carried files back to their pre-merge working-tree content after an abort."""
+    for rel, backup in saved.items():
+        target = repo / rel
+        if backup is None:
+            try:
+                target.unlink()
+            except FileNotFoundError:
+                pass
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(backup, target)
+
+
+def discard_saved(scratch: Path | None) -> None:
+    if scratch is not None:
+        shutil.rmtree(scratch, ignore_errors=True)
 
 
 def touch_flag(flag_path: Path, branch: str, sha: str) -> None:
@@ -276,6 +372,10 @@ def build_parser() -> argparse.ArgumentParser:
                         help="comma-separated globs; refuse when the branch touches any other file")
     parser.add_argument("--locked-tests", default=None,
                         help="comma-separated paths the branch must not modify")
+    parser.add_argument("--carry", action="append", default=None, metavar="PATH",
+                        help="tracked file whose dirty edit is carried through the merge and "
+                             "staged in the merge commit (repeatable), e.g. tasks/STATE.md; "
+                             "refuses when the branch also changes it")
     parser.add_argument("--test-cmd", default=None,
                         help="command run on the merged tree before committing")
     parser.add_argument("--push", action="store_true", help="push main after a clean push_scan")
@@ -296,6 +396,7 @@ def main(argv: list[str] | None = None) -> int:
     repo = Path(args.repo).expanduser()
     allowed = parse_list(args.allowed_files)
     locked = parse_list(args.locked_tests)
+    carried = normalize_carry(args.carry or [])
     lock_path = resolve_lock_path(args.lock_path)
     flag_path = resolve_flag_path(args.flag_path)
     lock = MainLock(lock_path, args.lock_timeout, args.branch)
@@ -307,15 +408,15 @@ def main(argv: list[str] | None = None) -> int:
                      dry_run=args.dry_run, holder=holder, lock=str(lock_path)))
         return 3
     try:
-        return _locked_merge(args, repo, allowed, locked, flag_path)
+        return _locked_merge(args, repo, allowed, locked, flag_path, carried)
     finally:
         lock.release()
 
 
 def _locked_merge(args, repo: Path, allowed: list[str], locked: list[str],
-                  flag_path: Path) -> int:
+                  flag_path: Path, carried: list[str]) -> int:
     try:
-        files = check_refusals(repo, args.branch, allowed, locked)
+        files = check_refusals(repo, args.branch, allowed, locked, carried)
     except MergeRefusal as refusal:
         print(f"merge_main: refusing: {refusal}", file=sys.stderr)
         emit(summary("refused", args.branch, "", [], "skipped", False,
@@ -324,39 +425,58 @@ def _locked_merge(args, repo: Path, allowed: list[str], locked: list[str],
     if args.dry_run:
         emit(summary("dry_run", args.branch, "", files, "skipped", False, dry_run=True))
         return 0
-    merge = run_git(repo, "merge", "--no-ff", "--no-commit", args.branch)
-    if merge.returncode:
-        abort_merge(repo)
-        detail = (merge.stderr + merge.stdout).strip()[:400]
-        print(f"merge_main: merge failed, aborted: {detail}", file=sys.stderr)
-        emit(summary("merge_failed", args.branch, "", files, "skipped", False,
-                     reason=detail))
-        return 1
+    carry_dir, saved = save_carried(repo, carried)
     tests = "skipped"
-    scratch: Path | None = None
-    if args.test_cmd:
-        scratch = Path(tempfile.mkdtemp(prefix="merge_main_tests_"))
-        env = dict(os.environ)
-        env["REALITY_DATA_ROOT"] = str(scratch)
-        env["REALITY_ENGINE_DATA_DIR"] = str(scratch)
-        print(f"merge_main: running test-cmd with REALITY_DATA_ROOT={scratch}", file=sys.stderr)
-        ran = subprocess.run(args.test_cmd, shell=True, cwd=str(repo), env=env)
-        shutil.rmtree(scratch, ignore_errors=True)
-        tests = "passed" if ran.returncode == 0 else "failed"
-        if ran.returncode:
+    try:
+        merge = run_git(repo, "merge", "--no-ff", "--no-commit", args.branch)
+        if merge.returncode:
             abort_merge(repo)
-            print("merge_main: test-cmd failed, merge aborted", file=sys.stderr)
-            emit(summary("refused", args.branch, "", files, "failed", False,
-                         reason=f"test-cmd exited {ran.returncode}; merge aborted"))
+            restore_carried(repo, saved)
+            detail = (merge.stderr + merge.stdout).strip()[:400]
+            print(f"merge_main: merge failed, aborted: {detail}", file=sys.stderr)
+            emit(summary("merge_failed", args.branch, "", files, "skipped", False,
+                         reason=detail))
             return 1
-    commit = run_git(repo, "commit", "-m", args.message)
-    if commit.returncode:
-        abort_merge(repo)
-        detail = (commit.stderr + commit.stdout).strip()[:400]
-        print(f"merge_main: commit failed (hooks run normally), merge aborted: {detail}",
-              file=sys.stderr)
-        emit(summary("commit_failed", args.branch, "", files, tests, False, reason=detail))
-        return 1
+        scratch: Path | None = None
+        if args.test_cmd:
+            scratch = Path(tempfile.mkdtemp(prefix="merge_main_tests_"))
+            env = dict(os.environ)
+            env["REALITY_DATA_ROOT"] = str(scratch)
+            env["REALITY_ENGINE_DATA_DIR"] = str(scratch)
+            print(f"merge_main: running test-cmd with REALITY_DATA_ROOT={scratch}",
+                  file=sys.stderr)
+            ran = subprocess.run(args.test_cmd, shell=True, cwd=str(repo), env=env)
+            shutil.rmtree(scratch, ignore_errors=True)
+            tests = "passed" if ran.returncode == 0 else "failed"
+            if ran.returncode:
+                abort_merge(repo)
+                restore_carried(repo, saved)
+                print("merge_main: test-cmd failed, merge aborted", file=sys.stderr)
+                emit(summary("refused", args.branch, "", files, "failed", False,
+                             reason=f"test-cmd exited {ran.returncode}; merge aborted"))
+                return 1
+        if carried:
+            staged = run_git(repo, "add", "--", *carried)
+            if staged.returncode:
+                abort_merge(repo)
+                restore_carried(repo, saved)
+                detail = (staged.stderr + staged.stdout).strip()[:400]
+                print(f"merge_main: staging carried files failed, merge aborted: {detail}",
+                      file=sys.stderr)
+                emit(summary("commit_failed", args.branch, "", files, tests, False,
+                             reason=detail))
+                return 1
+        commit = run_git(repo, "commit", "-m", args.message)
+        if commit.returncode:
+            abort_merge(repo)
+            restore_carried(repo, saved)
+            detail = (commit.stderr + commit.stdout).strip()[:400]
+            print(f"merge_main: commit failed (hooks run normally), merge aborted: {detail}",
+                  file=sys.stderr)
+            emit(summary("commit_failed", args.branch, "", files, tests, False, reason=detail))
+            return 1
+    finally:
+        discard_saved(carry_dir)
     sha = run_git(repo, "rev-parse", "HEAD").stdout.strip()
     touch_flag(flag_path, args.branch, sha)
     pushed = False
