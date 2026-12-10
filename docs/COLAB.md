@@ -219,12 +219,12 @@ would load from the snapshot.
 | `panel_features_truth_2026-12-10.parquet` (rebuilt) | 30.8 MB |
 | `forward_panel_2026-12-10.parquet` (rebuilt) | 32.8 MB |
 | `insider_features_truth_2026-12-10.parquet` (rebuilt) | 4.0 MB |
-| `forecaster_scores_13src_truth_2026-12-10.parquet` (rebuilt) | 12.2 MB |
+| `forecaster_scores_13src_truth_2026-12-10.parquet` (rebuilt; same 14 columns as the 12-08 file, no `target_*`) | 10.3 MB |
 | `frames_truth_2026-12-10/px_cache.parquet` (rebuilt) | 107.5 MB |
 | `frames_truth_2026-12-10/index_closes.parquet` (rebuilt) | 0.1 MB |
 | `frames_truth_2026-12-10/tax_rules.json` (rebuilt) | <1 KB |
 
-Rebuilt set total ≈ 188 MB (12-08 set ≈ 184 MB, still on Drive untouched
+Rebuilt set total ≈ 186 MB (12-08 set ≈ 184 MB, still on Drive untouched
 for comparison). No keys, no `.env`, nothing from `D:/Shivam_Private`.
 
 The notebook's default input set is `truth_2026-12-10` (T-310, the W1
