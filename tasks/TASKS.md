@@ -24,6 +24,7 @@ One row per line, kept in its section.
 - T-265 | OPEN | P2 | Gate for ruling: Until 15 Dec (9 Dec): most work on Muse Ember 1.1 free (OpenCode `kilo/meta/muse-ember-1.1:free`; Muse Code CLI); no Dee | accept: Shivam: standing_rules.xlsx shows a code gate for it | from: ruling intake | opened 2026-12-09
 - T-266 | OPEN | P2 | Gate for ruling: Full authority (9 Dec): Claude merges and pushes main on its own judgement after tests, docs and push_scan pass. | accept: Shivam: standing_rules.xlsx shows a code gate for it | from: ruling intake | opened 2026-12-09
 - T-267 | DOING Claude | P1 | Control room page: one HTML with stage map, decisions, tickets, store edits, audit and stores; synced to Drive and a claude.ai artifact every heartbeat | accept: python -m reality_engine.scripts.control_room build --sync exits 0 and Drive holds control_room.html | from: Shivam 9 Dec | opened 2026-12-09
+- T-316 | OPEN W1 | P1 | One source of truth: retired-rule list (date+reason) enforced by doc_gate, one home per fact, model choice from harness_quota, weekly Ember stale sweep | accept: python reality_engine/scripts/doc_gate.py --sweep | from: Shivam 2026-12-10 | opened 2026-12-10
 
 ## Data
 
