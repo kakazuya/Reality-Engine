@@ -48,6 +48,17 @@ Measured bake-off 10 Dec 2026 (same 57 pages, 168 graded facts): R 148 (88.1%) /
 the R>=85% and W<=2.5% bar; the Zen lane was free-quota exhausted at probe (Go served 56/57 pages, Zen 1). The
 superseded-page re-read runs Ember-only with --no-second-reader (resume command and counts in
 checks/F20_deck_ember.md).
+Muse Code lane (T-307, 11 Dec 2026): the Go lane answered 'Rate limit exceeded' on 10 Dec night and the
+backlog stalled on long `opencode run` hangs, so `muse-ember-1.1@musecode` (api "cli", price (0.0, 0.0),
+variant max, ceiling 8, timeout 300 s) reads pages through headless `muse exec --model muse-ember-1.1
+--reasoning-effort max --image <page> --prompt-file <prompt> --no-session-log`
+(`Client._post_musecode_cli`; same prompt, so PROMPT_VERSION is unchanged, and the entry name keeps
+gateway @musecode in every outputs/facts row). A 'Rate limit exceeded' reply now benches its lane at once
+in `Client.read` (any code, Go included) and a CLI call past its timeout benches 5 min instead of
+retrying, so a stalled lane costs one bounded call, not 20 min per page. Probe on 10 F20 check-2 pages:
+sampled R/W no worse than the stored @go reads (checks/F20_deck_musecode.md). Backlog resume (ok pages
+skipped): `--primary muse-ember-1.1@musecode --also-primary muse-ember-1.1-free@go --no-second-reader
+--workers 8 --ceiling 8`. Never OpenCode Zen.
 
 Inputs are read-only: documents come from ``corporate_documents`` in the live DB (opened with mode=ro).
 Output: ``reality_engine/data/deck_figures.db`` (own SQLite file, so the annual-report drain is never locked).
@@ -320,6 +331,14 @@ MODELS["muse-ember-1.1-free@zen"] = {"api": "cli", "id": "muse-ember-1.1-free",
 MODELS["muse-ember-1.1-free@go"] = {"api": "cli", "id": "muse-ember-1.1-free",
                                     "cli_model": "opencode-go/muse-ember-1.1-free",
                                     "price": (0.0, 0.0), "capped": False, "ceiling": 3, "body": {"variant": "max"}}
+# Muse Code lane (T-307, 11 Dec 2026): Muse Ember 1.1 through headless `muse exec`, because the Go lane
+# answered 'Rate limit exceeded' on 10 Dec night and stalled the backlog on long `opencode run` hangs. The
+# entry name keeps gateway @musecode in every outputs/facts row (model column, with settings variant max,
+# prompt_version and run_ts); transport is Client._post_musecode_cli (--image + --prompt-file, one call
+# capped at `timeout` s). Same prompt as the other lanes, so PROMPT_VERSION is unchanged.
+MODELS["muse-ember-1.1@musecode"] = {"api": "cli", "id": "muse-ember-1.1", "transport": "musecode",
+                                     "price": (0.0, 0.0), "capped": False, "ceiling": 8, "timeout": 300,
+                                     "body": {"variant": "max"}}
 # OpenCode Go's free Step has been rate-limited since 2026-10-11 21:27: last, so it does not draw pages ahead of working readers
 # Ember week: no also-second lanes by default (second reader is the @go Ember lane via SECOND; the T-307 re-read
 # runs --no-second-reader). Pre-Ember default: ["stepfun/step-5-preview-free@kilo", "step-5-preview-free@zen",
@@ -346,7 +365,7 @@ BENCH_402_SEC = 30 * 60
 # HTTP 429 "FreeUsageLimitError"; each page then retried it six times before falling back. A 429 whose body says the
 # free/daily quota is used up now benches that reader like a 402; the other readers take its pages.
 BENCH_QUOTA_SEC = 30 * 60
-QUOTA_429 = re.compile(r"FreeUsageLimit|usage limit|quota|per day|daily limit", re.I)
+QUOTA_429 = re.compile(r"FreeUsageLimit|usage limit|quota|per day|daily limit|rate limit exceeded", re.I)
 REDO_QUEUE_TARGET = 3000   # --redo-deferred renders more pages only while fewer than this wait for a second reading
 CAPS = {5 * 3600: 12.0, 7 * 86400: 30.0, 30 * 86400: 60.0}   # rolling window (s) -> $ cap, per capped model
 # The version identifies what was asked and how the page was rendered, not which model answered (outputs store the
@@ -780,6 +799,12 @@ class RatePacer:
         self.store.execute("INSERT INTO call_log VALUES (?,?)", (time.time(), model))
 
 
+def muse_exe():
+    """Muse Code CLI (`muse.cmd` on PATH, which launches the versioned muse-bin exe via PowerShell)."""
+    import shutil
+    return shutil.which("muse") or str(Path.home() / "AppData/Local/Programs/muse/muse.cmd")
+
+
 class Client:
     def __init__(self, ledger, limiters, timeout=300):
         self.ledger, self.limiters, self.timeout = ledger, limiters, timeout   # one adaptive limiter per model
@@ -839,7 +864,48 @@ class Client:
         return 200, txt, (u.get("input_tokens", 0), u.get("output_tokens", 0))
 
     def _post_cli(self, model, jpeg_b64, prompt):
-        """OpenCode Zen free model through `opencode run` (image + prompt attached); HTTP-like codes for read()."""
+        """CLI lanes dispatch on the entry's transport: `musecode` (headless `muse exec`) or OpenCode."""
+        if MODELS[model].get("transport") == "musecode":
+            return self._post_musecode_cli(model, jpeg_b64, prompt)
+        return self._post_opencode_cli(model, jpeg_b64, prompt)
+
+    def _post_musecode_cli(self, model, jpeg_b64, prompt):
+        """Muse Ember through `muse exec` headless: page image via --image, the deck prompt via
+        --prompt-file (the prompt itself is unchanged, so PROMPT_VERSION stands). HTTP-like codes and
+        fact parsing match the OpenCode CLI lanes; stdout carries only the answer (the 'muse:' notices
+        are on stderr), and one call is capped at the entry timeout so a stalled lane fails fast."""
+        import base64
+        import subprocess
+        from reality_engine.scripts.ar_queue import ANSI
+        tmp = OUT_DB.parent / "zen_tmp"; tmp.mkdir(exist_ok=True)
+        stem = tmp / uuid.uuid4().hex
+        img, txt = stem.with_suffix(".jpg"), stem.with_suffix(".txt")
+        img.write_bytes(base64.b64decode(jpeg_b64)); txt.write_text(prompt, encoding="utf-8")
+        variant = (MODELS[model].get("body") or {}).get("variant") or "max"
+        try:
+            p = subprocess.run([muse_exe(), "exec", "--model", MODELS[model].get("id", model),
+                                "--reasoning-effort", variant, "--image", str(img),
+                                "--prompt-file", str(txt), "--no-session-log"],
+                               cwd=tmp, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", timeout=MODELS[model].get("timeout", self.timeout),
+                               creationflags=0x08000000)  # no console window; --no-session-log: no per-page session files
+        except subprocess.TimeoutExpired:
+            return -1, "muse exec timed out", None
+        except OSError as e:
+            return -1, f"muse exec failed to start: {e}"[:300], None
+        finally:
+            img.unlink(missing_ok=True); txt.unlink(missing_ok=True)
+        out = "\n".join(l for l in ANSI.sub("", p.stdout).splitlines()
+                        if not l.startswith("> ") and not l.startswith("muse:")).strip()
+        err = ANSI.sub("", p.stdout + " " + p.stderr)
+        if parse_facts(out) or (p.returncode == 0 and out and "Error:" not in out):
+            return 200, out, (0, 0)
+        if re.search(r"rate limit exceeded|rate limit|free usage limit|usage limit", err, re.I):
+            return 429, "rate limit exceeded: " + err[-200:], None   # read() benches the lane at once
+        return 502, err[-300:], None
+
+    def _post_opencode_cli(self, model, jpeg_b64, prompt):
+        """OpenCode free model through `opencode run` (image + prompt attached); HTTP-like codes for read()."""
         import base64
         import subprocess
         from reality_engine.scripts.ar_queue import ANSI, opencode_exe
@@ -911,6 +977,16 @@ class Client:
             if throttled and QUOTA_429.search(str(out)):
                 self.ledger.block(model, BENCH_QUOTA_SEC, "HTTP 429, free quota used up")
                 raise CapReached(f"{model}: HTTP 429 free quota used up")
+            if re.search(r"rate limit exceeded", str(out), re.I):
+                # Bare 'Rate limit exceeded' (Go lane, 10 Dec night) on any code: bench now, no retry;
+                # a sibling lane takes the page instead of every worker burning minutes on one reply.
+                self.ledger.block(model, BENCH_QUOTA_SEC, "rate limit exceeded")
+                raise CapReached(f"{model}: rate limit exceeded")
+            if code == -1 and "timed out" in str(out) and MODELS[model]["api"] == "cli":
+                # A CLI call past its timeout is a stalled lane (`opencode run` hung ~20 min/page while
+                # Go was rate-limited), not a slow page: bench 5 min and let choose() move on.
+                self.ledger.block(model, 300, "CLI call timed out")
+                raise CapReached(f"{model}: CLI call timed out")
             if code == -1 and "127.0.0.1" in MODELS[model].get("base", ""):
                 self.ledger.block(model, 600)   # local server not running: set it aside, the others take the pages
                 raise CapReached(f"{model}: local server unreachable")
