@@ -181,30 +181,64 @@ def test_hygiene_gap_over_60_days_trips():
     assert not out60["high52_prox"].isna().iloc[0]
 
 
-def test_hygiene_factor_changes_over_3_no_corp_trips():
+def test_hygiene_cprime_step_corp_proximity():
     dates = bdays(300)
     prices = _flat()
     factors = np.ones(300)
-    factors[100:] = 2.0
-    factors[110:] = 3.0
-    factors[120:] = 4.0
-    factors[130:] = 5.0  # 4 step changes inside the windows below
+    factors[150:] = 2.0  # one step change at index 150
+    # No corp row at all: the unexplained step trips (c').
     out = price_feature_values(dates, prices, dates[-1:], factors=factors)
     assert out["high52_prox"].isna().iloc[0]
     assert bool(out["px_hygiene_fail"].iloc[0])
-    # Same changes with a corp_action row in the window: (c) does not trip.
-    corp = pd.DatetimeIndex([dates[150]])
+    # Corp row 2 sessions after the step (within 3): passes.
+    corp2 = pd.DatetimeIndex([dates[152]])
     out2 = price_feature_values(dates, prices, dates[-1:], factors=factors,
-                                corp_dates=corp)
+                                corp_dates=corp2)
     assert not out2["high52_prox"].isna().iloc[0]
     assert not bool(out2["px_hygiene_fail"].iloc[0])
-    # Exactly 3 changes, no corp row: does not trip.
-    factors3 = np.ones(300)
-    factors3[100:] = 2.0
-    factors3[110:] = 3.0
-    factors3[120:] = 4.0
-    out3 = price_feature_values(dates, prices, dates[-1:], factors=factors3)
+    # Corp row 4 sessions after the step: trips.
+    corp4 = pd.DatetimeIndex([dates[154]])
+    out4 = price_feature_values(dates, prices, dates[-1:], factors=factors,
+                                corp_dates=corp4)
+    assert out4["high52_prox"].isna().iloc[0]
+    assert bool(out4["px_hygiene_fail"].iloc[0])
+    # Corp row on the step date itself: passes.
+    corp0 = pd.DatetimeIndex([dates[150]])
+    out0 = price_feature_values(dates, prices, dates[-1:], factors=factors,
+                                corp_dates=corp0)
+    assert not out0["high52_prox"].isna().iloc[0]
+
+
+def test_hygiene_d_null_factor_corp_row_trips():
+    dates = bdays(300)
+    prices = _flat()
+    factors = np.ones(300)  # no factor changes at all
+    # A null-factor corp row inside the window trips (d) on its own.
+    null_corp = pd.DatetimeIndex([dates[150]])
+    out = price_feature_values(dates, prices, dates[-1:], factors=factors,
+                               corp_dates=null_corp, corp_null_dates=null_corp)
+    assert out["high52_prox"].isna().iloc[0]
+    assert bool(out["px_hygiene_fail"].iloc[0])
+    # Same ex-date with a non-null factor (in corp_dates only): no trip.
+    out2 = price_feature_values(dates, prices, dates[-1:], factors=factors,
+                                corp_dates=null_corp, corp_null_dates=None)
+    assert not out2["high52_prox"].isna().iloc[0]
+    # Null-factor row outside every window at the panel date: no trip.
+    # (Panel date at index 299: 252-window starts at obs 48; row at 10 is out.)
+    early = pd.DatetimeIndex([dates[10]])
+    out3 = price_feature_values(dates, prices, dates[-1:], factors=factors,
+                                corp_dates=early, corp_null_dates=early)
     assert not out3["high52_prox"].isna().iloc[0]
+
+
+def test_hygiene_clamp_applies_to_short_history():
+    # Fewer than 252 observations: rules apply to the observations available.
+    dates = bdays(100)
+    prices = _flat(100)
+    factors = np.ones(100)
+    factors[50:] = 2.0  # unexplained step, no corp row
+    out = price_feature_values(dates, prices, dates[-1:], factors=factors)
+    assert bool(out["px_hygiene_fail"].iloc[0])
 
 
 def test_hygiene_mask_sets_s4_s6_nan():

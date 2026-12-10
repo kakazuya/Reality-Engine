@@ -35,20 +35,25 @@ Adjusted prices are ``tr_close`` as loaded by
 ``factor_loop`` itself trades on (its SQL already falls back
 ``tr_close -> adj_close -> close`` per row; no re-implemented adjustment).
 
-Price hygiene (Plan 12 amendment, 10 Dec 2026, ``TRIAL_SYNTHESIS.md``):
+Price hygiene (Plan 12 amendments, 10 Dec 2026, ``TRIAL_SYNTHESIS.md``):
 a feature value is NaN when, inside that feature's own lookback window
 of price observations, (a) any observation-to-observation adjusted
 return is above +900% or below -90%, (b) any gap between consecutive
-observations exceeds 60 calendar days, or (c) ``cum_price_factor``
-changes more than 3 times with no ``corp_action`` row for the entity in
-the window. Windows (observation indices relative to the last
+observations exceeds 60 calendar days, (c') any ``cum_price_factor``
+change has no ``corp_action`` ex-date within 3 sessions either side of
+the change (sessions = snapshot market calendar; the change is dated
+at the first observation carrying the new factor), or (d) any
+``corp_action`` row (any kind) with a null ``factor`` has its ex-date
+inside the window. Windows (observation indices relative to the last
 observation on/before the panel date): ``mom_12_1`` [t-252, t-21],
 ``neg_vol_252`` [t-252, t], ``high52_prox`` [t-251, t]; transitions are
-those strictly inside the window. ``deliv_shift_20_120``,
-``deal_net_63_to_adv`` and ``sast_net_126`` use the 252-observation
-price window ending at the panel date. The output also carries
-``px_hygiene_fail`` (true when (a)-(c) trips on that 252 window).
-``sast_net_126`` is float64 because hygiene can make it NaN.
+those strictly inside the window. Rows with fewer than 252 observations
+apply the rules to the observations available (windows clamped at the
+series start). ``deliv_shift_20_120``, ``deal_net_63_to_adv`` and
+``sast_net_126`` use the 252-observation price window ending at the
+panel date. The output also carries ``px_hygiene_fail`` (true when
+(a)/(b)/(c')/(d) trips on that 252 window). ``sast_net_126`` is float64
+because hygiene can make it NaN.
 
 Loads start 2014-01-01 (``HISTORY_FLOOR``): widened so sparse names
 with >=253 observations since 2014-01-01 get values, and never reading
@@ -96,7 +101,7 @@ PRICE_BATCH_ENTITIES = 600
 HYGIENE_RETURN_UP = 9.0     # (a) single adjusted return above +900%
 HYGIENE_RETURN_DOWN = -0.90  # (a) single adjusted return below -90%
 HYGIENE_MAX_GAP_DAYS = 60   # (b) gap between consecutive observations
-HYGIENE_MAX_FACTOR_CHANGES = 3  # (c) cum_price_factor changes, no corp_action in window
+HYGIENE_CORP_PROXIMITY = 3  # (c') corp ex-date within 3 sessions either side of a factor change
 HYGIENE_WINDOW_OBS = 252    # 252-session price window for px_hygiene_fail / S4-S6
 
 DEAL_WINDOW = 63
@@ -207,13 +212,16 @@ def history_start(panel_min) -> pd.Timestamp:
     return HISTORY_FLOOR if pm >= HISTORY_FLOOR else pm
 
 
-def _hygiene_prefixes(dates_arr, prices_arr, factors_arr):
+def _hygiene_prefixes(dates_arr, prices_arr, factors_arr, cal_arr, corp_sess_pos):
     """Per-transition flag prefix sums for one cleaned price series.
 
     Flag arrays are indexed by the later observation of each consecutive
-    pair (index 0 always 0). Returns (big_ret_csum, gap_csum, facchg_csum)
+    pair (index 0 always 0). Returns (big_ret_csum, gap_csum, unexp_fac_csum)
     where csum[k] sums flags at indices <= k, so transitions strictly
-    inside obs window [s, e] sum to csum[e] - csum[s].
+    inside obs window [s, e] sum to csum[e] - csum[s]. The factor flag is
+    the (c') unexplained change: factor differs from the previous
+    observation and no corp ex-date session position lies within
+    ``HYGIENE_CORP_PROXIMITY`` sessions of this observation's position.
     """
     n = len(prices_arr)
     big = np.zeros(n, dtype=np.int64)
@@ -228,18 +236,31 @@ def _hygiene_prefixes(dates_arr, prices_arr, factors_arr):
         if factors_arr is not None:
             f_prev = factors_arr[:-1]
             f_cur = factors_arr[1:]
-            fac[1:] = (np.isfinite(f_prev) & np.isfinite(f_cur)
-                       & (f_cur != f_prev)).astype(np.int64)
+            chg = np.isfinite(f_prev) & np.isfinite(f_cur) & (f_cur != f_prev)
+            if bool(chg.any()):
+                obs_pos = np.searchsorted(cal_arr, dates_arr, side="left")
+                corp_pos = (np.asarray(corp_sess_pos, dtype=np.int64)
+                            if corp_sess_pos is not None else np.array([], dtype=np.int64))
+                chg_idx = np.where(chg)[0] + 1
+                if len(corp_pos):
+                    lo = obs_pos[chg_idx] - HYGIENE_CORP_PROXIMITY
+                    hi = obs_pos[chg_idx] + HYGIENE_CORP_PROXIMITY
+                    idx = np.searchsorted(corp_pos, lo, side="left")
+                    has = (idx < len(corp_pos)) & (corp_pos[np.minimum(idx, len(corp_pos) - 1)] <= hi)
+                else:
+                    has = np.zeros(len(chg_idx), dtype=bool)
+                fac[chg_idx[~has]] = 1
     return np.cumsum(big), np.cumsum(gap), np.cumsum(fac)
 
 
-def _window_hygiene_fail(prefixes, dates_arr, corp_dates_arr, starts, ends) -> np.ndarray:
+def _window_hygiene_fail(prefixes, dates_arr, corp_null_vals, starts, ends) -> np.ndarray:
     """Hygiene fail per window [start, end] (obs indices, inclusive).
 
-    Fails when transitions strictly inside the window trip (a) or (b),
-    or trip (c): >3 factor changes inside and no corp_action ex-date in
+    Fails when transitions strictly inside the window trip (a), (b) or
+    (c'), or when (d) trips: a null-factor corp_action ex-date lies in
     [dates[start], dates[end]]. Windows with end < 0 or start > end are
-    False. Starts are clamped to >= 0 by the caller.
+    False. Starts are clamped to >= 0 by the caller, so rows with fewer
+    than 252 observations apply the rules to the observations available.
     """
     big_cs, gap_cs, fac_cs = prefixes
     starts = np.asarray(starts, dtype=np.int64)
@@ -253,19 +274,15 @@ def _window_hygiene_fail(prefixes, dates_arr, corp_dates_arr, starts, ends) -> n
     big = big_cs[e_ok] - big_cs[s_ok]
     gap = gap_cs[e_ok] - gap_cs[s_ok]
     fac = fac_cs[e_ok] - fac_cs[s_ok]
-    fail = (big > 0) | (gap > 0)
-    need_c = fac > HYGIENE_MAX_FACTOR_CHANGES
-    if bool(need_c.any()):
-        corp = (np.asarray(corp_dates_arr, dtype="datetime64[ns]")
-                if corp_dates_arr is not None else np.array([], dtype="datetime64[ns]"))
-        if len(corp):
-            lo = dates_arr[s_ok]
-            hi = dates_arr[e_ok]
-            idx = np.searchsorted(corp, lo, side="left")
-            has_corp = (idx < len(corp)) & (corp[np.minimum(idx, len(corp) - 1)] <= hi)
-        else:
-            has_corp = np.zeros(len(s_ok), dtype=bool)
-        fail = fail | (need_c & ~has_corp)
+    fail = (big > 0) | (gap > 0) | (fac > 0)
+    corp = (np.asarray(corp_null_vals, dtype="datetime64[ns]")
+            if corp_null_vals is not None else np.array([], dtype="datetime64[ns]"))
+    if len(corp):
+        lo = dates_arr[s_ok]
+        hi = dates_arr[e_ok]
+        idx = np.searchsorted(corp, lo, side="left")
+        has_null = (idx < len(corp)) & (corp[np.minimum(idx, len(corp) - 1)] <= hi)
+        fail = fail | has_null
     out[ok] = fail
     return out
 
@@ -282,21 +299,27 @@ def apply_hygiene_mask(frame: pd.DataFrame) -> pd.DataFrame:
 
 
 def price_feature_values(dates, prices, panel_dates, factors=None,
-                         corp_dates=None) -> pd.DataFrame:
+                         corp_dates=None, corp_null_dates=None,
+                         sessions=None) -> pd.DataFrame:
     """``mom_12_1`` / ``neg_vol_252`` / ``high52_prox`` for one entity.
 
     ``dates``/``prices`` are the entity's available adjusted-price sessions
     (any order; non-positive or non-finite prices dropped); ``factors``,
     when given, is ``cum_price_factor`` aligned with ``dates``/``prices``
-    before cleaning; ``corp_dates`` are the entity's corp_action ex-dates.
-    ``panel_dates`` are the signal dates. Returns one row per panel date
-    (input order kept in the ``date`` column; dates must be unique per
-    entity) plus ``px_hygiene_fail`` on the 252-observation window ending
-    at the last observation on/before each panel date. Full windows are
-    required: momentum/volatility need 253 observations (252 returns),
-    the 52-week proximity needs 252; shorter history is NaN, never padded.
-    Hygiene (Plan 12 amendment) NaNs a feature when its own window trips
-    (a)/(b)/(c); see module docstring for the exact windows.
+    before cleaning; ``corp_dates`` are all the entity's corp_action
+    ex-dates (for (c') proximity) and ``corp_null_dates`` the subset with
+    a null ``factor`` (for (d)); ``sessions`` is the market calendar for
+    (c') session distances (defaults to the entity's own observation
+    dates). ``panel_dates`` are the signal dates. Returns one row per
+    panel date (input order kept in the ``date`` column; dates must be
+    unique per entity) plus ``px_hygiene_fail`` on the 252-observation
+    window ending at the last observation on/before each panel date.
+    Full windows are required for values: momentum/volatility need 253
+    observations (252 returns), the 52-week proximity needs 252; shorter
+    history is NaN, never padded. Hygiene (Plan 12 amendments) NaNs a
+    feature when its own window trips (a)/(b)/(c')/(d); rows with fewer
+    than 252 observations apply the rules to the observations available
+    (windows clamped at the series start). See module docstring.
     """
     panel_dates = pd.DatetimeIndex(pd.to_datetime(panel_dates))
     fac_arr = (None if factors is None else
@@ -331,10 +354,18 @@ def price_feature_values(dates, prices, panel_dates, factors=None,
         out[c] = _asof_values(feats[c], panel_dates)
     dates_arr = s.index.values.astype("datetime64[ns]")
     pos = np.searchsorted(dates_arr, panel_dates.values, side="right") - 1
-    prefixes = _hygiene_prefixes(dates_arr, pxs_k, facs_k)
+    cal_arr = dates_arr
+    if sessions is not None and len(sessions):
+        cal_arr = pd.DatetimeIndex(pd.to_datetime(sessions)).sort_values().values.astype("datetime64[ns]")
     corp_arr = (pd.DatetimeIndex(pd.to_datetime(corp_dates, errors="coerce")).dropna().sort_values()
-                if corp_dates is not None else np.array([], dtype="datetime64[ns]"))
-    corp_vals = corp_arr.values.astype("datetime64[ns]") if len(corp_arr) else corp_arr
+                if corp_dates is not None else pd.DatetimeIndex([]))
+    corp_sess_pos = (np.searchsorted(cal_arr, corp_arr.values.astype("datetime64[ns]"), side="left")
+                     if len(corp_arr) else np.array([], dtype=np.int64))
+    prefixes = _hygiene_prefixes(dates_arr, pxs_k, facs_k, cal_arr, corp_sess_pos)
+    null_arr = (pd.DatetimeIndex(pd.to_datetime(corp_null_dates, errors="coerce")).dropna().sort_values()
+                if corp_null_dates is not None else pd.DatetimeIndex([]))
+    corp_null_vals = (null_arr.values.astype("datetime64[ns]")
+                      if len(null_arr) else np.array([], dtype="datetime64[ns]"))
     windows = {
         "mom_12_1": (np.maximum(pos - 252, 0), pos - 21),
         "neg_vol_252": (np.maximum(pos - 252, 0), pos),
@@ -342,7 +373,7 @@ def price_feature_values(dates, prices, panel_dates, factors=None,
         "px_hygiene_fail": (np.maximum(pos - (HYGIENE_WINDOW_OBS - 1), 0), pos),
     }
     for c, (st, en) in windows.items():
-        fail = _window_hygiene_fail(prefixes, dates_arr, corp_vals, st, en)
+        fail = _window_hygiene_fail(prefixes, dates_arr, corp_null_vals, st, en)
         if c == "px_hygiene_fail":
             out[c] = fail & (pos >= 0)
         else:
@@ -473,13 +504,17 @@ def load_factor_frame(con, entities: list, start: str, end: str) -> pd.DataFrame
 
 
 def load_corp_actions(con, entities: list) -> dict:
-    """``corp_action`` ex-dates per entity (panel entities, from HISTORY_FLOOR)."""
+    """Per entity: (all corp ex-dates, null-``factor`` corp ex-dates).
+
+    Panel entities only, ex-dates from HISTORY_FLOOR. "Null factor" for
+    rule (d) is the ``corp_action.factor`` column being NULL (any kind).
+    """
     if not entities:
         return {}
     con.register("_p12_corp_ent", pd.DataFrame({"entity_id": sorted(set(entities))}))
     try:
         d = con.execute(
-            """SELECT c.entity_id, CAST(c.ex_date AS DATE) AS ex_date
+            """SELECT c.entity_id, CAST(c.ex_date AS DATE) AS ex_date, c.factor
                FROM corp_action c
                JOIN _p12_corp_ent e ON c.entity_id = e.entity_id
                WHERE c.ex_date >= CAST(? AS TIMESTAMP)
@@ -490,8 +525,12 @@ def load_corp_actions(con, entities: list) -> dict:
     out: dict = {}
     if len(d):
         d["ex_date"] = pd.to_datetime(d["ex_date"], errors="coerce").dt.normalize()
-        for eid, grp in d.dropna(subset=["ex_date"]).groupby("entity_id", sort=False):
-            out[str(eid)] = pd.DatetimeIndex(sorted(grp["ex_date"].unique()))
+        d = d.dropna(subset=["ex_date"])
+        null_fac = d["factor"].isna() if "factor" in d.columns else pd.Series(True, index=d.index)
+        for eid, grp in d.groupby("entity_id", sort=False):
+            all_dates = pd.DatetimeIndex(sorted(grp["ex_date"].unique()))
+            null_dates = pd.DatetimeIndex(sorted(grp.loc[null_fac.loc[grp.index], "ex_date"].unique()))
+            out[str(eid)] = (all_dates, null_dates)
     return out
 
 
@@ -535,10 +574,12 @@ def load_price_features(con, entities: list, panel_by_entity: dict,
         pdates = panel_by_entity.get(str(eid))
         if pdates is None or len(pdates) == 0:
             continue
+        corp_all, corp_null = corp_by_entity.get(str(eid), (None, None))
         f = price_feature_values(grp["date"], grp["adj_price"],
                                  pd.DatetimeIndex(pdates),
                                  factors=grp["cum_price_factor"],
-                                 corp_dates=corp_by_entity.get(str(eid)))
+                                 corp_dates=corp_all, corp_null_dates=corp_null,
+                                 sessions=sessions)
         f.insert(0, "entity_id", str(eid))
         parts.append(f)
     if not parts:
@@ -756,7 +797,8 @@ def build_features(snapshot: str | Path, panel_path: str | Path,
         stats["history_start"] = str(history_start(keys["date"].min()))
         corp_by_entity = load_corp_actions(con, panel_entities)
         stats["corp_action_entities"] = int(len(corp_by_entity))
-        stats["corp_action_rows"] = int(sum(len(v) for v in corp_by_entity.values()))
+        stats["corp_action_rows"] = int(sum(len(v[0]) for v in corp_by_entity.values()))
+        stats["corp_null_factor_rows"] = int(sum(len(v[1]) for v in corp_by_entity.values()))
         # S1-S3: chunked price loads (factor_loop's loader, tr_close series).
         price_parts = []
         for i in range(0, len(panel_entities), PRICE_BATCH_ENTITIES):
