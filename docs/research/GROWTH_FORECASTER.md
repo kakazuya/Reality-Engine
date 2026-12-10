@@ -1,6 +1,6 @@
 # W2 Growth Forecaster (`GROWTH_FORECASTER.md`)
 
-**Status:** Stage 3 complete (`T-279`..`T-282` merged; `T-305` W4 sources and `T-306` 13-source retrain done: `panel_features.parquet`, `predictions.parquet`, `attribution_loo.csv`, and `source_weights_sector_size.csv` rebuilt on `truth_2026-12-08` + `t260_v5` + `D:/RealityEngine/w4_sources`, 85,559 prediction rows, 0 `fit_log` leak rows); pending final re-score once W1 announces the rebuilt snapshot. Independent PIT leak audit (`T-294`, `docs/research/FORECASTER_PIT_AUDIT.md`): **CLEAN WITH FINDINGS** — no target/training/2026 leak; upstream `t260_v5` pass-through valuation/ratio columns carry the known F01/F08 basis caveat and must be re-checked on the W1 rebuilt snapshot.
+**Status:** Stage 3 complete and re-scored on the W1 rebuilt snapshot (`T-310`, 10 Dec 2026): `truth_2026-12-10.duckdb` + `panel_2026-12-10` + `D:/RealityEngine/w4_sources`, 13 sources, outputs in `D:/RealityEngine/forecaster/2026-12-10/` (12-08 outputs kept in `D:/RealityEngine/forecaster/` for comparison). Beats naive in 12/12 Prove cells; independent recompute PASS. Independent PIT leak audit (`T-294`, `docs/research/FORECASTER_PIT_AUDIT.md`): **CLEAN WITH FINDINGS** on 12-08; W1 reports the upstream F01/F08 basis findings it named fixed in the rebuilt snapshot (`D:/RealityEngine/rebuild_2026-12/checks/assembly_check_final.md`, 45/46 audits pass; only the F20 raw-freshness lag stays open); not re-audited here.
 
 ## Architecture
 
@@ -49,7 +49,30 @@
 - **Leave-One-Source-Out Attribution & Covered-Subset Scoring (`reality_engine/research/forecaster_attribution.py`, tests `reality_engine/tests/test_forecaster_attribution.py`, `T-282` / `T-306`):**
   Quarterly-refit (`refit_step=3`, `known_date < 2026-01-01`) LOO ablation (`compute_loo_attribution`) over all 13 `ALL_SOURCES` groups, sector × size positive-clipped lift weights (`compute_sector_size_weights`), and point-in-time covered-subset LOO scoring (`compute_covered_subset_loo`).
 
-### Model vs Naive Baseline (`truth_2026-12-08.duckdb` + `D:/RealityEngine/t260_v5/`)
+### Model vs Naive Baseline, rebuilt snapshot (`T-310`: `truth_2026-12-10.duckdb` + `panel_2026-12-10`) — acceptance basis
+
+Output `D:/RealityEngine/forecaster/2026-12-10/` (`predictions.parquet` 85,636 rows, `fit_log_max_known_date` 2025-12-30, 0 leak rows; panel 99,281 x 136). Independent Muse Ember recompute: **PASS** (`CHECK_scores.md`, 72 numbers exact). Hit rates are the mean over months of the share of top-/bottom-fifth names landing above/below that month's median target.
+
+| Period | Target | Months | Model IC (NW-t) | 12-08 IC | ΔIC vs 12-08 | Naive IC | Model Q5 Hit | Naive Q5 Hit | Model Q1 Hit | Naive Q1 Hit |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 2021–2023 | `rev_2q` | 36 | **0.530** (20.05) | 0.525 | +0.005 | 0.231 | **81.1%** | 64.8% | **80.1%** | 63.6% |
+| 2021–2023 | `rev_4q` | 36 | **0.270** (3.98) | 0.264 | +0.005 | 0.095 | **62.8%** | 56.8% | **67.2%** | 56.6% |
+| 2021–2023 | `rev_8q` | 36 | **0.077** (2.12) | 0.044 | +0.033 | 0.001 | **53.9%** | 49.2% | **55.7%** | 50.4% |
+| 2021–2023 | `pat_2q` | 36 | **0.536** (21.88) | 0.530 | +0.006 | 0.105 | **83.2%** | 56.5% | **81.9%** | 52.7% |
+| 2021–2023 | `pat_4q` | 36 | **0.333** (5.31) | 0.339 | -0.006 | -0.056 | **68.8%** | 48.7% | **71.5%** | 42.0% |
+| 2021–2023 | `pat_8q` | 36 | **0.167** (3.94) | 0.144 | +0.024 | -0.162 | **59.6%** | 40.8% | **62.2%** | 37.1% |
+| 2024–2025 | `rev_2q` | 24 | **0.591** (74.90) | 0.593 | -0.001 | 0.346 | **84.1%** | 72.9% | **85.0%** | 66.5% |
+| 2024–2025 | `rev_4q` | 24 | **0.438** (57.64) | 0.440 | -0.003 | 0.243 | **77.4%** | 66.4% | **76.0%** | 61.1% |
+| 2024–2025 | `rev_8q` | 13 | **0.276** (15.83) | 0.281 | -0.005 | 0.241 | **66.3%** | 65.3% | **68.4%** | 60.1% |
+| 2024–2025 | `pat_2q` | 24 | **0.491** (58.58) | 0.494 | -0.003 | 0.097 | **80.0%** | 57.0% | **78.4%** | 51.7% |
+| 2024–2025 | `pat_4q` | 24 | **0.374** (47.76) | 0.374 | +0.000 | -0.035 | **74.2%** | 50.1% | **73.2%** | 43.2% |
+| 2024–2025 | `pat_8q` | 13 | **0.305** (45.46) | 0.305 | -0.001 | -0.070 | **68.6%** | 45.9% | **68.8%** | 42.8% |
+
+Model beats naive on IC, Q5 and Q1 hit in **12/12** Prove cells. Changes vs 12-08 are within ±0.006 IC except gains on the 8Q targets in 2021–2023 (`rev_8q` +0.033, `pat_8q` +0.024). Cause: revenue targets are identical wherever both runs have a value (only row membership changes, e.g. `rev_8q` 2021–2025: 576 rows only in 12-08, 433 only in 12-10); PAT targets differ on 2,527 of 35,773 overlapping `pat_8q` rows and 3,484 of 50,118 `pat_4q` rows, and 1,108 `pat_8q` rows drop out, because W1 Round 7 no longer reads a quarantined finance cost / depreciation as zero (those PAT windows become NaN). Comparison table: `D:/RealityEngine/forecaster/2026-12-10/score_compare_vs_2026-12-08.csv`.
+
+LOO on the rebuilt snapshot (section below, `attribution_loo.csv` 252 rows): `results_history_surprises` (+0.091 mean ΔIC 2021–2025) and `price_momentum` (+0.063, up from +0.051) still carry the forecast; every other group is within ±0.002. `policy` moves from -0.004 to +0.001 and `insider_buying` from +0.002 to +0.001. `w7_quantities` is listed as a 14th arm with ΔIC 0.000 because the laptop panel carries no W7 columns (only the Colab stage 0 joins them).
+
+### Model vs Naive Baseline, superseded 12-08 run (`truth_2026-12-08.duckdb` + `D:/RealityEngine/t260_v5/`)
 
 | Period | Target | Months | Model IC (NW-t) | Naive IC | ΔIC | Model Q5 Hit | Naive Q5 Hit | Model Q1 Hit | Naive Q1 Hit |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -75,97 +98,95 @@
 <!-- T-282:LOO_ATTRIBUTION:START -->
 ## LOO Source Attribution & Sector × Size Weights (`T-282`)
 
-Leave-one-source-out over all 13 sources (quarterly refit, `known_date < 2026-01-01`). Positive Δ means removing the source hurt the forecast, i.e. the source helps. Weights are positive-clipped normalized marginal Rank-IC lifts (mean over the 6 targets), summing to 100% per cell.
+Leave-one-source-out over all 14 sources (quarterly refit, `known_date < 2026-01-01`). Positive Δ means removing the source hurt the forecast, i.e. the source helps. Weights are positive-clipped normalized marginal Rank-IC lifts (mean over the 6 targets), summing to 100% per cell.
 
 ### Overall LOO Attribution (mean Δ across rev/pat 2Q/4Q/8Q)
 
 | Source | ΔIC 2021–2023 | ΔIC 2024–2025 | ΔIC 2021–2025 | ΔQ5 hit 2021–2025 | ΔQ1 hit 2021–2025 | ΔSpread 2021–2025 |
 |---|---|---|---|---|---|---|
-| results_history_surprises | +0.091 | +0.086 | +0.089 | +4.4pp | +5.4pp | +0.180 |
-| price_momentum | +0.055 | +0.048 | +0.051 | +3.2pp | +4.0pp | +0.094 |
-| insider_buying | +0.003 | +0.000 | +0.002 | -0.0pp | +0.1pp | +0.000 |
-| guidance_calls | +0.001 | +0.002 | +0.001 | +0.1pp | +0.1pp | -0.000 |
-| fund_raises | +0.001 | +0.001 | +0.001 | +0.1pp | +0.2pp | +0.001 |
-| w4_crisil | +0.000 | +0.002 | +0.001 | -0.0pp | +0.1pp | +0.001 |
-| w4_news | -0.000 | -0.001 | -0.000 | -0.1pp | +0.0pp | +0.001 |
-| w4_nsdl_fpi_sector | +0.000 | -0.001 | -0.001 | -0.1pp | -0.1pp | +0.001 |
-| promoter_selling | -0.001 | +0.000 | -0.001 | -0.2pp | +0.1pp | +0.001 |
-| w4_reg_actions | -0.002 | -0.002 | -0.002 | -0.0pp | -0.1pp | -0.000 |
-| order_wins | -0.003 | +0.000 | -0.002 | -0.1pp | -0.1pp | -0.004 |
-| holdings_flows | -0.003 | -0.002 | -0.003 | +0.0pp | -0.1pp | -0.008 |
-| policy | -0.005 | -0.001 | -0.004 | -0.6pp | -0.1pp | -0.023 |
+| results_history_surprises | +0.094 | +0.087 | +0.091 | +4.4pp | +5.8pp | +0.189 |
+| price_momentum | +0.072 | +0.049 | +0.063 | +3.6pp | +4.8pp | +0.145 |
+| guidance_calls | +0.001 | +0.001 | +0.001 | +0.3pp | +0.1pp | +0.004 |
+| policy | +0.003 | -0.002 | +0.001 | -0.2pp | +0.1pp | +0.002 |
+| fund_raises | +0.001 | +0.002 | +0.001 | +0.2pp | -0.0pp | +0.004 |
+| insider_buying | +0.001 | +0.001 | +0.001 | -0.1pp | +0.0pp | -0.002 |
+| w4_crisil | -0.000 | +0.000 | +0.000 | +0.0pp | +0.0pp | +0.000 |
+| w7_quantities | +0.000 | +0.000 | +0.000 | +0.0pp | +0.0pp | +0.000 |
+| w4_news | -0.000 | -0.000 | -0.000 | +0.0pp | -0.1pp | -0.001 |
+| w4_reg_actions | -0.001 | +0.000 | -0.000 | +0.1pp | -0.1pp | -0.000 |
+| order_wins | -0.002 | +0.002 | -0.001 | +0.0pp | -0.0pp | -0.000 |
+| w4_nsdl_fpi_sector | +0.000 | -0.003 | -0.001 | -0.0pp | -0.1pp | -0.003 |
+| promoter_selling | -0.002 | +0.001 | -0.001 | -0.1pp | -0.1pp | +0.002 |
+| holdings_flows | -0.004 | +0.001 | -0.002 | -0.1pp | -0.2pp | -0.008 |
 
 ### Source Weights by Size Bucket (%)
 
-| Size | insider_buying | promoter_selling | order_wins | fund_raises | guidance_calls | holdings_flows | price_momentum | policy | w4_news | w4_crisil | w4_reg_actions | w4_nsdl_fpi_sector | results_history_surprises |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| Large | 0.2 | 2.6 | 0.0 | 0.0 | 0.6 | 0.0 | 36.0 | 0.0 | 0.0 | 0.6 | 0.0 | 2.5 | 57.5 |
-| Mid | 1.8 | 0.0 | 0.0 | 0.0 | 3.6 | 0.0 | 29.6 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 64.9 |
-| Small | 2.0 | 1.0 | 0.0 | 0.3 | 0.7 | 0.0 | 38.8 | 0.0 | 0.0 | 0.3 | 0.0 | 0.0 | 56.8 |
-| Micro | 1.5 | 0.0 | 0.0 | 0.7 | 1.4 | 0.0 | 43.1 | 0.0 | 0.0 | 0.1 | 0.0 | 0.0 | 53.2 |
+| Size | insider_buying | promoter_selling | order_wins | fund_raises | guidance_calls | holdings_flows | price_momentum | policy | w4_news | w4_crisil | w4_reg_actions | w4_nsdl_fpi_sector | w7_quantities | results_history_surprises |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Large | 2.6 | 1.7 | 0.0 | 0.9 | 3.3 | 0.0 | 40.5 | 0.0 | 0.1 | 0.0 | 0.3 | 1.8 | 0.0 | 48.9 |
+| Mid | 0.0 | 0.0 | 0.0 | 0.1 | 1.9 | 1.0 | 30.2 | 0.0 | 0.3 | 0.3 | 0.0 | 0.0 | 0.0 | 66.1 |
+| Small | 0.0 | 0.9 | 0.0 | 0.0 | 1.0 | 0.0 | 43.2 | 2.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 52.7 |
+| Micro | 0.5 | 0.0 | 0.0 | 0.5 | 0.7 | 0.0 | 48.0 | 0.1 | 0.0 | 0.1 | 0.0 | 0.0 | 0.0 | 50.1 |
 
 ### Source Weights by Sector (%)
 
-| Sector | insider_buying | promoter_selling | order_wins | fund_raises | guidance_calls | holdings_flows | price_momentum | policy | w4_news | w4_crisil | w4_reg_actions | w4_nsdl_fpi_sector | results_history_surprises |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| Capital Goods | 0.0 | 0.0 | 0.0 | 0.5 | 2.1 | 0.0 | 43.6 | 0.0 | 0.0 | 0.5 | 0.0 | 0.0 | 53.3 |
-| Financial Services | 2.8 | 3.0 | 0.9 | 1.6 | 0.0 | 0.0 | 27.0 | 0.0 | 0.0 | 0.0 | 0.4 | 2.3 | 62.0 |
-| Chemicals | 1.9 | 0.0 | 1.3 | 3.3 | 1.4 | 0.0 | 31.0 | 4.2 | 0.0 | 0.0 | 0.0 | 0.3 | 56.6 |
-| Healthcare | 2.1 | 1.9 | 0.5 | 0.0 | 3.9 | 2.1 | 50.5 | 0.0 | 1.1 | 0.8 | 0.0 | 0.0 | 37.1 |
-| Fast Moving Consumer Goods | 5.8 | 2.0 | 1.5 | 2.1 | 3.0 | 3.7 | 40.1 | 0.2 | 0.2 | 1.2 | 0.0 | 0.0 | 40.1 |
-| Automobile and Auto Components | 0.0 | 4.6 | 0.0 | 1.1 | 4.1 | 3.0 | 24.3 | 1.2 | 0.8 | 0.1 | 0.0 | 2.4 | 58.2 |
-| Consumer Durables | 0.0 | 0.1 | 0.0 | 3.5 | 0.9 | 0.0 | 65.4 | 0.0 | 0.0 | 2.3 | 0.4 | 0.0 | 27.4 |
-| Information Technology | 0.0 | 0.0 | 0.0 | 0.0 | 2.6 | 0.0 | 64.9 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 32.4 |
-| Consumer Services | 0.0 | 0.0 | 0.0 | 0.0 | 1.5 | 0.0 | 49.1 | 0.0 | 0.0 | 0.0 | 0.0 | 0.4 | 49.1 |
-| Services | 4.4 | 0.0 | 1.1 | 0.0 | 0.0 | 0.0 | 38.2 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 56.3 |
-| Unknown | 1.3 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 53.1 | 0.0 | 0.0 | 0.0 | 0.0 | 0.8 | 44.8 |
-| Textiles | 1.8 | 0.0 | 0.0 | 0.0 | 3.8 | 0.0 | 42.4 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 52.0 |
-| Construction | 2.0 | 1.4 | 0.0 | 1.5 | 0.0 | 3.8 | 3.5 | 2.6 | 0.0 | 0.0 | 0.0 | 0.0 | 85.3 |
-| Realty | 1.0 | 0.0 | 0.0 | 0.0 | 5.6 | 4.1 | 46.5 | 0.0 | 0.4 | 0.4 | 0.0 | 1.5 | 40.7 |
-| Metals & Mining | 0.4 | 0.0 | 0.3 | 2.4 | 0.0 | 0.0 | 23.4 | 2.3 | 0.6 | 1.6 | 0.0 | 0.0 | 69.0 |
-| Oil Gas & Consumable Fuels | 0.0 | 0.0 | 0.0 | 0.0 | 11.9 | 0.0 | 20.1 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 68.0 |
-| Construction Materials | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 6.4 | 0.0 | 0.0 | 0.0 | 3.8 | 0.0 | 0.0 | 89.7 |
-| Power | 4.3 | 0.0 | 0.0 | 0.0 | 9.2 | 0.0 | 0.0 | 0.0 | 0.0 | 1.2 | 0.0 | 4.1 | 81.1 |
-| Media Entertainment & Publication | 1.3 | 0.0 | 0.0 | 0.0 | 8.6 | 0.0 | 45.6 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 44.5 |
-| Telecommunication | 2.4 | 1.8 | 0.0 | 2.8 | 0.0 | 5.2 | 28.6 | 1.7 | 0.0 | 0.0 | 1.0 | 0.0 | 56.5 |
-| Forest Materials | 0.0 | 7.9 | 0.4 | 1.6 | 3.6 | 2.1 | 16.1 | 1.9 | 0.0 | 2.7 | 0.0 | 0.0 | 63.6 |
-| Utilities | 12.7 | 0.0 | 0.0 | 35.2 | 0.0 | 0.0 | 48.5 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 3.6 |
-| Diversified | 0.2 | 3.4 | 14.6 | 20.5 | 0.0 | 0.0 | 52.1 | 0.0 | 0.0 | 0.0 | 0.0 | 9.2 | 0.0 |
+| Sector | insider_buying | promoter_selling | order_wins | fund_raises | guidance_calls | holdings_flows | price_momentum | policy | w4_news | w4_crisil | w4_reg_actions | w4_nsdl_fpi_sector | w7_quantities | results_history_surprises |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Capital Goods | 0.3 | 0.8 | 0.0 | 0.3 | 0.0 | 0.3 | 48.4 | 2.4 | 0.0 | 0.0 | 0.4 | 0.0 | 0.0 | 47.1 |
+| Financial Services | 0.2 | 0.0 | 0.0 | 0.1 | 0.0 | 0.0 | 33.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.3 | 0.0 | 66.5 |
+| Healthcare | 0.6 | 0.0 | 0.0 | 0.0 | 3.8 | 0.0 | 51.1 | 0.0 | 0.3 | 0.3 | 0.0 | 0.0 | 0.0 | 43.9 |
+| Chemicals | 0.0 | 0.0 | 0.0 | 0.5 | 2.5 | 0.0 | 28.4 | 5.2 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 63.5 |
+| Fast Moving Consumer Goods | 7.2 | 0.0 | 0.9 | 2.1 | 0.3 | 0.0 | 55.9 | 4.5 | 0.5 | 0.5 | 0.0 | 0.0 | 0.0 | 28.2 |
+| Construction | 3.4 | 0.0 | 0.5 | 0.0 | 0.0 | 0.0 | 33.3 | 1.5 | 0.6 | 0.0 | 0.4 | 1.3 | 0.0 | 59.1 |
+| Automobile and Auto Components | 0.9 | 0.0 | 0.0 | 1.4 | 5.1 | 4.7 | 31.1 | 0.2 | 0.2 | 0.1 | 0.0 | 2.3 | 0.0 | 54.0 |
+| Information Technology | 0.0 | 1.0 | 0.4 | 0.0 | 3.8 | 0.0 | 55.7 | 0.0 | 0.0 | 0.0 | 0.0 | 0.3 | 0.0 | 38.7 |
+| Metals & Mining | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 1.5 | 41.4 | 0.3 | 0.0 | 0.3 | 0.4 | 0.9 | 0.0 | 55.1 |
+| Consumer Durables | 0.0 | 1.5 | 0.0 | 1.1 | 1.5 | 4.1 | 27.7 | 0.6 | 0.5 | 1.1 | 0.0 | 0.0 | 0.0 | 62.0 |
+| Textiles | 0.9 | 0.0 | 0.0 | 0.0 | 3.2 | 0.0 | 48.5 | 2.2 | 0.3 | 0.0 | 1.1 | 0.0 | 0.0 | 43.8 |
+| Power | 2.9 | 0.0 | 0.0 | 3.3 | 0.0 | 0.0 | 24.8 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 69.0 |
+| Consumer Services | 2.0 | 0.0 | 2.2 | 3.2 | 2.5 | 1.2 | 40.1 | 2.8 | 0.6 | 0.8 | 1.0 | 1.5 | 0.0 | 42.3 |
+| Services | 0.0 | 0.0 | 1.0 | 0.0 | 0.0 | 0.0 | 36.2 | 0.2 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 62.7 |
+| Oil Gas & Consumable Fuels | 0.0 | 0.0 | 0.1 | 1.4 | 1.4 | 1.0 | 38.9 | 1.8 | 0.0 | 0.6 | 0.7 | 1.3 | 0.0 | 52.8 |
+| Construction Materials | 0.0 | 4.6 | 0.2 | 1.9 | 6.0 | 2.1 | 0.0 | 0.0 | 0.0 | 0.5 | 0.0 | 1.1 | 0.0 | 83.6 |
+| Media Entertainment & Publication | 0.0 | 0.0 | 4.0 | 1.7 | 3.8 | 0.0 | 75.0 | 0.0 | 0.0 | 0.4 | 2.0 | 1.6 | 0.0 | 11.4 |
+| Telecommunication | 2.0 | 1.7 | 0.0 | 0.1 | 0.0 | 4.1 | 25.5 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 66.6 |
+| Realty | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 41.5 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 58.5 |
+| Forest Materials | 0.0 | 1.1 | 1.0 | 2.1 | 0.0 | 0.0 | 18.7 | 3.0 | 0.2 | 2.1 | 1.7 | 0.0 | 0.0 | 70.1 |
+| unknown | 8.3 | 3.3 | 6.8 | 6.0 | 9.0 | 5.4 | 29.8 | 9.0 | 0.0 | 2.8 | 5.4 | 4.3 | 0.0 | 9.9 |
 
 ### Source Weights by Sector × Size (%)
 
-Top 25 populated cells shown; full table in `D:\RealityEngine\forecaster\source_weights_sector_size.csv`.
+Top 25 populated cells shown; full table in `D:\RealityEngine\forecaster\2026-12-10\source_weights_sector_size.csv`.
 
-| Sector — Size | insider_buying | promoter_selling | order_wins | fund_raises | guidance_calls | holdings_flows | price_momentum | policy | w4_news | w4_crisil | w4_reg_actions | w4_nsdl_fpi_sector | results_history_surprises |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| Capital Goods — Micro | 0.8 | 0.0 | 0.0 | 0.4 | 0.0 | 0.0 | 57.1 | 0.0 | 0.0 | 0.4 | 0.0 | 0.0 | 41.3 |
-| Chemicals — Micro | 2.5 | 0.0 | 2.3 | 3.1 | 0.0 | 0.0 | 28.4 | 5.7 | 0.0 | 0.0 | 0.0 | 0.0 | 58.1 |
-| Financial Services — Micro | 4.9 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 30.4 | 0.0 | 0.7 | 0.0 | 0.0 | 1.2 | 62.9 |
-| Fast Moving Consumer Goods — Micro | 6.1 | 5.7 | 2.9 | 0.3 | 4.6 | 6.5 | 55.3 | 0.0 | 0.2 | 0.7 | 0.0 | 0.8 | 16.9 |
-| Healthcare — Micro | 4.2 | 7.6 | 0.3 | 0.7 | 4.5 | 0.0 | 37.1 | 1.2 | 1.1 | 0.8 | 0.1 | 0.0 | 42.5 |
-| Capital Goods — Small | 1.6 | 0.0 | 0.0 | 1.0 | 4.5 | 0.0 | 32.6 | 0.0 | 0.0 | 0.8 | 0.0 | 0.5 | 59.0 |
-| Consumer Durables — Micro | 0.0 | 0.0 | 0.0 | 5.4 | 0.0 | 8.3 | 45.1 | 0.0 | 0.0 | 2.9 | 0.0 | 0.0 | 38.3 |
-| Information Technology — Micro | 0.0 | 0.0 | 0.0 | 0.0 | 3.8 | 0.6 | 62.4 | 0.0 | 0.7 | 0.0 | 0.0 | 0.0 | 32.5 |
-| Automobile and Auto Components — Micro | 0.0 | 7.0 | 1.4 | 3.0 | 3.5 | 0.9 | 10.5 | 2.4 | 0.0 | 0.2 | 0.9 | 4.8 | 65.4 |
-| Unknown — Micro | 1.8 | 0.0 | 0.0 | 0.0 | 0.6 | 0.0 | 51.5 | 0.0 | 1.4 | 0.0 | 0.0 | 0.0 | 44.6 |
-| Textiles — Micro | 0.0 | 0.0 | 0.0 | 0.0 | 3.2 | 0.0 | 51.6 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 45.2 |
-| Financial Services — Mid | 8.2 | 2.7 | 1.3 | 3.9 | 0.0 | 1.6 | 18.0 | 0.2 | 0.0 | 0.0 | 0.0 | 3.2 | 61.1 |
-| Services — Micro | 6.2 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 35.1 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 58.6 |
-| Financial Services — Small | 0.9 | 3.6 | 0.0 | 0.0 | 5.2 | 1.4 | 36.9 | 0.0 | 0.0 | 0.0 | 0.3 | 2.6 | 49.2 |
-| Consumer Services — Micro | 6.8 | 1.6 | 0.0 | 0.0 | 9.0 | 0.0 | 29.7 | 0.0 | 0.0 | 0.1 | 0.0 | 2.6 | 50.3 |
-| Construction — Micro | 0.8 | 1.3 | 0.0 | 0.7 | 0.0 | 0.7 | 17.9 | 0.2 | 0.0 | 0.0 | 0.0 | 0.0 | 78.4 |
-| Chemicals — Small | 2.9 | 0.0 | 0.0 | 1.5 | 1.2 | 0.0 | 26.5 | 2.7 | 0.7 | 0.3 | 0.0 | 2.9 | 61.4 |
-| Healthcare — Small | 0.0 | 2.4 | 2.7 | 0.0 | 4.2 | 9.3 | 58.3 | 1.2 | 4.1 | 3.2 | 3.5 | 0.0 | 11.2 |
-| Realty — Micro | 0.0 | 0.0 | 0.0 | 0.0 | 3.0 | 0.0 | 22.2 | 0.0 | 0.1 | 0.4 | 0.0 | 3.7 | 70.5 |
-| Financial Services — Large | 0.0 | 13.8 | 0.3 | 17.7 | 0.0 | 0.6 | 19.4 | 0.0 | 4.1 | 2.6 | 0.0 | 10.1 | 31.5 |
-| Capital Goods — Mid | 0.4 | 0.0 | 3.4 | 1.6 | 9.6 | 7.5 | 12.9 | 1.1 | 0.0 | 0.0 | 1.6 | 0.0 | 61.9 |
-| Consumer Durables — Small | 0.0 | 9.4 | 0.0 | 4.9 | 2.0 | 0.0 | 75.9 | 1.9 | 0.0 | 1.7 | 4.1 | 0.0 | 0.0 |
-| Media Entertainment & Publication — Micro | 0.8 | 5.1 | 0.0 | 0.0 | 5.1 | 0.0 | 51.6 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 37.4 |
-| Healthcare — Mid | 3.2 | 0.0 | 0.0 | 0.2 | 8.1 | 0.0 | 35.6 | 0.0 | 1.7 | 0.0 | 0.0 | 0.2 | 51.0 |
-| Fast Moving Consumer Goods — Small | 2.1 | 5.0 | 0.0 | 0.9 | 0.0 | 0.0 | 34.4 | 0.9 | 0.0 | 0.7 | 0.0 | 0.0 | 56.0 |
+| Sector — Size | insider_buying | promoter_selling | order_wins | fund_raises | guidance_calls | holdings_flows | price_momentum | policy | w4_news | w4_crisil | w4_reg_actions | w4_nsdl_fpi_sector | w7_quantities | results_history_surprises |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Capital Goods — Micro | 0.3 | 0.9 | 0.0 | 0.5 | 0.0 | 0.8 | 56.3 | 2.5 | 0.4 | 0.4 | 0.7 | 0.0 | 0.0 | 37.2 |
+| Chemicals — Micro | 0.0 | 0.0 | 0.0 | 0.3 | 1.1 | 0.0 | 31.0 | 4.8 | 0.1 | 0.0 | 0.0 | 0.0 | 0.0 | 62.7 |
+| Financial Services — Micro | 0.0 | 0.0 | 0.0 | 0.0 | 0.6 | 0.0 | 31.8 | 0.0 | 0.7 | 0.0 | 0.0 | 0.0 | 0.0 | 67.0 |
+| Fast Moving Consumer Goods — Micro | 4.6 | 1.2 | 1.2 | 0.8 | 0.0 | 0.0 | 82.3 | 3.1 | 0.0 | 0.4 | 0.3 | 0.4 | 0.0 | 5.6 |
+| Healthcare — Micro | 0.7 | 0.0 | 0.0 | 0.0 | 0.7 | 0.0 | 49.6 | 0.0 | 1.1 | 0.2 | 0.0 | 0.0 | 0.0 | 47.6 |
+| Construction — Micro | 0.7 | 0.0 | 0.0 | 0.0 | 0.5 | 0.0 | 34.5 | 2.0 | 0.4 | 0.0 | 0.0 | 0.4 | 0.0 | 61.5 |
+| Automobile and Auto Components — Micro | 0.5 | 1.1 | 0.0 | 0.6 | 4.4 | 6.0 | 27.6 | 0.0 | 0.0 | 0.2 | 0.0 | 0.1 | 0.0 | 59.5 |
+| Information Technology — Micro | 0.0 | 0.0 | 0.0 | 0.0 | 2.0 | 1.1 | 59.8 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 37.2 |
+| Textiles — Micro | 0.0 | 0.0 | 0.0 | 0.0 | 3.4 | 0.0 | 64.2 | 1.0 | 0.5 | 0.0 | 1.4 | 0.0 | 0.0 | 29.6 |
+| Financial Services — Mid | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 22.8 | 0.0 | 0.2 | 1.5 | 0.0 | 0.0 | 0.0 | 75.4 |
+| Financial Services — Small | 0.0 | 0.6 | 0.0 | 0.0 | 2.2 | 0.0 | 42.1 | 1.1 | 0.0 | 0.0 | 2.2 | 0.7 | 0.0 | 51.0 |
+| Consumer Durables — Micro | 2.4 | 0.0 | 0.0 | 0.0 | 0.0 | 6.9 | 28.2 | 0.0 | 2.2 | 0.8 | 0.0 | 0.0 | 0.0 | 59.5 |
+| Capital Goods — Small | 0.0 | 0.4 | 0.0 | 0.9 | 1.6 | 0.0 | 44.7 | 2.3 | 0.0 | 0.0 | 1.0 | 0.7 | 0.0 | 48.3 |
+| Metals & Mining — Micro | 0.0 | 0.0 | 1.2 | 0.0 | 0.8 | 0.0 | 37.8 | 1.0 | 0.4 | 0.0 | 1.4 | 0.7 | 0.0 | 56.7 |
+| Services — Micro | 0.0 | 0.0 | 2.4 | 3.3 | 0.0 | 0.0 | 35.7 | 5.5 | 0.0 | 0.0 | 0.7 | 0.0 | 0.0 | 52.4 |
+| Healthcare — Small | 0.0 | 0.1 | 2.0 | 0.0 | 7.3 | 0.0 | 55.3 | 0.0 | 0.0 | 0.0 | 2.1 | 0.0 | 0.0 | 33.2 |
+| Consumer Services — Micro | 0.0 | 3.3 | 0.0 | 0.0 | 0.9 | 0.0 | 27.5 | 0.0 | 0.2 | 0.0 | 0.0 | 2.1 | 0.0 | 66.1 |
+| Financial Services — Large | 0.0 | 29.4 | 2.2 | 11.7 | 0.0 | 0.0 | 4.1 | 0.0 | 0.0 | 0.5 | 0.0 | 0.0 | 0.0 | 52.0 |
+| Fast Moving Consumer Goods — Small | 6.4 | 0.1 | 0.0 | 0.2 | 0.0 | 0.0 | 43.7 | 0.6 | 1.3 | 2.4 | 0.0 | 0.0 | 0.0 | 45.3 |
+| Construction — Small | 1.2 | 6.7 | 0.5 | 3.3 | 2.4 | 0.0 | 20.2 | 1.8 | 0.3 | 0.0 | 1.0 | 1.3 | 0.0 | 61.5 |
+| Chemicals — Small | 0.9 | 3.3 | 2.5 | 0.0 | 3.0 | 0.0 | 16.3 | 6.6 | 0.0 | 0.1 | 0.0 | 0.0 | 0.0 | 67.4 |
+| Healthcare — Mid | 0.0 | 0.0 | 0.0 | 0.0 | 1.6 | 0.0 | 28.4 | 0.0 | 0.0 | 1.2 | 0.0 | 0.0 | 0.0 | 68.8 |
+| Construction Materials — Micro | 0.0 | 0.0 | 0.0 | 0.0 | 0.6 | 0.0 | 9.9 | 0.0 | 0.7 | 0.2 | 0.0 | 0.4 | 0.0 | 88.3 |
+| Power — Micro | 5.7 | 0.0 | 0.0 | 2.4 | 0.0 | 0.0 | 22.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 69.9 |
+| Capital Goods — Mid | 4.5 | 0.6 | 2.4 | 4.6 | 1.9 | 14.7 | 6.5 | 2.9 | 0.0 | 0.0 | 0.0 | 0.0 | 0.0 | 61.9 |
 
 <!-- T-282:LOO_ATTRIBUTION:END -->
-
 ## Why `insider_buying` shows +0.002 ΔIC on growth yet is W3's strongest price signal (Covered-Subset Test)
 
 In the 13-source LOO table above, `insider_buying` adds `+0.0020` mean Rank-IC lift (`+0.0028` in 2021–2023, `+0.0003` in 2024–2025), yet it is W3's strongest standalone equity alpha signal (`FACTOR_LOOP.md`). Testing `2021–2025` (`n = 70,053` panel rows; Aug–Nov 2026 `n = 5,868`) splits this into coverage vs tail concentration:
