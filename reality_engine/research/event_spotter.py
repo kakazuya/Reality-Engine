@@ -1607,6 +1607,36 @@ def run_event_study(graph_db=DEFAULT_GRAPH_DB, qty_db=DEFAULT_QTY_DB,
 # --------------------------------------------------------------------------- #
 # Monthly sector event feature for W3 (T-315, pre-declared 10 Dec 2026)
 # --------------------------------------------------------------------------- #
+def asof_sector_assignments(panel_frame: pd.DataFrame, event_date) -> dict:
+    """Entity -> panel sector slug at the latest panel date <= event date.
+
+    Fix round 1 (T-315, 10 Dec 2026): one taxonomy only -- the panel's
+    ``sector`` column, as of the event. Companies with no panel row at
+    that as-of date, or with a missing sector there, are absent from the
+    result (excluded from the event's sector means); there is no graph
+    fallback and no label from a panel date after the event is ever used.
+    ``panel_frame`` needs columns ``date``, ``entity_id``, ``sector``.
+    """
+    if panel_frame is None or len(panel_frame) == 0:
+        return {}
+    dates = pd.to_datetime(panel_frame["date"]).dt.normalize()
+    uniq = np.array(sorted(dates.unique()), dtype="datetime64[ns]")
+    if len(uniq) == 0:
+        return {}
+    j = int(np.searchsorted(uniq, np.datetime64(pd.Timestamp(event_date)),
+                            side="right")) - 1
+    if j < 0:
+        return {}
+    adate = pd.Timestamp(uniq[j])
+    at = panel_frame[dates == adate]
+    out: dict[str, str] = {}
+    for r in at.itertuples(index=False):
+        sec = getattr(r, "sector", None)
+        if pd.notna(sec) and str(sec):
+            out[str(r.entity_id)] = slugify_sector(sec)
+    return out
+
+
 def _sector_mean_scores(scores: dict, sectors: dict) -> dict:
     """Sector -> mean collapsed score over exposed companies in that sector.
 
@@ -1631,7 +1661,8 @@ def monthly_sector_event_feature(panel_frame: pd.DataFrame,
     ``(event_date, {sector_slug: mean_score})`` with event dates as known
     (``known_at`` of the event build). For each panel month-end ``D`` and
     each company in the panel that month, with ``S`` the company's panel
-    sector slug at ``D``:
+    sector slug at the latest panel date <= ``D`` (fix round 1; panel
+    taxonomy only, no graph fallback):
 
     - ``w7_sector_event_6m``: sum of ``S`` sector means over events with
       date in ``(D - 6 months, D]`` where ``S`` was scored;
@@ -1672,8 +1703,26 @@ def monthly_sector_event_feature(panel_frame: pd.DataFrame,
     panel["date"] = pd.to_datetime(panel["date"]).dt.normalize()
     panel["entity_id"] = panel["entity_id"].astype(str)
     panel["isin"] = panel["isin"].astype(str)
-    panel["sector_slug_feat"] = panel["sector"].map(
-        lambda v: slugify_sector(v) if pd.notna(v) and str(v) else None)
+    # Rule 3 (fix round 1): sector at the latest panel date <= D, panel
+    # taxonomy only. For rows emitted from panel rows this is the row's own
+    # month; a missing sector there is unscored-side NaN, never a later
+    # label and never a graph fallback.
+    _pdates = np.array(sorted(panel["date"].unique()), dtype="datetime64[ns]")
+    _sector_at: dict = {}
+    for _r in panel[["date", "entity_id", "sector"]].itertuples(index=False):
+        _sector_at[(str(_r.entity_id), pd.Timestamp(_r.date))] = (
+            slugify_sector(_r.sector)
+            if pd.notna(_r.sector) and str(_r.sector) else None)
+
+    def _slug_asof(ent, d):
+        j = int(np.searchsorted(_pdates, np.datetime64(pd.Timestamp(d)),
+                                side="right")) - 1
+        if j < 0:
+            return None
+        return _sector_at.get((str(ent), pd.Timestamp(_pdates[j])))
+
+    panel["sector_slug_feat"] = [
+        _slug_asof(e, d) for e, d in zip(panel["entity_id"], panel["date"])]
     out_rows = []
     for d, grp in panel.groupby("date", sort=True):
         vals: dict = {}
@@ -1713,9 +1762,12 @@ def sector_event_feature(graph_db=DEFAULT_GRAPH_DB, qty_db=DEFAULT_QTY_DB,
        inputs allow (flagged by date only: months before 2021).
     2. Per event, company scores are ``spot()`` with the study's entity
        collapse (``_spot_task``: last node row per company in spot order,
-       i.e. the lowest node score), then sector means by the study's
-       sector assignment (panel sector at the next panel date after the
-       event, graph slug fallback). Only sector means enter the feature.
+       i.e. the lowest node score), then sector means over companies with
+       a panel row at the latest panel date <= the event date, grouped by
+       their panel sector on that date (fix round 1, 10 Dec 2026: panel
+       taxonomy only -- no graph fallback, no next-panel-date label; the
+       study's own sector arm keeps its original assignment). Only sector
+       means enter the feature.
     3. Monthly sums/counts per ``monthly_sector_event_feature``; a sector
        unscored in the window is NaN, never 0.
     4. ``known_at`` = the panel month-end ``D``; no event after ``D`` is
@@ -1767,12 +1819,25 @@ def sector_event_feature(graph_db=DEFAULT_GRAPH_DB, qty_db=DEFAULT_QTY_DB,
         bs_events.append(ev)
     bs_spots = _spot_all(data, panel, _tasks(bs_events), workers)
 
+    # Fix round 1: sector means use panel sectors as of the event date
+    # only (latest panel date <= event; no graph fallback, no next-date
+    # label). The study's own sector assignment in _spot_task is untouched;
+    # only its collapsed scores are reused here.
+    panel_frame = load_panel(panel_path)
+    panel_frame = panel_frame[
+        (panel_frame["date"] >= pd.Timestamp(feature_start))
+        & (panel_frame["date"] < pd.Timestamp(feature_end))]
+
+    def _means_asof(res, ev_date):
+        secs = asof_sector_assignments(panel_frame, ev_date)
+        return _sector_mean_scores(res["scores"], secs)
+
     event_sector_scores = []
     for ev in sorted(rep_events, key=lambda e: e["date"]):
         res = spots.get(ev["event_id"]) or {}
         if res.get("reason") or "scores" not in res:
             continue
-        means = _sector_mean_scores(res["scores"], res["sectors"])
+        means = _means_asof(res, ev["date"])
         if means:
             event_sector_scores.append((pd.Timestamp(ev["date"]), means))
     n_bs_scored = 0
@@ -1780,16 +1845,11 @@ def sector_event_feature(graph_db=DEFAULT_GRAPH_DB, qty_db=DEFAULT_QTY_DB,
         res = bs_spots.get(ev["event_id"]) or {}
         if res.get("reason") or "scores" not in res:
             continue
-        means = _sector_mean_scores(res["scores"], res["sectors"])
+        means = _means_asof(res, ev["date"])
         if means:
             event_sector_scores.append((pd.Timestamp(ev["date"]), means))
             n_bs_scored += 1
     event_sector_scores.sort(key=lambda r: r[0])
-
-    panel_frame = load_panel(panel_path)
-    panel_frame = panel_frame[
-        (panel_frame["date"] >= pd.Timestamp(feature_start))
-        & (panel_frame["date"] < pd.Timestamp(feature_end))]
     frame = monthly_sector_event_feature(panel_frame, event_sector_scores)
 
     per_month = frame.groupby("date").size() if len(frame) else pd.Series([], dtype=int)

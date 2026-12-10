@@ -440,3 +440,66 @@ def test_feature_sector_means_and_column_names():
     for col in FEATURE_COLUMNS:
         assert reject_future_outcome_column(col, "extra feature") == col
         assert not col.startswith(("ret_", "fwd_", "score_"))
+
+
+# --------------------------------------------------------------------------- #
+# Fix round 1 (T-315, 10 Dec): panel-only as-of sector assignment (PIT)
+# --------------------------------------------------------------------------- #
+def _asof_panel():
+    rows = [
+        # ENT_A changes label after the January panel date.
+        ("2022-01-31", "ENT_A", "INE000A01001", "Textiles"),
+        ("2022-02-28", "ENT_A", "INE000A01001", "Metals & Mining"),
+        ("2022-01-31", "ENT_B", "INE000B01002", "Metals & Mining"),
+        # ENT_F has no panel row at the January date (graph fallback would
+        # have supplied a label under the old rule; panel-only must not).
+        ("2022-02-28", "ENT_F", "INE000F01006", "Textiles"),
+        # ENT_C has a row but no sector label at the as-of date.
+        ("2022-01-31", "ENT_C", "INE000C01003", None),
+        ("2022-02-28", "ENT_C", "INE000C01003", "Chemicals"),
+    ]
+    return pd.DataFrame(rows, columns=["date", "entity_id", "isin", "sector"]) \
+        .assign(date=lambda d: pd.to_datetime(d["date"]))
+
+
+def test_asof_sector_assignments_latest_on_or_before_event():
+    from reality_engine.research.event_spotter import asof_sector_assignments
+    panel = _asof_panel()
+    # Event 2022-02-15: latest panel date <= event is 2022-01-31, so ENT_A
+    # is textiles (its February metals_mining label is AFTER the event and
+    # must never be used). ENT_F has no row at the as-of date and ENT_C has
+    # no label there: both excluded, no graph fallback.
+    m = asof_sector_assignments(panel, pd.Timestamp("2022-02-15"))
+    assert m == {"ENT_A": "textiles", "ENT_B": "metals_mining"}
+    # Event after the February panel date uses February labels.
+    m2 = asof_sector_assignments(panel, pd.Timestamp("2022-03-01"))
+    assert m2["ENT_A"] == "metals_mining"
+    assert "ENT_B" not in m2  # no ENT_B panel row at 2022-02-28
+    assert m2["ENT_F"] == "textiles" and m2["ENT_C"] == "chemicals"
+    # Event before the first panel date: no as-of date, no assignments.
+    assert asof_sector_assignments(panel, pd.Timestamp("2022-01-15")) == {}
+
+
+def test_feature_sector_as_of_feature_month():
+    # Rule 3: at feature month D the company's sector is its panel sector
+    # at the latest panel date <= D (here each row's own month). A company
+    # whose label changes gets each month's own sector value, and an event
+    # mean grouped under the as-of-event sector never lands under the
+    # later label.
+    panel = pd.DataFrame([
+        ("2022-01-31", "ENT_A", "INE000A01001", "Textiles"),
+        ("2022-02-28", "ENT_A", "INE000A01001", "Metals & Mining"),
+    ], columns=["date", "entity_id", "isin", "sector"]) \
+        .assign(date=lambda d: pd.to_datetime(d["date"]))
+    events = [
+        (pd.Timestamp("2022-01-15"), {"textiles": 1.0}),
+        (pd.Timestamp("2022-02-15"), {"metals_mining": 5.0}),
+    ]
+    out = monthly_sector_event_feature(panel, events)
+    jan = _feat_at(out, "2022-01-31", "ENT_A")
+    feb = _feat_at(out, "2022-02-28", "ENT_A")
+    assert jan["w7_sector_event_12m"] == pytest.approx(1.0)
+    # February textiles mean is out of the metals window for this company;
+    # its 12m value is the metals mean only (5.0), never 1.0 + 5.0.
+    assert feb["w7_sector_event_12m"] == pytest.approx(5.0)
+    assert feb["w7_sector_event_n12m"] == pytest.approx(1.0)
