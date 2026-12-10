@@ -34,6 +34,12 @@ OWNED_TABLES = ["company_industry", "unlabelled_entities", "insider_trades_v2", 
                 "reg30_entity_map", "reg30_announcements", "symbol_isin_history", "corporate_action_known_at",
                 "bse_insider_known_at", "policy_events_reject"]
 BSE_DEPOSITORY_KEY = "Date of credit/debit of shares in depository account/ transfer of physical shares"
+# PIT lag for BSE insider rows (W1 r6b, 10 Dec 2026): BSE raw holds only the depository
+# credit/debit (trade) date, not the exchange dissemination time. SEBI PIT Reg 7(2) allows
+# 2 trading days to the company plus 2 to the exchange; +1 business day covers exchange
+# holidays. So a BSE row is served from depository date + 5 business days (IST EOD), the
+# latest legal disclosure bound, never the trade date itself (which would look ahead).
+BSE_DISCLOSURE_LAG_BDAYS = 5
 EQUITY_ISIN_RE = r"^IN[E9F][A-Z0-9]{9}$"
 
 # Canonical sector taxonomy: the Title-Case NSE sector list already held in company_industry
@@ -333,7 +339,9 @@ def normalize_insider_transaction_types(frame: pd.DataFrame) -> pd.DataFrame:
 
 
 def bse_insider_known_at_map(bi: pd.DataFrame) -> dict:
-    """src_row -> known_at_utc for parsed bse_insider rows, keyed 'bse:' + src_row.
+    """src_row -> served known_at_utc for parsed bse_insider rows, keyed 'bse:' + src_row.
+
+    Value = depository date + BSE_DISCLOSURE_LAG_BDAYS business days, IST EOD (naive UTC).
 
     bse_insider_known_at.src_row is '<file>:<line_no>'; EI insider_trades_v2
     BSE source_key (silo v2b src_row) is 'bse:<file>:<line_no>', so the map is
@@ -345,6 +353,10 @@ def bse_insider_known_at_map(bi: pd.DataFrame) -> dict:
     known = pd.to_datetime(bi["known_at_utc"], errors="coerce")
     if getattr(known.dtype, "tz", None) is not None:
         known = known.dt.tz_convert("UTC").dt.tz_localize(None)
+    # Serve from the latest legal disclosure bound, not the trade date (see
+    # BSE_DISCLOSURE_LAG_BDAYS); the bse_insider_known_at table keeps the raw date.
+    known = known.where(known.isna(), known.dt.normalize() + pd.offsets.BDay(BSE_DISCLOSURE_LAG_BDAYS)
+                        + pd.Timedelta(hours=18, minutes=29, seconds=59))
     out: dict = {}
     for src, ts in zip(bi["src_row"].astype(str), known):
         if pd.isna(ts):

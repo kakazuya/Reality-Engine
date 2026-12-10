@@ -1058,7 +1058,9 @@ def test_audit02_bse_known_at_fill_and_side_normalization_before_dedup():
     bi["known_at_utc"] = [silo.parse_bse_insider_known_at_utc(r) for r in bi["raw_json"]]
     bi["src_row"] = bi["file"] + ":" + bi["line_no"].astype(str)
     known_map = silo.bse_insider_known_at_map(bi)
-    assert known_map["bse:2022-04-01_2022-04-30.csv:246"] == pd.Timestamp("2022-04-20 18:29:59")
+    # depository 2022-04-20 (Wed) + 5 business days = 2022-04-27, IST EOD (PIT lag)
+    assert known_map["bse:2022-04-01_2022-04-30.csv:246"] == pd.Timestamp("2022-04-27 18:29:59")
+    assert bi.loc[bi["line_no"] == 246, "known_at_utc"].iloc[0] == pd.Timestamp("2022-04-20 18:29:59")  # table keeps raw date
     assert "bse:2022-04-01_2022-04-30.csv:248" not in known_map  # unparseable: no inventing
 
     v2b = pd.DataFrame({
@@ -1082,10 +1084,10 @@ def test_audit02_bse_known_at_fill_and_side_normalization_before_dedup():
         "intimation_date": [pd.NaT] * 5,
     })
     filled = silo.fill_bse_insider_known_at(v2b, known_map).set_index("person_raw")
-    assert filled.loc["A Shah", "known_at_utc"] == pd.Timestamp("2022-04-20 18:29:59")  # IST EOD, naive UTC
+    assert filled.loc["A Shah", "known_at_utc"] == pd.Timestamp("2022-04-27 18:29:59")  # +5 bdays IST EOD, naive UTC
     assert filled.loc["B Patel", "known_at_utc"] == pd.Timestamp("2022-05-01 10:00:00")  # preserved
     assert pd.isna(filled.loc["C Rao", "known_at_utc"])  # no depository date held: stays NULL
-    assert filled.loc["D Mehta", "known_at_utc"] == pd.Timestamp("2022-04-20 18:29:59")  # 'bse:' + bare src_row
+    assert filled.loc["D Mehta", "known_at_utc"] == pd.Timestamp("2022-04-27 18:29:59")  # 'bse:' + bare src_row
 
     # Builder pipeline shape (real silo functions): normalise sides, resolve,
     # validate, dedup, sign. The NSE 'Buy' row is the same trade as BSE 'BUY'
