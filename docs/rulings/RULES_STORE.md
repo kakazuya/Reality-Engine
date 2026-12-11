@@ -12,8 +12,8 @@ Files:
 - `docs/rulings/rules_draft_summary.md` — draft counts and the list of rows
   with an empty `why_incident` (these need Neon/Shivam).
 - `docs/rulings/rules.jsonl` — the curated store (T-321 step 5c, live):
-  128 rows, 111 live, 7 merged, 10 retired. `rules_for.py` uses it by
-  default; merged and retired rows are never emitted.
+  128 rows, 105 live, 7 merged, 13 retired, 3 deferred (after pass 3, 11 Dec). `rules_for.py` uses it by
+  default; only `live` rows are emitted.
 - `docs/rulings/proposed_retirements.md` — Neon `propose_retire` rows
   (8) with an empty `Shivam: ok / keep` column. Nothing is retired yet.
 - `docs/rulings/NEEDS_SHIVAM.md` — 22 numbered questions, one per row whose
@@ -46,7 +46,7 @@ Files:
 | `boundary_proposal` | legacy alias of `boundary` (kept in sync by the build) |
 | `test_proposal` | legacy alias of `test_spec` (kept in sync by the build) |
 | `enforced_by` | check/hook/script name if the sources say one enforces it, else `none` |
-| `status` | `live`, `retired` (from `docs/rulings/RETIRED.md`), or `merged` (Neon `merge_into` rows; never emitted) |
+| `status` | `live`, `retired` (from `docs/rulings/RETIRED.md`), `merged` (Neon `merge_into` rows; never emitted), or `deferred` (Shivam 11 Dec: kept for later architecture, never emitted until he revives it) |
 | `source_ref` | list of `file:line` refs the row was merged from (exact duplicates merged, all refs kept) |
 | `boundary` | Neon's machine-checkable boundary, else `""` (curated rows) |
 | `test_spec` | Neon's check/test spec, else `""` (curated rows) |
@@ -54,7 +54,9 @@ Files:
 | `decision` | Neon's decision: `keep`, `merge_into:R-xxxx`, or `propose_retire` |
 | `curated_by` | `gemini-4-neon-xhigh 2026-12-11` on every curated row |
 | `merged_into` | target row id, present only on `status: merged` rows |
-| `retire_proposed` | `true` only on `propose_retire` rows (status stays `live`) |
+| `retire_proposed` | `true` only on `propose_retire` rows (status stays `live`); set back to `false` with `retire_resolved` once Shivam decides |
+| `pass3` | curation pass 3 (11 Dec): `decision` (keep/modify/retire/defer), `by`, `source`, `notes`. Applied from `D:/RealityEngine/blueprints/rules_curation/batch3_out.jsonl`, written by Claude Opus high because the Neon quota was out; folds Shivam's answers in `NEEDS_SHIVAM_answers_2026-12-11.md` |
+| `verbatim_why`, `rule_before_pass3` | Shivam's own words for the reason; the wording a pass-3 modify replaced |
 | `also_from` | on a merge target: the merged row's `source_ref` entries, plus its `verbatim` when non-empty and different from the target's |
 
 Sources merged for the draft: `tasks/RULINGS.md`, the in-force wording in
@@ -131,3 +133,5 @@ store row flips to `status: retired` in the same change. Until Shivam marks
 a row in `proposed_retirements.md`, it stays `live` with
 `retire_proposed: true`. The Markdown files remain the live wording; the
 store is a queryable index over them, not a second authority.
+
+**Pass 3 (11 Dec 2026).** Shivam answered all 22 NEEDS_SHIVAM questions. Outcome: 13 keep (reason replaced by his), 3 modify (R-0014 static ontology first; R-0015 also covers Ember reads, with a retire bar; R-0081 narrowed to personal identifiers, now core), 3 retire (R-0086, R-0101, R-0109; rows in `RETIRED.md`, AGENTS.md rules 3 and 11 marked), 3 defer (R-0103..R-0105; AGENTS.md rules 5-7 marked). Open: R-0020's 'regional text only when no English version' clause works against his stated reason (early regional notices); proposed change waits for his ruling. The R-0015 retire bar (100 figures, 20 companies, at most 2% off by over 1%) is the curator's proposal, not his.

@@ -96,7 +96,7 @@ routing (any figure written there = routing miss).
   tool calls and seconds logged; raw SQL use must say why.
 - Grader: Opus reads every answer, redoes the arithmetic, grades R / P / W, root cause per miss (not extracted, reader
   wrong, routing, tool routing, worker misread, not disclosed). `D:/RealityEngine/aurobindo/report/grades.csv`.
-- `answer_run_report.py` -> Excel + CSV in `D:/RealityEngine/reports/`.
+- `answer_run_report.py` -> Excel + CSV in `D:/RealityEngine/reports/`. (retired 2026-12-11: see RETIRED.md)
 
 ### Step 5 — report to Shivam
 HTML `D:/RealityEngine/reports/2026-11-12_aurobindo_test.html`: score with sample size, misses by cause, reading P/R on

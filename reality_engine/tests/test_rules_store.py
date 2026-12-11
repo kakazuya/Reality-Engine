@@ -210,7 +210,7 @@ def test_curated_store_has_128_rows_and_core_rows_are_live():
     rows = load_curated()
     assert len(rows) == 128
     assert [r["id"] for r in rows] == [f"R-{i:04d}" for i in range(1, 129)]
-    assert {r["status"] for r in rows} <= {"live", "merged", "retired"}
+    assert {r["status"] for r in rows} <= {"live", "merged", "retired", "deferred"}
     core_rows = [r for r in rows if r.get("core") is True]
     assert core_rows and all(r["status"] == "live" for r in core_rows)
     for row in rows:
@@ -227,7 +227,8 @@ def test_curated_store_has_128_rows_and_core_rows_are_live():
 def test_curated_no_live_draft_row_became_retired():
     draft_by_id = {r["id"]: r for r in load_draft()}
     for row in load_curated():
-        if draft_by_id[row["id"]]["status"] == "live":
+        # Pass 3 (11 Dec): Shivam's own answers may retire a rule; nothing else may.
+        if draft_by_id[row["id"]]["status"] == "live" and row.get("pass3", {}).get("decision") != "retire":
             assert row["status"] != "retired", f"{row['id']} was live in the draft, now retired"
         if row.get("retire_proposed"):
             assert row["status"] == "live", f"{row['id']} retire_proposed but not live"

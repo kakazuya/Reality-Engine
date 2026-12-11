@@ -1,5 +1,5 @@
 # Shivam's rulings (rendered from the rules store; max 8,000 chars)
-Live rules shown under their first tag (111 live rows in store).
+Live rules shown under their first tag (105 live rows in store).
 
 ## backtest
 - [R-0006] Minimum objective: build at least one promotable strategy whose after-cost, after-tax return beats all 5 benchmark indices (pre-tax) on Prove 2021-2025 and survives locked blind evaluation (2026 once per locked version; fresh holds in R-0010), then recursively improve variants.
@@ -68,5 +68,5 @@ Live rules shown under their first tag (111 live rows in store).
 - [R-0033] Architect/reviewer designs, writes locked tests, one working example, and reviews (~20-25% of code); cheap workers implement the bulk.
 - [R-0034] Briefs must carry pre-gathered evidence (defect rows, exact file:line, fast check command), numbered steps, write limits, pitfalls, budget, and a stop rule; unknown methods get an architect prototype first.
 
-(78 more live rows omitted to fit 8,000 chars)
+(72 more live rows omitted to fit 8,000 chars)
 full rows: docs/rulings/rules.jsonl
