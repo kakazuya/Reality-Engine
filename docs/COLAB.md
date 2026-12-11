@@ -288,6 +288,8 @@ Shivam opens one Colab tab and runs ONE cell once; after that any agent
 (Claude, OpenCode, Antigravity, laptop or PC) submits and monitors Colab
 jobs with rclone only — no MCP, no browser driving. Code:
 
+**Queue folder (11 Dec fix):** the runner started by `colab/colab_restart.ipynb` reads `colab/q/jobs/` (Drive path `InfoDiffusion_archive/colab/q`), so `colab_jobs.py` now defaults `--base` to `InfoDiffusion_archive/colab/q`. Before this fix the default was `InfoDiffusion_archive/colab`, and a job submitted there (`t322-ar-ocr-p2`) sat unseen for 8 hours; it was moved to `q/jobs/inbox/` and the stray copy kept in `colab/jobs/misfiled/`. Jobs that read inputs from the shared colab folder must pass `--colab-dir /content/drive/.shortcut-targets-by-id/17bo9HqA30jsgPkdFkNNU6_X_FAEFmDeB/colab`, because the runner sets `REALITY_COLAB_DIR` to the queue folder for its children.
+
 - `colab/colab_runner.ipynb` — markdown header + one code cell: mounts
   Drive, resolves the shared folder, writes the runner to
   `/content/colab_runner.py` and starts it with `nohup` in the

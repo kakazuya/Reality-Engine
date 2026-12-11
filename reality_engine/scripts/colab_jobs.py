@@ -49,7 +49,7 @@ except ImportError:  # running as a loose file, outside the package
     VALID_PRIORITY = ("P0", "P1", "P2")
     DEFAULT_PRIORITY = "P1"
 
-DEFAULT_BASE = "InfoDiffusion_archive/colab"
+DEFAULT_BASE = "InfoDiffusion_archive/colab/q"  # queue the restart notebook's runner reads (docs/COLAB.md)
 WRITE_REMOTE_DEFAULT = "gdrive:"
 READ_REMOTE_DEFAULT = "gdrive_ro:"
 EXIT_OK, EXIT_JOB_FAILED, EXIT_ERROR, EXIT_NO_RUNNER = 0, 1, 2, 3
