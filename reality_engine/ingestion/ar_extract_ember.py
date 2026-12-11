@@ -80,7 +80,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, cast
 
 from reality_engine.ingestion import ar_extract_vllm as ext
 
@@ -1520,9 +1520,10 @@ def run_ember_extraction(docs: Iterable[dict], *, shards_dir: str | Path,
                     manifest_dropped["speaker_unchecked_rows"] = n_unchecked
             return sum(int(v) for v in dropped_.values()), manifest_dropped
 
-        part_docs = (kind_obj.split_parts(doc)
-                     if (kind is not None and hasattr(kind, "split_parts"))
-                     else [doc])
+        split_fn = (getattr(kind_obj, "split_parts", None)
+                    if kind is not None else None)
+        part_docs: list[dict] = (cast(list[dict], split_fn(doc))
+                                 if callable(split_fn) else [doc])
         if len(part_docs) <= 1:
             part = read_part(part_docs[0] if part_docs else doc)
             if part["outcome"] == "no_candidate_pages":
@@ -1562,7 +1563,9 @@ def run_ember_extraction(docs: Iterable[dict], *, shards_dir: str | Path,
         rows_all = [r for p in parts for r in p["rows"]]
         dedupe = getattr(kind_obj, "dedupe_rows", None)
         if callable(dedupe):
-            rows_all = list(dedupe(rows_all))
+            deduped = dedupe(rows_all)
+            if isinstance(deduped, list):
+                rows_all = cast(list[dict], deduped)
         else:
             seen_keys: set[str] = set()
             unique_rows = []
