@@ -66,6 +66,7 @@ import argparse
 import csv
 import hashlib
 import json
+import os
 import random
 import re
 import subprocess
@@ -90,7 +91,7 @@ __all__ = [
     "load_assignment", "pick_trial_docs", "prepare_prompts",
     "run_ember_extraction", "safe_stem", "main",
     "StreamingPdfCache", "PdfFetchError", "sha256_file",
-    "default_pdf_fetcher", "layout_rebuilt_doc",
+    "default_pdf_fetcher", "layout_rebuilt_doc", "resolve_lanes",
 ]
 
 EMBER_READER = "ar-extract-ember"
@@ -119,6 +120,35 @@ LANES = (
     Lane("muse-code", "muse-ember-1.1", "muse-code",
          "muse", "muse-ember-1.1"),
 )
+
+
+def resolve_lanes(lanes: Iterable[str] | str | None = None) -> tuple[Lane, ...]:
+    """Active lanes in ``LANES`` order (concall_ember blueprint section 2).
+
+    ``None`` (or empty) means every lane. Names are ``lane.name`` values;
+    a comma-separated string is also accepted. Unknown names and any
+    OpenCode Zen name (``zen``, ``opencode``, ``opencode/...``) are refused
+    with ``ValueError``: a run that knows a lane is down should not pay
+    timeouts on it first, and Zen is never used (Shivam 10 Dec 2026)."""
+    if lanes is None:
+        return LANES
+    if isinstance(lanes, str):
+        names = [x.strip() for x in lanes.split(",") if x.strip()]
+    else:
+        names = [str(x).strip() for x in lanes if str(x).strip()]
+    if not names:
+        return LANES
+    by_name = {lane.name: lane for lane in LANES}
+    for name in names:
+        low = name.lower()
+        if low == "zen" or low == "opencode" or low.startswith("opencode/"):
+            raise ValueError(
+                f"refusing OpenCode Zen lane {name!r}: Zen lanes are never "
+                "used, not even as a fallback (Shivam 10 Dec 2026)")
+        if name not in by_name:
+            raise ValueError(f"unknown lane {name!r}; choices: {sorted(by_name)}")
+    wanted = set(names)
+    return tuple(lane for lane in LANES if lane.name in wanted)
 
 
 class FreeLimitError(RuntimeError):
@@ -1032,7 +1062,13 @@ def available_doc_ids(text_db: str | Path) -> set[str]:
 # --------------------------------------------------------------------------- #
 
 def _manifest_row(doc: dict, outcome: str, *, extract_run_id: str,
-                  model_version: str, clock: Callable[[], str], **kw) -> dict:
+                  model_version: str, clock: Callable[[], str],
+                  reader_kind=None, **kw) -> dict:
+    prompt_version = getattr(reader_kind, "PROMPT_VERSION", ext.PROMPT_VERSION)
+    _fp = getattr(reader_kind, "prompt_fp", None)
+    prompt_fp_value = _fp() if callable(_fp) else ext.prompt_fp()
+    notebook_version = getattr(reader_kind, "NOTEBOOK_VERSION",
+                               ext.NOTEBOOK_VERSION)
     base = {
         "doc_id": str(doc.get("doc_id") or ""),
         "scripcode": doc.get("scripcode") or "",
@@ -1046,9 +1082,12 @@ def _manifest_row(doc: dict, outcome: str, *, extract_run_id: str,
         "pages_selected": 0, "prompt_chars": 0, "completion_chars": 0,
         "extract_run_id": extract_run_id, "extracted_at": clock(),
         "model_name": "", "model_version": model_version,
-        "prompt_version": ext.PROMPT_VERSION, "prompt_fp": ext.prompt_fp(),
-        "notebook_version": ext.NOTEBOOK_VERSION, "error": "",
+        "prompt_version": prompt_version, "prompt_fp": prompt_fp_value,
+        "notebook_version": notebook_version, "error": "",
     }
+    extra = getattr(reader_kind, "MANIFEST_EXTRA", None) or {}
+    if isinstance(extra, dict):
+        base.update(extra)
     base.update(kw)
     return base
 
@@ -1085,6 +1124,30 @@ def _guard_shards_dir(shards_dir: Path) -> None:
     resolved = shards_dir.resolve()
     if resolved == data_dir or data_dir in resolved.parents:
         raise ValueError(f"refusing to write Ember shards into the live data dir: {shards_dir}")
+    # Live stores listed in stores.json are refused too (concall_ember
+    # blueprint section 5). The registry path defaults to
+    # D:/RealityEngine/stores.json and can be overridden with
+    # REALITY_STORES_JSON (tests point it at a fixture).
+    stores_path = Path(os.environ.get("REALITY_STORES_JSON")
+                       or "D:/RealityEngine/stores.json")
+    try:
+        payload = json.loads(stores_path.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 - no registry, data-dir guard stands
+        payload = None
+    entries = payload.get("stores") if isinstance(payload, dict) else payload
+    if isinstance(entries, list):
+        for entry in entries:
+            raw = entry.get("path") if isinstance(entry, dict) else entry
+            if not raw:
+                continue
+            try:
+                listed = Path(str(raw)).resolve()
+            except Exception:  # noqa: BLE001 - unusable entry, skip it
+                continue
+            if resolved == listed or listed in resolved.parents:
+                raise ValueError(
+                    f"refusing to write Ember shards into a live store "
+                    f"path ({raw}): {shards_dir}")
 
 
 def _fallback_marked_doc(doc: dict, reason: str) -> dict:
@@ -1179,7 +1242,9 @@ def run_ember_extraction(docs: Iterable[dict], *, shards_dir: str | Path,
                          lane_bench_after: int = 2,
                          pdf_cache: StreamingPdfCache | None = None,
                          pdf_prefetch_ahead: int | None = None,
-                         redo_stored_text: bool = False) -> dict:
+                         redo_stored_text: bool = False,
+                         reader_kind=None, lanes=None, stop_file=None,
+                         slots=None) -> dict:
     """Read Ember-assigned docs and write loader shards incrementally.
 
     Per doc: select pages (named selector), build the standard prompt,
@@ -1208,13 +1273,48 @@ def run_ember_extraction(docs: Iterable[dict], *, shards_dir: str | Path,
     ``redo_stored_text`` (CLI ``--redo-stored-text``), docs whose
     existing shard rows are all ``stored_text`` are redo-eligible:
     they are re-read in the same shards dir instead of skipped as
-    terminal, and the loader prefers the pdf_layout re-read."""
+    terminal, and the loader prefers the pdf_layout re-read.
+
+    Reader kinds (concall_ember blueprint section 2, T-326):
+    ``reader_kind`` is any object exposing the extractor names this
+    runner calls through ``ext`` (``select_pages``, ``build_chunk``,
+    ``build_messages``, ``USER_TEMPLATE_HEAD``, ``parse_model_json``,
+    ``validate_rows``, ``apply_arithmetic_flags``, ``write_shard_pair``,
+    ``discover_shards``, ``order_documents``, prompt version and
+    fingerprint) plus ``READER``, ``pdf_to_doc(doc, pdf_path) ->
+    (doc, ok, reason)`` and ``MANIFEST_EXTRA`` (dict merged into
+    manifest rows); optional ``split_parts(doc)`` (one prompt per part,
+    rows merged, ``dedupe_rows`` applied when present),
+    ``TERMINAL_OUTCOMES`` and ``REDO_FILENAME``. ``None`` means the AR
+    module, byte-for-byte the previous behaviour. ``lanes`` restricts
+    the rotation to the named lanes (``resolve_lanes``; unknown/Zen
+    refused). ``stop_file``: when the file exists no new doc starts;
+    in-flight docs finish, the shard flushes, stats are written and
+    the run exits 0. ``slots`` is a semaphore-like object acquired
+    around each doc so an outside watcher can bound live concurrency."""
     shards_dir = Path(shards_dir)
     _guard_shards_dir(shards_dir)
     shards_dir.mkdir(parents=True, exist_ok=True)
+    kind = reader_kind
+    kind_obj = kind if kind is not None else ext
+    active_lanes = resolve_lanes(lanes)
+    reader_name = (EMBER_READER if (kind is None or kind is ext)
+                   else str(getattr(kind, "READER", EMBER_READER)))
+    pdf_to_doc = getattr(kind_obj, "pdf_to_doc", _layout_from_pdf)
+    redo_filename = str(getattr(kind_obj, "REDO_FILENAME",
+                                "needs_layout_redo.jsonl"))
     if done_ids is None:
-        _rows, manifests = ext.discover_shards(shards_dir)
-        done_ids = ext.done_doc_ids(manifests) if manifests else set()
+        _rows, manifests = kind_obj.discover_shards(shards_dir)
+        if kind is not None and hasattr(kind, "TERMINAL_OUTCOMES"):
+            import pyarrow.parquet as pq
+
+            done_ids = set()
+            for man_path in manifests:
+                for row in pq.read_table(man_path).to_pylist():
+                    if str(row.get("outcome") or "") in kind.TERMINAL_OUTCOMES:
+                        done_ids.add(str(row.get("doc_id") or ""))
+        else:
+            done_ids = ext.done_doc_ids(manifests) if manifests else set()
     redo_eligible: set[str] = set()
     if redo_stored_text:
         # Stored-text reads (all shard rows text_source='stored_text')
@@ -1225,7 +1325,7 @@ def run_ember_extraction(docs: Iterable[dict], *, shards_dir: str | Path,
         redo_eligible = _stored_text_only_doc_ids(shards_dir) & set(done_ids)
         done_ids = set(done_ids) - redo_eligible
     docs_list = list(docs)
-    todo = [d for d in ext.order_documents(docs_list)
+    todo = [d for d in kind_obj.order_documents(docs_list)
             if str(d.get("doc_id") or "") not in done_ids]
     semaphores = {lane.name: threading.BoundedSemaphore(int(per_lane_ceiling))
                   for lane in LANES}
@@ -1243,14 +1343,26 @@ def run_ember_extraction(docs: Iterable[dict], *, shards_dir: str | Path,
             if lane_failures[lane_name] >= max(1, int(lane_bench_after)):
                 lanes_benched.add(lane_name)
 
-    redo_path = shards_dir / "needs_layout_redo.jsonl"
+    redo_path = shards_dir / redo_filename
 
     def process(doc: dict) -> dict:
+        if slots is not None:
+            slots.acquire()
+        try:
+            return _process_body(doc)
+        finally:
+            if slots is not None:
+                slots.release()
+
+    def _process_body(doc: dict) -> dict:
+        if stop_file is not None and Path(stop_file).exists():
+            return {"skipped": True}
         t0 = time.monotonic()
         pdf_info: dict = {"status": "not_configured", "bytes": 0,
                           "seconds": 0, "error": ""}
         needs_redo = False
         redo_reason = ""
+        pdf_outcome = ""
         if pdf_cache is not None:
             fetched = pdf_cache.get(doc)
             pdf_info = {
@@ -1262,23 +1374,41 @@ def run_ember_extraction(docs: Iterable[dict], *, shards_dir: str | Path,
                 "expected_sha256": str(fetched.get("expected_sha256") or ""),
             }
             if fetched.get("status") in ("downloaded", "cached") and fetched.get("path"):
-                doc, ok, redo_reason = _layout_from_pdf(doc, fetched["path"])
-                needs_redo = not ok
+                if kind is not None:
+                    doc, ok_pdf, pdf_reason = pdf_to_doc(doc, fetched["path"])
+                    needs_redo = not ok_pdf
+                    redo_reason = pdf_reason
+                    pdf_outcome = "" if ok_pdf else (pdf_reason or "no_candidate_pages")
+                else:
+                    doc, ok, redo_reason = _layout_from_pdf(doc, fetched["path"])
+                    needs_redo = not ok
             else:
                 redo_reason = (f"pdf_fetch_{fetched.get('status') or 'failed'}: "
                                f"{fetched.get('error') or ''}".strip())
-                doc = _fallback_marked_doc(doc, redo_reason)
+                if kind is not None:
+                    pdf_outcome = "pdf_unavailable"
+                else:
+                    doc = _fallback_marked_doc(doc, redo_reason)
                 needs_redo = True
         elif layout_pdf_dir:
             pdf_path = Path(layout_pdf_dir) / f"{doc.get('file_key') or ''}.pdf"
             if pdf_path.is_file():
-                doc, ok, redo_reason = _layout_from_pdf(doc, pdf_path)
-                needs_redo = not ok
+                if kind is not None:
+                    doc, ok_pdf, pdf_reason = pdf_to_doc(doc, pdf_path)
+                    needs_redo = not ok_pdf
+                    redo_reason = pdf_reason
+                    pdf_outcome = "" if ok_pdf else (pdf_reason or "no_candidate_pages")
+                else:
+                    doc, ok, redo_reason = _layout_from_pdf(doc, pdf_path)
+                    needs_redo = not ok
                 pdf_info = {"status": "static_dir", "bytes": pdf_path.stat().st_size,
                             "seconds": 0, "error": ""}
             else:
                 redo_reason = "pdf_missing"
-                doc = _fallback_marked_doc(doc, redo_reason)
+                if kind is not None:
+                    pdf_outcome = "pdf_unavailable"
+                else:
+                    doc = _fallback_marked_doc(doc, redo_reason)
                 needs_redo = True
                 pdf_info = {"status": "failed", "bytes": 0, "seconds": 0,
                             "error": "pdf_missing"}
@@ -1295,92 +1425,191 @@ def run_ember_extraction(docs: Iterable[dict], *, shards_dir: str | Path,
                     "needs_layout_redo": bool(needs_redo),
                     "redo_reason": redo_reason,
                     "pdf_fetch": pdf_info}
-        doc_id = str(doc.get("doc_id") or "")
-        pages = {int(k): str(v) for k, v in (doc.get("pages") or {}).items()}
-        selected = ext.select_pages(pages, selector=selector)
-        if not selected:
-            man = _manifest_row(doc, "no_candidate_pages",
+        if kind is not None and pdf_outcome:
+            man = _manifest_row(doc, pdf_outcome,
                                 extract_run_id=extract_run_id,
-                                model_version=model_version, clock=clock)
+                                model_version=model_version, clock=clock,
+                                reader_kind=kind)
             return finish([], man, "", [])
-        chunk = ext.build_chunk(pages, selected)
-        messages = ext.build_messages(chunk)
-        prompt_chars = len(ext.USER_TEMPLATE_HEAD) + len(chunk)
-        rotations: list[dict] = []
-        last_error = ""
-        for lane in LANES:
-            transport = transports.get(lane.name)
-            if transport is None:
-                continue
-            if lane.name in lanes_benched:
-                rotations.append({"lane": lane.name, "reason": "lane_benched",
-                                  "error": "lane benched after repeated "
-                                           "free-limit/timeout failures"})
-                continue
-            sem = semaphores[lane.name]
-            sem.acquire()
-            try:
-                reply = transport(lane, messages, doc)
-            except (subprocess.TimeoutExpired, TimeoutError) as exc:
-                register_lane_failure(lane.name, rotations, "timeout", str(exc))
-                last_error = str(exc)
-                continue
-            except FreeLimitError as exc:
-                register_lane_failure(lane.name, rotations, "free_limit", str(exc))
-                last_error = str(exc)
-                continue
-            except Exception as exc:  # noqa: BLE001 - recorded, retryable
-                if is_free_limit_error(str(exc)):
-                    register_lane_failure(lane.name, rotations, "free_limit",
-                                          str(exc))
+
+        def read_part(part_doc: dict) -> dict:
+            """One prompt for one (part-)doc: lane loop, parse, gates."""
+            pages = {int(k): str(v)
+                     for k, v in (part_doc.get("pages") or {}).items()}
+            selected = kind_obj.select_pages(pages, selector=selector)
+            base = {"rows": [], "dropped": {}, "lane": "", "rotations": [],
+                    "prompt_chars": 0, "completion_chars": 0,
+                    "outcome": "no_candidate_pages", "error": "",
+                    "model_name": "", "extracted_at": "",
+                    "pages_selected": len(selected), "arithmetic_flags": 0}
+            if not selected:
+                return base
+            chunk = kind_obj.build_chunk(pages, selected)
+            messages = kind_obj.build_messages(chunk)
+            prompt_chars = len(kind_obj.USER_TEMPLATE_HEAD) + len(chunk)
+            base["prompt_chars"] = prompt_chars
+            rotations: list[dict] = []
+            last_error = ""
+            for lane in active_lanes:
+                transport = transports.get(lane.name)
+                if transport is None:
+                    continue
+                if lane.name in lanes_benched:
+                    rotations.append({"lane": lane.name, "reason": "lane_benched",
+                                      "error": "lane benched after repeated "
+                                               "free-limit/timeout failures"})
+                    continue
+                sem = semaphores[lane.name]
+                sem.acquire()
+                try:
+                    reply = transport(lane, messages, part_doc)
+                except (subprocess.TimeoutExpired, TimeoutError) as exc:
+                    register_lane_failure(lane.name, rotations, "timeout", str(exc))
                     last_error = str(exc)
                     continue
+                except FreeLimitError as exc:
+                    register_lane_failure(lane.name, rotations, "free_limit", str(exc))
+                    last_error = str(exc)
+                    continue
+                except Exception as exc:  # noqa: BLE001 - recorded, retryable
+                    if is_free_limit_error(str(exc)):
+                        register_lane_failure(lane.name, rotations, "free_limit",
+                                              str(exc))
+                        last_error = str(exc)
+                        continue
+                    return {**base, "rotations": rotations, "lane": lane.name,
+                            "outcome": "model_error", "error": str(exc)[:300],
+                            "model_name": lane.model_short}
+                finally:
+                    sem.release()
+                with bench_lock:
+                    lane_failures[lane.name] = 0
+                # Lane answered: parse + gate with Ember provenance.
+                try:
+                    raw = kind_obj.parse_model_json(str(reply or ""))
+                except Exception as exc:  # noqa: BLE001
+                    return {**base, "rotations": rotations, "lane": lane.name,
+                            "outcome": "parse_error", "error": str(exc)[:300],
+                            "model_name": lane.model_short,
+                            "completion_chars": len(str(reply or ""))}
+                extracted_at = clock()
+                doc_rows, dropped = kind_obj.validate_rows(
+                    raw, part_doc, model_version=model_version,
+                    extract_run_id=extract_run_id, extracted_at=extracted_at,
+                    reader=reader_name, read_gateway=lane.gateway,
+                    read_harness=lane.harness, model_name=lane.model_short)
+                n_flags = kind_obj.apply_arithmetic_flags(doc_rows)
+                return {**base, "rows": doc_rows, "dropped": dropped,
+                        "lane": lane.name, "rotations": rotations,
+                        "outcome": None, "error": "",
+                        "model_name": lane.model_short,
+                        "extracted_at": extracted_at,
+                        "completion_chars": len(str(reply or "")),
+                        "arithmetic_flags": n_flags}
+            return {**base, "rotations": rotations, "outcome": "model_error",
+                    "error": "all lanes free-limited, timed out or benched: "
+                             f"{last_error[:300]}"}
+
+        def manifest_drops(rows_, dropped_):
+            manifest_dropped = dict(dropped_)
+            if kind is not None:
+                n_unchecked = sum(
+                    1 for r in rows_
+                    if str(r.get("status_reason") or "") == "speaker_unchecked")
+                if n_unchecked:
+                    manifest_dropped["speaker_unchecked_rows"] = n_unchecked
+            return sum(int(v) for v in dropped_.values()), manifest_dropped
+
+        part_docs = (kind_obj.split_parts(doc)
+                     if (kind is not None and hasattr(kind, "split_parts"))
+                     else [doc])
+        if len(part_docs) <= 1:
+            part = read_part(part_docs[0] if part_docs else doc)
+            if part["outcome"] == "no_candidate_pages":
+                man = _manifest_row(doc, "no_candidate_pages",
+                                    extract_run_id=extract_run_id,
+                                    model_version=model_version, clock=clock,
+                                    reader_kind=kind)
+                return finish([], man, "", [])
+            if part["outcome"]:
                 man = _manifest_row(
-                    doc, "model_error", extract_run_id=extract_run_id,
+                    doc, part["outcome"], extract_run_id=extract_run_id,
                     model_version=model_version, clock=clock,
-                    pages_selected=len(selected), prompt_chars=prompt_chars,
-                    model_name=lane.model_short,
-                    error=str(exc)[:300])
-                return finish([], man, lane.name, rotations, prompt_chars)
-            finally:
-                sem.release()
-            with bench_lock:
-                lane_failures[lane.name] = 0
-            # Lane answered: parse + gate with Ember provenance.
-            try:
-                raw = ext.parse_model_json(str(reply or ""))
-            except Exception as exc:  # noqa: BLE001
-                man = _manifest_row(
-                    doc, "parse_error", extract_run_id=extract_run_id,
-                    model_version=model_version, clock=clock,
-                    pages_selected=len(selected), prompt_chars=prompt_chars,
-                    completion_chars=len(str(reply or "")),
-                    model_name=lane.model_short, error=str(exc)[:300])
-                return finish([], man, lane.name, rotations, prompt_chars)
-            extracted_at = clock()
-            doc_rows, dropped = ext.validate_rows(
-                raw, doc, model_version=model_version,
-                extract_run_id=extract_run_id, extracted_at=extracted_at,
-                reader=EMBER_READER, read_gateway=lane.gateway,
-                read_harness=lane.harness, model_name=lane.model_short)
-            n_flags = ext.apply_arithmetic_flags(doc_rows)
+                    pages_selected=part["pages_selected"],
+                    prompt_chars=part["prompt_chars"],
+                    completion_chars=part["completion_chars"],
+                    model_name=part["model_name"], error=part["error"],
+                    reader_kind=kind)
+                return finish([], man, part["lane"], part["rotations"],
+                              part["prompt_chars"])
+            rows_dropped_n, manifest_dropped = manifest_drops(
+                part["rows"], part["dropped"])
             man = _manifest_row(
-                doc, "ok" if doc_rows else "no_rows",
+                doc, "ok" if part["rows"] else "no_rows",
                 extract_run_id=extract_run_id, model_version=model_version,
-                clock=clock, rows_extracted=len(doc_rows),
-                rows_dropped=sum(dropped.values()),
-                drop_reasons=json.dumps(dropped, sort_keys=True),
-                pages_selected=len(selected), prompt_chars=prompt_chars,
-                completion_chars=len(str(reply or "")),
-                arithmetic_flags=n_flags, model_name=lane.model_short,
-                extracted_at=extracted_at)
-            return finish(doc_rows, man, lane.name, rotations, prompt_chars)
+                clock=clock, rows_extracted=len(part["rows"]),
+                rows_dropped=rows_dropped_n,
+                drop_reasons=json.dumps(manifest_dropped, sort_keys=True),
+                pages_selected=part["pages_selected"],
+                prompt_chars=part["prompt_chars"],
+                completion_chars=part["completion_chars"],
+                arithmetic_flags=part["arithmetic_flags"],
+                model_name=part["model_name"],
+                extracted_at=part["extracted_at"], reader_kind=kind)
+            return finish(part["rows"], man, part["lane"], part["rotations"],
+                          part["prompt_chars"])
+        parts = [read_part(p) for p in part_docs]
+        rows_all = [r for p in parts for r in p["rows"]]
+        dedupe = getattr(kind_obj, "dedupe_rows", None)
+        if callable(dedupe):
+            rows_all = list(dedupe(rows_all))
+        else:
+            seen_keys: set[str] = set()
+            unique_rows = []
+            for r in rows_all:
+                key = json.dumps(r, sort_keys=True, default=str)
+                if key not in seen_keys:
+                    seen_keys.add(key)
+                    unique_rows.append(r)
+            rows_all = unique_rows
+        dropped_all: dict[str, int] = {}
+        for p in parts:
+            for k2, v2 in p["dropped"].items():
+                dropped_all[k2] = dropped_all.get(k2, 0) + int(v2)
+        successes = [p for p in parts if p["outcome"] is None]
+        if successes and rows_all:
+            outcome = "ok"
+        elif successes:
+            outcome = "no_rows"
+        elif any(p["outcome"] == "parse_error" for p in parts):
+            outcome = "parse_error"
+        elif any(p["outcome"] == "model_error" for p in parts):
+            outcome = "model_error"
+        else:
+            outcome = "no_candidate_pages"
+        lane_used = next((p["lane"] for p in reversed(parts) if p["lane"]), "")
+        model_used = next((p["model_name"] for p in parts if p["model_name"]), "")
+        error_text = next((p["error"] for p in parts if p["error"]), "")
+        rows_dropped_n, manifest_dropped = manifest_drops(rows_all, dropped_all)
+        total_prompt = sum(int(p["prompt_chars"]) for p in parts)
         man = _manifest_row(
-            doc, "model_error", extract_run_id=extract_run_id,
+            doc, outcome, extract_run_id=extract_run_id,
             model_version=model_version, clock=clock,
-            pages_selected=len(selected), prompt_chars=prompt_chars,
-            error=f"all lanes free-limited, timed out or benched: {last_error[:300]}")
-        return finish([], man, "", rotations, prompt_chars)
+            rows_extracted=len(rows_all) if outcome in ("ok", "no_rows") else 0,
+            rows_dropped=rows_dropped_n,
+            drop_reasons=json.dumps(manifest_dropped, sort_keys=True),
+            pages_selected=sum(int(p["pages_selected"]) for p in parts),
+            prompt_chars=total_prompt,
+            completion_chars=sum(int(p["completion_chars"]) for p in parts),
+            arithmetic_flags=sum(int(p["arithmetic_flags"]) for p in parts),
+            model_name=model_used,
+            error=error_text if outcome in ("parse_error", "model_error") else "",
+            extracted_at=next((p["extracted_at"] for p in reversed(parts)
+                               if p["extracted_at"]), clock()),
+            reader_kind=kind)
+        return finish(rows_all if outcome in ("ok", "no_rows") else [], man,
+                      lane_used, [r for p in parts for r in p["rotations"]],
+                      total_prompt)
 
     started = time.monotonic()
     results: list[dict] = []
@@ -1389,7 +1618,8 @@ def run_ember_extraction(docs: Iterable[dict], *, shards_dir: str | Path,
     by_lane: dict[str, int] = {}
     free_limit_errors = 0
     rotations_total = 0
-    shard_index = len(ext.discover_shards(shards_dir)[0])
+    shard_index = len(kind_obj.discover_shards(shards_dir)[0])
+    docs_not_started = 0
     shards_written: list[str] = []
 
     def flush(results_chunk: list[dict]) -> None:
@@ -1399,7 +1629,7 @@ def run_ember_extraction(docs: Iterable[dict], *, shards_dir: str | Path,
         shard_index += 1
         rows = [r for res in results_chunk for r in res["rows"]]
         mans = [res["manifest"] for res in results_chunk]
-        sp, mp = ext.write_shard_pair(rows, mans, shards_dir, shard_index)
+        sp, mp = kind_obj.write_shard_pair(rows, mans, shards_dir, shard_index)
         shards_written.extend([str(sp), str(mp)])
         # Shard is written: a fallback doc joins the redo list for a
         # later layout pass, and its PDF (if any) is deleted now (r5).
@@ -1448,6 +1678,9 @@ def run_ember_extraction(docs: Iterable[dict], *, shards_dir: str | Path,
             futures = {pool.submit(process, d): d for d in todo}
             for fut in as_completed(futures):
                 res = fut.result()
+                if res.get("skipped"):
+                    docs_not_started += 1
+                    continue
                 results.append(res)
                 all_rows.extend(res["rows"])
                 all_manifests.append(res["manifest"])
@@ -1508,6 +1741,11 @@ def run_ember_extraction(docs: Iterable[dict], *, shards_dir: str | Path,
         "redo_eligible_docs": len(redo_eligible),
         "pdf_stream": pdf_stream,
         "extract_run_id": extract_run_id,
+        "reader": reader_name,
+        "lanes": [lane.name for lane in active_lanes],
+        "stop_file": str(stop_file) if stop_file else "",
+        "stopped": bool(stop_file and Path(stop_file).exists()),
+        "docs_not_started": docs_not_started,
     }
 
 
@@ -1558,6 +1796,8 @@ def main(argv: list[str] | None = None) -> int:
                          "lane is benched for the rest of the run")
     ap.add_argument("--lanes", default="",
                     help="comma-separated lanes to run (default: go,muse-code)")
+    ap.add_argument("--stop-file", default="",
+                    help="when this file exists, no new doc starts; in-flight docs finish and the run exits 0")
     ap.add_argument("--layout-pdf-dir", default="",
                     help="dir of <file_key>.pdf annual reports; selected page texts are layout-rebuilt from word coordinates before reading (T-313 r3). Missing PDF keeps stored text, marked stored_text + needs_layout_redo (r5).")
     ap.add_argument("--pdf-cache-dir", default="",
@@ -1575,6 +1815,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--redo-stored-text", action="store_true",
                     help="re-read docs whose existing shard rows are all text_source='stored_text' in the same shards dir (instead of skipping them as terminal); the loader prefers the pdf_layout re-read (T-313 r5)")
     args = ap.parse_args(argv)
+    if args.lanes:
+        try:
+            resolve_lanes(args.lanes)
+        except ValueError as exc:
+            ap.error(str(exc))
 
     if args.make_assignment:
         rows = load_worklist_parquet(args.worklist)
@@ -1689,7 +1934,8 @@ def main(argv: list[str] | None = None) -> int:
         layout_pdf_dir=args.layout_pdf_dir or None,
         lane_bench_after=args.lane_bench_after,
         pdf_cache=pdf_cache,
-        redo_stored_text=args.redo_stored_text)
+        redo_stored_text=args.redo_stored_text,
+        lanes=lanes, stop_file=args.stop_file or None)
     print(json.dumps(stats, indent=1, ensure_ascii=False, default=str))
     return 0
 
