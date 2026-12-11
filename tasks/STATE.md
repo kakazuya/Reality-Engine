@@ -7,6 +7,7 @@ History `docs/state_history/` (previous: `STATE_2026-12-06_1554.md`); method `do
 - T-260 v3 store `D:/RealityEngine/t260_v3/`. T-261 v4 store `D:/RealityEngine/t260_v4/`: `value_mom_rank` IC `+0.106`, in-sample (features picked on Prove). Runner still reads v3. Detail `docs/research/T-260_forward_store.md`.
 - Results gates: laptop r3h; fix loop `docs/FIX_LOOP.md`. Results, fund_raise PASS; AR r7 merged.
 - Readers (T-234 r3): Kilo revoked (401); OpenRouter `:free` 50/day (`OPS_PAUSED.txt`); OpenCode Go one key works (8 Dec). read_gate: transcript BLOCKED; deck/AR/results pass.
+- T-326 call Ember reader built on branch `t3/concall-ember-transcript-read` (unmerged): trial then non-author grade; bulk to 15 Dec only after pass. Contract `docs/CALL_EMBER_CONTRACT.md`.
 - T-275 `factor_loop.py` (`FACTOR_LOOP.md`). Locks v1/v2a/v2b ALL failed blind 2026 (-9.9/-11.2/-5.8%, 0/5; `e9a7612f`); 2026 seen 3x. v1 fails 2016-20. Plan 12: check W1 price fixes in `truth_2026-12-12`, then rebuild features (handover `W3W5_log.md`).
 
 ## Next action

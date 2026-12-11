@@ -193,6 +193,21 @@ its units cover, free Muse Ember 1.1 reads the rest (free until 15 Dec).
   text-layer column ordering); the Colab RECALL ≥90% gate is unaffected.
   Full numbers: `D:/RealityEngine/rebuild_2026-12/checks/T313_selector_ember.md`.
 
+## Runner reader kinds (T-326, 11 Dec 2026)
+
+`run_ember_extraction` now takes `reader_kind` (any object exposing the
+extractor names above plus `READER`, `pdf_to_doc(doc, pdf_path)` and
+`MANIFEST_EXTRA`; `None` is the AR module, byte-for-byte the previous
+behaviour), `lanes` (`--lanes`; unknown/Zen names refused via
+`resolve_lanes`), `stop_file` (`--stop-file`; no new doc starts once it
+exists, in-flight docs finish and flush) and `slots` (a semaphore-like
+object acquired around each doc so an outside watcher can bound live
+concurrency). The earnings-call reader
+(`reality_engine/ingestion/call_extract_ember.py`) runs on these hooks;
+its contract is `docs/CALL_EMBER_CONTRACT.md`. The shards-dir guard also
+refuses paths listed in `D:/RealityEngine/stores.json`
+(`REALITY_STORES_JSON` overrides the registry path).
+
 ## Statement-page recall fix (T-313 r3, 10 Dec 2026)
 
 Round-2 diagnosis (re-measured in r3): all 15 recall pages were selected
