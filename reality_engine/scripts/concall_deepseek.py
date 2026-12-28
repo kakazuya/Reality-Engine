@@ -1,4 +1,4 @@
-"""2026 concall transcripts -> DeepSeek V4.1 Flash on OpenCode Go (Shivam, 2026-10-18: 2026 transcripts are read by
+"""2026 concall transcripts -> DeepSeek V4.1 Flash on OpenCode Go (Owner, 2026-10-18: 2026 transcripts are read by
 DeepSeek, the blind-judge winner; older years stay as chunks + embeddings).
 
 Order: companies with a PEAD post (data/concall_priority_pead.json) first, then everything else; newest filing first.
@@ -35,7 +35,7 @@ ROOT = Path(__file__).resolve().parents[2]
 MAIN_DB = ROOT / "reality_engine/data/equity_intelligence.db"
 OUT_DB = ROOT / "reality_engine/data/concall_facts.db"
 PRIORITY = ROOT / "reality_engine/data/concall_priority_pead.json"
-# Shivam 2026-10-18: read ONLY companies covered in the Telegram feed (PEAD + Big Orders topics); built by tg_company_isins
+# Owner 2026-10-18: read ONLY companies covered in the Telegram feed (PEAD + Big Orders topics); built by tg_company_isins
 TG_ISINS = ROOT / "reality_engine/data/tg_company_isins.json"
 LOG = ROOT / "reality_engine/data/logs/concall_deepseek.log"
 MODEL = "deepseek-v4.1-flash"
@@ -188,7 +188,7 @@ def renormalise(out_path):
 
 
 bench = {}
-# Upstream 429 = the whole model lane is rate-limited (both keys at once, Beam 2026-10-20 11:52-20:00+). Shivam
+# Upstream 429 = the whole model lane is rate-limited (both keys at once, Beam 2026-10-20 11:52-20:00+). Owner
 # 2026-10-20: never turn a 429 into a permanent 'error'; while the lane is down every worker waits and exactly ONE
 # worker taps it with a single call every LANE_TAP_S; the first answer reopens the lane for all workers.
 LANE_TAP_S = 900
@@ -234,6 +234,10 @@ def work(item, keys, out_path):
     except Exception as e:
         save(out_path, {**base, "status": "skip_unreadable", "error": str(e)[:200]}); return "skip_unreadable"
     base["chars"] = len(text.strip())
+    from reality_engine.reader_input_guard import check_text_input
+    ok, state = check_text_input(text)
+    if not ok:
+        save(out_path, {**base, "status": "skip_no_text", "error": state}); return "skip_no_text"
     if base["chars"] < MIN_CHARS:
         save(out_path, {**base, "status": "skip_cover_letter"}); return "skip_cover_letter"
     env = ar.user_env()
@@ -311,7 +315,7 @@ def main():
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--all-companies", action="store_true", help="ignore the Telegram company list (off by default)")
     ap.add_argument("--renormalise", action="store_true", help="re-save stored answers with current label rules; no API")
-    # 2026-10-20 (Shivam): the rest of the transcripts (all years, all companies) go to the FREE Go readers, Beam and
+    # 2026-10-20 (Owner): the rest of the transcripts (all years, all companies) go to the FREE Go readers, Beam and
     # MiniMax (high effort), on both keys; DeepSeek checks their output. Shards split the queue so two readers never
     # read the same transcript (doc_id % n in the listed residues).
     ap.add_argument("--model", default=MODEL, help="Go model id, '<id>~<effort>' for reasoning effort")

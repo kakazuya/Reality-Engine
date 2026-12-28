@@ -1,0 +1,21 @@
+category,entity_id,symbol,role,expected_date,other_entity,shared_name,wrong_isin,right_prefix,note
+shared_name_two_companies,INE072P,,shared_name_company,,INE625G,Welspun    Enterprises Ltd,,INE072P,"normalized name welspunenterprises used by prefixes INE072P,INE625G"
+shared_name_two_companies,INE079J,GATEWAY,shared_name_company,,INE852F,GATEWAY DISTRIPARKS LTD,,INE079J,"normalized name gatewaydistriparks used by prefixes INE079J,INE852F"
+shared_name_two_companies,INE153U,,shared_name_company,,INE0CG6,Max India Ltd,,INE153U,"normalized name maxindia used by prefixes INE0CG6,INE153U"
+shared_name_two_companies,INE257B,,shared_name_company,,INE819L,Elgi Rubber Company Ltd,,INE257B,"normalized name elgirubbercompany used by prefixes INE257B,INE819L"
+shared_name_two_companies,INE285K,TECHNOE,shared_name_company,,INE286K,Techno Electric & Engineering Company Limited,,INE285K,"normalized name technoelectricengineeringcompany used by prefixes INE285K,INE286K"
+shared_name_two_companies,INE286K,,shared_name_company,,INE285K,Techno Electric & Engineering Company Ltd,,INE286K,"normalized name technoelectricengineeringcompany used by prefixes INE285K,INE286K"
+shared_name_two_companies,INE297H,GALLANTT,shared_name_company,,INE528K,GALLANTT ISPAT LIMITED,,INE297H,"normalized name gallanttispat used by prefixes INE297H,INE528K"
+shared_name_two_companies,INE471A,,shared_name_company,,INE731U,Digjam Ltd,,INE471A,"normalized name digjam used by prefixes INE471A,INE731U"
+shared_name_two_companies,INE519C,SUMMITSEC,shared_name_company,,INE852A,SUMMIT SECURITIES LTD,,INE519C,"normalized name summitsecurities used by prefixes INE519C,INE852A"
+shared_name_two_companies,INE605A,,shared_name_company,,INE726V,Pricol   Ltd,,INE605A,"normalized name pricol used by prefixes INE605A,INE726V"
+shared_name_two_companies,INE625G,WELENT,shared_name_company,,INE072P,WELSPUN ENTERPRISES LTD.,,INE625G,"normalized name welspunenterprises used by prefixes INE072P,INE625G"
+shared_name_two_companies,INE652C,,shared_name_company,,INE350Z,Gloster  Ltd,,INE652C,"normalized name gloster used by prefixes INE350Z,INE652C"
+shared_name_two_companies,INE748T,SIMBHALS,shared_name_company,,INE270C,SIMBHAOLI SUGARS LTD.,,INE748T,"normalized name simbhaolisugars used by prefixes INE270C,INE748T"
+shared_name_two_companies,INE852A,,shared_name_company,,INE519C,Summit Securities Limited,,INE852A,"normalized name summitsecurities used by prefixes INE519C,INE852A"
+shared_name_two_companies,INE852F,,shared_name_company,,INE079J,GATEWAY DISTRIPARKS LTD.,,INE852F,"normalized name gatewaydistriparks used by prefixes INE079J,INE852F"
+shared_name_two_companies,INE974H,,shared_name_company,,INE0CT1,Meghmani Organics Ltd,,INE974H,"normalized name meghmaniorganics used by prefixes INE0CT1,INE974H"
+symbol_used_by_two_companies,INE0GYI,HSIL,wrong_isin_company,,INE415A,,INE0GYI01028,INE415A,raw px_nse symbol HSIL block with wrong ISIN INE0GYI01028; rows belong to symbol owner INE415A
+symbol_used_by_two_companies,INE114O,WORTH,wrong_isin_company,,INE196Y,,INE114O01020,INE196Y,raw px_nse symbol WORTH block with wrong ISIN INE114O01020; rows belong to symbol owner INE196Y
+symbol_used_by_two_companies,INE341R,DTIL,current_symbol_owner,,INE477B,,,INE341R,current symbol DTIL belongs Dhunseri Tea INE341R; old symbolchange DTIL->DPTL 2010 belongs INE477B (old fixture)
+symbol_used_by_two_companies,INE985W,CREATIVE,owner,,INE146E,,,INE985W,raw px_nse symbol CREATIVE block with wrong ISIN INE146E01015; rows belong to symbol owner INE985W

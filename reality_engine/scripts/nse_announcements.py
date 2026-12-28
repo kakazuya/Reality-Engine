@@ -22,7 +22,7 @@ Per announcement the JSONL keeps the raw row plus symbol, isin, subject, desc,
 known_at, attachment_url and the download ``bucket``. Nothing but raw bytes is
 downloaded.
 
-Every row is metadata-bucketed before any download (Shivam, 2026-10-28):
+Every row is metadata-bucketed before any download (Owner, 2026-10-28):
 ``transcript`` (transcript/meet filings), ``material`` (orders, management/
 auditor changes, acquisitions, results, presentations, press releases, ratings,
 capex, fund raises, litigation, insolvency, ...), ``procedural`` (newspaper ads,
@@ -88,7 +88,7 @@ DOWNLOAD_PATTERN = re.compile(
 # family also carries intimations, audio links and cancellations.
 TRANSCRIPT_PATTERN = re.compile(r"transcript|con[\s.\-]?call|earnings\s*call", re.I)
 
-# Download buckets (Shivam, 2026-10-28): the attachment is judged from the
+# Download buckets (Owner, 2026-10-28): the attachment is judged from the
 # metadata alone, before any byte is fetched.
 BUCKETS = ("transcript", "material", "procedural", "unclear")
 DEFAULT_DOWNLOAD_BUCKETS = ("transcript", "material")
@@ -180,7 +180,7 @@ PROCEDURAL_LATE = re.compile(
     re.I,
 )
 # "Outcome of Board Meeting" is material unless the outcome is AGM/holding
-# paperwork or a trading-window closure (Shivam, 2026-10-28).
+# paperwork or a trading-window closure (Owner, 2026-10-28).
 OUTCOME_IS_PROCEDURAL = re.compile(
     r"trading window|(annual|extra(ordinary)?) general meeting|scrutini[sz]er|"
     r"postal ballot|voting result",

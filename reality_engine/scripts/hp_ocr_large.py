@@ -7,7 +7,7 @@ manifest, registers/starts the ``RETextRecBench`` scheduled task (interactive
 logon token, action = the package execution alias), waits for the helper's
 ``<out>.done`` sentinel and reads the JSONL rows back.
 
-Headless rule (Shivam, 1 Nov 2026): nothing may reach the HP screen.  The helper
+Headless rule (Owner, 1 Nov 2026): nothing may reach the HP screen.  The helper
 is a GUI-subsystem WinExe, and ``start_batch`` reads the PE header of the
 *installed package's* EXE and refuses to launch unless the subsystem is GUI (2),
 so a bad build cannot put a console window on the screen.  The scheduled task is
@@ -49,7 +49,7 @@ SCORER = ROOT / "score_large.py"
 TASK = "RETextRecBench"
 PACKAGE = "RETextRecBench"
 EXE = "textrec.exe"
-ALIAS = Path(os.environ.get("LOCALAPPDATA", r"C:\Users\zen7s\AppData\Local")) / \
+ALIAS = Path(os.environ.get("LOCALAPPDATA", r"C:\Users\user3\AppData\Local")) / \
     "Microsoft" / "WindowsApps" / "textrec.exe"
 # IMAGE_OPTIONAL_HEADER.Subsystem, same offset in PE32 and PE32+.
 PE_GUI_SUBSYSTEM = 2
@@ -68,7 +68,7 @@ def _current_user() -> str:
             return name
     except OSError:
         pass
-    return f"{os.environ.get('COMPUTERNAME', 'SUMIT_HP')}\\zen7s"
+    return f"{os.environ.get('COMPUTERNAME', 'USER2_HP')}\\user3"
 
 
 USER = _current_user()

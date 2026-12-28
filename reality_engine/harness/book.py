@@ -8,6 +8,7 @@ overshoot 8%. Quotes may be carried only for valuation, never execution.
 """
 import math
 from collections import defaultdict
+from datetime import date
 from .costs_tax import ROUND_TRIP_COST, tax_on_gains
 from .data import as_date
 from .execution import position_cap
@@ -15,14 +16,21 @@ from .execution import position_cap
 
 def run_book(events, calendar, quotes, adtv, rules, benchmark_nav, *,
              has_open=True, capital=10_000_000.0, allocation_fraction=0.10,
-             issuer_fraction=None, risk_policy=None, window=(2021, 2025),
-             open_ended=False):
+             issuer_fraction=None, risk_policy=None,
+             first_day=date(2021, 1, 1), last_day=date(2025, 12, 31), max_positions=None,
+             stop="absolute", window=None, open_ended=False):
     """events: entry, exit, isin; quotes[(isin,date)] = open/close mapping.
 
     adtv[(isin,date)] must be strictly lagged 20-session average value.
     benchmark_nav is an after-tax/cost daily unit NAV for a matched B5
     allocation; missing dates raise rather than silently shortening it.
     Negative surprise cohorts must never be passed as executable events.
+    ``max_positions`` caps the holdings. An event may carry ``rank`` (same-day
+    admission order) and ``marks`` ``{date: quote}``, which replace ``quotes``
+    while that event's lot is held.
+    ``stop``: the 8% strategy stop is measured from the allocation's own peak
+    (``absolute``), or as a fall of the ratio allocation / B5 from its peak
+    since the start (``relative_b5``). The portfolio stop is the same in both.
     window: first and last calendar year traded (default: evidence window).
     open_ended: live record. Admit events whose exit lies beyond the data and
     sell every lot still open at the last session's close (stale mark if no
@@ -31,7 +39,9 @@ def run_book(events, calendar, quotes, adtv, rules, benchmark_nav, *,
     reductions execute next session. Exact equality is targeted on each
     admission; prices drift between admissions.
     """
-    days = [d for d in calendar.days if window[0] <= d.year <= window[1]]
+    if window is not None:
+        first_day, last_day = date(window[0], 1, 1), date(window[1], 12, 31)
+    days = [d for d in calendar.days if first_day <= d <= last_day]
     if not days:
         raise ValueError("No evidence-window sessions")
     for d in days:
@@ -39,6 +49,9 @@ def run_book(events, calendar, quotes, adtv, rules, benchmark_nav, *,
             raise ValueError(f"Missing B5 NAV on {d}")
     initial = capital * allocation_fraction
     cash, peak, total_peak = initial, initial, capital
+    if stop not in ("absolute", "relative_b5"):
+        raise ValueError(f"Unknown stop basis {stop!r}")
+    ratio_peak = 1.0
     lots, stale, path = {}, {}, []
     entries = defaultdict(list)
     for event in events:
@@ -59,7 +72,9 @@ def run_book(events, calendar, quotes, adtv, rules, benchmark_nav, *,
     field = "open" if has_open else "close"
 
     def executable(isin, day, f):
-        p = quotes.get((isin, day), {}).get(f)
+        lot = lots.get(isin)
+        mark = lot["marks"].get(day) if lot else None
+        p = (mark if mark is not None else quotes.get((isin, day), {})).get(f)
         return p if p is not None and math.isfinite(p) and p > 0 else None
 
     def sell_units(isin, qty, price, day, reason):
@@ -78,7 +93,8 @@ def run_book(events, calendar, quotes, adtv, rules, benchmark_nav, *,
                 remaining -= take
         lot["tranches"] = [t for t in lot["tranches"] if t["qty"] > 1e-10]
         tax = tax_on_gains(gains, day, rules, allowance)
-        fee = basis * ROUND_TRIP_COST / 2
+        # A worthless holding can leave less cash than the fee: the book never borrows.
+        fee = min(basis * ROUND_TRIP_COST / 2, max(0.0, cash + qty * price - tax))
         cash += qty * price - fee - tax
         fees += fee
         taxes += tax
@@ -127,7 +143,7 @@ def run_book(events, calendar, quotes, adtv, rules, benchmark_nav, *,
                 sell_units(isin, lots[isin]["qty"] - cap / p, p, day, "liquidity_cap")
         admissions = []
         if not pending_kill and killed_at is None:
-            for event in sorted(entries.get(day, []), key=lambda e: e["isin"]):
+            for event in sorted(entries.get(day, []), key=lambda e: (e.get("rank", ()), e["isin"])):
                 isin = event["isin"]
                 if isin in exited_today:
                     skipped['same_day_risk_reentry'] += 1
@@ -135,6 +151,8 @@ def run_book(events, calendar, quotes, adtv, rules, benchmark_nav, *,
                     skipped['risk_admission_veto'] += 1
                 elif isin in lots or any(e["isin"] == isin for e in admissions):
                     skipped["overlapping_same_isin"] += 1
+                elif max_positions and len(lots) + len(admissions) >= max_positions:
+                    skipped["over_15_positions"] += 1
                 elif executable(isin, day, field) is None:
                     skipped["entry_missing_quote"] += 1
                 else:
@@ -162,6 +180,7 @@ def run_book(events, calendar, quotes, adtv, rules, benchmark_nav, *,
             required = sum(wants.values()) * (1 + ROUND_TRIP_COST / 2)
             scale = min(1.0, cash / required) if required > 0 else 0.0
             expiry = {e["isin"]: e["exit"] for e in admissions}
+            held_marks = {e["isin"]: e.get("marks", {}) for e in admissions}
             for isin in sorted(wants):
                 principal = wants[isin] * scale
                 if principal <= 0:
@@ -177,6 +196,7 @@ def run_book(events, calendar, quotes, adtv, rules, benchmark_nav, *,
                     lots[isin]["tranches"].append(tranche)
                 else:
                     lots[isin] = {"entry": day, "exit": expiry[isin], "qty": principal / p,
+                                  "marks": held_marks[isin],
                                   "cost_price": p, "tranches": [tranche]}
                 fills.append({"date": day, "isin": isin, "side": "buy", "qty": principal / p,
                               "price": p, "fee": fee, "tax": 0.0, "reason": "signal"})
@@ -217,7 +237,10 @@ def run_book(events, calendar, quotes, adtv, rules, benchmark_nav, *,
         dd, total_dd = 1 - nav / peak, 1 - total / total_peak
         market_down = len(path) > 0 and benchmark_nav[day] < benchmark_nav[path[-1]["date"]]
         portfolio_limit = 0.08 if market_down else 0.05
-        if killed_at is None and (dd > 0.08 or total_dd > portfolio_limit):
+        ratio = nav / initial / benchmark_nav[day]
+        ratio_peak = max(ratio_peak, ratio)
+        strategy_dd = dd if stop == "absolute" else 1 - ratio / ratio_peak
+        if killed_at is None and (strategy_dd > 0.08 or total_dd > portfolio_limit):
             killed_at, pending_kill = day, True
         path.append({"date": day, "allocation_nav": nav, "total_nav": total,
                      "cash": cash, "drawdown": dd, "total_drawdown": total_dd,

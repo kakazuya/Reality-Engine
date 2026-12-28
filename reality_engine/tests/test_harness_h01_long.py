@@ -35,19 +35,19 @@ class LongGridTests(unittest.TestCase):
     def test_long_calendar_day_tax_matches_actual_holding(self):
         self.panel.close[:]=110.
         e = LongEvaluator(self.records,self.panel,self.benchmark,rules())
-        entry = self.panel.entry_indices([self.records[-1]['trigger']])[0]
+        entry = self.panel.entry_indices([self.records[-1]['trigger']], naive_is_ist=True)[0]
         short = e.returns(np.array([entry]),np.array([0]),20)
         long = e.returns(np.array([entry]),np.array([0]),504)
         self.assertAlmostEqual(short['net'][0],.082)
         self.assertAlmostEqual(long['net'][0],.087)
 
     def test_trend_cannot_read_entry_day_close(self):
-        entry = self.panel.entry_indices([self.records[-1]['trigger']])[0]
+        entry = self.panel.entry_indices([self.records[-1]['trigger']], naive_is_ist=True)[0]
         self.panel.close[entry,0]=10000.
         e = LongEvaluator(self.records,self.panel,self.benchmark,rules())
         rows=e.evaluate()
         self.assertTrue(all(row['n_events']==0 for row in rows if row['params']['cohort']=='abs_ge_2_trend200'))
-        signal = self.panel.signal_indices([self.records[-1]['trigger']])[0]
+        signal = self.panel.signal_indices([self.records[-1]['trigger']], naive_is_ist=True)[0]
         self.panel.close[signal,0]=110.
         e = LongEvaluator(self.records,self.panel,self.benchmark,rules())
         rows=e.evaluate()

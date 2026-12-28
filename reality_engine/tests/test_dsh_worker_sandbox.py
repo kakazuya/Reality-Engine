@@ -353,25 +353,25 @@ class WriteScopeValidationTests(unittest.TestCase):
             confirm_data_write=True,
             confirm_repo_root_write=True,
             writes=["db:probe.db"],
-            approved_by="Shivam (test approval)",
+            approved_by="Owner (test approval)",
         permission="read-only")
         self.addCleanup(
             self.manager.cancel_worker, started["job_id"], True, "test cleanup"
         )
         self.assertEqual(started["write_scope"], "data")
         self.assertEqual(started["writes"], ["probe.db"])
-        self.assertEqual(started["approved_by"], "Shivam (test approval)")
+        self.assertEqual(started["approved_by"], "Owner (test approval)")
         self.assertEqual(started["permission"], "danger-full-access")
         job_dir = Path(self.env["DSH_WORKER_RUNTIME_DIR"]) / "jobs" / started["job_id"]
         record = json.loads((job_dir / "job.json").read_text(encoding="utf-8"))
         self.assertEqual(record["write_scope"], "data")
         self.assertEqual(record["resource_locks"], ["db:probe.db"])
         self.assertEqual(record["permission_requested"], "read-only")
-        self.assertEqual(record["approved_by"], "Shivam (test approval)")
+        self.assertEqual(record["approved_by"], "Owner (test approval)")
         status = self.manager.get_status(started["job_id"])
         self.assertEqual(status["write_scope"], "data")
         self.assertEqual(status["writes"], ["probe.db"])
-        self.assertEqual(status["approved_by"], "Shivam (test approval)")
+        self.assertEqual(status["approved_by"], "Owner (test approval)")
         self.assertIn("db:probe.db", status["resource_locks"])
         # The supervisor spawns the launcher asynchronously; wait only for its
         # env dump (the lock check below must not depend on the worker running).

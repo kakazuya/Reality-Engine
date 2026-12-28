@@ -8,7 +8,7 @@ namespace msixinstall
 {
     /// <summary>
     /// Installs the RETextRecBench MSIX from the interactive session with no window at all
-    /// (Shivam's headless rule, machines/HP_LAPTOP.md): Add-AppxPackage fails with 0x80070005 over
+    /// (Owner's headless rule, machines/HP_LAPTOP.md): Add-AppxPackage fails with 0x80070005 over
     /// SSH and from an S4U task because the AppX Deployment PLM needs the logged-on session, and a
     /// console program in that session could show a window. GUI subsystem + no UI = nothing on
     /// screen. Usage: msixinstall.exe &lt;package.msix&gt; &lt;result.txt&gt;

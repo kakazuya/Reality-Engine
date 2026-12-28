@@ -432,7 +432,7 @@ def _default_results_notes_db(snapshot_path: Path) -> Path | None:
     """Locate read-only ``results_notes.db`` beside the snapshot's data directory."""
     candidates = [
         snapshot_path.parent.parent / "results_notes.db",
-        Path("C:/Users/warri/Downloads/Info_Diffusion_Model/reality_engine/data/results_notes.db"),
+        Path("C:/Users/user1/Downloads/Info_Diffusion_Model/reality_engine/data/results_notes.db"),
     ]
     for c in candidates:
         if c.exists():

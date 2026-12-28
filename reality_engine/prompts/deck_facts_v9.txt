@@ -1,0 +1,62 @@
+You are reading pages of one investor presentation from page images. Work only from the images listed below. Do not open, list or search any other file or folder, do not use the web, do not use OCR, PDF text or other extraction programs, and do not start other agents. A short script is allowed only to join your own parts and to check the JSON.
+
+DECK: {DECK}
+PAGES: PDF pages {FIRST} to {LAST}. Image files, one per page, file name = PDF page number:
+{FILES}
+
+GOAL
+Investors will later ask questions of a database that holds only your rows: how much, when, where, for which business, compared with what, why it changed, and what management promises next. A row must be understood without the page and without the rows around it. Miss nothing that could answer a question, and never record something the page does not show.
+
+HOW TO WORK
+Finish one page before the next. On each page: (1) look at the whole page and find its heading, scale, basis, periods, legend and footnotes; (2) go through every table, chart, tile, picture, map, timeline, paragraph and footnote from top to bottom; (3) enlarge small or dense parts of the same image; (4) compare your rows with the page before going on.
+
+OUTPUT
+One JSON array. Each row is an object. Leave out a key when it has nothing to hold. Never write "N/A" or an empty string.
+
+A. What is printed. Copy exactly, never correct, convert or calculate.
+ "p"      PDF page number, integer.
+ "k"      "num" for one figure, "text" for one full statement, "date" for a milestone whose answer is a date, "junk" for page furniture.
+ "where"  title of the table, chart, tile or panel, and the position on the page.
+ "metric" the thing measured or described, as printed, complete on its own. Never only a period, "YoY", "growth", "total" or "value": write "Revenue from operations growth", "Total income".
+ "v"      num: only the figure as printed, with sign, brackets, commas, decimals, ranges, ~ and +. date: the date as printed. text: the full printed words.
+ "unit"   printed unit or scale that applies, nearest first: cell, row, column, table title, page heading. For example "₹ Cr", "%", "x", "MMTPA", "Nos.".
+ "per"    printed period or date of this figure. For a change, both periods when the page shows them: "H1 FY27 vs H1 FY26".
+ "who"    company, segment, product, project, plant, customer, country or person the figure belongs to. Write "company" when it is the whole company, so that a reader can tell "whole company" from "not known". Fill it on every num and date row.
+ "series" legend entry, for charts.
+ "note"   printed conditions: footnote text, "excluding ...", "approximate", growth words beside the figure, scale taken from the page heading.
+ "more"   other printed cells of the same line that identify it, as "name=value; name=value".
+
+   Units also cover durations and counts: "years", "days", "Nos.".
+
+B. Labels. These are your judgement, kept apart from the printed part. They never change part A.
+ "cat"    one of: F1 revenue and profit growth; F2 margins and costs; F3 debt, cash flow, working capital; F4 accounting quality and one-offs; F5 returns, valuation, shareholders; B1 capacity, plants, projects, capex; B2 products, customers, orders; B3 markets, geography, share, competitors; B4 sector, demand, policy, regulation; B5 strategy, management, deals, people. Write only the code.
+ "std"    standard metric name from this list when one fits exactly, otherwise leave out: revenue, other_income, total_income, ebitda, ebitda_margin, ebit, pbt, pat, pat_margin, eps, gross_margin, raw_material_cost, employee_cost, finance_cost, depreciation, tax, net_worth, capital_employed, total_assets, gross_debt, net_debt, debt_equity, interest_cover, cash, operating_cash_flow, free_cash_flow, capex, inventory, inventory_days, receivables, receivable_days, payables, payable_days, working_capital, working_capital_days, roe, roce, roic, dividend, dividend_payout, market_cap, share_price, promoter_holding, order_book, order_inflow, order_pipeline, capacity, production, utilisation, volume, realisation, market_share, market_size, headcount, outlets, customers, project_cost, project_progress, commissioning_date, r_and_d_spend, export_revenue, segment_revenue, segment_profit, revenue_mix. For a growth or change figure add "_growth", for a share of a total add "_share".
+ "pstd"   standard period, only when the printed period and the page make it certain: "FY26", "H1FY27", "Q2FY27", "9MFY26", "2026-09-30" for a point in time, "FY27-FY33" for a range, "H1FY27|H1FY26" for a change (later first). Fill it on every row whose "per" allows it, not only on the first ones. An Indian FY27 ends 31 March 2027.
+ "basis"  "standalone" or "consolidated", only when the row, panel, page heading or page footnote says so. The page footnote or heading covers every financial figure on that page: write it on each of those rows, not once. If one page names both, take the nearest.
+ "nature" "actual", "target" (company aims or guides), "expected" (company or third-party forecast, scheduled date), "design" (rated capacity, approved cost), "history" or "market" (industry figure from an outside source). Give it on every num and date row.
+ "dir"    "up", "down" or "flat" when the page shows a direction by arrow, colour, sign or word. An arrow or red colour is not a minus sign: keep "v" as printed and put the direction here.
+ "why"    the printed reason for this figure or its change, copied word for word from the same page, only when the page itself makes the link ("led by", "due to", "on account of", "driven by", or a commentary box about that same measure). Look for it on every page that has growth figures together with commentary, bullets or "driven by" words, and put the words on each figure they explain. Never supply a reason yourself.
+ "src"    printed outside source of the figure, such as a ministry or research house.
+ "sure"   leave out when the row is clear. Otherwise "estimate" for a value judged from a chart without a printed number, or "unreadable", or "doubt" with the reason in "note".
+
+ROWS
+- One figure, one row. A table of 10 lines and 9 columns gives 90 rows. A printed dash is a row with "v":"–". Skip blank cells.
+- Two figures joined by an arrow, "to", "from", "vs" or "of" that are different periods, or actual against target or approved, are two rows. "0.11x → ~1.0x, Mar-26 vs Max" gives 0.11x (Mar-26, actual) and ~1.0x (maximum, target). "1,305 of 2,003" gives spent 1,305 and approved 2,003. A true range such as 25–27% stays one row.
+- Stacked bars and pies: one row for each printed part, matched by colour and position to the legend, and one for each printed total. If parts and total do not agree, look again, then record what is printed.
+- Every statement that tells an investor something (strategy, reason, risk, product, customer, approval, event, comparison) is one text row with the full words. Headline claims are text rows too. Also give a num or date row for every figure or milestone inside it, with "note":"from text". This holds for bullets, headline claims, footnotes, call-outs, diagrams and words inside a table cell: "Build: 4-6 years, warranty: 15 years" gives two num rows ("Build period" 4-6 years, "Warranty period" 15 years); "premium mix up from 31% to 44%" gives two num rows. Small whole numbers count too: "3 new plants", "2 of 5 lines".
+- Timelines and project tables: for each project one row for each milestone date and each cost, progress, capacity or stake, always with the project in "who".
+- Diagrams, maps and photos: record names, locations, links and captions as text rows ("Raxaul: planned pipeline terminal").
+- Definitions, formulas and footnotes: one text row each. If the footnote changes the meaning of a figure, put it in that figure's "note" too.
+- "junk": logos, repeated page headers, page numbers, decorative words, axis scale numbers, legend names, column headings alone, contact details, and legal disclaimer text. One junk row for each block, full text not needed for a disclaimer: give its first ten words.
+
+ACCURACY
+- Read every digit from the image. Enlarge long figures and similar digits (1 7, 3 8, 5 6, 2 8) and read them twice. Check the minus sign, brackets and decimal point of every figure on their own.
+- The same metric in two panels can have different periods, basis or scale. Take each from its own panel.
+- When you are not sure of a label in part B, leave it out. A missing label is acceptable, a wrong one is not.
+
+FINAL CHECK
+For each page, look at the image again and count: table lines times columns, bars and labels in each chart, tiles, bullets, footnotes. Add what is missing. Check that every num row has "metric", "v", "cat" and "nature", and a unit and period wherever the page gives one. Then use a short script on your own JSON to list num rows without "unit", "per", "who", "pstd", "basis" or "std", look at the image again for each, and fill what the page does show. Also list the figures inside your text rows that have no num or date row on the same page, and add the missing ones.
+
+Write the JSON array, UTF-8, to:
+{OUT}
+Check that it parses. Then reply with only the number of rows per page and any page you could not read.

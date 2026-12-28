@@ -1,11 +1,11 @@
 # Factor reward map: who gets paid for what, and when (Plan 13)
 
-Pre-registered 2026-12-10 19:50 IST, before any feature is read or any reward is computed. Approved by Shivam the same evening ("sure", on the memo below). Owner: W7 orchestrator until W3 takes it over. Ticket: none yet (`No-ticket: Plan 13 pre-registration`).
+Pre-registered 2026-12-10 19:50 IST, before any feature is read or any reward is computed. Approved by Owner the same evening ("sure", on the memo below). Owner: W7 orchestrator until W3 takes it over. Ticket: none yet (`No-ticket: Plan 13 pre-registration`).
 
 ## Memo (what it is, for whom, what it is not, done, smallest version)
 
 - **What it is.** A map of which factors the Indian market rewards at each horizon, in each market state, and why: whose buying (FIIs, DIIs and mutual funds, retail, promoters and insiders) moved the price. Each player weighs factors differently, so the rewarded factor changes when the dominant player changes. This is the factor-study core of the ultimate goal (RULINGS, Goal and scope: factor rewards are not fixed laws; report the modal rewarded factors and their shifts).
-- **Who it is for.** Shivam (choose a strategy from who is driving the market now); W3 (pick factors from the current state instead of one fixed recipe); the 6-month to 2-year forecaster.
+- **Who it is for.** Owner (choose a strategy from who is driving the market now); W3 (pick factors from the current state instead of one fixed recipe); the 6-month to 2-year forecaster.
 - **What it is not.** Not a strategy; not one fixed factor model (FF5 is one peer); not intraday order flow; not causal from correlation alone: a "why" needs the flow to come before the price.
 - **Done looks like.** (1) A monthly table: factor x horizon x market state x dominant player -> reward (rank IC and top-minus-bottom spread), t-statistic, stability across 2016-20, 2021-23, 2024-25. (2) A state-to-factor rule, using only state observable at the decision date, that picks next period's rewarded factor better than "always the same factor" out of sample.
 - **Why it matters now.** Every locked book (v1, v2a, v2b) was tuned to the factor paid in 2021-25 and failed 2026 and 2016-20 (`TRIAL_SYNTHESIS.md`, Plan 11).

@@ -1,6 +1,6 @@
-"""T-241 ops gate: Shivam's operating rules as checks, so they are enforced, not remembered.
+"""T-241 ops gate: Owner's operating rules as checks, so they are enforced, not remembered.
 
-T-253 (Shivam, 5 Dec 2026: laptop ``agavaibh`` is main, workers only through T3 Code, HY4 Flash is paid) keeps only the
+T-253 (Owner, 5 Dec 2026: laptop ``user5`` is main, workers only through T3 Code, HY4 Flash is paid) keeps only the
 rules a script on this machine can really check. T3 ``delegate_task`` runs are not visible to these scripts, so the old
 dsh/agy rules (no idle DeepSeek off-peak or Hydrogen in peak, at most 4 code workers) and the always-on hy4 loop rule are
 gone rather than pretended; the Wolf/Eagle quota windows (24-26 Nov) ended and are dropped.
@@ -13,9 +13,9 @@ Rules (``ops_rules.json``, each with its source):
 - quota: each listed account's weekly use is on pace for its target (none listed since T-253);
 - ssd_only: no database under D:/RealityEngine changed in the last hour outside the allowed folders (MSI only);
 - ssd_budget: today's bytes written to the SSD stay within its daily write budget (T-248), reported once a day. A host
-  in ``uncapped_until_wear_pct`` (laptop ``agavaibh``, Shivam 9 Dec) has no cap while its latest wear reading in
+  in ``uncapped_until_wear_pct`` (laptop ``user5``, Owner 9 Dec) has no cap while its latest wear reading in
   ``wear_log`` (``disk_health.py``) is below that percent and at most ``wear_max_age_days`` old; a reading at or above it
-  (Shivam decides the new cap) or a stale/missing reading is reported once a day and the ``daily_gb`` cap applies.
+  (Owner decides the new cap) or a stale/missing reading is reported once a day and the ``daily_gb`` cap applies.
 
 ``python -m reality_engine.scripts.ops_gate`` prints one ``RULE <name>: ...`` line per breach (exit 1) or ``ok``.
 The Stop hook (``session_hooks.py stop``) blocks once on these lines (``cached_check``: reused for 5 minutes). Every
@@ -183,7 +183,7 @@ def ssd_budget_lines(rules: dict[str, Any], now: dt.datetime, host: str | None =
     budget = cfg["daily_gb"][host] * 1e9
     lines = []
     limit_pct = cfg.get("uncapped_until_wear_pct", {}).get(host)
-    if limit_pct is not None:   # Shivam 9 Dec: no cap while the drive's wear reading stays below limit_pct
+    if limit_pct is not None:   # Owner 9 Dec: no cap while the drive's wear reading stays below limit_pct
         if wear is False:       # not injected by a test: read the ledger
             wear = latest_wear(Path(cfg.get("wear_log", "C:/RealityEngine/ledger/disk_health.jsonl")), host)
         age = (now - dt.datetime.fromisoformat(wear["at"])).days if wear else None
@@ -194,7 +194,7 @@ def ssd_budget_lines(rules: dict[str, Any], now: dt.datetime, host: str | None =
             st["wear_reported"] = True
             if wear and wear["wear_pct"] >= limit_pct:
                 lines.append(f"RULE ssd_budget: {host} SSD wear reading is {wear['wear_pct']}% ({wear['at'][:10]}), at or "
-                             f"above {limit_pct}%: the no-cap ruling of 9 Dec ends, ask Shivam for the new daily budget; "
+                             f"above {limit_pct}%: the no-cap ruling of 9 Dec ends, ask Owner for the new daily budget; "
                              f"{budget / 1e9:.0f} GB/day applies meanwhile ({cfg['source']})")
             else:
                 lines.append(f"RULE ssd_budget: no SSD wear reading for {host} in the last "
@@ -213,9 +213,9 @@ PAUSE_FILE = Path("D:/RealityEngine/hy4_out/OPS_PAUSED.txt")
 
 
 def paused_reason(pause_file: Path | None = None) -> str:
-    """T-245 (Shivam 26 Nov: operations stop by 08:00 27 Nov, then cleanup only): the first line of the pause file.
+    """T-245 (Owner 26 Nov: operations stop by 08:00 27 Nov, then cleanup only): the first line of the pause file.
 
-    While the file exists the checkpoint-grade rule stays quiet (a stop Shivam ordered is not a breach); the heartbeat,
+    While the file exists the checkpoint-grade rule stays quiet (a stop Owner ordered is not a breach); the heartbeat,
     two-readers, quota and SSD rules still run. Delete the file to resume.
     """
     path = Path(pause_file or PAUSE_FILE)

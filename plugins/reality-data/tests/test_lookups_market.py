@@ -56,7 +56,7 @@ class FakeDB:
     def run_sqlite(self, key, sql, params=(), timeout=15.0):
         return self._route(self.sqlite_routes, sql, params)
 
-    def resolve_one(self, query):
+    def resolve_one(self, query, as_of=None, **window):
         if self.identity is None:
             raise core.DataError("not_found", f"no listed company matches {query!r}")
         return self.identity
@@ -160,7 +160,7 @@ class DeliveryFixtureTests(unittest.TestCase):
             out = lm.delivery("NOTACOMPANY", ["2026-04-13"])
         self.assertFalse(out["found"])
         self.assertEqual(out["query"], "NOTACOMPANY")
-        self.assertTrue(any("security_master" in item for item in out["checked"]))
+        self.assertIn("symbol_isin_history", out["checked"])
         self.assertIn("resolve", out["hint"])
 
 
@@ -233,7 +233,7 @@ SHP_ROW = {
     "revised": "N", "isin": "INE872H01027", "symbol": "LUMAXTECH",
 }
 AR_ROW = {
-    "doc_id": 53803, "page": 121, "item": "Total shares held / total equity shares",
+    "filed_at": "2026-07-02T12:00:00", "doc_id": 53803, "page": 121, "item": "Total shares held / total equity shares",
     "value": 68157705.0, "unit": "number", "period": "as on March 31, 2026",
     "fiscal_year": "2026-03-31", "category": "shareholding", "quote": "6,81,57,705 100.00",
 }
@@ -247,7 +247,7 @@ def _holding_db(shp=True, ar=(), xbrl=(136315000.0, 2.0), quarantine=(),
     sqlite_routes = [("FROM ar_facts", list(ar))]
     if xbrl:
         sqlite_routes += [
-            ("FROM filings f", [{"file": "f.xml", "period_end": xbrl_period,
+            ("FROM filings f", [{"file": "f.xml", "period_end": xbrl_period, "known_at": "2026-07-30T13:00:00",
                                  "symbol": "LUMAXTECH", "consolidated": "Standalone"}]),
             ("FROM facts", [{"file": "f.xml", "concept": "PaidUpValueOfEquityShareCapital",
                              "context": "OneD", "value": xbrl[0], "unit": "INR"},
@@ -263,7 +263,7 @@ def _holding_db(shp=True, ar=(), xbrl=(136315000.0, 2.0), quarantine=(),
 class HoldingFixtureTests(unittest.TestCase):
     def test_exact_ar_count_beats_rounded_xbrl(self):
         with _holding_db(shp=True, ar=[AR_ROW]):
-            out = lm.holding("LUMAXTECH", "2026-09-30")
+            out = lm.holding("LUMAXTECH", "2026-10-15")
         self.assertTrue(out["found"])
         self.assertEqual(out["promoter_pct"], 55.98)
         self.assertEqual(out["public_pct"], 44.02)
@@ -318,9 +318,9 @@ class HoldingFixtureTests(unittest.TestCase):
 
     def test_xbrl_prefers_the_standalone_filing(self):
         filings = [
-            {"file": "cons.xml", "period_end": "2026-06-30", "symbol": "GPIL",
+            {"file": "cons.xml", "period_end": "2026-06-30", "symbol": "GPIL", "known_at": "2026-07-30T13:00:00",
              "consolidated": "Consolidated"},
-            {"file": "stand.xml", "period_end": "2026-06-30", "symbol": "GPIL",
+            {"file": "stand.xml", "period_end": "2026-06-30", "symbol": "GPIL", "known_at": "2026-07-30T13:00:00",
              "consolidated": "Standalone"},
         ]
 
@@ -373,7 +373,7 @@ class HoldingFixtureTests(unittest.TestCase):
         self.assertTrue(any("trust the AR figure" in note for note in out["notes"]))
 
     def test_as_of_filters_newer_ar_and_xbrl_candidates(self):
-        old = dict(AR_ROW, doc_id=100, page=10, fiscal_year="2019-03-31",
+        old = dict(AR_ROW, doc_id=100, page=10, filed_at="2019-08-01T12:00:00", fiscal_year="2019-03-31",
                    period="As on March 31, 2019", value=66_000_000.0)
         with _holding_db(shp=False, ar=[AR_ROW, old]):
             out = lm.holding("LUMAXTECH", "2020-01-01")
@@ -439,7 +439,7 @@ class LiveChecks(unittest.TestCase):
         self.assertEqual(ytd["window"]["start"], f"{ytd['snapshot_end'][:4]}-01-01")
 
     def test_holding_blackbuck_promoter(self):
-        out = lm.holding("BLACKBUCK", "2026-09-30")
+        out = lm.holding("BLACKBUCK", "2026-10-19")
         self.assertEqual(out["promoter_pct"], 24.99)
         self.assertEqual(out["public_pct"], 75.01)
         self.assertEqual(out["shareholding"]["quarter_end"], "2026-09-30")

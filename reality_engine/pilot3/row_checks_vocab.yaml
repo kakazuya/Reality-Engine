@@ -1,5 +1,5 @@
 # Independent label vocabulary for the row check layer (row_checks.py, T-113).
-# Written apart from the extractors' lexicons on purpose (standing rule, Shivam 8 Nov): the checker must not
+# Written apart from the extractors' lexicons on purpose (standing rule, Owner 8 Nov): the checker must not
 # share the extractor's word lists, or both make the same mistake.  Keep it out of lexicon/ (every yaml there
 # is read as a KPI lexicon).
 #
@@ -337,7 +337,7 @@ metrics:
     kind: growth_pct
 
 # Phrases that make a figure someone else's (the system, the economy, the industry, a regulator), not the
-# company's own.  A guidance row whose number sits near one of these is quarantined (Shivam 8 Nov: lender
+# company's own.  A guidance row whose number sits near one of these is quarantined (Owner 8 Nov: lender
 # growth context only for the company's own guidance; no system / industry / GDP growth).
 third_party:
   - 'system(\s+level)?\s*(credit\s*)?growth'

@@ -1,4 +1,4 @@
-"""T-217: investor-question bank for the Telegram build queue (Shivam, 16 Nov 2026).
+"""T-217: investor-question bank for the Telegram build queue (Owner, 16 Nov 2026).
 
 ``python -m reality_engine.scripts.tg_questions harvest --only 1,2,3``   one agy run per company, then load
 ``python -m reality_engine.scripts.tg_questions load --raw <dir>``        (re)load raw JSON files, verify the links
@@ -7,7 +7,7 @@
 
 Per company a web model (default ``gemini-3.8-flash-medium`` through ``answer/agy_call.run_agy``) searches the web
 and YouTube for the questions investors really ask, then learns the company's own business and writes grounded
-variants.  Only the company NAME and exchange symbol leave this machine (Shivam's approval covers names; nothing
+variants.  Only the company NAME and exchange symbol leave this machine (Owner's approval covers names; nothing
 else from the Telegram list is sent).  Each run has a working folder of its own
 (``<root>/questions_raw/work/<isin>``, never the repo); the script keeps its JSON file as
 ``<root>/questions_raw/<isin>.json`` and the event logs in ``<root>/questions_logs``.

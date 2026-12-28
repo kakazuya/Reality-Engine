@@ -1,4 +1,4 @@
-"""Back up the project databases to Google Drive (Shivam 2026-10-19: uploads only 05:00-13:00 IST, every day).
+"""Back up the project databases to Google Drive (Owner 2026-10-19: uploads only 05:00-13:00 IST, every day).
 
 Why: ~70 GB of databases (weeks of LLM reading) lived only on one physical disk (C: and D: share it); the PDF archive on
 Drive did not include them.
@@ -30,7 +30,7 @@ STATE = STAGE / "state.json"
 LOG = DATA / "logs/db_backup.log"
 RCLONE_LOG = DATA / "logs/db_backup.rclone.log"   # rclone holds its log file open; keep it apart from ours
 LOCK = STAGE / "running.lock"
-RCLONE = r"C:\Users\warri\AppData\Local\Microsoft\WinGet\Packages\Rclone.Rclone_Microsoft.Winget.Source_8wekyb3d8bbwe\rclone-v1.75.1-windows-amd64\rclone.exe"
+RCLONE = r"C:\Users\user1\AppData\Local\Microsoft\WinGet\Packages\Rclone.Rclone_Microsoft.Winget.Source_8wekyb3d8bbwe\rclone-v1.75.1-windows-amd64\rclone.exe"
 SEVENZIP = r"C:\Program Files\7-Zip\7z.exe"
 REMOTE = "gdrive:InfoDiffusion_archive/db_backups"
 DBS = [DATA / "concall_facts.db", DATA / "results_xbrl.db", DATA / "deck_figures.db", DATA / "ar_facts.db",

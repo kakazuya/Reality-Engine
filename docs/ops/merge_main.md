@@ -1,7 +1,7 @@
 # merge_main.py — OS-locked merge gate for main (T-317)
 
 Script: `reality_engine/scripts/merge_main.py` (stdlib only, Windows-first).
-Tests: `reality_engine/tests/test_merge_main.py`. Approved by Shivam 11 Dec 2026.
+Tests: `reality_engine/tests/test_merge_main.py`. Approved by Owner 11 Dec 2026.
 
 ## Why
 

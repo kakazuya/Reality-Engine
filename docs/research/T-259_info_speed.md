@@ -1,6 +1,6 @@
 # T-259: how fast and how much each piece of information moves the price
 
-Shivam, 5 Dec 2026: "focus our efforts now into factor study and how each information is processed into the
+Owner, 5 Dec 2026: "focus our efforts now into factor study and how each information is processed into the
 market, in the pricing, how fast, and by what magnitude. This is our core crux of the whole objective."
 
 Module `reality_engine/research/info_speed.py`; tests `reality_engine/tests/test_info_speed.py`.

@@ -1,0 +1,7 @@
+measure_id,name,unit_family,reason
+net_worth,Net worth,money,"asked often; total equity includes minority interest, tangible net worth excludes intangibles"
+market_cap,Market capitalisation,money,"market.value is industry size, not the company's value"
+ebitda_growth,"EBITDA growth, basis not stated",percent,growth printed without yoy/qoq/CAGR; the existing ids fix the basis
+revenue_growth,"Revenue growth, basis not stated",percent,same
+pat_growth,"PAT growth, basis not stated",percent,same
+management.experience_years,Years of experience of a person or team,time,frequent in management slides

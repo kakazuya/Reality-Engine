@@ -1,4 +1,4 @@
-"""Intake for Shivam's rulings: one command records the rule, the sheet and the gate ticket (T-127).
+"""Intake for Owner's rulings: one command records the rule, the sheet and the gate ticket (T-127).
 
     python -m reality_engine.scripts.ruling add --section "<RULINGS section>" --text "<rule>" \
         [--check "<gate tag>"] [--ticket-title "<gate to build>"]
@@ -24,7 +24,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[2]
 RULINGS = Path("tasks") / "RULINGS.md"
 NAME = RULINGS.as_posix()
-ACCEPT = "Shivam: standing_rules.xlsx shows a code gate for it"
+ACCEPT = "Owner: standing_rules.xlsx shows a code gate for it"
 CLOSE_WHEN = "standing_rules.xlsx shows a code gate for it"
 
 
@@ -74,7 +74,7 @@ def add(*, section: str, text: str, check: str | None = None, ticket_title: str 
         raise ValueError(f"{RULINGS} would go over its limit by " + " and ".join(over)
                          + ": shorten the rule or move detail to docs/ or a dated record")
     path.write_text(after, encoding="utf-8")
-    if quote:       # Shivam 26 Nov: his own words are kept in full, never condensed
+    if quote:       # Owner 26 Nov: his own words are kept in full, never condensed
         vpath = root / "docs" / "rulings" / "RULINGS_VERBATIM.md"
         vpath.parent.mkdir(parents=True, exist_ok=True)
         with vpath.open("a", encoding="utf-8") as fh:
@@ -136,7 +136,7 @@ def _parser() -> argparse.ArgumentParser:
     add_cmd.add_argument("--text", required=True, help="the rule, one sentence")
     add_cmd.add_argument("--check", default=None, help="the gate tag in standing_rules_report.CODE_GATES")
     add_cmd.add_argument("--ticket-title", default=None, help="the gate ticket's title")
-    add_cmd.add_argument("--quote", default=None, help="Shivam's own words, kept in full in docs/rulings/RULINGS_VERBATIM.md")
+    add_cmd.add_argument("--quote", default=None, help="Owner's own words, kept in full in docs/rulings/RULINGS_VERBATIM.md")
     sub.add_parser("list", help="rulings per section and the space left")
     return parser
 

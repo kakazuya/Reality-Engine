@@ -1,6 +1,6 @@
 # T-235: capital-flow early-warning signals and what followed them
 
-Stage 1 of T-235 (Shivam, 22 Nov 2026), run 22 Nov 2026 by a dsh worker. It turns the held
+Stage 1 of T-235 (Owner, 22 Nov 2026), run 22 Nov 2026 by a dsh worker. It turns the held
 market, ownership and filing data into a dated per-stock signal table and measures what
 followed each signal: forward excess return versus the Nifty 500 TRI and versus the same
 stock's own random dates, by size, sector, year and market phase, plus a look-back from

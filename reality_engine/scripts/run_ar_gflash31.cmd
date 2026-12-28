@@ -5,7 +5,7 @@ cd /d "%~dp0\..\.."
 set /a tries=0
 :loop
 set /a tries+=1
-"C:\Users\warri\AppData\Local\Programs\Python\Python314\python.exe" -u -m reality_engine.scripts.ingest_annual_reports --route google --google-model gemini-3.1-flash-lite %*
+"C:\Users\user1\AppData\Local\Programs\Python\Python314\python.exe" -u -m reality_engine.scripts.ingest_annual_reports --route google --google-model gemini-3.1-flash-lite %*
 set rc=%errorlevel%
 echo [%date% %time%] pass %tries% exit %rc% >> reality_engine\data\logs\ingest_annual_reports_google_3.1fl.passes.log
 if %rc%==0 goto done

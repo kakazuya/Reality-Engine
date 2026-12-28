@@ -1,6 +1,6 @@
 # Strategy v1: what happened, why it faded, and what v2 changes
 
-Written for Shivam, 10 Dec 2026. Trial-level detail is in
+Written for Owner, 10 Dec 2026. Trial-level detail is in
 `tasks/backtests/postmortems/W3-0205.md` (the final test before the lock),
 `W3-0206.md` (the blind 2026 run) and `W3-0207..0210.md` (the gate fix that
 was tried and rejected).

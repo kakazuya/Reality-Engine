@@ -9,10 +9,12 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from reality_engine.db.publication import KNOWN_BY, RESULT_STAMP, ownership_rows, published_by
 from reality_engine.identity import isin_bounds
-from reality_engine.query import compute
 
-from . import envelope, fmt_num, in_period, isin_of, normalise_label, terms_clause
+from reality_engine.query import ar_check, compute
+
+from . import envelope, filing_keys, fmt_num, in_period, isin_of, normalise_label, terms_clause
 
 CHECKED = ["results_xbrl.filings", "results_xbrl.facts", "ar_facts.ar_facts",
            "facts_pilot.company_segment_pnl",
@@ -134,7 +136,7 @@ def _segment_pnl(ctx: Any, isin: str, as_of: str,
     The XBRL facts carry the amount but not the member name; this table carries
     both, so a "segment revenue" ask is answered by the field that holds it.
     """
-    where = ["isin = ?", "known_at <= ?"]
+    where = ["isin = ?", KNOWN_BY]
     params: list[Any] = [isin, as_of]
     if period[0] and period[1]:
         where.append("period_end >= ? AND period_end <= ?")
@@ -307,10 +309,11 @@ def _row(store: str, item: str, value: Any, unit: str | None, period: str | None
 
 def _results(ctx: Any, isin: str, as_of: str, period: tuple[str | None, str | None],
              metric: str | None) -> tuple[list[dict[str, Any]], int]:
-    where = ["fi.isin >= ? AND fi.isin <= ?",
-             "COALESCE(f.dissem_ts, f.broadcast_ts, f.filing_ts) <> ''",
-             "substr(COALESCE(f.dissem_ts, f.broadcast_ts, f.filing_ts),1,10) <= ?"]
-    params: list[Any] = [*isin_bounds(isin), as_of]
+    keys = filing_keys(ctx, isin)
+    ranges = list(dict.fromkeys(isin_bounds(key) for key in keys))
+    match = " OR ".join("fi.isin BETWEEN ? AND ?" for _ in ranges)
+    where = [f"({match})", published_by(RESULT_STAMP)]
+    params: list[Any] = [*(value for pair in ranges for value in pair), as_of]
     if period[0] and period[1]:
         where.append("f.period_end >= ? AND f.period_end <= ?")
         params.extend([period[0], period[1]])
@@ -318,7 +321,7 @@ def _results(ctx: Any, isin: str, as_of: str, period: tuple[str | None, str | No
         filings = ctx.rows(
             "results_xbrl",
             "SELECT f.file, f.period_end, f.xbrl_url, "
-            "COALESCE(f.dissem_ts, f.broadcast_ts, f.filing_ts) AS known_at "
+            f"{RESULT_STAMP} AS known_at "
             "FROM filings f JOIN filings_isin fi ON fi.file = f.file "
             f"WHERE {' AND '.join(where)} ORDER BY f.period_end DESC LIMIT 12", params)
         if not filings:
@@ -365,43 +368,102 @@ def _results(ctx: Any, isin: str, as_of: str, period: tuple[str | None, str | No
 
 def _ar(ctx: Any, isin: str, as_of: str, period: tuple[str | None, str | None],
         metric: str | None, named: dict[str, Any] | None = None,
-        words: tuple[str, ...] | None = None) -> tuple[list[dict[str, Any]], int]:
-    where = ["isin = ?", "COALESCE(filed_at,'') <> ''", "substr(filed_at,1,10) <= ?"]
-    params: list[Any] = [isin, as_of]
-    if named:
-        low, high = _window(str(named["date"]))
-        where.append("substr(filed_at,1,10) BETWEEN ? AND ?")
-        params.extend([low, high])
-    if period[0]:
-        terms = _fiscal_terms(period[0], period[1])
-        where.append("(" + " OR ".join("COALESCE(fiscal_year,'') LIKE ?"
-                                       for _ in terms) + ")")
-        params.extend(terms)
-    clause, clause_params = _term_likes(metric, ["item", "category", "quote"], words)
-    if clause:
-        where.append(clause)
-        params.extend(clause_params)
-    try:
-        rows = ctx.rows(
-            "ar_facts",
-            "SELECT doc_id, page, fiscal_year, filed_at, category, item, value, unit, period, "
-            "quote FROM ar_facts "
-            f"WHERE {' AND '.join(where)} ORDER BY fiscal_year DESC, page LIMIT 160", params)
-        if not rows:
+        words: tuple[str, ...] | None = None,
+        notes: list[str] | None = None) -> tuple[list[dict[str, Any]], int]:
+    with ar_check.side_db(ctx, notes=notes) as side:
+        # Which documents may answer: a named one by its date, else the counting report
+        # of the asked year(s), else of the newest year known at as_of.
+        picked = None
+        if side is not None and not named:
+            years = None
+            if period[0]:
+                years = sorted({int(term.strip("%")) for term in _fiscal_terms(period[0], period[1])
+                                if term.strip("%").isdigit()})
+            picked = ar_check.counting(side, isin, as_of, years, newest=True, ctx=ctx)
+        where = [published_by("filed_at")]
+        params: list[Any] = [as_of]
+        if picked is not None:
+            docs, note = picked
+            ar_check.add_note(notes, note)
+            if not docs:
+                return [], 0
+            where.insert(0, f"doc_id IN ({','.join('?' * len(docs))})")
+            params = list(docs) + params
+        else:
+            eq_isins = (ar_check.equivalent_isins(side, isin, ctx=ctx) if side is not None
+                        else filing_keys(ctx, isin))
+            where.insert(0, f"isin IN ({','.join('?' * len(eq_isins))})")
+            params = list(eq_isins) + params
+            if period[0]:
+                terms = _fiscal_terms(period[0], period[1])
+                where.append("(" + " OR ".join("COALESCE(fiscal_year,'') LIKE ?"
+                                               for _ in terms) + ")")
+                params.extend(terms)
+        if named:
+            low, high = _window(str(named["date"]))
+            where.append("substr(filed_at,1,10) BETWEEN ? AND ?")
+            params.extend([low, high])
+        clause, clause_params = _term_likes(metric, ["item", "category", "quote"], words)
+        if clause:
+            where.append(clause)
+            params.extend(clause_params)
+        raw_col = "value_raw, " if ar_check.has_value_raw(ctx) else "NULL AS value_raw, "
+        try:
+            rows = ctx.rows(
+                "ar_facts",
+                f"SELECT doc_id, page, fiscal_year, filed_at, category, item, {raw_col}value, "
+                f"unit, period, quote FROM ar_facts WHERE {' AND '.join(where)} "
+                "ORDER BY fiscal_year DESC, page, rowid LIMIT 160", params)
+            if not rows:
+                return [], 0
+            if side is None or (not named and picked is None):
+                ar_check.add_note(notes, ar_check.UNAVAILABLE)
+            elif named:
+                kept = []
+                for r in rows:
+                    reason = ar_check.skip_reason(side, isin, r["doc_id"], ctx=ctx)
+                    if reason:
+                        ar_check.add_note(notes, f"doc {r['doc_id']} skipped: {reason}")
+                    else:
+                        kept.append(r)
+                rows = kept
+            out = []
+            omitted = 0
+            for r in rows:
+                if r["value"] is None:
+                    continue
+                quote = str(r.get("quote") or "").strip()
+                yes_no = ar_check.is_yes_no_fact(r["value"], r.get("value_raw"))
+                if yes_no and not quote:
+                    omitted += 1
+                    continue
+                item = r["item"] or r["category"] or ""
+                if yes_no:
+                    item = ar_check.format_topic(item, quote, r["doc_id"], r["page"])
+                    ar_check.add_note(notes, ar_check.TOPIC_NOTE)
+                row = _row("ar_facts", item, r["value"], r["unit"],
+                           r["period"] or r["fiscal_year"], r["filed_at"], r["doc_id"],
+                           r["page"], quote or None)
+                if yes_no:
+                    row["quote"] = quote
+                    row["topic"] = r["item"] or r["category"] or ""
+                if ar_check.quote_has_negation(quote):
+                    row["quote_has_negation"] = True
+                out.append(row)
+            if omitted:
+                ar_check.add_note(notes, f"{omitted} yes/no fact(s) omitted (no quote)")
+            return out, len(rows)
+        except Exception:
             return [], 0
-        return [_row("ar_facts", r["item"] or r["category"] or "", r["value"], r["unit"],
-                     r["period"] or r["fiscal_year"], r["filed_at"], r["doc_id"], r["page"],
-                     r["quote"]) for r in rows if r["value"] is not None], len(rows)
-    except Exception:
-        return [], 0
 
 
 def _deck(ctx: Any, isin: str, as_of: str, metric: str | None,
           period_terms: tuple[list[str], str | None] | None = None,
           named: dict[str, Any] | None = None,
           words: tuple[str, ...] | None = None) -> tuple[list[dict[str, Any]], int]:
-    where = ["p.isin = ?", "COALESCE(p.known_at,'') <> ''", "substr(p.known_at,1,10) <= ?"]
-    params: list[Any] = [isin, as_of]
+    keys = filing_keys(ctx, isin)
+    where = [f"p.isin IN ({','.join('?' * len(keys))})", published_by("p.known_at")]
+    params: list[Any] = [*keys, as_of]
     if named:
         low, high = _window(str(named["date"]))
         where.append("substr(p.known_at,1,10) BETWEEN ? AND ?")
@@ -420,8 +482,8 @@ def _deck(ctx: Any, isin: str, as_of: str, metric: str | None,
         params.append(f"%{year}%")
     try:
         pages = ctx.one("deck_figures",
-                        "SELECT COUNT(*) AS n FROM pages WHERE isin=? AND substr(COALESCE(known_at,''),1,10) <= ?",
-                        (isin, as_of))
+                        f"SELECT COUNT(*) AS n FROM pages WHERE isin IN ({','.join('?' * len(keys))}) "
+                        f"AND {published_by('known_at')}", (*keys, as_of))
         rows = ctx.rows(
             "deck_figures",
             "SELECT f.sha256, f.page_no, f.metric, f.period, f.value, f.unit, p.known_at, p.doc_type "
@@ -436,8 +498,9 @@ def _deck(ctx: Any, isin: str, as_of: str, metric: str | None,
 def _concall(ctx: Any, isin: str, as_of: str, metric: str | None,
              named: dict[str, Any] | None = None,
              words: tuple[str, ...] | None = None) -> tuple[list[dict[str, Any]], int]:
-    where = ["i.isin = ?", "COALESCE(d.filed_at,'') <> ''", "substr(d.filed_at,1,10) <= ?"]
-    params: list[Any] = [isin, as_of]
+    keys = filing_keys(ctx, isin)
+    where = [f"i.isin IN ({','.join('?' * len(keys))})", published_by("d.filed_at")]
+    params: list[Any] = [*keys, as_of]
     if named:
         low, high = _window(str(named["date"]))
         where.append("substr(d.filed_at,1,10) BETWEEN ? AND ?")
@@ -505,13 +568,14 @@ def _computed(rows: list[dict[str, Any]], metric: str | None) -> dict[str, Any] 
 def _promoter_facts(ctx: Any, isin: str, as_of: str,
                     question: str) -> list[dict[str, Any]]:
     """Promoter/public holding quarters from shp_index, PIT on broadcast_at."""
+    keys = filing_keys(ctx, isin)
+    owner = f"isin IN ({','.join('?' * len(keys))})"
     try:
         rows = ctx.rows(
             "equity_intelligence",
-            "SELECT quarter_end, promoter_pct, public_pct, broadcast_at FROM shp_index "
-            "WHERE isin = ? AND COALESCE(broadcast_at,'') <> '' "
-            "AND substr(broadcast_at,1,10) <= ? ORDER BY quarter_end DESC LIMIT 5",
-            (isin, as_of))
+            "SELECT quarter_end, promoter_pct, public_pct, broadcast_at "
+            f"FROM {ownership_rows(owner)} WHERE revision_rank=1 ORDER BY quarter_end DESC LIMIT 5",
+            (*keys, as_of, as_of))
     except Exception:
         return []
     out = []
@@ -530,7 +594,7 @@ def _promoter_facts(ctx: Any, isin: str, as_of: str,
         if delta is not None:
             row = {"store": "computed", "item": "Promoter holding change (pp)",
                    "value": delta, "unit": "pp", "period": row_period(rows),
-                   "known_at": rows[0]["broadcast_at"], "doc_id": None, "page": None,
+                   "known_at": max(r["broadcast_at"] for r in rows[:2]), "doc_id": None, "page": None,
                    "context": "computed",
                    "quote": f"{rows[1]['quarter_end']} -> {rows[0]['quarter_end']}",
                    "ref": "computed:promoter_change"}
@@ -540,23 +604,26 @@ def _promoter_facts(ctx: Any, isin: str, as_of: str,
             capital = ctx.rows(
                 "results_xbrl",
                 "SELECT f.file, x.concept, x.value, "
-                "COALESCE(f.dissem_ts,f.broadcast_ts,f.filing_ts) AS known_at FROM filings f "
+                f"{RESULT_STAMP} AS known_at, {published_by(RESULT_STAMP)} AS visible FROM filings f "
                 "JOIN filings_isin fi ON fi.file = f.file JOIN facts x ON x.file = f.file "
                 "WHERE fi.isin >= ? AND fi.isin <= ? AND x.concept IN ('PaidUpValueOfEquityShareCapital', "
                 "'FaceValueOfEquityShareCapital') AND x.value IS NOT NULL "
                 "AND COALESCE(f.dissem_ts,f.broadcast_ts,f.filing_ts) <> '' "
                 "AND substr(COALESCE(f.dissem_ts,f.broadcast_ts,f.filing_ts),1,10) <= ? "
-                "ORDER BY f.period_end DESC LIMIT 8", (*isin_bounds(isin), as_of))
+                "ORDER BY f.period_end DESC LIMIT 8", (as_of, *isin_bounds(isin), as_of))
         except Exception:
             capital = []
         paid = next((r for r in capital if r["concept"] == "PaidUpValueOfEquityShareCapital"), None)
         face = next((r for r in capital if r["concept"] == "FaceValueOfEquityShareCapital"), None)
-        if paid and face and face["value"]:
+        if paid and face and face["value"] and paid["visible"] and face["visible"]:
             shares = float(paid["value"]) / float(face["value"])
+            filing_days = sorted({paid["known_at"][:10], face["known_at"][:10]})
+            warning = "Filed " + " and ".join(filing_days) + ". A later share issue may not be reflected."
             out.insert(0, {"store": "computed", "item": "Shares outstanding (paid-up/face value)",
                            "value": shares, "unit": "shares", "period": None,
                            "known_at": paid.get("known_at"), "doc_id": paid["file"], "page": None,
                            "context": "computed",
+                           "warning": warning,
                            "quote": f"{paid['value']:g} / {face['value']:g}",
                            "ref": f"results_xbrl:{paid['file']}"})
     return out
@@ -635,6 +702,7 @@ def plan(slots: dict[str, Any], as_of: str, ctx: Any) -> dict[str, Any]:
     words = asked_words(question, metric)
     rows: list[dict[str, Any]] = []
     candidates = 0
+    ar_notes: list[str] = []
     if named:
         # Named document preference: only that document's store, only the
         # filing date within ±3 days.  A miss is not a licence to answer from an
@@ -646,7 +714,7 @@ def plan(slots: dict[str, Any], as_of: str, ctx: Any) -> dict[str, Any]:
                 got, candidates = _deck(ctx, isin, as_of, metric, _deck_period_terms(slots),
                                         named, words)
             elif store is _ar:
-                got, candidates = _ar(ctx, isin, as_of, period, metric, named, words)
+                got, candidates = _ar(ctx, isin, as_of, period, metric, named, words, ar_notes)
             else:
                 got, candidates = _concall(ctx, isin, as_of, metric, named, words)
             rows = got
@@ -660,8 +728,10 @@ def plan(slots: dict[str, Any], as_of: str, ctx: Any) -> dict[str, Any]:
         if not rows:
             detail = (f"the {doc_note} carries no extracted {metric} fact; "
                       f"the passage is EVIDENCE, not a FACTS row")
+            detail = " | ".join([detail, *ar_notes])
             return envelope("FACTS", ok=True, na=True, checked=CHECKED, detail=detail,
-                            degraded=[f"named-document preference: {doc_note}; no older document used"])
+                            degraded=[f"named-document preference: {doc_note}; no older document used",
+                                      *ar_notes])
     else:
         metric_store = _metric_store(ctx, isin, as_of, question, metric, period)
         rows += metric_store
@@ -679,7 +749,7 @@ def plan(slots: dict[str, Any], as_of: str, ctx: Any) -> dict[str, Any]:
         for concept in searches:
             search_words = words if concept == metric else asked_words(question, concept)
             for got, n in (_results(ctx, isin, as_of, period, concept),
-                           _ar(ctx, isin, as_of, period, concept, words=search_words)
+                           _ar(ctx, isin, as_of, period, concept, words=search_words, notes=ar_notes)
                            if slots.get("period_basis") not in ("quarter end", "quarter span")
                            else ([], 0),
                            _deck(ctx, isin, as_of, concept, _deck_period_terms(slots),
@@ -794,7 +864,7 @@ def plan(slots: dict[str, Any], as_of: str, ctx: Any) -> dict[str, Any]:
     kept = in_period(rows, slots, named, hop="FACTS")
     dropped = len(rows) - len(kept)
     rows = kept
-    degraded = []
+    degraded = list(ar_notes)
     if dropped:
         degraded.append(f"{dropped} fact row(s) outside the asked period were dropped")
     if not period[0] and not named:
@@ -809,6 +879,7 @@ def plan(slots: dict[str, Any], as_of: str, ctx: Any) -> dict[str, Any]:
                   if candidates else
                   f"no {metric or 'numeric'} fact filed on or before {as_of} for "
                   f"{slots.get('symbol') or isin}")
+        detail = " | ".join([detail, *ar_notes])
         return envelope("FACTS", ok=False, why=why, checked=CHECKED, degraded=degraded,
                         detail=detail, nid_reason=detail)
     # Newest document first: the question asked "latest" unless it named a
@@ -847,8 +918,13 @@ def plan(slots: dict[str, Any], as_of: str, ctx: Any) -> dict[str, Any]:
     detail = "; ".join(
         f"{r['item']} {r['period'] or ''} = {fmt_num(r['value'], r['unit'])} "
         f"({r['store']}, known {str(r.get('known_at'))[:10]})" for r in top[:3])
+    for row in top[:3]:
+        if row.get("warning"):
+            detail += " " + row["warning"]
     if named:
         detail = f"named {named['doc_type']} {named['date']}: " + detail
+    if any(r.get("store") == "ar_facts" for r in top) or ar_notes:
+        detail = " | ".join([detail, *ar_notes])
     return envelope(
         "FACTS", ok=True, rows=top,
         provenance=[{"ref": r["ref"], "known_at": r.get("known_at")} for r in top],

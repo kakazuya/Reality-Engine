@@ -39,9 +39,9 @@ from reality_engine.v2 import observations as obs
 GOLDEN = Path(__file__).resolve().parents[1] / "tests" / "golden" / "observations.jsonl"
 DEFAULT_ROOTS = ("D:/RealityEngine/tg_build/measure10", "D:/RealityEngine/tg_build/decks403")
 DEFAULT_HY4 = ("D:/RealityEngine/t230/obs_91_i.db",
-               "C:/Users/warri/Downloads/Info_Diffusion_Model/.tmp/t232read/obs_decks394.db",
-               "C:/Users/warri/Downloads/Info_Diffusion_Model/.tmp/t230ar/obs_ar_91.db")
-AR_DB = "C:/Users/warri/Downloads/Info_Diffusion_Model/.tmp/t230ar/obs_ar_91.db"
+               "C:/Users/user1/Downloads/Info_Diffusion_Model/.tmp/t232read/obs_decks394.db",
+               "C:/Users/user1/Downloads/Info_Diffusion_Model/.tmp/t230ar/obs_ar_91.db")
+AR_DB = "C:/Users/user1/Downloads/Info_Diffusion_Model/.tmp/t230ar/obs_ar_91.db"
 IMAGE_MODELS = ("google/gemma-4-31b-it", "nvidia/nemotron-3.5-super-vl:free",
                 "inclusionai/ling-3.2-flash:free", "particle-ai/particle-1:free")
 TEXT_MODELS = ("baidu/ernie-5.5-flash-preview:free", "nvidia/nemotron-3-ultra-550b-a55b:free")

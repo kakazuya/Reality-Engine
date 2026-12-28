@@ -16,6 +16,7 @@ Benchmark selector (FRAMEWORK s.3): trailing 12-month TRI return, chosen before 
 
     python -m reality_engine.scripts.fetch_index_tri [--start 2019-01-01] [--check]
 """
+
 import argparse
 import datetime as dt
 import json
@@ -28,8 +29,12 @@ import requests
 DB = Path(__file__).resolve().parents[1] / "data" / "equity_intelligence.db"
 NSE = ["NIFTY SMALLCAP 250", "NIFTY MIDCAP 150", "NIFTY 50", "NIFTY 500"]
 BSE = {"SPB25SIP": "BSE 250 SmallCap", "SENSEX": "BSE Sensex", "IPO": "BSE IPO"}
-NSE_PRICE = {"NIFTY SMALLCAP 250": "Nifty Smallcap 250", "NIFTY MIDCAP 150": "Nifty Midcap 150", "NIFTY 50": "Nifty 50",
-             "NIFTY 500": "Nifty 500"}
+NSE_PRICE = {
+    "NIFTY SMALLCAP 250": "Nifty Smallcap 250",
+    "NIFTY MIDCAP 150": "Nifty Midcap 150",
+    "NIFTY 50": "Nifty 50",
+    "NIFTY 500": "Nifty 500",
+}
 YIELD_SCALE = 0.8
 CANDIDATES = ["NIFTY SMALLCAP 250", "NIFTY MIDCAP 150", "BSE 250 SmallCap", "BSE Sensex", "BSE IPO"]
 DDL = """CREATE TABLE IF NOT EXISTS index_tri (index_name TEXT, date TEXT, tri REAL, price REAL, source TEXT,
@@ -38,9 +43,14 @@ DDL = """CREATE TABLE IF NOT EXISTS index_tri (index_name TEXT, date TEXT, tri R
 
 def nse_session():
     s = requests.Session()
-    s.headers.update({"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120",
-                      "Content-Type": "application/json; charset=utf-8",
-                      "Referer": "https://niftyindices.com/reports/historical-data", "Origin": "https://niftyindices.com"})
+    s.headers.update(
+        {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120",
+            "Content-Type": "application/json; charset=utf-8",
+            "Referer": "https://niftyindices.com/reports/historical-data",
+            "Origin": "https://niftyindices.com",
+        }
+    )
     s.get("https://niftyindices.com/reports/historical-data", timeout=30)
     return s
 
@@ -52,14 +62,28 @@ def fetch_nse(db, start, end):
         a = start
         while a <= end:
             b = min(end, a.replace(year=a.year + 1) - dt.timedelta(days=1))
-            cinfo = "{'name':'%s','startDate':'%s','endDate':'%s','indexName':'%s'}" % (
-                name, a.strftime("%d-%b-%Y"), b.strftime("%d-%b-%Y"), name)
-            r = s.post("https://niftyindices.com/BackPage/getTotalReturnIndexString", data=json.dumps({"cinfo": cinfo}),
-                       timeout=90)
+            cinfo = "{{'name':'{}','startDate':'{}','endDate':'{}','indexName':'{}'}}".format(
+                name, a.strftime("%d-%b-%Y"), b.strftime("%d-%b-%Y"), name
+            )
+            r = s.post(
+                "https://niftyindices.com/BackPage/getTotalReturnIndexString",
+                data=json.dumps({"cinfo": cinfo}),
+                timeout=90,
+            )
             rows = r.json() if r.text.startswith("[") else []
-            out = [(name, dt.datetime.strptime(x["Date"], "%d %b %Y").date().isoformat(),
-                    float(str(x["TotalReturnsIndex"]).replace(",", "")), None, "niftyindices.com", "official", now)
-                   for x in rows if x.get("TotalReturnsIndex") not in (None, "", "-")]
+            out = [
+                (
+                    name,
+                    dt.datetime.strptime(x["Date"], "%d %b %Y").date().isoformat(),
+                    float(str(x["TotalReturnsIndex"]).replace(",", "")),
+                    None,
+                    "niftyindices.com",
+                    "official",
+                    now,
+                )
+                for x in rows
+                if x.get("TotalReturnsIndex") not in (None, "", "-")
+            ]
             with db:
                 db.executemany("INSERT OR REPLACE INTO index_tri VALUES (?,?,?,?,?,?,?)", out)
             print(f"{name} {a}..{b}: {len(out)} days", flush=True)
@@ -84,17 +108,24 @@ def derive(rows):
     return out
 
 
-def derive_bse(db):
-    now = dt.datetime.now().isoformat(timespec="seconds")
-    for code, name in BSE.items():
-        rows = db.execute("SELECT date, close, div_yield FROM mkt_bse_index_daily WHERE trim(index_code) = ? "
-                          "AND close IS NOT NULL ORDER BY date", (code,)).fetchall()
-        price = {d: p for d, p, _ in rows}
-        out = [(name, d, t, price[d], "bseindia.com price + div_yield", "derived", now) for d, t in derive(rows)]
+def derive_bse(db: sqlite3.Connection) -> None:
+    """Manual extension uses the same consecutive-session checks as the evening runner."""
+    from reality_engine.scripts.daily_ingest import SESSIONS, due
+    from reality_engine.scripts.daily_store import TABLES, extend, rows
+
+    prices, returns = TABLES["bse_benchmarks"]
+    now = dt.datetime.now()
+    for prior, day in due(now, SESSIONS):
         with db:
-            db.execute("DELETE FROM index_tri WHERE index_name = ? AND method = 'derived'", (name,))
-            db.executemany("INSERT OR REPLACE INTO index_tri VALUES (?,?,?,?,?,?,?)", out)
-        print(f"{name}: {len(out)} derived days ({rows[0][0] if rows else '-'} .. {rows[-1][0] if rows else '-'})")
+            db.execute("BEGIN IMMEDIATE")
+            batch = rows(db, prices, day)
+            if len(batch) != len(BSE) or len(rows(db, returns, prior)) != len(BSE):
+                return
+            expected = extend(db, batch, day, prior, now.isoformat(timespec="seconds"))
+            held = rows(db, returns, day)
+            if any(row not in expected for row in held):
+                raise ValueError(f"conflicting derived returns on {day}")
+            db.executemany("INSERT INTO index_tri VALUES (?,?,?,?,?,?,?)", [r for r in expected if r not in held])
 
 
 def ret(series, a, b):
@@ -108,10 +139,12 @@ def check(db):
     print("year  index                     TRI ret   price ret  TRI-price  avg yield | derived TRI ret  error")
     fails = []
     for name, pname in NSE_PRICE.items():
-        tri = db.execute("SELECT date, tri FROM index_tri WHERE index_name = ? AND method = 'official' ORDER BY date",
-                         (name,)).fetchall()
-        px = db.execute("SELECT date, close, div_yield FROM mkt_nse_index_daily WHERE index_name = ? ORDER BY date",
-                        (pname,)).fetchall()
+        tri = db.execute(
+            "SELECT date, tri FROM index_tri WHERE index_name = ? AND method = 'official' ORDER BY date", (name,)
+        ).fetchall()
+        px = db.execute(
+            "SELECT date, close, div_yield FROM mkt_nse_index_daily WHERE index_name = ? ORDER BY date", (pname,)
+        ).fetchall()
         der = derive(px)
         pser = [(d, p) for d, p, _ in px]
         for y in range(2020, 2026):
@@ -137,7 +170,9 @@ def benchmark_for_month(db, month_start):
     a, b = (m - dt.timedelta(days=365)).isoformat(), (m - dt.timedelta(days=1)).isoformat()
     best = None
     for name in CANDIDATES:
-        s = db.execute("SELECT date, tri FROM index_tri WHERE index_name = ? AND date <= ? ORDER BY date", (name, b)).fetchall()
+        s = db.execute(
+            "SELECT date, tri FROM index_tri WHERE index_name = ? AND date <= ? ORDER BY date", (name, b)
+        ).fetchall()
         r = ret(s, a, b)
         if r is not None and (best is None or r > best[1]):
             best = (name, r)

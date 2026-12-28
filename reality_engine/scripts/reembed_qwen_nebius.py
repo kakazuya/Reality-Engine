@@ -1,4 +1,4 @@
-"""Qwen3-Embedding-8B over Nebius Token Factory for the priority tiers (Shivam, 2026-10-20: pay ~$2 so transcripts,
+"""Qwen3-Embedding-8B over Nebius Token Factory for the priority tiers (Owner, 2026-10-20: pay ~$2 so transcripts,
 macro / policy (PIB, Budget, RBI, Economic Survey ...) and decks are searchable now; the GPU EmbeddingGemma index and the
 free Gemini quota are slower).
 
@@ -38,7 +38,7 @@ URL = "https://api.tokenfactory.nebius.com/v1/embeddings"
 MODEL, DIM, USD_PER_M = "Qwen/Qwen3-Embedding-8B", 4096, 0.01
 KEY_ENV, PROVIDER, DOC_PREFIX, QUERY_PROMPT = "NEBIUS_API_KEY", "nebius", "", "embed_model_test.QWEN_INSTRUCT + question"
 # --provider (2026-10-20): Nemotron-3-Embed-8B on DeepInfra won the 51-question test (hit@1 66.7%, hit@5 94.1%,
-# MRR 0.781; Gemini-001 60.8 / 88.2 / 0.731); Shivam: use it for transcripts, decks and macro. 617 tokens/chunk sampled.
+# MRR 0.781; Gemini-001 60.8 / 88.2 / 0.731); Owner: use it for transcripts, decks and macro. 617 tokens/chunk sampled.
 PROVIDERS = {
     "nebius-qwen8b": dict(URL=URL, MODEL=MODEL, DIM=4096, USD_PER_M=0.01, KEY_ENV="NEBIUS_API_KEY",
                           PROVIDER="nebius", DOC_PREFIX="", QUERY_PROMPT=QUERY_PROMPT),
@@ -189,7 +189,7 @@ def main():
     global TIERS, OUT, LOG
     globals().update(PROVIDERS[a.provider])
     TIERS = tuple(int(t) for t in a.tiers.split(","))
-    if a.out:   # 2026-10-20 (Shivam): spend the rest of the Nebius trial on annual reports, kept in their own index
+    if a.out:   # 2026-10-20 (Owner): spend the rest of the Nebius trial on annual reports, kept in their own index
         OUT = DATA / a.out
         LOG = DATA / "logs" / f"reembed_qwen_nebius_{a.out}.log"
     if not paths()[1].exists():

@@ -18,9 +18,9 @@ from datetime import date as _date
 from datetime import timedelta
 from typing import Any
 
-from .. import rerank
+from .. import ar_check, rerank
 from ..router import LIST_ASK
-from . import envelope
+from . import envelope, isin_of
 from .facts import DOC_WINDOW_DAYS, TEXT_TERMS, asked_words, named_of
 
 CHECKED = ["equity_intelligence.document_chunks", "ar_facts.ar_facts",
@@ -289,7 +289,7 @@ def _chunks_v3_search(ctx: Any, slots: dict[str, Any], as_of: str,
     if store is None or not match:
         return []
     con = store[1]
-    where = ["c.known_at <= ?"]
+    where = ["length(c.known_at) >= 10 AND c.known_at <= ?"]
     params: list[Any] = [as_of]
     window = _doc_window(slots, as_of)
     want = slots.get("period_label")
@@ -381,15 +381,14 @@ def _fts_passages(ctx: Any, slots: dict[str, Any], terms: list[str], as_of: str,
     match = _fts_query(terms)
     # Prefer the ISIN: the chunk index stores it for every row, so a BSE code or
     # an old symbol in the ask still reaches the company's documents.
-    isin = slots.get("isin") or _owner_isin(ctx, slots)
-    scope = _column_filter("isin", isin) or _column_filter(
-        "symbol", slots.get("symbol"))
+    isin = isin_of(slots, ctx, as_of)
+    scope = _column_filter("isin", isin)
     if not match or not scope:
         return []
     sql = ("SELECT f.symbol, f.source_type, f.document_date, d.doc_id, d.chunk_index, "
            "d.published_date, d.content FROM intelligence_fts f "
            "JOIN document_chunks d ON d.chunk_id = f.chunk_id "
-           "WHERE f.intelligence_fts MATCH ? AND d.published_date <= ?")
+           "WHERE f.intelligence_fts MATCH ? AND length(d.published_date) >= 10 AND d.published_date <= ?")
     args: list[Any] = [f"{scope} AND ({match})", as_of]
     lo = hi = None
     if date:
@@ -443,7 +442,7 @@ def _corpus_passages(ctx: Any, terms: list[str], as_of: str,
         return []
     sql = ("SELECT f.symbol, f.source_type, d.doc_id, d.published_date, d.content "
            "FROM intelligence_fts f JOIN document_chunks d ON d.chunk_id = f.chunk_id "
-           "WHERE f.intelligence_fts MATCH ? AND d.published_date <= ?")
+           "WHERE f.intelligence_fts MATCH ? AND length(d.published_date) >= 10 AND d.published_date <= ?")
     args: list[Any] = [match, as_of]
     cap = str(date_to or "")[:10]
     if cap and cap < str(as_of)[:10]:
@@ -471,39 +470,10 @@ def _corpus_passages(ctx: Any, terms: list[str], as_of: str,
     return out
 
 
-def _owner_isin(ctx: Any, slots: dict[str, Any]) -> str | None:
-    """The company's ISIN for the satellite stores (the router only fills it when
-    the ask names one; a symbol ask still resolves with one indexed lookup)."""
-    isin = slots.get("isin")
-    if isin:
-        return isin
-    symbol = str(slots.get("symbol") or "")
-    if not symbol:
-        return None
-    key = ("owner_isin", symbol.upper())
-    cached = ctx.cache_get(key)
-    if cached is not None:
-        return cached or None
-    found = None
-    for db, sql in (
-            ("equity_intelligence",
-             "SELECT isin FROM master_companies WHERE upper(nse_symbol)=? LIMIT 1"),
-            ("equity_intelligence",
-             "SELECT isin FROM security_master WHERE upper(nse_symbol)=? LIMIT 1")):
-        try:
-            row = ctx.one(db, sql, (symbol.upper(),))
-        except Exception:  # noqa: BLE001 - an identity store miss is not fatal
-            row = None
-        if row and row.get("isin"):
-            found = row["isin"]
-            break
-    ctx.cache_put(key, found or "")
-    return found
-
-
 def _store_passages(ctx: Any, slots: dict[str, Any], terms: list[str], as_of: str,
                     doc_type: str | None, date: str | None,
-                    limit: int = 20) -> list[dict[str, Any]]:
+                    limit: int = 20,
+                    notes: list[str] | None = None) -> list[dict[str, Any]]:
     """Bounded second store for a company's deck pages and AR facts.
 
     The vision reader's page text (``deck_figures.outputs``) and the annual-report
@@ -512,7 +482,7 @@ def _store_passages(ctx: Any, slots: dict[str, Any], terms: list[str], as_of: st
     company's deck sha list (``ix_deck_sources_isin``, <= 8 decks) and the company's
     AR facts (``ar_facts_isin``); each LIKE runs over that bounded row set only.
     """
-    isin = _owner_isin(ctx, slots)
+    isin = isin_of(slots, ctx, as_of)
     if not isin or not terms:
         return []
     tokens = [str(t).lower() for t in terms][:6]
@@ -534,7 +504,7 @@ def _store_passages(ctx: Any, slots: dict[str, Any], terms: list[str], as_of: st
         try:
             decks = ctx.rows(
                 "deck_figures",
-                "SELECT sha256, known_at FROM deck_sources WHERE isin=? AND known_at<=? "
+                "SELECT sha256, known_at FROM deck_sources WHERE isin=? AND length(known_at)>=10 AND known_at<=? "
                 + ("AND known_at >= ? AND known_at <= ? " if lo else "")
                 + "ORDER BY known_at DESC LIMIT ?",
                 ((isin, as_of) if not lo else (isin, as_of, lo, hi)) + (8,))
@@ -565,32 +535,102 @@ def _store_passages(ctx: Any, slots: dict[str, Any], terms: list[str], as_of: st
                             "quote": _snippet(row["raw_output"], tokens),
                             "score": hits})
     if doc_type in (None, "ar"):
-        try:
-            clauses = " OR ".join("lower(item) LIKE ? OR lower(quote) LIKE ?"
-                                  for _ in tokens)
-            args: list[Any] = [isin, as_of]
-            for token in tokens:
-                args += [f"%{token}%", f"%{token}%"]
-            rows = ctx.rows(
-                "ar_facts",
-                "SELECT doc_id, page, filed_at, item, quote FROM ar_facts "
-                f"WHERE isin=? AND filed_at<=? AND ({clauses}) "
-                "ORDER BY filed_at DESC LIMIT ?", args + [40])
-        except Exception:  # noqa: BLE001
-            rows = []
-        if lo:
-            rows = [row for row in rows
-                    if lo <= str(row.get("filed_at") or "")[:10] <= hi]
-        for row in rows:
-            text = row.get("quote") or row.get("item") or ""
-            low = str(text).lower()
-            out.append({"store": "ar_facts", "doc_type": "ar",
-                        "date": row.get("filed_at"), "doc_id": row.get("doc_id"),
-                        "page": row.get("page"), "page_count": None,
-                        "quote": _snippet(text, tokens),
-                        "score": sum(1 for token in tokens if token in low)})
+        out += _ar_passages(ctx, slots, isin, tokens, as_of, date, (lo, hi), notes)
     out.sort(key=lambda p: (-p["score"], str(p.get("date") or "")), reverse=False)
     return out[:max(int(limit), 5)]
+
+
+def _ar_passages(ctx: Any, slots: dict[str, Any], isin: str, tokens: list[str], as_of: str,
+                 date: str | None, window: tuple[str | None, str | None],
+                 notes: list[str] | None) -> list[dict[str, Any]]:
+    """Fact quotes of the counting annual report(s); yes/no facts print as topic + full quote."""
+    lo, hi = window
+    basis = str(slots.get("period_basis") or "")
+    low, high = str(slots.get("date_from") or "")[:10], str(slots.get("date_to") or "")[:10]
+    years = None
+    if not date and basis in ("fiscal year end", "fiscal year span") and low and high:
+        # April-March: a date in April or later belongs to the year ending next March
+        first, last = (int(d[:4]) + (d[5:7] > "03") for d in (low, high))
+        years = list(range(min(first, last), max(first, last) + 1))
+        lo = hi = None  # the year names the report; its filing date is not a second filter
+    with ar_check.side_db(ctx, notes=notes) as side:
+        picked = None
+        if side is not None and not date:
+            picked = ar_check.counting(side, isin, as_of, years, newest=not lo, ctx=ctx)
+        clauses = " OR ".join("lower(item) LIKE ? OR lower(quote) LIKE ?" for _ in tokens)
+        if picked is not None:
+            docs, note = picked
+            ar_check.add_note(notes, note)
+            if not docs:
+                return []
+            head, args = f"doc_id IN ({','.join('?' * len(docs))})", list(docs)
+        else:
+            eq_isins = ar_check.equivalent_isins(side, isin, ctx=ctx) if side is not None else [isin]
+            head, args = f"isin IN ({','.join('?' * len(eq_isins))})", list(eq_isins)
+        args.append(as_of)
+        for token in tokens:
+            args += [f"%{token}%", f"%{token}%"]
+        raw_col = "value_raw, " if ar_check.has_value_raw(ctx) else "NULL AS value_raw, "
+        try:
+            rows = ctx.rows(
+                "ar_facts",
+                f"SELECT doc_id, page, filed_at, item, value, {raw_col}quote FROM ar_facts "
+                f"WHERE {head} AND substr(filed_at,1,10)<=? AND ({clauses}) "
+                "ORDER BY filed_at DESC, rowid LIMIT ?", args + [40])
+            if lo:
+                rows = [row for row in rows if lo <= str(row.get("filed_at") or "")[:10] <= hi]
+            if rows:
+                if side is None or (not date and picked is None):
+                    ar_check.add_note(notes, ar_check.UNAVAILABLE)
+                elif date:
+                    kept = []
+                    for r in rows:
+                        reason = ar_check.skip_reason(side, isin, r["doc_id"], ctx=ctx)
+                        if reason:
+                            ar_check.add_note(notes, f"doc {r['doc_id']} skipped: {reason}")
+                        else:
+                            kept.append(r)
+                    rows = kept
+            out = []
+            omitted = 0
+            for row in rows:
+                item = str(row.get("item") or "")
+                full_quote = str(row.get("quote") or "").strip()
+                yes_no = ar_check.is_yes_no_fact(row.get("value"), row.get("value_raw"))
+                if yes_no and not full_quote:
+                    omitted += 1
+                    continue
+                text = full_quote or item
+                low_text = text.lower()
+                passage: dict[str, Any] = {
+                    "store": "ar_facts", "doc_type": "ar",
+                    "date": row.get("filed_at"), "doc_id": row.get("doc_id"),
+                    "page": row.get("page"), "page_count": None,
+                    "quote": full_quote if yes_no else _snippet(text, tokens),
+                    "score": sum(1 for token in tokens if token in low_text),
+                    "label": item,
+                }
+                if yes_no:
+                    passage["topic"] = item
+                    passage["full_quote"] = True
+                    passage["shown"] = ar_check.format_topic(item, full_quote, row.get("doc_id"), row.get("page"))
+                    ar_check.add_note(notes, ar_check.TOPIC_NOTE)
+                if ar_check.quote_has_negation(full_quote):
+                    passage["quote_has_negation"] = True
+                out.append(passage)
+            if omitted:
+                ar_check.add_note(notes, f"{omitted} yes/no fact(s) omitted (no quote)")
+        except Exception:  # noqa: BLE001
+            return []
+    return out
+
+
+def _printed(passage: dict[str, Any]) -> str:
+    """The passage as the answer text prints it: an annual-report quote never without its fact label."""
+    if passage.get("shown"):
+        return passage["shown"]
+    quote = (passage.get("quote") or "")[:180]
+    return f'{passage["label"]}: "{quote}"' if passage.get("label") else quote
 
 
 def _missing(res: dict[str, Any]) -> str:
@@ -614,6 +654,11 @@ def plan(slots: dict[str, Any], as_of: str, ctx: Any) -> dict[str, Any]:
     symbol = slots.get("symbol") or slots.get("isin")
     question = str(slots.get("question") or "")
     list_ask = bool(LIST_ASK.search(question))
+    if symbol and not list_ask:
+        isin = isin_of(slots, ctx, as_of)
+        if not isin:
+            return envelope("EVIDENCE", why="no_doc", detail=f"No unique ISIN for {symbol} on {as_of}")
+        slots = {**slots, "isin": isin}
     if list_ask:
         symbol = None  # a proxy company's documents cannot answer a corpus list
     status = str(slots.get("status") or "")
@@ -678,7 +723,10 @@ def plan(slots: dict[str, Any], as_of: str, ctx: Any) -> dict[str, Any]:
                        as_of=as_of)
             if res.get("found") and res.get("text"):
                 doc = res.get("document") or {}
-                doc_day = str(doc.get("date") or "")[:10]
+                doc_day = str(doc.get("known_at") or "")[:10]
+                if len(doc_day) != 10 or doc_day > as_of:
+                    return envelope("EVIDENCE", ok=False, why="no_doc", checked=CHECKED,
+                                    detail=f"No publication evidence by {as_of}")
                 window = _doc_window(slots, as_of)
                 if window and not (len(doc_day) == 10 and window[0] <= doc_day <= window[1]):
                     detail = (f"page {res.get('page')} is in the {doc.get('doc_type')} of "
@@ -691,13 +739,13 @@ def plan(slots: dict[str, Any], as_of: str, ctx: Any) -> dict[str, Any]:
                 return envelope(
                     "EVIDENCE", ok=True,
                     rows=[{"ref": f"page:{doc.get('doc_id')}#{res.get('page')}",
-                           "known_at": doc.get("date") or as_of,
+                           "known_at": doc["known_at"],
                            "period": doc_day or None,
                            "quote": (res.get("text") or "")[:300],
                            "isin": slots.get("isin"), "symbol": slots.get("symbol"),
                            "doc_type": doc.get("doc_type"), "page": res.get("page")}],
                     provenance=[{"ref": f"doc_page:{doc.get('doc_id')}",
-                                 "known_at": doc.get("date") or as_of}],
+                                 "known_at": doc["known_at"]}],
                     pit=f"document known_at <= {as_of}", checked=res.get("checked") or CHECKED,
                     degraded=res.get("warnings") or [], detail=detail)
             detail = _missing(res)
@@ -709,6 +757,7 @@ def plan(slots: dict[str, Any], as_of: str, ctx: Any) -> dict[str, Any]:
         meaningful = [t for t in terms if t.lower() not in symbol_words] or terms
         narrative = _narrative_of(question)
         narratives = _narratives_of(question)
+        ar_notes: list[str] = []
         if not named and doc_type is None and str(slots.get("period_basis") or "") in (
                 "named date", "named dates"):
             # The date names a price/fact session ("close on 16 Oct 2026"), not a
@@ -862,14 +911,15 @@ def plan(slots: dict[str, Any], as_of: str, ctx: Any) -> dict[str, Any]:
                 try:
                     passages += _store_passages(
                         ctx, dict(slots, terms=list(concept_terms)),
-                        list(concept_terms), as_of, doc_type, date)
+                        list(concept_terms), as_of, doc_type, date, notes=ar_notes)
                 except Exception:  # noqa: BLE001 - a satellite store miss is not fatal
                     pass
             if not passages:
                 # Chunk index miss for a deck/AR ask: the vision page text and the AR
                 # fact quotes are separate stores; both reads are index-bounded.
                 try:
-                    passages = _store_passages(ctx, slots, meaningful, as_of, doc_type, date)
+                    passages = _store_passages(ctx, slots, meaningful, as_of, doc_type, date,
+                                               notes=ar_notes)
                 except Exception:  # noqa: BLE001 - a satellite store miss is not fatal
                     passages = []
             passages = _period_passages(passages, slots, as_of, named)
@@ -912,8 +962,9 @@ def plan(slots: dict[str, Any], as_of: str, ctx: Any) -> dict[str, Any]:
                 return envelope("EVIDENCE", ok=False, why="schema", checked=CHECKED_FTS, gap=gate,
                                 detail=f"{detail}; precise retrieval needs {gate}",
                                 nid_reason=f"BLOCKED_SCHEMA: {gate}")
+            detail = " | ".join([detail, *ar_notes])
             return envelope("EVIDENCE", ok=False, why="no_doc", checked=CHECKED_FTS,
-                            detail=detail, nid_reason=detail)
+                            degraded=list(ar_notes), detail=detail, nid_reason=detail)
         # Named-document preference: when the question names a document, its
         # passages only.  The nearest held document is not a substitute.
         if named and passages:
@@ -956,9 +1007,12 @@ def plan(slots: dict[str, Any], as_of: str, ctx: Any) -> dict[str, Any]:
                 if passage not in picked:
                     picked.append(passage)
             top = picked[:3]
+        # A yes/no annual-report fact prints its topic, full quote, doc, page and once-per-reply note.
         detail = " | ".join(
             f"{p.get('doc_type')} {p.get('date')} p{p.get('page')}: "
-            f"{(p.get('quote') or '')[:180]}" for p in top[:2])
+            f"{_printed(p)}" for p in top[:2])
+        if ar_notes:
+            detail = " | ".join([detail, *ar_notes])
         return envelope(
             "EVIDENCE", ok=True,
             rows=[{"ref": f"{p.get('store')}:{p.get('doc_id')}#{p.get('page')}",
@@ -966,14 +1020,19 @@ def plan(slots: dict[str, Any], as_of: str, ctx: Any) -> dict[str, Any]:
                    "period": p.get("period"),
                    "isin": slots.get("isin") or p.get("isin"),
                    "symbol": slots.get("symbol") or p.get("symbol"),
-                   "doc_type": p.get("doc_type"), "page": p.get("page"),
-                   "quote": (p.get("quote") or "")[:300], "score": p.get("score")}
+                   "doc_type": p.get("doc_type"), "doc_id": p.get("doc_id"),
+                   "page": p.get("page"),
+                   "quote": p.get("quote") if p.get("full_quote") else (p.get("quote") or "")[:300],
+                   "score": p.get("score"),
+                   **({"topic": p["topic"]} if p.get("topic") else {}),
+                   **({"item": p["label"]} if p.get("label") else {}),
+                   **({"quote_has_negation": True} if p.get("quote_has_negation") else {})}
                   for p in top],
             provenance=[{"ref": f"{p.get('store')}:{p.get('doc_id')}",
                          "known_at": p.get("date")} for p in top],
             pit=f"chunk published_date / document known_at <= {as_of} in the SQL",
             checked=res.get("checked") or CHECKED_FTS,
-            degraded=(res.get("warnings") or []) + (
+            degraded=(res.get("warnings") or []) + ar_notes + (
                 [f"named-document preference: {named['doc_type']} of {named['date']} "
                  f"(±{DOC_WINDOW_DAYS}d)"] if named else []),
             detail=detail)

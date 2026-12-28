@@ -1,4 +1,4 @@
-"""OCR device bench (T-251, Shivam 4 Dec 2026): does RapidOCR lose words when it runs on an iGPU or NPU instead of the CPU?
+"""OCR device bench (T-251, Owner 4 Dec 2026): does RapidOCR lose words when it runs on an iGPU or NPU instead of the CPU?
 
 Three steps, three machines' worth of roles:
 

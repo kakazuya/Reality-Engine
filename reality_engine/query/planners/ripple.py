@@ -18,6 +18,8 @@ import re
 from datetime import date, timedelta
 from typing import Any
 
+from reality_engine.db.publication import KNOWN_BY
+
 from reality_engine.query import compute
 
 from . import envelope, fmt_num, in_period, terms_clause
@@ -467,7 +469,7 @@ def _commodity_targets(ctx: Any, ident: str, as_of: str) -> tuple[list[dict], st
     try:
         found += ctx.rows(
             "metric_state",
-            f"SELECT DISTINCT isin FROM company_cost_structure WHERE known_at <= ? "
+            f"SELECT DISTINCT isin FROM company_cost_structure WHERE {KNOWN_BY} "
             f"AND ({clauses}) ORDER BY isin LIMIT ?",
             [as_of, *[f"%{alias}%" for alias in sorted(aliases)], MAX_TARGETS])
     except Exception:  # noqa: BLE001 - the extraction store is optional
@@ -494,7 +496,7 @@ def _state_targets(ctx: Any, ident: str, as_of: str) -> list[dict[str, Any]]:
         try:
             found += ctx.rows(
                 "metric_state",
-                f"SELECT DISTINCT isin FROM {table} WHERE known_at <= ? AND ("
+                f"SELECT DISTINCT isin FROM {table} WHERE {KNOWN_BY} AND ("
                 f"lower(COALESCE({name_col},'')) LIKE ? OR "
                 f"lower(COALESCE({quote_col},'')) LIKE ?) ORDER BY isin LIMIT ?",
                 (as_of, f"%{state}%", f"%{state}%", MAX_TARGETS))

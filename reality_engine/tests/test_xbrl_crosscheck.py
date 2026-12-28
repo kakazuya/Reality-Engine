@@ -138,7 +138,7 @@ def test_loader_moves_status_on_xbrl_verdicts_only():
 
 
 def test_read_provenance_on_rows_and_backfill(tmp_path, monkeypatch):
-    """Shivam 26 Nov 2026: every row says which model, gateway, harness and prompt read it."""
+    """Owner 26 Nov 2026: every row says which model, gateway, harness and prompt read it."""
     from reality_engine.scripts import backfill_read_provenance as bf
     from reality_engine.v2 import observations as obs
     assert obs.gateway_of({"base": "https://opencode.ai/zen/go/v1"}) == "opencode-go"

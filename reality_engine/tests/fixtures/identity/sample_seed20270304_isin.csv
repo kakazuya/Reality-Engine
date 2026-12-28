@@ -1,0 +1,21 @@
+entity_id,symbol,old_isin,new_isin,expected_change_date,evidence,split_subject,old_last_observed_nse,new_first_observed_nse
+INE171A,FEDERALBNK,INE171A01011,INE171A01029,2013-10-17,corporate_action:SPLIT + price_step,Face Value Split From Rs.10/- To Rs.2/-,2013-10-17,2013-10-18
+INE168A,J&KBANK,INE168A01017,INE168A01041,2014-09-04,corporate_action:SPLIT + price_step,Face Value Split - From Rs 10/- Per Share To Re 1/- Per Share,2014-09-04,2014-09-05
+INE260B,GODFRYPHLP,INE260B01010,INE260B01028,2014-11-28,corporate_action:SPLIT + price_step,Face Value Split From Rs 10/- Per Share To Rs 2/- Per Share,2014-11-28,2014-12-01
+INE112A,CORPBANK,INE112A01015,INE112A01023,2015-01-22,corporate_action:SPLIT + price_step,Face Valus Split (Sub-Division) - From Rs 10/- Per To Rs 2/- Per Share,2015-01-22,2015-01-23
+INE790G,SHILPAMED,INE790G01023,INE790G01031,2015-11-06,corporate_action:SPLIT + price_step,Face Value Split (Sub-Division) - From Rs 2/- Per Share To Re 1/- Per Share,2015-11-06,2015-11-09
+INE893J,MOLDTKPAC,INE893J01011,INE893J01029,2016-02-17,corporate_action:SPLIT + price_step,Face Value Split (Sub-Division) - From Rs 10/- Per Share To Rs 5/- Per Share,2016-02-17,2016-02-18
+INE150G,LUXIND,INE150G01012,INE150G01020,2016-06-06,corporate_action:SPLIT + price_step,Face Value Split From Rs 10 To Rs 2,2016-06-06,2016-06-07
+INE477A,CANFINHOME,INE477A01012,INE477A01020,2017-10-12,corporate_action:SPLIT + price_step,Face Value Split (Sub-Division) - From Rs 10/- Per Share To Rs 2/- Per Share,2017-10-12,2017-10-13
+INE247D,JINDWORLD,INE247D01013,INE247D01021,2017-12-26,corporate_action:SPLIT + price_step,Face Value Split (Sub-Division) - From Rs 10/- Per Share To Rs 5/- Per Share,2017-12-26,2017-12-27
+INE497D,DAMODARIND,INE497D01014,INE497D01022,2018-10-25,corporate_action:SPLIT + price_step,Face Value Split (Sub-Division) - From Rs 10/- Per Share To Rs 5/- Per Share,2018-10-25,2018-10-26
+INE715B,ANDHRSUGAR,INE715B01013,INE715B01021,2021-12-30,corporate_action:SPLIT + price_step,Face Value Split (Sub-Division) - From Rs 10/- Per Share To Rs 2/- Per Share,2021-10-26,2021-10-27
+INE797F,JUBLFOOD,INE797F01012,INE797F01020,2022-04-19,corporate_action:SPLIT + price_step,Face Value Split (Sub-Division) - From Rs 10/- Per Share To Rs 2/- Per Share,2021-10-26,2021-10-27
+INE722H,RGL,INE722H01016,INE722H01024,2022-07-19,corporate_action:SPLIT + price_step,Face Value Split (Sub-Division) - From Rs 10/- Per Share To Rs 2/- Per Share,2021-10-26,2021-10-27
+INE07O0,EASEMYTRIP,INE07O001018,INE07O001026,2022-11-21,corporate_action:SPLIT + price_step,Face Value Split (Sub-Division) - From Rs 2/- Per Share To Re 1/- Per Share,2021-10-26,2021-10-27
+INE571B,JAYBARMARU,INE571B01028,INE571B01036,2023-10-26,corporate_action:SPLIT + price_step,Face Value Split (Sub-Division) - From Rs 5/- Per Share To Rs 2/- Per Share,2021-10-26,2021-10-27
+INE435A,ANDHRAPAP,INE435A01028,INE435A01051,2024-09-11,corporate_action:SPLIT + price_step,Face Value Split (Sub-Division) - From Rs 10/- Per Share To Rs 2/- Per Share,2021-10-26,2021-10-27
+INE785M,PCJEWELLER,INE785M01013,INE785M01021,2024-12-16,corporate_action:SPLIT + price_step,Face Value Split (Sub-Division) - From Rs 10/- Per Share To Re 1/- Per Share,2021-10-26,2021-10-27
+INE591G,COFORGE,INE591G01017,INE591G01025,2025-06-04,corporate_action:SPLIT + price_step,Face Value Split (Sub-Division) - From Rs 10/- Per Share To Rs 2/- Per Share,2021-10-26,2021-10-27
+INE052T,BESTAGRO,INE052T01013,INE052T01021,2026-01-16,corporate_action:SPLIT + price_step,Face Value Split (Sub-Division) - From Rs 10/- Per Share To Re 1/- Per Share,2021-10-26,2021-10-27
+INE945H,V2RETAIL,INE945H01013,INE945H01021,2026-03-25,corporate_action:SPLIT + price_step,Face Value Split (Sub-Division) - From Rs 10/- Per Share To Re 1/- Per Share,2021-10-26,2021-10-27

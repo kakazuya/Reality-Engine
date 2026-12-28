@@ -161,6 +161,10 @@ def _make_fixture(root: Path | None = None) -> Path:
 def built() -> Path:
     """Build the fixture DB once and hand back its path."""
     _make_fixture()
+    with sqlite3.connect(FIXTURE / "equity_intelligence.db") as history:
+        history.execute("CREATE TABLE symbol_isin_history(exchange, symbol, isin, first_date, last_date)")
+        history.execute("INSERT INTO symbol_isin_history VALUES ('NSE','AAA',?,'2024-06-28','2024-06-28')", (ISIN_A,))
+        history.execute("CREATE TABLE shp_index(isin, symbol, quarter_end, broadcast_at, promoter_pct, public_pct)")
     out = FIXTURE / "fact.db"
     bm.build(out, root=FIXTURE, universe_csv=FIXTURE / "UNIVERSE.csv")
     yield out
@@ -283,10 +287,17 @@ def test_holdings_join_through_isin_history():
             """)
         con.commit()
         con.close()
+        # The pilot CSV calls AAA the first issuer. History proves a different
+        # owner on the one session, so it must never get that bar.
+        with sqlite3.connect(root / "equity_intelligence.db") as history:
+            history.execute("INSERT INTO symbol_isin_history VALUES "
+                            "('NSE','AAA','INE999Z01007','2024-06-28','2024-06-28',1)")
         out = root / "fact_hold.db"
         bm.build(out, root=root, universe_csv=root / "UNIVERSE.csv")
         db = sqlite3.connect(str(out))
         try:
+            assert not db.execute("SELECT 1 FROM fact WHERE atom='price.open' AND entity_id=?",
+                                  (ISIN_A,)).fetchone()
             rows = db.execute(
                 "SELECT dims, value, known_at, source_ref FROM fact "
                 "WHERE entity_id=? AND atom='hold.pct' ORDER BY dims", (ISIN_B,)).fetchall()
@@ -411,7 +422,7 @@ def test_membership_as_of_join(built):
 def test_handcheck_and_lookup_timing(built):
     con = _con(built)
     try:
-        bm.attach(con, FIXTURE)
+        bm.attach(con, FIXTURE, ei=FIXTURE / "equity_intelligence.db")
         bm.seed_universe(con, bm.read_universe(FIXTURE / "UNIVERSE.csv"))
         rows = bm.handcheck(con)
         assert rows and all(r["ok"] for r in rows), [r for r in rows if not r["ok"]]

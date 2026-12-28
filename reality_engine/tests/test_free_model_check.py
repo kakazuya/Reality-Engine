@@ -1,4 +1,4 @@
-"""Beam runs only while OpenCode lists it as free (Shivam, 10 Nov 2026)."""
+"""Beam runs only while OpenCode lists it as free (Owner, 10 Nov 2026)."""
 from __future__ import annotations
 
 import json

@@ -1,4 +1,4 @@
-"""Annual-report extraction review, run after every 200 newly finished reports (Shivam 2026-10-13: "keep optimizing after
+"""Annual-report extraction review, run after every 200 newly finished reports (Owner 2026-10-13: "keep optimizing after
 every 200 annual reports; we are writing a lot of boilerplate junk that can be cut out by CPU rules or ignored by the
 models"). Started by the resource watchdog; safe to run by hand: python -m reality_engine.scripts.ar_review [--sample 60]
 

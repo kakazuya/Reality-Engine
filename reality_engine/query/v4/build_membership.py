@@ -50,6 +50,8 @@ import sys
 import time
 from pathlib import Path
 
+from reality_engine.db.dated_identity import nse_owner
+
 REPO = Path(__file__).resolve().parents[3]
 DEFAULT_ROOT = Path(os.environ.get("REALITY_DATA_ROOT") or REPO / "reality_engine" / "data")
 PILOT_DIR = Path("pilot") / "pilot60"
@@ -231,7 +233,22 @@ def build_holdings_isin(con: sqlite3.Connection) -> int:
 def build_fact(con: sqlite3.Connection, extras: bool = False,
                sql_path: Path | str | None = None,
                extras_path: Path | str | None = None) -> int:
+    # A pilot CSV determines membership only. Resolve each symbol/session once,
+    # before reusing that mapping for the seven printed NSE measurements.
+    con.execute("DROP TABLE IF EXISTS temp._nse_pilot")
+    if "ei" in attached(con):
+        owner = nse_owner("b.symbol", "b.date", "ei.symbol_isin_history")
+        con.execute(
+            "CREATE TEMP TABLE _nse_pilot AS SELECT b.*, u.isin AS owner_isin "
+            "FROM market_state_b.mkt_nse_full_daily b "
+            f"JOIN pilot_universe u ON u.isin={owner} "
+            "WHERE b.symbol IN (SELECT h.symbol FROM ei.symbol_isin_history h "
+            "JOIN pilot_universe p ON p.isin=h.isin WHERE h.exchange='NSE')")
+    else:
+        con.execute("CREATE TEMP TABLE _nse_pilot AS SELECT b.*, NULL AS owner_isin "
+                    "FROM market_state_b.mkt_nse_full_daily b WHERE 0")
     con.executescript(Path(sql_path or SQL_FILE).read_text(encoding="utf-8"))
+    con.execute("DROP TABLE temp._nse_pilot")
     if extras:
         con.executescript(Path(extras_path or EXTRAS_FILE).read_text(encoding="utf-8"))
     return con.execute("SELECT COUNT(*) FROM fact").fetchone()[0]
@@ -531,7 +548,8 @@ def build_shp_xbrl(con: sqlite3.Connection) -> int:
     con.execute(
         "INSERT INTO fact (entity_id, atom, dims, period_start, period_end, value, unit, "
         "known_at, source_ref) SELECT entity_id, atom, dims, period_start, period_end, value, "
-        "unit, known_at, source_ref FROM shp_xbrl.fact")
+        "unit, known_at, source_ref FROM shp_xbrl.fact "
+        "WHERE known_at GLOB '????-??-??[T ]??:??:??*' AND datetime(known_at) IS NOT NULL")
     return con.execute("SELECT COUNT(*) FROM fact WHERE source_ref LIKE 'shp_xbrl:%'").fetchone()[0]
 
 
@@ -679,9 +697,10 @@ def _source_value(con: sqlite3.Connection, row: sqlite3.Row) -> tuple | None:
         if d.get("exchange") == "BSE":            # filled by fact_view_extras.sql
             return _bse_price(con, atom, isin, end)
         col = _BHAV_COL[atom]
+        owner = nse_owner("b.symbol", "b.date", "ei.symbol_isin_history")
         return con.execute(
             f"SELECT b.{col}, b.date || 'T23:59:59' FROM market_state_b.mkt_nse_full_daily b "
-            "JOIN pilot_universe u ON u.symbol = b.symbol WHERE u.isin=? AND b.date=?",
+            f"WHERE {owner}=? AND b.date=?",
             (isin, end)).fetchone()
     if atom == "price.band":
         return con.execute("SELECT band, date || 'T23:59:59' FROM market_state.price_band_daily "
@@ -742,13 +761,14 @@ def _source_value(con: sqlite3.Connection, row: sqlite3.Row) -> tuple | None:
             # a pre-split ISIN: re-read the filing through the symbol -> ISIN history
             try:
                 got = con.execute(
-                    f"SELECT s.{col}, COALESCE(s.broadcast_at, s.submission_date) "
+                    f"SELECT s.{col}, s.broadcast_at "
                     "FROM equity_intelligence.shp_index s "
-                    "JOIN equity_intelligence.symbol_isin_history h "
-                    "ON h.exchange = 'NSE' AND upper(h.symbol) = upper(s.symbol) "
-                    "JOIN pilot_universe u ON u.isin = h.isin "
-                    "WHERE u.isin = ? AND s.quarter_end = ? "
-                    "ORDER BY COALESCE(s.broadcast_at, s.submission_date) DESC LIMIT 1",
+                    "WHERE (SELECT CASE WHEN count(DISTINCT h.isin)=1 AND count(h.isin)=count(*) "
+                    "THEN min(h.isin) END FROM equity_intelligence.symbol_isin_history h "
+                    "WHERE h.exchange = 'NSE' AND h.symbol = upper(s.symbol) "
+                    "AND s.quarter_end BETWEEN h.first_date AND h.last_date) = ? AND s.quarter_end = ? "
+                    "AND s.broadcast_at GLOB '????-??-??[T ]??:??:??*' "
+                    "AND datetime(s.broadcast_at) IS NOT NULL ORDER BY s.broadcast_at DESC LIMIT 1",
                     (isin, end)).fetchone()
             except sqlite3.OperationalError:      # identity store not attached (fixture)
                 pass
@@ -758,10 +778,10 @@ def _source_value(con: sqlite3.Connection, row: sqlite3.Row) -> tuple | None:
                            "WHERE isin=? AND quarter_end=?", (isin, end)).fetchone()
     if atom == "hold.fpi_limit_utilised":
         return con.execute(
-            "SELECT fpi_limit_utilised_pct, COALESCE(broadcast_at, quarter_end || 'T23:59:59') "
+            "SELECT fpi_limit_utilised_pct, broadcast_at "
             "FROM ei.shareholding WHERE isin=? AND quarter_end=?", (isin, end)).fetchone()
     if atom == "flows.net_inr":
-        if "ei" not in attached(con):               # core-only fixture: the pilot branch
+        if row["source_ref"] == "market_state.event_leakage_window":
             return con.execute("SELECT insider_net_inr, known_at FROM "
                                "market_state.event_leakage_window WHERE isin=? AND date=? "
                                "AND offset=0", (isin, end)).fetchone()

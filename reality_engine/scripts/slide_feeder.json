@@ -1,0 +1,112 @@
+{
+ "note": "From the T4 speed trial of 25 Dec 2026 (experiments/deck_vlm_speed_20261225, compare.py). setup_s and swap_s are still assumed.",
+ "filled_from_speed_trial": true,
+ "bundle_pages": 120,
+ "models_together": false,
+ "swap_s": 90,
+ "setup_s": 600,
+ "pages_per_hour": 250,
+ "layout_device": "cpu",
+ "paddle_slots": 8,
+ "paddle_ctx_per_slot": 6144,
+ "paddle_concurrency": 32,
+ "gemma_slots": 8,
+ "gemma_ctx_per_slot": 5120,
+ "gemma_max_tokens": 3000,
+ "image_tokens": 1120,
+ "release_gate": "",
+ "pilot_pages": 3000,
+ "gemma_args": [
+  "--kv-unified",
+  "--fit",
+  "off",
+  "--cache-ram",
+  "0",
+  "--ctx-checkpoints",
+  "0"
+ ],
+ "llama": {
+  "tag": "b13706",
+  "assets": [
+   {
+    "name": "llama-b13706-bin-ubuntu-cuda-12.8-x64.tar.gz",
+    "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13706/llama-b13706-bin-ubuntu-cuda-12.8-x64.tar.gz",
+    "size": 244412106,
+    "sha256": "61593948c27990a17e30844615190b6bfcf97eaa1a48f72b1f9eb6519cc56d74"
+   },
+   {
+    "name": "cudart-llama-b13706-bin-ubuntu-cuda-12.8-x64.tar.gz",
+    "url": "https://github.com/ggml-org/llama.cpp/releases/download/b13706/cudart-llama-b13706-bin-ubuntu-cuda-12.8-x64.tar.gz",
+    "size": 594379645,
+    "sha256": "70f7cc84fed5b2ae2e459dac0d16cb2bc5cf2670a106bcda23d685f9ec06f0a3"
+   }
+  ]
+ },
+ "models": {
+  "paddle": {
+   "repo": "PaddlePaddle/PaddleOCR-VL-1.8-GGUF",
+   "revision": "160d75aebaf1c56c6bd3b8b195e14d2a2b9b52a2",
+   "files": [
+    {
+     "name": "PaddleOCR-VL-1.8-GGUF.gguf",
+     "url": "https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8-GGUF/resolve/160d75aebaf1c56c6bd3b8b195e14d2a2b9b52a2/PaddleOCR-VL-1.8-GGUF.gguf",
+     "size": 935768736,
+     "sha256": "01583c92c074f87c87b6b79f40097848fdc79c752eb312dd77dfed4af61414ac"
+    },
+    {
+     "name": "PaddleOCR-VL-1.8-GGUF-mmproj.gguf",
+     "url": "https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8-GGUF/resolve/160d75aebaf1c56c6bd3b8b195e14d2a2b9b52a2/PaddleOCR-VL-1.8-GGUF-mmproj.gguf",
+     "size": 881770560,
+     "sha256": "7562bdda11508e21e988791409a01b2e65a7e7dd97d8ecd5baec475ec76ab567"
+    }
+   ],
+   "kind": "paddle",
+   "ctx": 16384,
+   "max_tokens": 4096,
+   "extra": [],
+   "alias": "PaddleOCR-VL-1.8-0.9B",
+   "pip": [
+    "paddlepaddle==3.3.1",
+    "paddleocr[doc-parser]==3.8.0"
+   ]
+  },
+  "gemma": {
+   "repo": "unsloth/gemma-4-12b-it-GGUF",
+   "revision": "fc034cfff751157913579611efad8462ac1be606",
+   "files": [
+    {
+     "name": "gemma-4-12b-it-Q5_K_M.gguf",
+     "url": "https://huggingface.co/unsloth/gemma-4-12b-it-GGUF/resolve/fc034cfff751157913579611efad8462ac1be606/gemma-4-12b-it-Q5_K_M.gguf",
+     "size": 8413576000,
+     "sha256": "32c554c7d1338a23837ae39b3db482213a4a642f96df3b2619f516a2375d16cd"
+    },
+    {
+     "name": "mmproj-F16.gguf",
+     "url": "https://huggingface.co/unsloth/gemma-4-12b-it-GGUF/resolve/fc034cfff751157913579611efad8462ac1be606/mmproj-F16.gguf",
+     "size": 175115840,
+     "sha256": "91f086971e56d7a7d8d39e271873fccdb49541bd259d6e02c401a4f1cb7a219e"
+    }
+   ],
+   "draft": {
+    "name": "mtp-gemma-4-12b-it-Q8_0.gguf",
+    "url": "https://huggingface.co/unsloth/gemma-4-12b-it-GGUF/resolve/fc034cfff751157913579611efad8462ac1be606/MTP/mtp-gemma-4-12b-it-Q8_0.gguf",
+    "size": 465109248,
+    "sha256": "145db9094bc0f85f1701e255a2ed216dcc9800fc8bc8631ad00905b456bd451b",
+    "ahead": 4
+   },
+   "kind": "vlm",
+   "ctx": 16384,
+   "max_tokens": 8000,
+   "extra": [
+    "--image-min-tokens",
+    "1120",
+    "--image-max-tokens",
+    "1120",
+    "-b",
+    "2048",
+    "-ub",
+    "2048"
+   ]
+  }
+ }
+}

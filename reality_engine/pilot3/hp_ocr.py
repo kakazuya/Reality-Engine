@@ -21,7 +21,7 @@ Pipeline (three commands, MSI side):
   PDF points.  ``--words-out <dir>`` writes ``<page_id>.json`` (word boxes only) and
   ``ocr_log.csv`` instead of the database, which is what ``plan --pdf-dir`` feeds.
 * ``compare`` -- per company pages / numbers / agreements and 10 sample disagreements, as the
-  self-contained ``OCR_COMPARE.html`` Shivam reads.
+  self-contained ``OCR_COMPARE.html`` Owner reads.
 * ``cleanup`` -- remove the MSIX package, certificate, tasks, copied PDFs and build from the HP.
 
 CLI:
@@ -50,7 +50,7 @@ from pathlib import Path
 from reality_engine import raw_store
 from reality_engine.pilot3 import PAGES_DB, kpi, ocr, profile
 
-HOST = "zen7s@100.78.87.112"
+HOST = "user3@192.0.2.1"
 REMOTE_ROOT = r"C:\RE\raw\pilot3_ocr"
 REMOTE_PY = r"%LOCALAPPDATA%\Programs\Python\Python314-arm64\python.exe"
 TASK = "Pilot3OCR"
@@ -354,7 +354,7 @@ def start_hp(host: str, root: str, fresh: bool = False) -> dict:
         _scp(str(folder / name), f"{host}:{remote}/{name}")
     for stale in ("run.log", "ocr_pages.jsonl.gz", "summary.json"):
         _ps(host, f"Remove-Item -Force -ErrorAction SilentlyContinue '{root}\\{stale}'")
-    user = _ssh(host, "whoami").stdout.strip() or "sumit_hp\\zen7s"
+    user = _ssh(host, "whoami").stdout.strip() or "user2_hp\\user3"
     script = (START_PS.replace("@ROOT@", root).replace("@USER@", user).replace("@TASK@", TASK))
     result = _ps(host, script)
     if result.returncode != 0:
@@ -429,7 +429,7 @@ foreach($d in 'Cert:\LocalMachine\Root','Cert:\LocalMachine\TrustedPeople','Cert
 def cmd_cleanup(args) -> int:
     """Remove the tasks, copied PDFs and build from the HP (the result is fetched).
 
-    The package stays installed (Shivam, 12 Nov, T-190): its signing key was destroyed after signing and
+    The package stays installed (Owner, 12 Nov, T-190): its signing key was destroyed after signing and
     its certificate sits only in the machine TrustedPeople store, so keeping it trusts nothing new, and a
     reinstall needs the unlocked interactive session. ``--remove-package`` also removes package + cert."""
     remove = getattr(args, "remove_package", False)

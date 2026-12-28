@@ -13,7 +13,7 @@ from .adapter import inspect, Panel, Quotes, ADTV, load_indexes, load_tax
 from .benchmark import B5Path, INDEX_NAMES
 from .book import run_book
 from .data import ROOT, Snapshot
-from .ledger import append_variants, append_run_note, previous_tests
+from .ledger import append_legacy_refused as append_variants, append_run_note, previous_tests
 from .run_h01 import clean, code_provenance, progress, summarize_arrays
 from .run_h01_long import horizon_hac
 from .stats import bh_fdr

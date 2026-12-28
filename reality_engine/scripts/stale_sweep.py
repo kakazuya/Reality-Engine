@@ -1,4 +1,4 @@
-"""Weekly stale sweep (T-316, Shivam 10 Dec 2026): PROPOSES only, changes nothing.
+"""Weekly stale sweep (T-316, Owner 10 Dec 2026): PROPOSES only, changes nothing.
 
 Writes ``D:/RealityEngine/objective/checks/stale_sweep_<date>.md`` with three proposal lists:
 
@@ -8,13 +8,13 @@ Writes ``D:/RealityEngine/objective/checks/stale_sweep_<date>.md`` with three pr
     ``tasks/OBJECTIVE.md``, an open ticket or a commit in 21 days — proposed for ``tasks/archive/``;
 (c) live docs still stating retired wording as current (the ``doc_gate`` retired-phrase sweep).
 
-Nothing is closed, moved or edited. Shivam approves the list ("ok") before anything acts on it.
+Nothing is closed, moved or edited. Owner approves the list ("ok") before anything acts on it.
 
     python -m reality_engine.scripts.stale_sweep            # write today's proposal file
     python -m reality_engine.scripts.stale_sweep --out X.md # elsewhere (tests, dry runs)
 
 Weekly run: schedule one Ember worker weekly (T3 scheduled task or cron) with
-``python -m reality_engine.scripts.stale_sweep``, then send Shivam the counts and the file path.
+``python -m reality_engine.scripts.stale_sweep``, then send Owner the counts and the file path.
 Do not create the schedule from this script; scheduling is an orchestrator action.
 """
 
@@ -174,7 +174,7 @@ def render(today: dt.date, tickets: list[dict[str, str]], docs: list[dict[str, s
     """The proposal file: counts first, then the three lists. Proposals only — nothing acted on."""
     lines = [f"# Stale sweep proposals {today.isoformat()} (T-316)",
              "",
-             "PROPOSALS ONLY: nothing was closed, moved or edited. Shivam approves before any action.",
+             "PROPOSALS ONLY: nothing was closed, moved or edited. Owner approves before any action.",
              "",
              f"- Tickets proposed close/moot: {len(tickets)}",
              f"- Docs proposed for `tasks/archive/`: {len(docs)}",

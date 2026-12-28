@@ -117,7 +117,7 @@ def main():
     ap.add_argument("--timeout", type=int, default=900)
     ap.add_argument("--summary", default=None, help="summary.json path (default: next to the tasks file)")
     ap.add_argument("--allow-paid", action="store_true")
-    ap.add_argument("--peak-ok", action="store_true", help="DeepSeek at peak (Mon-Fri 06:30-09:30, 11:30-15:30 IST), only after Shivam confirms")
+    ap.add_argument("--peak-ok", action="store_true", help="DeepSeek at peak (Mon-Fri 06:30-09:30, 11:30-15:30 IST), only after Owner confirms")
     a = ap.parse_args()
     a.account = h.validate_account(a.account)
 
@@ -130,10 +130,10 @@ def main():
         if model not in h.FREE | h.PAID:
             sys.exit(f"unknown Go model {model!r}; known: {sorted(h.FREE | h.PAID)}")
         if model in h.PAID and not a.allow_paid:
-            sys.exit(f"{model} is PAID on Go; pass --allow-paid only with Shivam's approval")
+            sys.exit(f"{model} is PAID on Go; pass --allow-paid only with Owner's approval")
         if model.startswith("deepseek") and not h.off_peak() and not a.peak_ok:
             sys.exit(f"{datetime.now(h.IST):%H:%M} IST is in DeepSeek peak hours (Mon-Fri 06:30-09:30, 11:30-15:30 IST); "
-                     "ask Shivam, then pass --peak-ok if he confirms")
+                     "ask Owner, then pass --peak-ok if he confirms")
     for t in tasks:   # max-only rule: the wrapper rejects other efforts; fail before spending anything
         m, _, eff = (t.get("model") or a.model).partition("~")
         if m in h.FIXED_EFFORT and eff and eff != h.FIXED_EFFORT[m]:

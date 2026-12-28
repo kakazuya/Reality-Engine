@@ -1,7 +1,7 @@
 # dsh-worker data-job registry (Phase 2, tasks/DSH_FLEET_PLAN_2026-10-24.md)
 #
 # Source of every entry: tasks/DATA_JOBS_AUDIT_2026-10-24.md (job numbers in
-# comments).  Every job is disabled: Shivam disabled the scheduled tasks on
+# comments).  Every job is disabled: Owner disabled the scheduled tasks on
 # 2026-10-21; re-enable only on his word.  start_job refuses a disabled entry
 # unless the caller passes confirm=true (an explicit one-off).
 #

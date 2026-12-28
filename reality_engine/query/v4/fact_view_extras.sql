@@ -207,10 +207,13 @@ WHERE e.premium_vs_inav_pct IS NOT NULL;
 INSERT INTO fact
 SELECT s.isin, 'hold.fpi_limit_utilised', '', s.quarter_end, s.quarter_end,
        s.fpi_limit_utilised_pct, '%',
-       COALESCE(s.broadcast_at, s.quarter_end || 'T23:59:59'), 'ei.shareholding'
+       s.broadcast_at, 'ei.shareholding'
 FROM ei.shareholding s
 JOIN pilot_universe u ON u.isin = s.isin
-WHERE s.fpi_limit_utilised_pct IS NOT NULL;
+WHERE s.fpi_limit_utilised_pct IS NOT NULL
+  AND s.broadcast_at GLOB '????-??-??[T ]??:??:??*'
+  AND date(substr(s.broadcast_at,1,10), '+0 days') = substr(s.broadcast_at,1,10)
+  AND time(s.broadcast_at) IS NOT NULL;
 
 -- ---------------------------------------------------------------------------
 -- flows.net_inr: the pilot's event_leakage_window is empty, so the atom is filled

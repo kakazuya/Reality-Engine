@@ -174,7 +174,7 @@ def test_pick_trial_docs_seed23_excludes_and_available_only():
 # ------------------------------------------------------------------ runner #
 
 def test_lanes_are_go_then_muse_code_never_zen():
-    # Shivam ruling 10 Dec 2026 (main 9a7c5508): NEVER OpenCode Zen
+    # Owner ruling 10 Dec 2026 (main 9a7c5508): NEVER OpenCode Zen
     # (opencode/...), not even as a fallback. The r2 Zen lane is gone.
     assert [lane.name for lane in ember.LANES] == ["go", "muse-code"]
     assert all(not lane.cli_model.startswith("opencode/")

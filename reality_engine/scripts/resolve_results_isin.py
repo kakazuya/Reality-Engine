@@ -56,6 +56,18 @@ def pick(wins, day):
     return wins[max(i, 0)][2]
 
 
+def resolve_row(nse, bse, known, file, isin_f, sym, code, pend, dissem):
+    """One `filings_isin` row (without resolved_at)."""
+    day = (dissem or pend or "")[:10]
+    isin, how = pick(nse.get(sym), day), "nse_symbol"
+    if not isin:
+        isin, how = pick(bse.get(code), day), "bse_code"
+    if not isin:
+        isin, how = (isin_f, "filed") if isin_f in known else (None, "unresolved")
+    same = None if not (isin and isin_f) else int(isin[2:7] == isin_f[2:7])
+    return (file, isin_f, isin, how, same, day)
+
+
 def resolve(ei, filings):
     """Rows in ``COLUMNS`` order for ``filings`` = (file, isin, symbol, scrip_code, period_end, dissem_ts)."""
     nse, bse = windows(ei, "NSE"), windows(ei, "BSE")
@@ -63,12 +75,7 @@ def resolve(ei, filings):
     current = current_isins(ei.execute("SELECT isin, first_date, last_date FROM symbol_isin_history"))
     rows = []
     for file, isin_f, sym, code, pend, dissem in filings:
-        day = (dissem or pend or "")[:10]
-        at_date, how = pick(nse.get(sym), day), "nse_symbol"
-        if not at_date:
-            at_date, how = pick(bse.get(code), day), "bse_code"
-        if not at_date:
-            at_date, how = (isin_f, "filed") if isin_f in known else (None, "unresolved")
+        _, _, at_date, how, same, day = resolve_row(nse, bse, known, file, isin_f, sym, code, pend, dissem)
         isin = current.get(at_date[:7], at_date) if at_date else None
         same = None if not (isin and isin_f) else int(isin[2:7] == isin_f[2:7])
         rows.append((file, isin_f, isin, how, same, day, at_date))
@@ -158,7 +165,10 @@ def main(argv=None):
         rx.execute(TABLE)
         if "isin_at_date" not in {r[1] for r in rx.execute("PRAGMA table_info(filings_isin)")}:
             rx.execute("ALTER TABLE filings_isin ADD COLUMN isin_at_date TEXT")
-        rx.executemany(INSERT, rows)
+        held = set(rx.execute(f"SELECT {COLUMNS} FROM filings_isin"))
+        changed = [row for row in rows if row not in held]
+        print(f"changed rows: {len(changed):,}")
+        rx.executemany(INSERT, changed)
         rx.execute(INDEX)
         rx.commit()
         print("written filings_isin:", rx.execute("SELECT COUNT(*) FROM filings_isin").fetchone()[0])

@@ -1,6 +1,6 @@
 # T-207: which factors were rewarded at each month-end (round 1)
 
-Study run 13 Nov 2026 by a dsh worker for ticket T-207 (idea I-002, Shivam 13 Nov). It asks a
+Study run 13 Nov 2026 by a dsh worker for ticket T-207 (idea I-002, Owner 13 Nov). It asks a
 different question from T-118: not "which factor has the best pooled IC over 2021-2026" but "on each
 month-end, which factors had been rewarded over the last 6 / 12 / 24 months, using only returns that
 had already been realised by that date". A pooled average uses the future; the rewarded set is what a
@@ -401,7 +401,7 @@ sector-relative multiple are computed from those same inputs plus the held indus
 
 ### 12.1 Standing monthly run (T-211, from 5 Dec 2026)
 
-Shivam (14 Nov): rewards are not fixed laws, so this study is re-run after every month-end and the new
+Owner (14 Nov): rewards are not fixed laws, so this study is re-run after every month-end and the new
 month's rewarded set, mode and shifts go into `docs/research/FACTOR_REWARDS_MONTHLY.md` (generated,
 newest section last). Steps, on the machine that holds the stores (Perfect_Machine):
 

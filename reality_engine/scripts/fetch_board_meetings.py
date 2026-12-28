@@ -16,6 +16,7 @@ import sqlite3
 import time
 from pathlib import Path
 from reality_engine.config import raw_dir
+from reality_engine.scripts.board_meeting_isin import BoardMeetingIsinResolver
 
 DATA = Path(__file__).resolve().parents[1] / "data"
 DB = DATA / "equity_intelligence.db"
@@ -41,6 +42,7 @@ def fetch(db, a, b):
     f = NseFetcher("nse_board_meetings", dt.date.today(), dt.date.today())
     OUT.mkdir(parents=True, exist_ok=True)
     now = dt.datetime.now().isoformat(timespec="seconds")
+    resolver = BoardMeetingIsinResolver(db)
     while a <= b:
         e = min(b, (a.replace(day=28) + dt.timedelta(days=4)).replace(day=1) - dt.timedelta(days=1))
         for idx in ("equities", "sme"):
@@ -55,10 +57,16 @@ def fetch(db, a, b):
             if data is None:
                 print(a, idx, "failed", flush=True); continue
             (OUT / f"{idx}_{a:%Y-%m-%d}_{e:%Y-%m-%d}.json").write_text(json.dumps(data), encoding="utf-8")
-            rows = [(r.get("bm_symbol"), r.get("sm_isin"), idx, iso(r.get("bm_date")), r.get("bm_purpose"),
-                     r.get("bm_desc"), iso(r.get("bm_timestamp")),
-                     None if r.get("sm_indusrty") in (None, "-") else r.get("sm_indusrty"), r.get("attachment"), now)
-                    for r in data if r.get("bm_symbol") and r.get("bm_date")]
+            rows = []
+            for r in data:
+                if not (r.get("bm_symbol") and r.get("bm_date")):
+                    continue
+                note = iso(r.get("bm_timestamp"))
+                isin = resolver.resolve(r.get("sm_isin"), r.get("bm_symbol"), (note or "")[:10], idx)
+                rows.append((r.get("bm_symbol"), isin, idx, iso(r.get("bm_date")), r.get("bm_purpose"),
+                             r.get("bm_desc"), note,
+                             None if r.get("sm_indusrty") in (None, "-") else r.get("sm_indusrty"),
+                             r.get("attachment"), now))
             with db:
                 db.executemany("INSERT OR REPLACE INTO board_meetings VALUES (?,?,?,?,?,?,?,?,?,?)", rows)
             print(f"{a}..{e} {idx}: {len(rows)}", flush=True)

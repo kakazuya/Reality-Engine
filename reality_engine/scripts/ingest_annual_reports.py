@@ -1,7 +1,7 @@
 """Annual-report fact extraction with the free readers that passed the AR must-find test (tasks/ar_study/free_test):
 LongCat 2.5 Preview (OpenCode Go free) and Gemma 4 31B (Google AI Studio, one reader per GEMINI_API_KEY[_n]).
 
-Started 2026-10-12 on Shivam's instruction ("start churning the annual reports through passed models ... keep the labels
+Started 2026-10-12 on Owner's instruction ("start churning the annual reports through passed models ... keep the labels
 attached ... scrip identifiers and date published"). Every page with text is read (no prose filter: quality over
 efficiency); the CPU table stage and XBRL ties of tasks/AR_INGESTION_PROTOCOL.md can be layered on later as checks.
 
@@ -33,7 +33,7 @@ from reality_engine.config import raw_dir, resolve_stored_path
 
 import pymupdf
 import requests
-from reality_engine.scripts.go_session import session_id   # stable x-opencode-session (Shivam's rule 2026-10-20)
+from reality_engine.scripts.go_session import session_id   # stable x-opencode-session (Owner's rule 2026-10-20)
 from reality_engine.llm_go import GO_KEY_ENV, go_headers, resolve_key   # T-234: Go key 2 + headers
 from reality_engine.toolbelt.cost_ledger import record_usage
 
@@ -202,7 +202,7 @@ def seconds_to_pacific_midnight():
 
 
 def gemini_keys(env):
-    """Every GEMINI_API_KEY[_n] that is set, in number order (2026-10-14: 37 keys; Shivam adds more projects over time)."""
+    """Every GEMINI_API_KEY[_n] that is set, in number order (2026-10-14: 37 keys; Owner adds more projects over time)."""
     nums = sorted(int(k.rsplit("_", 1)[1]) for k in env if re.fullmatch(r"GEMINI_API_KEY_\d+", k))
     return [v for v in ["GEMINI_API_KEY"] + [f"GEMINI_API_KEY_{i}" for i in nums] if env.get(v)]
 
@@ -286,6 +286,10 @@ def google_tag(gm):
 
 def call(r, prompt, http):
     """Returns (text, in_tok, out_tok) or raises RuntimeError with a short reason."""
+    from reality_engine.reader_input_guard import EmptyInputError, check_prompt_input
+    ok, state = check_prompt_input(prompt)
+    if not ok:
+        raise EmptyInputError(state)
     t = time.time()
     if r["kind"] == "cli":
         from reality_engine.scripts.ar_queue import opencode_exe, read_piece
@@ -721,6 +725,10 @@ def main():
                 finish_piece(d, k, p_from, p_to, text, res[3] if len(res) > 3 else r, out, round(time.time() - t, 1), it, ot, None,
                              r.get("pv"))
             except Exception as e:
+                from reality_engine.reader_input_guard import EmptyInputError
+                if isinstance(e, EmptyInputError):
+                    finish_piece(d, k, p_from, p_to, text, r, "", round(time.time() - t, 1), 0, 0, e.state, r.get("pv"))
+                    continue
                 msg = str(e)[:300]
                 if isinstance(e, FallbackFailed):   # the primary answered (empty); only the fallback failed: no bench
                     if tries < 6:

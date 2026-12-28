@@ -9,6 +9,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from reality_engine.db.publication import RESULT_STAMP, published_by
+
 from reality_engine.identity import isin_bounds
 from reality_engine.query import compute
 
@@ -24,17 +26,14 @@ def _seed_isin(ctx: Any, slots: dict[str, Any], as_of: str) -> str | None:
     return isin_of(slots, ctx, as_of)
 
 
-def _peer_isins(ctx: Any, slots: dict[str, Any], seed: str | None) -> list[str]:
+def _peer_isins(ctx: Any, slots: dict[str, Any], seed: str | None, as_of: str) -> list[str]:
     out: list[str] = []
     for key in slots.get("symbols") or []:
-        try:
-            row = ctx.one("equity_intelligence",
-                          "SELECT isin FROM master_companies WHERE upper(nse_symbol)=upper(?) "
-                          "OR isin=? LIMIT 1", (key, key))
-            if row and row["isin"] not in out:
-                out.append(row["isin"])
-        except Exception:
-            continue
+        isin = isin_of({"symbol": key}, ctx, as_of)
+        if not isin:
+            return []
+        if isin not in out:
+            out.append(isin)
     if len(out) < 2 and seed:
         try:
             row = ctx.one("equity_intelligence", "SELECT industry FROM master_companies WHERE isin=?",
@@ -84,7 +83,7 @@ def _price_returns(ctx: Any, isins: list[str], start: str, end: str) -> dict[str
 
 def _fin_growth(ctx: Any, isins: list[str], as_of: str,
                 period: tuple[str | None, str | None] = (None, None)
-                ) -> dict[str, tuple[float, str]]:
+                ) -> dict[str, tuple[float, str, str]]:
     if not isins:
         return {}
     asked: dict[str, str] = {}          # company -> the peer ISIN asked for; filings may sit under another of its ISINs
@@ -93,8 +92,7 @@ def _fin_growth(ctx: Any, isins: list[str], as_of: str,
     ranges = " OR ".join("fi.isin >= ? AND fi.isin <= ?" for _ in asked)
     where = [f"({ranges})", "x.concept = 'RevenueFromOperations'",
              "x.value IS NOT NULL",
-             "COALESCE(f.dissem_ts,f.broadcast_ts,f.filing_ts) <> ''",
-             "substr(COALESCE(f.dissem_ts,f.broadcast_ts,f.filing_ts),1,10) <= ?"]
+             published_by(RESULT_STAMP)]
     params: list[Any] = [*(v for isin in asked.values() for v in isin_bounds(isin)), as_of]
     if period[0] and period[1]:
         from datetime import date, timedelta
@@ -108,25 +106,25 @@ def _fin_growth(ctx: Any, isins: list[str], as_of: str,
     try:
         rows = ctx.rows(
             "results_xbrl",
-            "SELECT fi.isin, f.period_end, x.concept, x.value FROM filings f "
+            f"SELECT fi.isin, f.period_end, x.concept, x.value, {RESULT_STAMP} AS known_at FROM filings f "
             "JOIN filings_isin fi ON fi.file = f.file JOIN facts x ON x.file = f.file "
             f"WHERE {' AND '.join(where)} "
-            "ORDER BY fi.isin, f.period_end", params)
+            "ORDER BY f.period_end, known_at, fi.isin, f.file", params)
     except Exception:
         return {}
-    bucket: dict[str, list[tuple[str, float]]] = {}
+    bucket: dict[str, dict[str, tuple[float, str]]] = {}
     for row in rows:
         peer = asked.get(isin_bounds(row["isin"])[0], row["isin"])
-        bucket.setdefault(peer, []).append((str(row["period_end"])[:10], row["value"]))
-    out: dict[str, tuple[float, str]] = {}
-    for isin, points in bucket.items():
-        points = sorted({d: v for d, v in points}.items())
+        bucket.setdefault(peer, {})[str(row["period_end"])[:10]] = (row["value"], row["known_at"])
+    out: dict[str, tuple[float, str, str]] = {}
+    for isin, by_period in bucket.items():
+        points = [by_period[day] for day in sorted(by_period)]
         if len(points) < 2:
             continue
         latest, prior = points[-1], points[-2]
-        growth = compute.growth(prior[1], latest[1])
+        growth = compute.growth(prior[0], latest[0])
         if growth is not None:
-            out[isin] = (growth, latest[0])
+            out[isin] = (growth, max(by_period), max(prior[1], latest[1]))
     return out
 
 
@@ -135,7 +133,10 @@ def plan(slots: dict[str, Any], as_of: str, ctx: Any) -> dict[str, Any]:
         return envelope("COMPARE", ok=True, na=True, checked=CHECKED,
                         detail="no peer comparison asked; COMPARE not applicable")
     seed = _seed_isin(ctx, slots, as_of)
-    isins = _peer_isins(ctx, slots, seed)
+    if slots.get("symbol") and not seed:
+        return envelope("COMPARE", why="no_doc", checked=CHECKED,
+                        detail=f"No unique ISIN for {slots['symbol']} on {as_of}")
+    isins = _peer_isins(ctx, slots, seed, as_of)
     if len(isins) < 2:
         detail = ("fewer than two peers resolve at as_of; "
                   "a peer table (company_sector_pit) is the missing piece")
@@ -172,15 +173,15 @@ def plan(slots: dict[str, Any], as_of: str, ctx: Any) -> dict[str, Any]:
         pass
     detail = f"{label}: " + "; ".join(
         f"{names.get(isin) or isin} {fmt_num(value, '')}" for isin, value, _ in ranked)
-    known = max((v[1] for v in values.values() if isinstance(v, tuple)), default=end)
+    known = {k: v[2] if isinstance(v, tuple) else end for k, v in values.items()}
     window = start if start == end else f"{start}..{end}"
     rows = in_period(
-        [{"ref": f"peer:{isin}", "known_at": known, "value": value, "rank": rank,
+        [{"ref": f"peer:{isin}", "known_at": known[isin], "value": value, "rank": rank,
           "period": periods.get(isin) or window} for isin, value, rank in ranked],
         slots, hop="COMPARE")
     return envelope(
         "COMPARE", ok=True,
         rows=rows,
-        provenance=[{"ref": f"COMPARE:{isin}", "known_at": known} for isin, _, _ in ranked],
+        provenance=[{"ref": f"COMPARE:{isin}", "known_at": known[isin]} for isin, _, _ in ranked],
         pit=f"each peer's own filing timestamp <= {as_of}", checked=CHECKED,
         detail=detail)

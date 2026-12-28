@@ -13,6 +13,8 @@ import re
 from datetime import date, datetime, timedelta
 from typing import Any
 
+from reality_engine.db.publication import KNOWN_BY
+
 from reality_engine.identity import isin_bounds
 from reality_engine.query import compute
 
@@ -57,9 +59,9 @@ def _day0_rows(ctx: Any, isin: str, lo: str, hi: str,
         return ctx.rows(
             "market_state",
             "SELECT event_id, event_kind, known_at, session_0 FROM event_day0 "
-            "WHERE isin >= ? AND isin <= ? AND session_0 >= ? AND session_0 <= ? AND known_at <= ? "
+            f"WHERE isin >= ? AND isin <= ? AND session_0 >= ? AND session_0 <= ? AND {KNOWN_BY} "
             "ORDER BY session_0 DESC, known_at DESC LIMIT 60",
-            (*isin_bounds(isin), lo, hi, f"{as_of}T23:59:59")), True
+            (*isin_bounds(isin), lo, hi, as_of)), True
     except Exception:  # noqa: BLE001 - the T1 store is optional; ann is the next source
         return [], False
 
@@ -225,7 +227,7 @@ def plan(slots: dict[str, Any], as_of: str, ctx: Any) -> dict[str, Any]:
     lo = (stamp - timedelta(days=SEARCH_DAYS)).isoformat()
     hi = (stamp + timedelta(days=SEARCH_DAYS)).isoformat()
     events, degraded = _timeline(
-        ctx, isin, identity_symbols(ctx, slots, isin), lo, hi, as_of)
+        ctx, isin, identity_symbols(ctx, slots, isin, as_of), lo, hi, as_of)
     # PIT: a session after the decision day is not knowable, so the window stops there.
     prices = _price_window(
         ctx, isin, (stamp - timedelta(days=SEARCH_DAYS + 7)).isoformat(),

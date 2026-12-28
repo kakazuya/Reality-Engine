@@ -644,7 +644,7 @@ COLUMNS = (
     "quote", "amends", "detail",
     "read_model", "read_gateway", "read_harness", "prompt_fp",
 )
-# Shivam 26 Nov 2026 (skill `.claude/skills/read-provenance`): every row records which model, gateway, harness and
+# Owner 26 Nov 2026 (skill `.claude/skills/read-provenance`): every row records which model, gateway, harness and
 # prompt produced it.  A script/computed row was not read by a model; a model row carries the call's model and the
 # event prompt fingerprint ``run_model`` already keys its reply cache by.
 READ_COLUMNS = ("read_model", "read_gateway", "read_harness", "prompt_fp")
@@ -4039,7 +4039,7 @@ def prompt_fingerprint(version: str = EVENT_PROMPT_VERSION, model: str | None = 
 
 
 def read_provenance(method: str) -> dict[str, str]:
-    """The four read-provenance values a row of this table carries (Shivam 26 Nov 2026).
+    """The four read-provenance values a row of this table carries (Owner 26 Nov 2026).
 
     ``method='model'`` rows carry the model and gateway the call used (same rule as
     ``observations.read_provenance()``) and the event prompt fingerprint; a script or computed row has no model.
@@ -5511,6 +5511,9 @@ def model_rows(doc: dict[str, Any], kinds: list[str], raw: str, *,
 
 def ask(client: Client, doc: dict[str, Any], kinds: list[str]) -> str:
     """One hy4 read of the first 4 pages: the raw reply ("" when every try failed)."""
+    from reality_engine.reader_input_guard import check_text_input
+    if not check_text_input(doc.get("text") or doc.get("head") or "")[0]:
+        return ""
     prompt = model_prompt(doc, kinds)
     for attempt in range(MAX_RETRIES):
         code, body, _usage = client.chat(prompt)
@@ -5596,6 +5599,11 @@ def run_model(pending: list[dict[str, Any]], workers: int,
         with lock:
             raw = cache.get(key)
         if raw is None:
+            from reality_engine.reader_input_guard import NO_TEXT_STATE, check_text_input
+            if not check_text_input(doc.get("text") or doc.get("head") or "")[0]:
+                with lock:
+                    skips.append({"doc_key": doc.get("doc_key"), "reason": NO_TEXT_STATE, "state": NO_TEXT_STATE})
+                return
             # Respect any shared 429 cooldown before firing
             with lock:
                 delay = cooldown_until - time.monotonic()

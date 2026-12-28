@@ -59,6 +59,38 @@ def _name_hits(passage: dict[str, Any], entity: str) -> int:
     return sum(1 for key in keys if key and key in low)
 
 
+def _term_pattern(term: str) -> re.Pattern[str]:
+    return re.compile(r"(?<![a-z0-9])" + re.escape(term) + r"(?![a-z0-9])")
+
+
+def _distinct_metric_hits(low: str, metric_set: list[str]) -> int:
+    """Count distinct metric terms without double-counting overlapping words or substrings."""
+    if not metric_set:
+        return 0
+    hits = 0
+    remaining = low
+    single: list[str] = []
+    for term in sorted(set(metric_set), key=lambda t: (-len(t), t)):
+        if " " in term or len(term) <= 2 or not term.isalnum():
+            pat = _term_pattern(term)
+            if pat.search(remaining):
+                hits += 1
+                remaining = pat.sub(" ", remaining, count=1)
+        else:
+            single.append(term)
+    tokens = _tokens(remaining)
+    used: set[int] = set()
+    for term in single:
+        for idx, tok in enumerate(tokens):
+            if idx in used:
+                continue
+            if tok == term or (len(term) >= 4 and tok.startswith(term)):
+                used.add(idx)
+                hits += 1
+                break
+    return hits
+
+
 def rank(passages: list[dict[str, Any]], terms: Iterable[str] = (),
          metric_terms: Iterable[str] = (), entity: str | None = None,
          named_date: str | None = None, as_of: str | None = None) -> list[dict[str, Any]]:
@@ -76,7 +108,7 @@ def rank(passages: list[dict[str, Any]], terms: Iterable[str] = (),
     scored = []
     for i, passage in enumerate(passages):
         low = str(passage.get("quote") or passage.get("text") or "").lower()
-        metric_hits = sum(1 for term in metric_set if term in low)
+        metric_hits = _distinct_metric_hits(low, metric_set)
         day = days[i]
         date_feature = 0.0
         if named and day:

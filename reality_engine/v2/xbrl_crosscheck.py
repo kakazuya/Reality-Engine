@@ -1,4 +1,4 @@
-"""Cross-check hy4 results/AR rows against the exchange's filed XBRL (T-242, Shivam 26 Nov 2026, Wolf).
+"""Cross-check hy4 results/AR rows against the exchange's filed XBRL (T-242, Owner 26 Nov 2026, Wolf).
 
 Two filed sources:
 

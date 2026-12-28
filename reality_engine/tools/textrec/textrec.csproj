@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <!-- GUI subsystem: the helper must never own a console window (Shivam's
+    <!-- GUI subsystem: the helper must never own a console window (Owner's
          ruling, 1 Nov 2026: all HP work runs headless, nothing on screen).
          Everything it printed goes to %LOCALAPPDATA%\RETextRecBench\status.log
          and the <out>.done sentinel; failures exit nonzero and write an

@@ -1,4 +1,4 @@
-"""Shivam 26 Nov 2026: capped start files keep a full, never-trimmed ledger."""
+"""Owner 26 Nov 2026: capped start files keep a full, never-trimmed ledger."""
 from __future__ import annotations
 
 import subprocess

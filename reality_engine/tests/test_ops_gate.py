@@ -1,4 +1,4 @@
-"""T-241 ops gate: Shivam's operating rules as checks (T-253: only rules a script can really check)."""
+"""T-241 ops gate: Owner's operating rules as checks (T-253: only rules a script can really check)."""
 from __future__ import annotations
 
 import datetime as dt
@@ -203,7 +203,7 @@ def test_two_readers_on_one_output_is_a_breach(env):
 
 
 def test_pause_file_quiets_the_grade_rule_only(env, monkeypatch):
-    """T-245: a stop Shivam ordered is not a breach; heartbeat and two-readers still run."""
+    """T-245: a stop Owner ordered is not a breach; heartbeat and two-readers still run."""
     from reality_engine.v2 import read_gate
     rules, tmp = env
     (tmp / "obs.db").write_bytes(b"")
@@ -211,8 +211,8 @@ def test_pause_file_quiets_the_grade_rule_only(env, monkeypatch):
     d.mkdir()
     (d / "ckpt_0001.jsonl").write_text("{}\n", encoding="utf-8")
     assert og.check(WED_NIGHT, rules, [])                  # grade breach
-    (tmp / "OPS_PAUSED.txt").write_text("T-245 stop 27 Nov 08:00 (Shivam)\n", encoding="utf-8")
-    assert og.paused_reason() == "T-245 stop 27 Nov 08:00 (Shivam)"
+    (tmp / "OPS_PAUSED.txt").write_text("T-245 stop 27 Nov 08:00 (Owner)\n", encoding="utf-8")
+    assert og.paused_reason() == "T-245 stop 27 Nov 08:00 (Owner)"
     assert og.check(WED_NIGHT, rules, []) == []
     reader = "python -m reality_engine.v2.observations --out D:/x/obs_a.db"
     assert any("2 readers" in line for line in og.check(WED_NIGHT, rules, [reader, reader]))
@@ -225,8 +225,8 @@ def test_db_on_hdd_check_only_on_listed_hosts(env, monkeypatch):
     rules, tmp = env
     (tmp / "D" / "newbuild" / "run" / "c01").mkdir(parents=True)
     (tmp / "D" / "newbuild" / "run" / "c01" / "bad.db").write_bytes(b"x")
-    rules["ssd_only"]["hosts"] = ["Sumit"]
+    rules["ssd_only"]["hosts"] = ["User2"]
     monkeypatch.setattr(og.socket, "gethostname", lambda: "Perfect_Machine")
     assert og.ssd_lines(rules, dt.datetime.now()) == []
-    monkeypatch.setattr(og.socket, "gethostname", lambda: "Sumit")
+    monkeypatch.setattr(og.socket, "gethostname", lambda: "User2")
     assert og.ssd_lines(rules, dt.datetime.now())

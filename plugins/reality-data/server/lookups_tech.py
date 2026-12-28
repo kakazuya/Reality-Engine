@@ -89,8 +89,9 @@ def _prov(row: dict, exchange: str = EXCHANGE) -> dict[str, Any]:
 def _sessions(sym: str, as_of: str, exchange: str = EXCHANGE) -> list[dict]:
     rows = p3._q(
         "SELECT date, open, high, low, close, prev_close, volume, delivery_pct, adj_close, known_at "
-        "FROM price_delivery WHERE symbol=? AND exchange=? AND date<=? ORDER BY date",
-        (sym, exchange, as_of),
+        "FROM price_delivery WHERE symbol=? AND exchange=? AND date<=? "
+        f"AND {core.published_by('known_at', timestamp=False)} ORDER BY date",
+        (sym, exchange, as_of, as_of),
     )
     return [dict(r) for r in rows]
 
@@ -98,16 +99,11 @@ def _sessions(sym: str, as_of: str, exchange: str = EXCHANGE) -> list[dict]:
 def _bse_market_sessions(sym: str, as_of: str) -> list[dict]:
     """Fallback to DuckDB market tables (px_bse_adj, then px_bse) when the store has no BSE rows."""
     try:
-        identity = core.resolve_one(sym)
-        isins = core._identity_isins(identity)
-        symbols = core._identity_symbols(identity, sym)
-        bse_code = identity.get("bse_code")
-        if bse_code and str(bse_code).upper() not in symbols:
-            symbols.append(str(bse_code).upper())
+        identity = core.resolve_one(sym, as_of)
         end_d = dt.date.fromisoformat(as_of)
         start_d = dt.date(1990, 1, 1)
         for table in ("px_bse_adj", "px_bse"):
-            _, rows = core._price_table(table, isins, symbols, start_d, end_d, 10000)
+            _, rows = core._price_table(table, identity["isin"], start_d, end_d, 10000)
             if not rows:
                 continue
             out: list[dict] = []
@@ -137,12 +133,14 @@ def _index_moves(sym: str, as_of: str) -> tuple[str | None, dict[str, float]]:
     """Same-day index % per session for the symbol's main index (the one the build holds most rows for)."""
     names = p3._q(
         "SELECT index_name, COUNT(*) c FROM index_price WHERE symbol=? AND index_name IS NOT NULL AND date<=? "
-        "GROUP BY index_name ORDER BY c DESC LIMIT 1", (sym, as_of))
+        f"AND {core.published_by('known_at', timestamp=False)} GROUP BY index_name ORDER BY c DESC LIMIT 1",
+        (sym, as_of, as_of))
     if not names:
         return None, {}
     index_name = names[0]["index_name"]
-    rows = p3._q("SELECT date, index_close FROM index_price WHERE symbol=? AND index_name=? AND date<=? ORDER BY date",
-                 (sym, index_name, as_of))
+    rows = p3._q("SELECT date, index_close FROM index_price WHERE symbol=? AND index_name=? AND date<=? "
+                 f"AND {core.published_by('known_at', timestamp=False)} ORDER BY date",
+                 (sym, index_name, as_of, as_of))
     moves: dict[str, float] = {}
     prev: float | None = None
     for row in rows:
@@ -198,7 +196,7 @@ def day0_for(dates: list[str], known_at: str) -> tuple[int | None, str]:
 def _reaction(sym: str, px: list[dict], as_of: str, start: str | None, end: str | None, sessions: int,
               doc_type: str, limit: int, exchange: str = EXCHANGE) -> dict[str, Any]:
     dtype = p3._DOC_TYPES.get(doc_type.strip().lower(), doc_type.strip().lower())
-    where = ["symbol=?", "doc_type=?", "known_at IS NOT NULL", "substr(known_at,1,10)<=?"]
+    where = ["symbol=?", "doc_type=?", core.published_by("known_at")]
     args: list[Any] = [sym, dtype, as_of]
     if start:
         where.append("substr(known_at,1,10)>=?")
@@ -488,7 +486,7 @@ def tech(symbol: str, kind: str, as_of: str | None = None, start: str | None = N
     kind: reaction | gaps | rsi | ma | volume_spikes | range.  as_of drops every session after that day.
     Falls back to BSE closes (store ``price_delivery`` then market tables) when NSE has no sessions by the date.
     """
-    sym = p3.resolve_symbol(symbol)
+    sym = p3.resolve_symbol(symbol, as_of)
     name = (kind or "").strip().lower().replace("-", "_")
     if name not in KINDS:
         raise DataError("bad_kind", f"kind must be one of {', '.join(KINDS)}; got {kind!r}")

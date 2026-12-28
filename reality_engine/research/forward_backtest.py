@@ -138,7 +138,7 @@ def default_snapshot() -> Path:
     candidates.extend([
         Path("D:/RealityEngine/rebuild_2026-12") / SNAPSHOT_NAME,
         Path(__file__).resolve().parents[1] / "data" / "snapshots" / SNAPSHOT_NAME,
-        Path(r"C:/Users/warri/Downloads/Info_Diffusion_Model/reality_engine/data/snapshots") / SNAPSHOT_NAME,
+        Path(r"C:/Users/user1/Downloads/Info_Diffusion_Model/reality_engine/data/snapshots") / SNAPSHOT_NAME,
     ])
     for path in candidates:
         if path.exists():

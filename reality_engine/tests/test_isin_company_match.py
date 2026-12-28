@@ -162,8 +162,13 @@ def test_planners_find_filings_stored_under_another_isin_of_the_company(tmp_path
         db.execute("INSERT INTO filings_isin VALUES (?,?)", (file, isin))
         db.execute("INSERT INTO facts VALUES (?,'RevenueFromOperations','OneD',NULL,?,?,'INR')", (file, end, value))
     ctx = _Ctx(db)
+    # Day-only raw exchange stamps never prove publication. Supply real clock
+    # precision before testing company matching across the split.
+    assert not compare._fin_growth(ctx, [OLD], "2026-12-01")
+    assert facts._results(ctx, OLD, "2026-12-01", (None, None), None) == ([], 0)
+    db.execute("UPDATE filings SET dissem_ts = dissem_ts || 'T16:20:00'")
     growth = compare._fin_growth(ctx, [OLD], "2026-12-01")      # asked by the pre-split ISIN
-    assert list(growth) == [OLD] and growth[OLD][1] == "2026-06-30"
+    assert list(growth) == [OLD] and growth[OLD][1:] == ("2026-06-30", "2026-06-30T16:20:00")
     rows, _ = facts._results(ctx, OLD, "2026-12-01", (None, None), None)
     assert {r.get("doc_id") for r in rows} == {"q1", "q2"}
     assert identity.isin_bounds("INF204KB14I2") == ("INF204KB14I2", "INF204KB14I2")   # funds: exact only
@@ -227,4 +232,3 @@ def test_pilot_event_build_keeps_events_and_returns_across_an_isin_change(tmp_pa
         assert done["day0"] == 1
         returns = dict(out.execute("SELECT date, ret_pct FROM event_leakage_window"))
         assert returns["2025-01-07"] == pytest.approx(10.0) and returns["2025-01-08"] == pytest.approx(10.0)
-

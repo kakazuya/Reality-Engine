@@ -10,7 +10,7 @@ import pandas as pd
 
 from .adapter import inspect
 from .data import ROOT, Snapshot, Calendar
-from .ledger import previous_tests, append_variants, append_run_note
+from .ledger import previous_tests, append_legacy_refused as append_variants, append_run_note
 from .run_h01 import clean, code_provenance, progress
 from .run_h01_long import horizon_hac
 from .stats import bh_fdr, student_p

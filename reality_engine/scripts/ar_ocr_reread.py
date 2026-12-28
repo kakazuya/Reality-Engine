@@ -47,6 +47,8 @@ _ENG_LOCK = threading.Lock()
 def engine():
     with _ENG_LOCK:
         if not _ENG:
+            from reality_engine.scripts import gpu_route
+            gpu_route.wait_local("annual-report-reread-ocr", "no Colab runner for annual-report page OCR yet")
             from rapidocr import RapidOCR
             _ENG.append(RapidOCR(params={"EngineConfig.onnxruntime.use_dml": True, "Global.log_level": "ERROR",
                                          "Global.max_side_len": OCR_SIDE}))

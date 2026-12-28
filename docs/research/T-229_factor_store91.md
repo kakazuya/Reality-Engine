@@ -1,6 +1,6 @@
 # T-229: a point-in-time factor panel from the 91 Telegram stores
 
-Ticket T-229 (Shivam, 21 Nov 2026).  The universe factor study
+Ticket T-229 (Owner, 21 Nov 2026).  The universe factor study
 (T-118/T-207/T-210, `docs/research/T-210_factor_deep_study.md`) ran on the XBRL truth snapshot.
 Stage A rebuilds the same monthly factor panel from the 91 company stores we built properly
 (`D:/RealityEngine/tg_build/measure10/cNN/cNN.db`), point in time, and validates it against the
@@ -369,7 +369,7 @@ file was changed by this ticket; `tasks/STATE.md` is Wolf's.
 
 ## 10. Stage C: text and deck factors, and what they add to the hard numbers
 
-Plan step 2 (Shivam, 21 Nov 2026): text-derived facts must be quantified onto revenue, cost, debt
+Plan step 2 (Owner, 21 Nov 2026): text-derived facts must be quantified onto revenue, cost, debt
 or capital, then tested for prediction **over** the hard numbers (6m/12m).  Two evidence sources
 are new since stage B: T-228 driver claims widened to annual reports, press releases and
 announcements, and T-230 deck observations stored with meaning.  Code
@@ -659,7 +659,7 @@ capex 11, amendment 10 unverified. D2 verified-only 164 usable rows, `verified,u
 passes the coverage gate** (`ev_order_inflow_12m` 7-8 companies, `ev_capex_12m` 0-6, `ev_raise_12m` 12-14; no month
 reaches 20 names), so no event IC or incremental row exists. Stage D's `ev_raise_12m` pass (script events, 37
 companies) is not reproduced from cache. Verdict: inconclusive, a cache-only lower bound. Next: the 673 reads need a
-reader, either free or paid with Shivam's OK; then re-run D2.
+reader, either free or paid with Owner's OK; then re-run D2.
 Regress (t231 golden, 31 lines overlap): 4 RIGHT lines fail on base and candidate alike. #11, #12 and #15 are status only:
 order_amendment and capex_approval load `unverified` until their own grade passes (26 Nov ruling), so this is not a
 defect. #22 is a real reading difference: the model reads 59.0 (two LOIs, 59.0 + 13.69) where the page total is

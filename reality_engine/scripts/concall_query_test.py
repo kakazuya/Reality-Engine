@@ -1,4 +1,4 @@
-"""Can we query the DeepSeek concall facts? (2026-10-18 pilot of 118 transcripts, Shivam: test before the full run.)
+"""Can we query the DeepSeek concall facts? (2026-10-18 pilot of 118 transcripts, Owner: test before the full run.)
 
 Questions: data/cc_query_test/questions.json (50 analyst questions on 25 pilot transcripts, written by a helper from the
 transcripts alone, with the management answer quoted verbatim). For each question, search only that company's material

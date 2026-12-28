@@ -15,6 +15,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from reality_engine.db.publication import KNOWN_BY
+
 from reality_engine.query import compute
 
 REPO = Path(__file__).resolve().parents[2]
@@ -137,7 +139,7 @@ def facts_rows(ctx: Any, isin: str, as_of: str, question: str,
         if table in ("company_segment_pnl",):
             rows = _rows(
                 "SELECT segment, period_end, metric, basis, value_cr, doc_id, page, known_at, "
-                f"quote FROM company_segment_pnl WHERE isin = ? AND known_at <= ?{where_period} "
+                f"quote FROM company_segment_pnl WHERE isin = ? AND {KNOWN_BY}{where_period} "
                 "ORDER BY period_end DESC LIMIT ?",
                 tuple([isin, as_of] + params_period + [limit]), ctx)
             out += [_fact("metric_state", f"{r['segment']} segment {r['metric']}", r["value_cr"],
@@ -146,7 +148,7 @@ def facts_rows(ctx: Any, isin: str, as_of: str, question: str,
         elif table == "company_operating_metrics":
             rows = _rows(
                 "SELECT metric, period_end, value, unit, source_doc_id, page, known_at, quote "
-                f"FROM company_operating_metrics WHERE isin = ? AND known_at <= ?{where_period} "
+                f"FROM company_operating_metrics WHERE isin = ? AND {KNOWN_BY}{where_period} "
                 "ORDER BY period_end DESC LIMIT ?",
                 tuple([isin, as_of] + params_period + [limit]), ctx)
             out += [_fact("metric_state", r["metric"], r["value"], r["unit"] or "",
@@ -155,7 +157,7 @@ def facts_rows(ctx: Any, isin: str, as_of: str, question: str,
         elif table == "order_intake":
             rows = _rows(
                 "SELECT period_end, intake_cr, order_book_cr, book_to_bill, source_doc_id, page, "
-                f"known_at, quote FROM order_intake WHERE isin = ? AND known_at <= ?{where_period} "
+                f"known_at, quote FROM order_intake WHERE isin = ? AND {KNOWN_BY}{where_period} "
                 "ORDER BY period_end DESC LIMIT ?",
                 tuple([isin, as_of] + params_period + [limit]), ctx)
             for r in rows:
@@ -169,7 +171,7 @@ def facts_rows(ctx: Any, isin: str, as_of: str, question: str,
             rows = _rows(
                 "SELECT product, period_end, capacity, capacity_unit, utilisation_pct, production, "
                 f"source_doc_id, page, known_at, quote FROM company_capacity_utilisation "
-                f"WHERE isin = ? AND known_at <= ?{where_period} "
+                f"WHERE isin = ? AND {KNOWN_BY}{where_period} "
                 "ORDER BY period_end DESC LIMIT ?",
                 tuple([isin, as_of] + params_period + [limit]), ctx)
             for r in rows:
@@ -184,7 +186,7 @@ def facts_rows(ctx: Any, isin: str, as_of: str, question: str,
         elif table == "company_debt_mix":
             rows = _rows(
                 "SELECT bucket, period_end, amount_cr, rate_pct, doc_id, page, known_at, quote "
-                f"FROM company_debt_mix WHERE isin = ? AND known_at <= ?{where_period} "
+                f"FROM company_debt_mix WHERE isin = ? AND {KNOWN_BY}{where_period} "
                 "ORDER BY period_end DESC LIMIT ?",
                 tuple([isin, as_of] + params_period + [limit]), ctx)
             for r in rows:
@@ -195,7 +197,7 @@ def facts_rows(ctx: Any, isin: str, as_of: str, question: str,
         elif table == "capex_project":
             rows = _rows(
                 "SELECT project, announced_on, capex_cr, status, source_doc_id, page, known_at, "
-                f"quote FROM capex_project WHERE isin = ? AND known_at <= ? "
+                f"quote FROM capex_project WHERE isin = ? AND {KNOWN_BY} "
                 "ORDER BY announced_on DESC LIMIT ?", (isin, as_of, limit), ctx)
             out += [_fact("metric_state", r["project"], r["capex_cr"], "INR_CRORE",
                           r["announced_on"], r["known_at"], r["source_doc_id"], r["page"],
@@ -203,7 +205,7 @@ def facts_rows(ctx: Any, isin: str, as_of: str, question: str,
         elif table == "company_price_revision":
             rows = _rows(
                 "SELECT product, announced_on, direction, revision_pct, source_doc_id, page, "
-                f"known_at, quote FROM company_price_revision WHERE isin = ? AND known_at <= ? "
+                f"known_at, quote FROM company_price_revision WHERE isin = ? AND {KNOWN_BY} "
                 "ORDER BY announced_on DESC LIMIT ?", (isin, as_of, limit), ctx)
             out += [_fact("metric_state", f"{r['product']} price {r['direction']}",
                           r["revision_pct"], "PCT", r["announced_on"], r["known_at"],
@@ -347,7 +349,7 @@ def pilot_rows(ctx: Any, isin: str, as_of: str, metric: str | None,
     con, owned = _t1_con(ctx)
     if con is None:
         return []
-    where = ["isin = ?", "known_at <= ?", "metric_key IN (" + ",".join("?" * len(keys)) + ")"]
+    where = ["isin = ?", KNOWN_BY, "metric_key IN (" + ",".join("?" * len(keys)) + ")"]
     params: list[Any] = [isin, as_of, *keys]
     if period[0] and period[1]:
         where += ["period_end >= ?", "period_end <= ?"]
@@ -399,7 +401,7 @@ def evidence_rows(ctx: Any, isin: str, as_of: str, question: str,
             rows = _rows(
                 "SELECT action_date AS date, agency, instrument, rating, outlook, direction, "
                 "amount_cr, quote, page, known_at FROM rating_action "
-                "WHERE isin = ? AND known_at <= ? ORDER BY action_date DESC LIMIT ?",
+                f"WHERE isin = ? AND {KNOWN_BY} ORDER BY action_date DESC LIMIT ?",
                 (isin, as_of, limit), ctx)
             for r in rows:
                 out.append({"store": "metric_state", "doc_id": r["instrument"] or "rating",
@@ -411,7 +413,7 @@ def evidence_rows(ctx: Any, isin: str, as_of: str, question: str,
         elif table == "company_price_revision":
             rows = _rows(
                 "SELECT product, announced_on, direction, revision_pct, basis_text, quote, page, "
-                "known_at FROM company_price_revision WHERE isin = ? AND known_at <= ? "
+                f"known_at FROM company_price_revision WHERE isin = ? AND {KNOWN_BY} "
                 "ORDER BY announced_on DESC LIMIT ?", (isin, as_of, limit), ctx)
             for r in rows:
                 out.append({"store": "metric_state", "doc_id": r["product"] or "price",
@@ -425,7 +427,7 @@ def evidence_rows(ctx: Any, isin: str, as_of: str, question: str,
         elif table == "supply_link":
             rows = _rows(
                 "SELECT src_isin, dst_isin, relation, share_of_cost_pct, evidence_quote, known_at "
-                "FROM supply_link WHERE (src_isin = ? OR dst_isin = ?) AND known_at <= ? "
+                f"FROM supply_link WHERE (src_isin = ? OR dst_isin = ?) AND {KNOWN_BY} "
                 "ORDER BY known_at DESC LIMIT ?", (isin, isin, as_of, limit), ctx)
             for r in rows:
                 out.append({"store": "metric_state", "doc_id": r["dst_isin"] or "link",
@@ -436,7 +438,7 @@ def evidence_rows(ctx: Any, isin: str, as_of: str, question: str,
         elif table == "order_book_contract":
             rows = _rows(
                 "SELECT counterparty, value_cr, price_basis, signed_on, quote, page, known_at "
-                "FROM order_book_contract WHERE isin = ? AND known_at <= ? "
+                f"FROM order_book_contract WHERE isin = ? AND {KNOWN_BY} "
                 "ORDER BY signed_on DESC LIMIT ?", (isin, as_of, limit), ctx)
             for r in rows:
                 out.append({"store": "metric_state", "doc_id": r["counterparty"] or "contract",
@@ -448,7 +450,7 @@ def evidence_rows(ctx: Any, isin: str, as_of: str, question: str,
         elif table == "company_cost_structure":
             rows = _rows(
                 "SELECT input_key, period_end, amount_cr, share_of_cogs_pct, quote, page, known_at "
-                "FROM company_cost_structure WHERE isin = ? AND known_at <= ? "
+                f"FROM company_cost_structure WHERE isin = ? AND {KNOWN_BY} "
                 "ORDER BY period_end DESC LIMIT ?", (isin, as_of, limit), ctx)
             for r in rows:
                 out.append({"store": "metric_state", "doc_id": r["input_key"],
@@ -468,7 +470,7 @@ def screen(ctx: Any, question: str, as_of: str, table: str,
         return []
     rows = _rows(
         f"SELECT isin, {item_expr} AS item, {value_col} AS value, period_end AS period, "
-        f"known_at, doc_id, page FROM {table} WHERE known_at <= ? AND {value_col} IS NOT NULL "
+        f"known_at, doc_id, page FROM {table} WHERE {KNOWN_BY} AND {value_col} IS NOT NULL "
         f"ORDER BY {value_col} DESC LIMIT ?", (as_of, limit * 4), ctx)
     seen: set[str] = set()
     out = []

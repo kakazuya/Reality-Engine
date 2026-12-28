@@ -1,4 +1,4 @@
-"""End-of-day market + disclosure update (Shivam OK 2026-10-19). Scheduled task 'RealityEngine-EODMarket', weekdays
+"""End-of-day market + disclosure update (Owner OK 2026-10-19). Scheduled task 'RealityEngine-EODMarket', weekdays
 19:35 IST. Every step looks back 10 days and is resumable (fetched files / loaded files / known NEWSIDs are skipped),
 so a missed day is picked up on the next run. One failing step does not stop the others.
 

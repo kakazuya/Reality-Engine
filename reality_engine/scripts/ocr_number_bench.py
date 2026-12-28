@@ -34,7 +34,7 @@ import sys
 import time
 from pathlib import Path
 
-DEFAULT_MANIFEST = (r"C:\Users\warri\Downloads\Info_Diffusion_Model\reality_engine"
+DEFAULT_MANIFEST = (r"C:\Users\user1\Downloads\Info_Diffusion_Model\reality_engine"
                     r"\data\pilot\pilot60_history_manifest.db")
 SEED = 20261031
 SCALE = 3
@@ -181,7 +181,7 @@ def pdfium():
     try:
         import pypdfium2
     except ImportError:  # the reader's interpreter may need the system site-packages
-        sys.path.insert(0, r"C:\Users\warri\AppData\Local\Programs\Python"
+        sys.path.insert(0, r"C:\Users\user1\AppData\Local\Programs\Python"
                               r"\Python314\Lib\site-packages")
         import pypdfium2
     return pypdfium2

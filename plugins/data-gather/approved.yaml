@@ -4,7 +4,7 @@
 #
 # Feeds a data-gather worker may start without a human in the loop.
 #
-# Only add a feed after Shivam has reviewed its cost, locks and blast radius:
+# Only add a feed after Owner has reviewed its cost, locks and blast radius:
 # run_feed treats this file as the approval, so a job that ships
 # `enabled: false` in plugins/dsh-worker/jobs.yaml runs anyway when it is
 # listed here. `max_days` caps one run's {start}..{date} window (a feed with no

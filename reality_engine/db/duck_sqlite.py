@@ -1,6 +1,6 @@
 """SQLite stores inside a DuckDB connection, with or without DuckDB's ``sqlite_scanner`` extension.
 
-Windows Smart App Control blocks that extension on ``agavaibh`` (8 Dec 2026). When it loads, a store is ``ATTACH``-ed
+Windows Smart App Control blocks that extension on ``user5`` (8 Dec 2026). When it loads, a store is ``ATTACH``-ed
 with it, as before. When it does not, the tables a query names are copied through Python's ``sqlite3`` (read-only) into
 a scratch DuckDB file attached under the same alias, so the SQL (``alias.table``) is unchanged. The scratch file is
 deleted on :meth:`SqliteSources.close`; it never becomes part of the output database.

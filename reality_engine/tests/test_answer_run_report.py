@@ -1,4 +1,4 @@
-"""Shivam (8 Nov): every answer run leaves an Excel + CSV report of questions, answers, grades, errors, documents, root causes."""
+"""Owner (8 Nov): every answer run leaves an Excel + CSV report of questions, answers, grades, errors, documents, root causes."""
 import json
 
 import openpyxl

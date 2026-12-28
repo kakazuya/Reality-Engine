@@ -63,9 +63,9 @@ def build_root(root: Path) -> None:
         ("INSERT INTO security_master VALUES (?,?,?,?,?,?,?)",
          (ISIN, "AAA", "500001", "Alpha Ltd", "Active", "2019-01-01", "2026-06-26")),
         ("INSERT INTO symbol_isin_history VALUES (?,?,?,?,?,?)",
-         ("NSE", "AAA", ISIN, "2019-01-01", "2026-06-26", 10)),
+         ("NSE", "AAA", ISIN, "2019-01-01", "2026-07-15", 10)),
         ("INSERT INTO symbol_isin_history VALUES (?,?,?,?,?,?)",
-         ("NSE", "BBB", PEER, "2019-01-01", "2026-06-26", 10)),
+         ("NSE", "BBB", PEER, "2019-01-01", "2026-07-15", 10)),
         ("INSERT INTO index_membership VALUES (?,?,?)", ("Nifty 50", "AAA", ISIN)),
         ("INSERT INTO policy_events(id, title, policy_name, sectors, companies, "
          "direction_for_industry, effective_date, published_at, quote, instrument) "
@@ -324,6 +324,8 @@ class EventDay0Store(unittest.TestCase):
              (ISIN, "AAA", "Capital Goods", "Capital Goods", 1)),
         ])
         con = sqlite3.connect(cls.tmp / "equity_intelligence.db")
+        con.execute("CREATE TABLE symbol_isin_history(exchange, symbol, isin, first_date, last_date)")
+        con.execute("INSERT INTO symbol_isin_history VALUES ('NSE','AAA',?,'2019-01-01','2026-10-19')", (ISIN,))
         for day, close in (("2026-10-14", 100.0), ("2026-10-15", 102.0), ("2026-10-16", 101.0),
                            ("2026-10-19", 99.0), ("2026-10-20", 103.0), ("2026-10-21", 104.0)):
             con.execute("INSERT INTO daily_price_delivery VALUES (?,?,?,?,?)",

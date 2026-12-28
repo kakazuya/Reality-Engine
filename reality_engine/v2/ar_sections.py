@@ -1,4 +1,4 @@
-"""T-242: which annual-report pages are worth a model read (Shivam 24 Nov: "useful sections of the annual report").
+"""T-242: which annual-report pages are worth a model read (Owner 24 Nov: "useful sections of the annual report").
 
 Round 2 (24 Nov, after a hand audit of 80 pages, ``D:/RealityEngine/t242/ar_audit/ar_audit.csv``: keep-list precision
 42%, about half the useful pages dropped because no keep heading matched): the rule is now DROP-LIST FIRST. hy4 is

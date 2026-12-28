@@ -1,4 +1,4 @@
-# SSD write protocol: building and rebuilding the stores without burning the drive (T-248, Shivam 3 Dec 2026)
+# SSD write protocol: building and rebuilding the stores without burning the drive (T-248, Owner 3 Dec 2026)
 
 Reads cost no wear; every byte written does. The main PC's Crucial P3 (QLC) is rated for 220 TB of writes,
 about **120 GB/day over 5 years** (`docs/DISK_HEALTH.md`). The PC's daily limit for 5 *more* years from its last reading (9 Dec 2026) is **84 GB/day** (`docs/DISK_HEALTH.md`, section "PC daily write limit"). The stores will grow large and be rebuilt many times,
@@ -62,20 +62,20 @@ rebuild. Scoped updates are almost free.
 
 ### D. Planning, measuring and limits
 16. **Estimate before a big job.** Any job expected to write more than **20 GB** states its estimate (output size ×
-    the factor from the table above) in its brief. Any job above **100 GB**, close to a day's budget, needs Shivam's OK.
+    the factor from the table above) in its brief. Any job above **100 GB**, close to a day's budget, needs Owner's OK.
 17. **Measure after.** Long jobs record the bytes they wrote (`psutil.Process().io_counters().write_bytes` at
     start and end) in the run ledger, so the write factor of every pipeline is known and its worst offenders get fixed first.
 18. **Daily check.** `RE-DiskHealth` flags any day over budget; the monthly review ranks the jobs that wrote most.
 19. **Cold data off the SSD.** Raw files live on Drive (standing rule). On the MSI, bulk scratch and cold copies
     go on its hard disk (D:). On the PC, a cheap second drive used as a scratch disk for downloads,
-    staging and rebuild copies would take most of the wear off the main SSD (Shivam to decide).
+    staging and rebuild copies would take most of the wear off the main SSD (Owner to decide).
 
 ## Enforcement (hooks, 3 Dec 2026)
 | Layer | Where | What it stops | Applies to |
 |---|---|---|---|
 | Commit gate | `reality_engine/scripts/ssd_write_lint.py`, called by `reality_engine/scripts/doc_gate.py` from `.git/hooks/pre-commit` on `main` (install on a machine: `python reality_engine/scripts/doc_gate.py --install`) | New or touched code with SSD-INDEX-FIRST, SSD-ROW-COMMIT, SSD-VACUUM or SSD-STORE-COPY (AST checks; only findings on lines the commit adds or changes, so legacy code does not block unrelated work) | Every agent and person committing to `main` (Claude, OpenCode, agy, dsh merges) |
 | Shell guard | `reality_engine/scripts/rule_guard.py` rule `ssd_write` (PreToolUse hook) | `VACUUM` or a local copy of a `.db`/`.duckdb`/`.sqlite` file typed into Bash/PowerShell | Claude Code sessions |
-| Daily budget | `reality_engine/scripts/ops_gate.py` `ssd_budget_lines` (Stop hook), limits in `reality_engine/scripts/ops_rules.json` `ssd_budget` | Bytes written to the SSD today above the daily budget (PC 120 GB, MSI 164 GB, laptop `agavaibh`: no cap while its latest wear reading in `disk_health.jsonl` is below 1% and at most 8 days old (Shivam 9 Dec, 300 TB assumed), else 192 GB/day and a once-a-day line asking for a reading or for his decision, `docs/DISK_HEALTH.md`; one disk `PhysicalDrive0`, D: maps to `C:\RealityEngine_D`); reported once a day | Every Claude session; the daily `RE-DiskHealth` log covers the rest |
+| Daily budget | `reality_engine/scripts/ops_gate.py` `ssd_budget_lines` (Stop hook), limits in `reality_engine/scripts/ops_rules.json` `ssd_budget` | Bytes written to the SSD today above the daily budget (PC 120 GB, MSI 164 GB, laptop `user5`: no cap while its latest wear reading in `disk_health.jsonl` is below 1% and at most 8 days old (Owner 9 Dec, 300 TB assumed), else 192 GB/day and a once-a-day line asking for a reading or for his decision, `docs/DISK_HEALTH.md`; one disk `PhysicalDrive0`, D: maps to `C:\RealityEngine_D`); reported once a day | Every Claude session; the daily `RE-DiskHealth` log covers the rest |
 | Health log | `reality_engine/scripts/disk_health.py` (`docs/DISK_HEALTH.md`) | Wear, writes, temperature, unsafe shutdowns, free space | Every machine, daily |
 
 **Waiver.** A deliberate case carries `# ssd-ok: <reason>` on the flagged code line (or `ssd-ok <reason>` in a
@@ -86,14 +86,14 @@ shell command). A waiver without a reason does not count. Test code is exempt.
 `v2/observations.py`, `structured/universe_build.py`, `pilot/extract60.py`). They do not block unless touched;
 they are fixed worst-writer first under T-248. Re-run: `python -m reality_engine.scripts.ssd_write_lint <files>`.
 `ops_gate`'s older `ssd_only` rule (no databases on the hard disk) now runs on the MSI only, where D: is a hard disk;
-on the laptop `agavaibh` D: is the same SSD, so only the daily budget applies there (T-253, 5 Dec).
+on the laptop `user5` D: is the same SSD, so only the daily budget applies there (T-253, 5 Dec).
 
 ## Next steps (T-248)
 - Audit the builders and loaders for pattern A (index first, small batches, WAL) and the volatile-column pattern;
   convert the worst writers first, measured by rule 17.
 
-## Retention (Shivam, 11 Dec 2026)
+## Retention (Owner, 11 Dec 2026)
 - Keep only the current and the previous `truth_<date>` snapshot; delete older ones after the newer one passes its audits (archive to `gdrive:InfoDiffusion_archive/` first if not already there).
 - Delete raw copies (`raw_<date>/`), stage silos and `*.building` files as soon as the build that used them passes its checks.
-- Finished build/work folders that no live code, MCP config or job references go to `gdrive:InfoDiffusion_archive/laptop_archive_<yyyy-mm>/` (rclone copy + `rclone check` clean) and are then deleted locally; log each in `D:/RealityEngine/reports/` and the control room. Anything over 50 GB without a verified Drive copy needs Shivam.
+- Finished build/work folders that no live code, MCP config or job references go to `gdrive:InfoDiffusion_archive/laptop_archive_<yyyy-mm>/` (rclone copy + `rclone check` clean) and are then deleted locally; log each in `D:/RealityEngine/reports/` and the control room. Anything over 50 GB without a verified Drive copy needs Owner.
 - Clean T3 worktrees (no changes, branch merged or pushed, no live thread) and package caches are pruned weekly.

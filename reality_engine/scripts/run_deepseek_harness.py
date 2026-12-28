@@ -4,10 +4,10 @@ as a worker.
     python -m reality_engine.scripts.run_deepseek_harness --model beam-contributor \
         --task-file task.md --out-file out.md [--cwd DIR] [--timeout 900] [--account 2] [--permission read-only]
 
-dsh is installed with bun (`bun add -g @deepseek-ai/dsh`, Shivam 2026-10-20: bun only, never npm). Go needs an
+dsh is installed with bun (`bun add -g @deepseek-ai/dsh`, Owner 2026-10-20: bun only, never npm). Go needs an
 `x-opencode-session: <uuid>` header on every request (else 400 MissingSessionID). dsh's pi-ai provider route takes
 `headers`, so each run writes a temporary `--patch` overlay that declares an `opencode-go` route with a stable session id
-(one per worker: the job id, or the resolved `--out-file` for a hand run; T-069) and selects the model. The key is read from the Windows user env (OPENCODE_GO_API_KEY_2, account 2, the default since T-234 / Shivam 4 Dec;
+(one per worker: the job id, or the resolved `--out-file` for a hand run; T-069) and selects the model. The key is read from the Windows user env (OPENCODE_GO_API_KEY_2, account 2, the default since T-234 / Owner 4 Dec;
 account 1 = OPENCODE_GO_API_KEY only as a fallback) and never printed. The patch also sends `User-Agent: reality-engine/1.0`
 (OpenCode asks each client to name itself; whether dsh's pi-ai route keeps that header is not verified).
 
@@ -30,8 +30,8 @@ A parent orchestrator can own the per-run control token by setting an environmen
 Model ids: beam-contributor (free from 4 Dec 2026, T-249), beam-free (gone 4 Dec), longcat-2.5-free (free 10-24 Nov 2026, default effort high), longcat-2.5-preview-free, minimax-m3.1-flash-free (free); deepseek-v4.1-flash is PAID on Go
 and needs --allow-paid. `<id>~<effort>` sets reasoning effort (low/medium/high/xhigh/max); MiniMax defaults to
 low because at default effort it can reason through its whole output budget and answer empty.
-DeepSeek models always run at max (Shivam 2026-10-22; was xhigh until then), and only off-peak: peak is Mon-Fri
-06:30-09:30 and 11:30-15:30 IST, everything else (weekends too) is off-peak. Outside off-peak a DeepSeek run is refused unless --peak-ok is passed after Shivam confirms the timing.
+DeepSeek models always run at max (Owner 2026-10-22; was xhigh until then), and only off-peak: peak is Mon-Fri
+06:30-09:30 and 11:30-15:30 IST, everything else (weekends too) is off-peak. Outside off-peak a DeepSeek run is refused unless --peak-ok is passed after Owner confirms the timing.
 An explicitly authorized --smoke-test can override effort or disable reasoning, with an output cap of at most
 1024 tokens. --max-output-tokens sets the main request cap and disables auxiliary LLM session titling.
 """
@@ -65,12 +65,12 @@ BASE_URL = "https://opencode.ai/zen/go/v1"
 FREE = {"beam-contributor", "beam-free", "longcat-2.5-free", "longcat-2.5-preview-free", "minimax-m3.1-flash-free", "iceman-contributor-free"}
 PAID = {"deepseek-v4.1-flash"}
 REASONING = {"minimax-m3.1-flash-free": "low", "longcat-2.5-free": "high", "deepseek-v4.1-flash": "max"}   # models that take reasoning_effort
-FIXED_EFFORT = {m: "max" for m in REASONING if m.startswith("deepseek")}   # DeepSeek: max only (Shivam 2026-10-22)
+FIXED_EFFORT = {m: "max" for m in REASONING if m.startswith("deepseek")}   # DeepSeek: max only (Owner 2026-10-22)
 IST = timezone(timedelta(hours=5, minutes=30))
 
 
 def free_model_refusal(model, flag_path=None, fetch=None, fetch_go=None):
-    """Shivam 10 Nov: Beam runs only while OpenCode lists it as free.
+    """Owner 10 Nov: Beam runs only while OpenCode lists it as free.
 
     Reads tasks/flags/free_models.json (written by free_model_check); a missing
     or stale entry triggers a fresh check first.  Returns a refusal message when
@@ -86,7 +86,7 @@ def free_model_refusal(model, flag_path=None, fetch=None, fetch_go=None):
         entry = fmc.check(path, fetch=fetch, fetch_go=fetch_go).get(model)
     if entry and entry.get("free") is False:
         return (f"{model} is no longer free on OpenCode ({entry.get('row')}, checked "
-                f"{entry.get('checked_at')}): Beam work stops, use DeepSeek (Shivam 10 Nov)")
+                f"{entry.get('checked_at')}): Beam work stops, use DeepSeek (Owner 10 Nov)")
     return None
 
 
@@ -97,7 +97,7 @@ def off_peak(now=None):
     u = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     return not (u.weekday() < 5 and (1 <= u.hour < 4 or 6 <= u.hour < 10))
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
-# T-234 (Shivam 4 Dec): every Go call uses key 2; key 1's subscription lapsed (403), kept only as an explicit fallback.
+# T-234 (Owner 4 Dec): every Go call uses key 2; key 1's subscription lapsed (403), kept only as an explicit fallback.
 KEY_ENV = {"2": GO_KEY_ENV, "1": GO_KEY_ENV_FALLBACK}
 ACCOUNT = "2"
 
@@ -223,9 +223,9 @@ def main():
     ap.add_argument("--account", default=ACCOUNT, help="which OpenCode Go key (default 2: OPENCODE_GO_API_KEY_2; 1 = OPENCODE_GO_API_KEY fallback)")
     ap.add_argument("--permission", choices=("read-only", "workspace-write", "danger-full-access"),
                     default="read-only", help="dsh sandbox mode (default read-only: workers read, Claude writes)")
-    ap.add_argument("--allow-paid", action="store_true", help="allow a paid Go model (needs Shivam's go-ahead)")
+    ap.add_argument("--allow-paid", action="store_true", help="allow a paid Go model (needs Owner's go-ahead)")
     ap.add_argument("--peak-ok", action="store_true",
-                    help="run a DeepSeek model in peak hours (Mon-Fri 06:30-09:30, 11:30-15:30 IST) (only after Shivam confirms the timing)")
+                    help="run a DeepSeek model in peak hours (Mon-Fri 06:30-09:30, 11:30-15:30 IST) (only after Owner confirms the timing)")
     ap.add_argument("--no-refresh", action="store_true", help="skip rebuilding the hotline context files")
     ap.add_argument("--max-output-tokens", type=int, help="positive per-request output-token cap")
     ap.add_argument("--reasoning", choices=("off", "on"), help="explicit reasoning toggle; off requires --smoke-test")
@@ -242,15 +242,15 @@ def main():
     if model not in FREE | PAID:
         sys.exit(f"unknown Go model {model!r}; known: {sorted(FREE | PAID)}")
     if model in PAID and not a.allow_paid:
-        sys.exit(f"{model} is PAID on Go; pass --allow-paid only with Shivam's approval")
+        sys.exit(f"{model} is PAID on Go; pass --allow-paid only with Owner's approval")
     beam_refusal = free_model_refusal(model)
     if beam_refusal:
         sys.exit(beam_refusal)
     if model in FIXED_EFFORT and effort and effort != FIXED_EFFORT[model] and not a.smoke_test:
-        sys.exit(f"{model} always runs at {FIXED_EFFORT[model]} (Shivam's rule); drop ~{effort}")
+        sys.exit(f"{model} always runs at {FIXED_EFFORT[model]} (Owner's rule); drop ~{effort}")
     if model.startswith("deepseek") and not off_peak() and not a.peak_ok:
         sys.exit(f"{datetime.now(IST):%H:%M} IST is in DeepSeek peak hours (Mon-Fri 06:30-09:30, 11:30-15:30 IST); "
-                 "ask Shivam, then pass --peak-ok if he confirms")
+                 "ask Owner, then pass --peak-ok if he confirms")
     if effort and (model not in REASONING or effort not in EFFORTS):
         sys.exit(f"effort {effort!r} not valid for {model}")
     effort = effort or REASONING.get(model)
@@ -296,7 +296,7 @@ def main():
         sys.exit(f"{key_env} is not set")
     env["DSH_PERMISSION_MODE"] = a.permission
 
-    # hotline (Shivam 2026-10-20): refresh the shared context before every run, so the worker reads the whole
+    # hotline (Owner 2026-10-20): refresh the shared context before every run, so the worker reads the whole
     # conversation (session_digest) and the live machine state (worker_context), not a stale or empty picture.
     # ~/.dsh/AGENTS.md tells dsh to read tasks/hotline/ first. Failures here never block the task.
     if not a.no_refresh:

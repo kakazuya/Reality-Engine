@@ -1,4 +1,4 @@
-"""Move the raw source folders off C onto the D raw root (Task G0, Shivam 2026-10-25).
+"""Move the raw source folders off C onto the D raw root (Task G0, Owner 2026-10-25).
 
 Dry run by default: prints, per folder, the file count, bytes, how many files the destination
 already holds (same size + sha256) and any conflict. ``--apply`` copies each file to
@@ -16,7 +16,7 @@ source itself or nested inside it (that would classify every file as already-on-
     python -m reality_engine.scripts.migrate_raw_to_d --apply
 
 Databases and logs stay on C; they are not in FOLDERS.
-``hotline/`` stays on C too: it holds ops notes, not fetched raw data (Shivam 2026-10-25).
+``hotline/`` stays on C too: it holds ops notes, not fetched raw data (Owner 2026-10-25).
 """
 import argparse
 import hashlib

@@ -46,7 +46,7 @@ def _board(root: Path, rows: dict[str, list[str]] | None = None) -> Path:
 
 def _row(row_id="T-001", title="seed ticket", section_line=""):
     today = datetime.date.today().isoformat()
-    return (f"- {row_id} | OPEN | P2 | {title} | accept: Shivam | "
+    return (f"- {row_id} | OPEN | P2 | {title} | accept: Owner | "
             f"from: test | opened {today}")
 
 
@@ -63,11 +63,11 @@ def test_ticket_filed_with_verbatim_why(root):
     ticket_id = fd.file_ticket(text=TEXT, section="Data", priority="P1", root=root)
     assert ticket_id == "T-001"
     row = _load(root)["T-001"]
-    assert TEXT in row.why, "Shivam's words go into why verbatim"
+    assert TEXT in row.why, "Owner's words go into why verbatim"
     assert fd.today_ist() in row.why, "why carries the IST date"
-    assert row.source == f"Shivam {fd.today_ist()} front desk"
+    assert row.source == f"Owner {fd.today_ist()} front desk"
     assert row.section == "Data" and row.priority == "P1"
-    assert row.accept == "Shivam"
+    assert row.accept == "Owner"
     assert "s10 snapshot" in row.title.lower()
 
 

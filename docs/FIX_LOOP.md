@@ -1,6 +1,6 @@
 # Fast fix loop (T-233, 21 Nov 2026)
 
-Shivam: *"we waste too much time rebuilding stores and re-running everything per fix; build only the parts that
+Owner: *"we waste too much time rebuilding stores and re-running everything per fix; build only the parts that
 broke and test that nothing else broke."* A fix round used to re-run all 91 stores and Wolf re-sampled 50 random rows.
 Now a round is: **write a selector → run the scoped pass into a copy of the baseline → run the golden gate → read only
 the changed rows → merge only at zero newly broken.** No model call for the gate; seconds, not hours.

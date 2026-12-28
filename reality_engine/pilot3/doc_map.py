@@ -1,4 +1,4 @@
-"""Document map (Shivam 17 Nov): label every held page with the section it prints, and check each section's rows.
+"""Document map (Owner 17 Nov): label every held page with the section it prints, and check each section's rows.
 
 ``doc_map.yaml`` says, per document type (annual report, results, presentation, call transcript), which sections it
 carries, how each section reads (heading, row labels, words that rule it out), roughly where it sits, the data it
@@ -10,7 +10,7 @@ holds, the store table that data must land in, the reader that fills it, and a m
 ``scan`` reads each store read-only and writes one row per labelled page into ``<root>/../doc_map.db``
 (store, symbol, doc_key, doc_type, fiscal_year, page, pages, position, section), plus one row per store and section
 with the rows the section's table holds (``expect``).  ``report`` writes the Excel: sheet ``map`` is the YAML as a
-table (what Shivam reviews), ``coverage`` gives per section how many held documents print it and where, ``gaps``
+table (what Owner reviews), ``coverage`` gives per section how many held documents print it and where, ``gaps``
 lists each store x section whose documents print it but whose table holds no row for that year.
 
 No model, no network, no write to a store.  A page may carry two sections (a cash-flow statement and the start of

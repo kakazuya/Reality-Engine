@@ -20,7 +20,7 @@ import pandas as pd
 SNAPSHOT_12_12 = "D:/RealityEngine/rebuild_2026-12/truth_2026-12-12.duckdb"
 SNAPSHOT_12_08_CANDIDATES = [
     "D:/RealityEngine/rebuild_2026-12/truth_2026-12-08.duckdb",
-    "C:/Users/warri/Downloads/Info_Diffusion_Model/reality_engine/data/snapshots/truth_2026-12-08.duckdb",
+    "C:/Users/user1/Downloads/Info_Diffusion_Model/reality_engine/data/snapshots/truth_2026-12-08.duckdb",
 ]
 DEFECT_PREFIXES = [
     "INE861A", "INE655I", "INE292A", "INE213M", "INE744I", "INE533D",
@@ -321,7 +321,7 @@ def p5_check(snapshot12: str = SNAPSHOT_12_12) -> dict:
     else:
         result["pass"] = False
         result["blocked"] = (
-            "12-08 snapshot present at warri checkout path, but held "
+            "12-08 snapshot present at user1 checkout path, but held "
             "stock-months for W3-0239/W3-0240 are not recorded in any "
             "artifact on this machine (postmortems list best/worst "
             "names ever only; runs.jsonl carries no holdings); "

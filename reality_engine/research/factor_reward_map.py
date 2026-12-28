@@ -55,7 +55,7 @@ TREND_WINDOW = 200
 FLOW_WINDOW = 21
 
 DEFAULT_HOLDOUT_SNAPSHOT = Path(
-    "C:/Users/warri/Downloads/Info_Diffusion_Model/reality_engine/data/snapshots/truth_2026-12-08.duckdb"
+    "C:/Users/user1/Downloads/Info_Diffusion_Model/reality_engine/data/snapshots/truth_2026-12-08.duckdb"
 )
 DEFAULT_TRUTH_SNAPSHOT = Path("D:/RealityEngine/rebuild_2026-12/truth_2026-12-11.duckdb")
 DEFAULT_HOLDOUT_PANEL = Path("D:/RealityEngine/w3/features/minimal_panel_2015_2020.parquet")

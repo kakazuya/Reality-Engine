@@ -92,7 +92,8 @@ def test_process_window_splits_rows_by_page(tmp_path, monkeypatch):
 
 
 def test_process_window_error_marks_every_page(tmp_path, monkeypatch):
-    store = _store(tmp_path, {1: "a", 2: "b"})
+    # Use readable input so the empty-page guard does not pre-empt the mocked failure.
+    store = _store(tmp_path, {1: "Revenue grew this quarter.", 2: "Margins stayed flat."})
     monkeypatch.setattr(obs, "TRANSCRIPT_PROMPT", "v3")
     monkeypatch.setattr(obs, "quota_seconds", lambda: 0)
     monkeypatch.setattr(obs, "call_reader", lambda *a: {"output": "", "error": "HTTP 500"})
@@ -175,9 +176,11 @@ def test_an_empty_whole_reply_is_still_a_parse_failure(tmp_path, monkeypatch):
 
 def test_reply_fail_share_divides_by_calls_attempted(tmp_path, monkeypatch):
     """T-242: a window whose call raised is one failed attempt over one attempted call, not over len(selected)."""
-    store = _store(tmp_path, {1: "a", 2: "b"})
+    # Use readable input so the empty-page guard does not pre-empt the mocked failure.
+    store = _store(tmp_path, {1: "Revenue grew this quarter.", 2: "Margins stayed flat."})
     stats, _calls, _out = _run_window(monkeypatch, tmp_path, store, text_pages=(1, 2), reply="", out_tok=0,
                                       boom=True)
+    assert len(_calls) == 1
     assert stats["errors"] == 1 and stats["pages"] == 2
     assert stats["reply_fail_share"] == 1.0
 

@@ -1,4 +1,4 @@
-"""40-page reader quality test for deck pages (Shivam's rule: a new reader needs identifiable >= ~85%, zero misread
+"""40-page reader quality test for deck pages (Owner's rule: a new reader needs identifiable >= ~85%, zero misread
 numbers and >= 95% of calls answered before it reads in production).
 
 Pages: 40 vision-route deck pages read by Claude Haiku 5.5 (the best reader on the original test), one per document,
@@ -49,7 +49,7 @@ def numbers(facts):
     return {round(abs(f["value"]), 4) for f in facts if f.get("value") is not None}
 
 
-# Deck EXHAUSTIVE prompt (2026-10-14, Shivam: test Google's multimodal models on an exhaustive deck prompt). Appended to
+# Deck EXHAUSTIVE prompt (2026-10-14, Owner: test Google's multimodal models on an exhaustive deck prompt). Appended to
 # the production prompt; it targets what the score measures: every printed figure, each with a label, period and unit
 # specific enough to identify it.
 DECK_EXHAUSTIVE = """

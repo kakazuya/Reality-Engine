@@ -11,7 +11,7 @@ from reality_engine.v2 import read_gate as rg
 
 @pytest.fixture(autouse=True)
 def _strict(request, monkeypatch):
-    """The tests below check the blocking gate, which since Shivam's 26 Nov ruling runs only when strict is on."""
+    """The tests below check the blocking gate, which since Owner's 26 Nov ruling runs only when strict is on."""
     if "default" not in request.node.name:
         monkeypatch.setenv("REALITY_READ_GATE_STRICT", "1")
     else:
@@ -56,14 +56,14 @@ def test_prompt_change_invalidates_the_pass(gates, tmp_path, monkeypatch):
         rg.check(["transcript"], 5000, tmp_path / "o.db")
 
 
-def test_later_fail_withdraws_and_override_needs_shivam(gates, tmp_path):
+def test_later_fail_withdraws_and_override_needs_owner(gates, tmp_path):
     rg.save([_entry(), _entry(verdict="fail")])
     with pytest.raises(rg.GateError):
         rg.check(["transcript"], 5000, tmp_path / "o.db")
     rg.save([_entry(verdict="override", by="Wolf", reason="x")])
     with pytest.raises(rg.GateError):
         rg.check(["transcript"], 5000, tmp_path / "o.db")
-    rg.save([_entry(verdict="override", by="Shivam", reason="read while the A/B runs", quote="q")])
+    rg.save([_entry(verdict="override", by="Owner", reason="read while the A/B runs", quote="q")])
     rg.check(["transcript"], 5000, tmp_path / "o.db")
 
 
@@ -88,18 +88,18 @@ def test_checkpoint_written_and_blocks_until_graded_pass(gates, tmp_path, monkey
     rg.check(["transcript"], 10, out)
 
 
-def test_cli_refuses_self_review_and_non_shivam_override(gates):
+def test_cli_refuses_self_review_and_non_owner_override(gates):
     assert rg.main(["record", "--doc-type", "transcript", "--verdict", "pass", "--reviewer", "Wolf",
                     "--author", "Wolf", "--evidence", "x", "--rows", "60"]) == 2
     assert rg.main(["record", "--doc-type", "transcript", "--verdict", "pass", "--reviewer", "Eagle",
                     "--author", "Wolf", "--evidence", "x", "--rows", "59"]) == 2
     assert rg.main(["override", "--doc-type", "transcript", "--by", "Eagle", "--reason", "x", "--quote", "q"]) == 2
-    assert rg.main(["override", "--doc-type", "transcript", "--by", "Shivam", "--reason", "x", "--quote", "q"]) == 0
+    assert rg.main(["override", "--doc-type", "transcript", "--by", "Owner", "--reason", "x", "--quote", "q"]) == 0
     assert json.loads(gates.read_text(encoding="utf-8"))["gates"][0]["verdict"] == "override"
 
 
 def test_override_scope_limits_it_to_one_output(gates, tmp_path):
-    rg.save([_entry(verdict="override", by="Shivam", reason="x", quote="q", scope="obs_transcripts_fy27")])
+    rg.save([_entry(verdict="override", by="Owner", reason="x", quote="q", scope="obs_transcripts_fy27")])
     rg.check(["transcript"], 5000, tmp_path / "obs_transcripts_fy27.db")
     with pytest.raises(rg.GateError):
         rg.check(["transcript"], 5000, tmp_path / "obs_transcripts_394.db")
@@ -118,7 +118,7 @@ def test_chunked_runs_cannot_dodge_the_pilot_allowance(gates, tmp_path):
 
 
 def test_override_without_quote_does_not_count(gates, tmp_path):
-    rg.save([_entry(verdict="override", by="Shivam", reason="x")])
+    rg.save([_entry(verdict="override", by="Owner", reason="x")])
     with pytest.raises(rg.GateError):
         rg.check(["transcript"], 5000, tmp_path / "o.db")
 
@@ -149,7 +149,7 @@ def test_checkpoint_stops_the_running_read(gates, tmp_path, monkeypatch):
 
 
 def test_override_scope_is_the_exact_output_name(gates, tmp_path):
-    rg.save([_entry(verdict="override", by="Shivam", reason="x", quote="q", scope="obs_transcripts_fy27")])
+    rg.save([_entry(verdict="override", by="Owner", reason="x", quote="q", scope="obs_transcripts_fy27")])
     with pytest.raises(rg.GateError):
         rg.check(["transcript"], 5000, tmp_path / "obs_transcripts_fy27_v2.db")
 
@@ -169,7 +169,7 @@ def test_cli_prompt_choice_reaches_the_gate():
 
 
 def test_default_never_blocks_reading_on_missing_or_failed_grades(tmp_path, gates, capsys):
-    """Shivam 26 Nov 2026: readings are never blocked; pending reviews are printed."""
+    """Owner 26 Nov 2026: readings are never blocked; pending reviews are printed."""
     out = tmp_path / "o.db"
     d = rg.audit_dir(out)
     d.mkdir()
@@ -192,7 +192,7 @@ def test_default_verified_allowed_only_at_or_under_ten_percent(tmp_path):
 
 
 def test_default_steady_output_graded_every_fifth_checkpoint(tmp_path):
-    """Shivam 27 Nov 2026: a type that keeps passing is graded every 5th checkpoint; a fail restores every one."""
+    """Owner 27 Nov 2026: a type that keeps passing is graded every 5th checkpoint; a fail restores every one."""
     out = tmp_path / "o.db"
     d = rg.audit_dir(out)
     d.mkdir()

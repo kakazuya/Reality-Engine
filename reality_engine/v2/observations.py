@@ -96,7 +96,7 @@ from reality_engine.v2 import ar_sections as _ar_sections
 from reality_engine.v2 import obs_speaker, page_layout, page_reader, page_words
 from reality_engine.v2 import reference_pages as rp
 
-# T-253 (Shivam 5 Dec 2026): HY4 Flash is paid since 3 Dec and no free Kilo model has passed for transcript, results,
+# T-253 (Owner 5 Dec 2026): HY4 Flash is paid since 3 Dec and no free Kilo model has passed for transcript, results,
 # annual-report or deck pages, so a reading run must name ``--reader`` (main() refuses without one; NO_READER_MESSAGE).
 # LEGACY_READER stays the module value only so replays of existing outputs (--reparse, --recheck, read_gate
 # fingerprints, read provenance of old rows) keep the keys those outputs were written with; it is never a default.
@@ -105,8 +105,8 @@ READER = LEGACY_READER
 OBS_READER = "hy4-flash-free@obs"      # same model, more room for a page of JSONL observations
 NO_READER_MESSAGE = (
     "no --reader given: HY4 Flash (hy4-flash-free) is paid since 3 Dec 2026, and no free Kilo model has passed the "
-    "reader test for transcript, results, annual-report or deck pages yet (Shivam 5 Dec: read with free Kilo models "
-    "that passed). Name a MODELS entry with --reader once Shivam approves one; --reparse and --recheck need none.")
+    "reader test for transcript, results, annual-report or deck pages yet (Owner 5 Dec: read with free Kilo models "
+    "that passed). Name a MODELS entry with --reader once Owner approves one; --reparse and --recheck need none.")
 TEXT_LAYER_CHARS = 6000
 PARSE_STOP = 0.20                      # brief: stop when >20% of pilot pages give empty / non-JSON
 QUARANTINE_STOP = 0.10                 # brief: stop when >10% of observations are quarantined
@@ -284,7 +284,7 @@ MIGRATIONS = (("group_source", "TEXT NOT NULL DEFAULT ''"), ("group_check", "TEX
               ("question_context", "TEXT NOT NULL DEFAULT ''"),
               ("value_high", "REAL"), ("new_definition", "TEXT NOT NULL DEFAULT ''"),
               ("new_driver_node", "TEXT NOT NULL DEFAULT ''"),
-              # Shivam 26 Nov 2026: read provenance on every row - which model, through which gateway and harness,
+              # Owner 26 Nov 2026: read provenance on every row - which model, through which gateway and harness,
               # with which prompt - so a later, better model can replace exactly the rows an older one read.
               ("read_model", "TEXT NOT NULL DEFAULT ''"), ("read_gateway", "TEXT NOT NULL DEFAULT ''"),
               ("read_harness", "TEXT NOT NULL DEFAULT ''"), ("prompt_fp", "TEXT NOT NULL DEFAULT ''"))
@@ -612,7 +612,7 @@ _MEASURE_NODE: dict[str, str] = {m[0]: m[3] for m in MEASURES}
 # T-242: the annual-report statement gate.  The vocabulary's own driver-tree node (the fourth field of MEASURES) is
 # the tag that says whether a money measure is a financial-statement line -- a balance-sheet, P&L or cash-flow node
 # -- or an operating measure (capacity, volumes, order book, employees, segment KPIs).  A statement line's AR page
-# read is never the authority: the filing's XBRL is ("XBRL stays as filed", Shivam 8 Nov).
+# read is never the authority: the filing's XBRL is ("XBRL stays as filed", Owner 8 Nov).
 STATEMENT_NODES = frozenset({
     "none: balance-sheet line", "none: balance-sheet total", "none: accounting line", "none: accounting total",
     "none: accounting result", "none: below-EBITDA profit line", "none: share of associates, below EBITDA",
@@ -3725,11 +3725,11 @@ def build_observations(*, symbol: str, doc_key: str, page: int, known_at: str, p
     return out + prose
 
 
-TRANSCRIPT_NUMBER_REASON = "transcript_number: unverified until a filing corroborates it (Shivam 24 Nov)"
+TRANSCRIPT_NUMBER_REASON = "transcript_number: unverified until a filing corroborates it (Owner 24 Nov)"
 
 
 def apply_transcript_number_gate(rows: list[dict[str, Any]]) -> None:
-    """Shivam 24 Nov (T-242): a number said on a call is never verified by the page check alone.
+    """Owner 24 Nov (T-242): a number said on a call is never verified by the page check alone.
 
     Strict grades of verified call numbers stayed at 52-68% right over five guard rounds (year-ago vs current,
     "current year", one order as the order book), while verbatim statements passed (78% right, 3% wrong).  So call
@@ -3774,7 +3774,7 @@ def is_statement_line(measure: str) -> bool:
 
 
 def apply_ar_statement_gate(rows: list[dict[str, Any]]) -> None:
-    """T-242 (Shivam 8 Nov: "XBRL stays as filed"): an annual report's statement line is never verified by the
+    """T-242 (Owner 8 Nov: "XBRL stays as filed"): an annual report's statement line is never verified by the
     page check alone.
 
     Of the 60 strict-graded AR number rows, 10 were wrong and every one of the statement-line ones was a subset
@@ -9294,7 +9294,7 @@ def apply_number_gates(rows: list[dict[str, Any]], doc_type: str, transcript_v2:
     gates the document's single printed scale and its dual-statement fact.
     """
     if doc_type == "transcript" and transcript_v2:
-        apply_transcript_number_gate(rows)       # Shivam 24 Nov: call numbers need a filing to verify
+        apply_transcript_number_gate(rows)       # Owner 24 Nov: call numbers need a filing to verify
     elif doc_type == "annual_report":
         apply_ar_statement_gate(rows)
         note_fallback, other_entity_hint = _ar_note_context(
@@ -10402,7 +10402,7 @@ Transcript page text (verbatim):
 >>>"""
 
 
-# T-242 v3 (Shivam 24 Nov 17:15): a transcript is read in windows of TRANSCRIPT_WINDOW pages, one hy4 call per window,
+# T-242 v3 (Owner 24 Nov 17:15): a transcript is read in windows of TRANSCRIPT_WINDOW pages, one hy4 call per window,
 # with the call's company, date and quarters in a header.  Blind strict grade on 5 calls (60 rows per method): window
 # statements 25/4/0/1 vs page-by-page 21/7/2/0; numbers 20/3/7/0 vs 18/3/9/0; speaker filled 100% vs 76%.  One reply
 # holds at most 16,000 output tokens, so a whole call (a 40-page call needs ~70k) is read in windows, never in one call.
@@ -10674,7 +10674,7 @@ def reparse_db(con: sqlite3.Connection, store_dbs: Iterable[str | Path], only: A
                                       known_at=meta["known_at"], page_text=text, reply_rows=reply_rows,
                                       doc_owner_symbol=owner, companies=companies, transcript_v2=v2,
                                       analyst_speakers=analyst_list, mgmt_speakers=mgmt_list)
-            apply_number_gates(rows, doc_type, transcript_v2=v2)   # Shivam 24 Nov: a call number needs a filing
+            apply_number_gates(rows, doc_type, transcript_v2=v2)   # Owner 24 Nov: a call number needs a filing
             if doc_pages and any(str(r.get("record_type") or "") == "statement" for r in rows):
                 # T-242: carry the speaker across a page break, resolve a company/first-name/initials label,
                 # and mark a referentless short reply; script-level, no prompt change
@@ -10974,6 +10974,13 @@ def process_window(store_db: str | Path, doc_key: str, own: list[int], context: 
         except Exception:
             owner = ""
     texts = {pg: page_text_of(store_db, doc_key, pg) for pg in list(context) + list(own)}
+    from reality_engine.reader_input_guard import NO_TEXT_STATE, check_text_input
+    if not any(check_text_input(texts[pg])[0] for pg in own):
+        common = {"symbol": meta["symbol"], "owner": owner, "error": "", "image_note": "",
+                  "doc_type": meta["doc_type"], "ocr_text": "", "ocr_read": False,
+                  "window": f"{own[0]}-{own[-1]}"}
+        return [{**b, **common, "skip": NO_TEXT_STATE, "raw": "", "rows": [], "bad_lines": 0,
+                 "parsed": 0, "seconds": 0.0, "in_tok": 0, "out_tok": 0} for b in base]
     cq = call_quarter(meta["known_at"])
     year_ago, prev_q, fy = quarters_around(cq)
     body = ""
@@ -11124,8 +11131,11 @@ def process_page(store_db: str | Path, doc_key: str, page: int,
                               "owner": owner, "raw": "", "error": "", "rows": [], "bad_lines": 0,
                               "parsed": 0, "seconds": 0.0, "in_tok": 0, "out_tok": 0, "image_note": image_note,
                               "doc_type": meta["doc_type"]}
-    if not image_b64 and not layout.strip():
-        result["skip"] = "no image and no text"
+    from reality_engine.reader_input_guard import NO_TEXT_STATE, check_image_input, check_text_input
+    text_ok, _ = check_text_input(layout)
+    img_ok, _ = check_image_input(base64_str=image_b64) if image_b64 else (False, None)
+    if not img_ok and not text_ok:
+        result["skip"] = NO_TEXT_STATE
         return result
     template = template_for(meta["doc_type"])
     company = ""
@@ -12246,7 +12256,7 @@ def run(store_dbs: list[str], limit: int, workers: int, out: str | Path,
                 for other in futures:
                     other.cancel()
                 break
-            # Shivam 26 Nov 2026: a checkpoint is written for review and the reading goes on
+            # Owner 26 Nov 2026: a checkpoint is written for review and the reading goes on
             if result.get("ocr_text"):
                 con.execute("INSERT OR REPLACE INTO page_ocr VALUES (?,?,?,?,?)",
                             (result["doc_key"], int(result["page"]), result["ocr_text"], OCR_READER, ist_now()))

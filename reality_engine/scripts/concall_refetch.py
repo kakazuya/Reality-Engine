@@ -25,7 +25,7 @@ and by attachment name, measures recall against the pilot's 1,771 old rows and
 classifies a precision sample of PDFs already on disk.  It is report-only until
 ``--fetch`` is passed.  ``--widen --transcript-word``
 fetches only the fresh rows whose headline or attachment name carries the word
-*transcript* (invites, outcomes and schedules are left out; Shivam, 2026-10-28).
+*transcript* (invites, outcomes and schedules are left out; Owner, 2026-10-28).
 
 The dedupe-rescue list is its own run: ``--rescue-file`` takes the JSON array
 of rows (e.g. ``dedupe_rescue_214.json``) and fetches exactly those newsids
@@ -806,7 +806,7 @@ def widen_rows(ann_rows: Sequence[Sequence[Any]]) -> list[Sequence[Any]]:
 def has_transcript_word(headline: Any, attachment: Any = None) -> bool:
     """Does the headline or attachment name carry the word *transcript*?
 
-    Shivam (2026-10-28): of the fresh widened rows, fetch only those that do.
+    Owner (2026-10-28): of the fresh widened rows, fetch only those that do.
     The rest are invites, outcomes and schedules; an audio link is still not a
     transcript however the wider widen filter reads it.
     """

@@ -1,6 +1,6 @@
 """Colab vLLM extraction of numbers from 2010-2020 annual-report texts (T-312, W8 item 4).
 
-Shivam approved the remaining Colab units (about 120 of 199, A100, expiring
+Owner approved the remaining Colab units (about 120 of 199, A100, expiring
 13 Dec 2026) for an open-weight model run over the AR texts produced by
 ``colab/ar_2010_2020_text.ipynb`` (T-308), because the free Muse Ember lanes
 were hitting limits. This module is the laptop-tested mirror of the logic in

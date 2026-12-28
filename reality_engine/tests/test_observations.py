@@ -2687,7 +2687,7 @@ def test_hungerg_free_reader_entry():
 
 
 def test_reading_run_without_reader_refuses(capsys):
-    """T-253 (Shivam 5 Dec): hy4-flash-free is paid and no free reader has passed for page reading, so a reading
+    """T-253 (Owner 5 Dec): hy4-flash-free is paid and no free reader has passed for page reading, so a reading
     run with no --reader refuses before touching any store or the network."""
     import pytest
     with pytest.raises(SystemExit) as exc:

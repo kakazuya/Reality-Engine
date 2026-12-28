@@ -1,4 +1,4 @@
-"""Run ledger (Shivam, 11 Nov 2026): one place that records every run of every model, so that when progress stalls
+"""Run ledger (Owner, 11 Nov 2026): one place that records every run of every model, so that when progress stalls
 we can see where it went wrong instead of guessing.
 
 What is recorded, per run: who ran (model, host, ticket), when and for how long, every tool call by tool, how many

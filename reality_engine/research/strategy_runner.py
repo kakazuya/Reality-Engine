@@ -53,7 +53,7 @@ SNAPSHOT_GLOB = "truth_*.duckdb"
 DEFAULT_SNAPSHOT_DIRS: Tuple[Path, ...] = (
     Path("D:/RealityEngine/rebuild_2026-12"),
     REPO_ROOT / "reality_engine" / "data" / "snapshots",
-    Path("C:/Users/warri/Downloads/Info_Diffusion_Model/reality_engine/data/snapshots"),
+    Path("C:/Users/user1/Downloads/Info_Diffusion_Model/reality_engine/data/snapshots"),
 )
 DEFAULT_PANEL = Path("D:/RealityEngine/rebuild_2026-12/panel_2026-12-11/forward_panel.parquet")
 DEFAULT_REG30 = Path("D:/RealityEngine/rebuild_2026-12/panel_2026-12-11/bse_reg30_vetoes.parquet")

@@ -185,7 +185,7 @@ class TestConceptWordsReachTheStores(unittest.TestCase):
         self.assertEqual(name, "acquisition")
         self.assertIn("announcement", doc_types)
         title = {"doc_type": "deck", "quote": "Investor Presentation – May 2026"}
-        body = {"doc_type": "deck", "quote": "Inorganic Growth – Acquired Shivam Petrochem"}
+        body = {"doc_type": "deck", "quote": "Inorganic Growth – Acquired Owner Petrochem"}
         self.assertEqual(evidence._concept_hits(str(title["quote"]), terms), 0)
         self.assertGreater(evidence._concept_hits(str(body["quote"]), terms), 0)
         preferred = evidence._prefer_doc_type([title, dict(body, doc_type="announcement")],

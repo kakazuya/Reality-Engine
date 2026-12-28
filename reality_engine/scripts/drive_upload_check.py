@@ -1,4 +1,4 @@
-"""Which local PDFs / decks are not on Google Drive yet (2026-10-19, after the power cut stopped Shivam's browser upload).
+"""Which local PDFs / decks are not on Google Drive yet (2026-10-19, after the power cut stopped Owner's browser upload).
 
 Lists Drive folder InfoDiffusion_archive (id DRIVE_FOLDER, the 17-Oct one; a second folder with the same name holds
 db_backups) through the read-only rclone remote 'gdrive_ro' (setup_gdrive_readonly.py), then compares every local file
@@ -23,17 +23,17 @@ import shutil
 import subprocess
 from pathlib import Path
 
-RCLONE = r"C:\Users\warri\AppData\Local\Microsoft\WinGet\Packages\Rclone.Rclone_Microsoft.Winget.Source_8wekyb3d8bbwe\rclone-v1.75.1-windows-amd64\rclone.exe"
+RCLONE = r"C:\Users\user1\AppData\Local\Microsoft\WinGet\Packages\Rclone.Rclone_Microsoft.Winget.Source_8wekyb3d8bbwe\rclone-v1.75.1-windows-amd64\rclone.exe"
 # 17-Oct InfoDiffusion_archive (browser uploads) and 19-Oct one created by rclone (run_pdf_upload.cmd uploads there:
 # pdfs/, decks/, D_pdfs/; db_backups/ is skipped)
 DRIVE_FOLDERS = ["1aSQEfkMMGmpEpDDq7tI9MH7kmNJNemTH", "1A3MOQnFsYw27Vk4DVmypfdIHR9ERydHB"]
 OUT = Path(__file__).resolve().parents[1] / "data" / "drive_upload_check"
 PREFIXES = ("InfoDiffusion_to_upload/", "InfoDiffusion_remaining/")
 AREAS = [  # label, area, local root, remaining-links folder
-    ("to_upload_pdfs", "pdfs", r"C:\Users\warri\Downloads\InfoDiffusion_to_upload\pdfs",
-     r"C:\Users\warri\Downloads\InfoDiffusion_remaining\pdfs"),
-    ("to_upload_decks", "decks", r"C:\Users\warri\Downloads\InfoDiffusion_to_upload\decks",
-     r"C:\Users\warri\Downloads\InfoDiffusion_remaining\decks"),
+    ("to_upload_pdfs", "pdfs", r"C:\Users\user1\Downloads\InfoDiffusion_to_upload\pdfs",
+     r"C:\Users\user1\Downloads\InfoDiffusion_remaining\pdfs"),
+    ("to_upload_decks", "decks", r"C:\Users\user1\Downloads\InfoDiffusion_to_upload\decks",
+     r"C:\Users\user1\Downloads\InfoDiffusion_remaining\decks"),
     ("D_RealityEngine_pdfs", "pdfs", r"D:\RealityEngine\pdfs", r"D:\RealityEngine\remaining_pdfs"),
 ]
 

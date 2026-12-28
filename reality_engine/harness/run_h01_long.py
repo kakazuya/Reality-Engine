@@ -19,7 +19,7 @@ from .benchmark import B5Path
 from .book import run_book
 from .cards.h01_pead import TIMINGS
 from .data import ROOT, Snapshot
-from .ledger import previous_tests, append_variants, append_run_note
+from .ledger import previous_tests, append_legacy_refused as append_variants, append_run_note
 from .run_h01 import Evaluator, clean, summarize_arrays, coverage, code_provenance, progress
 from .stats import bh_fdr, student_p
 

@@ -148,7 +148,7 @@ _LIVE_ABS_ROOTS = (
     Path(r"D:\RealityEngine"),
     Path(r"C:\RealityEngine"),
     Path(r"C:\RealityEngine_D"),
-    Path(r"C:\Users\warri\Downloads\Info_Diffusion_Model\reality_engine\data"),
+    Path(r"C:\Users\user1\Downloads\Info_Diffusion_Model\reality_engine\data"),
 )
 _ISOLATION_NOTE: str | None = None
 _IMPORT_SCRATCH: Path | None = None

@@ -1,4 +1,4 @@
-"""Family-wise multiple-testing report for the W3 factor loop (Shivam, 9 Dec ruling, OBJECTIVE section 7 item 5).
+"""Family-wise multiple-testing report for the W3 factor loop (Owner, 9 Dec ruling, OBJECTIVE section 7 item 5).
 
 Families = information sources (insider, forecast, growth/PEAD, value, momentum, quality, flows/ownership,
 size/vol controls, events, combinations); baselines (random books) are excluded. Within a family the best

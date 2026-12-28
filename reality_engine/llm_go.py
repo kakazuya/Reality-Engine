@@ -1,6 +1,6 @@
-"""One place for OpenCode Go credentials and request headers (T-234, Shivam 4 Dec 2026; T-253, 5 Dec 2026).
+"""One place for OpenCode Go credentials and request headers (T-234, Owner 4 Dec 2026; T-253, 5 Dec 2026).
 
-Shivam 5 Dec: the Go keys rotate monthly, so every OpenCode Go call uses whichever key answers now. The two names are
+Owner 5 Dec: the Go keys rotate monthly, so every OpenCode Go call uses whichever key answers now. The two names are
 ``OPENCODE_GO_API_KEY_2`` and ``OPENCODE_GO_API_KEY`` (tried in that order when nothing is known yet). The process
 remembers which NAME answered (never a key value) for ``KEY_MEMORY_SECONDS``; a name refused with HTTP 401/403 is
 skipped for the same time, and ``go_post`` retries such a refusal once with the other key. Nothing is written to disk.

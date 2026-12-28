@@ -1,4 +1,4 @@
-"""T-242: settle hy4 UNVERIFIED number rows with headless Claude Sonnet medium on Wolf's quota (Shivam 24 Nov 20:00).
+"""T-242: settle hy4 UNVERIFIED number rows with headless Claude Sonnet medium on Wolf's quota (Owner 24 Nov 20:00).
 
     python -m reality_engine.scripts.sonnet_settle --db D:/RealityEngine/hy4_out/pilot_decks_entity.db \
         --stores-root C:/RealityEngine/tg_build/universe_fy27 --out D:/RealityEngine/t242/sonnet_settle/pilot_decks
@@ -30,7 +30,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO))
 from reality_engine.v2 import observations as obs  # noqa: E402
 
-CFG = os.environ.get("SONNET_SETTLE_CONFIG", r"C:\Users\warri\.claude-neo")   # Eagle: C:\Users\warri\.claude
+CFG = os.environ.get("SONNET_SETTLE_CONFIG", r"C:\Users\user1\.claude-neo")   # Eagle: C:\Users\user1\.claude
 LIMIT_5H = 75
 LIMIT_7D = 95
 STALE_S = 300

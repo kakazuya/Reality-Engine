@@ -115,12 +115,12 @@ data resolve:
   "mcpServers": {
     "data-gather": {
       "type": "stdio",
-      "command": "C:/Users/warri/AppData/Local/Programs/Python/Python314/python.exe",
+      "command": "C:/Users/user1/AppData/Local/Programs/Python/Python314/python.exe",
       "args": [
-        "C:/Users/warri/Downloads/Info_Diffusion_Model/plugins/data-gather/server/server.py"
+        "C:/Users/user1/Downloads/Info_Diffusion_Model/plugins/data-gather/server/server.py"
       ],
       "env": {
-        "REALITY_DATA_ROOT": "C:/Users/warri/Downloads/Info_Diffusion_Model/reality_engine/data",
+        "REALITY_DATA_ROOT": "C:/Users/user1/Downloads/Info_Diffusion_Model/reality_engine/data",
         "REALITY_RAW_ROOT": "D:/RealityEngine/raw",
         "PYTHONUTF8": "1"
       }

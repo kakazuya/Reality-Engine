@@ -1,6 +1,6 @@
 """Companies named in Telegram topics (Financially Free community), with point-in-time post times (2026-10-18).
 
-Shivam: read 2026 concalls only for companies covered in the Telegram feed (PEAD 683 + Big Orders 7). Big Orders posts
+Owner: read 2026 concalls only for companies covered in the Telegram feed (PEAD 683 + Big Orders 7). Big Orders posts
 are image cards (daily 'Orderbook Recap' lists, single-order cards), so this downloads each post's image (read-only on
 Telegram, copy of the session), OCRs it with RapidOCR (DirectML), stores media_file_path + ocr_extracted_text on
 telegram_posts, and resolves companies by: Chart/Screener button symbol; OCR'd NSE symbol or BSE code; OCR'd company-name
@@ -73,6 +73,8 @@ def main():
         got = asyncio.run(download(topics))
         print(f"images on disk: {len(got)}")
     from reality_engine.processing.ocr_engine import FinancialOCREngine
+    from reality_engine.scripts import gpu_route
+    gpu_route.wait_local("telegram-image-ocr", "no Colab runner for Telegram image OCR yet")
     ocr = FinancialOCREngine()
     by_sym, by_bse, by_name = {}, {}, {}
     for isin, nse, bse, name in db.execute("SELECT isin, nse_symbol, bse_code, company_name FROM master_companies"):

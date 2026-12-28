@@ -54,6 +54,9 @@ except ModuleNotFoundError:  # a script launch may not have the checkout root on
     sys.path.append(str(ROOT))
     from reality_engine.db.readonly import QueryTimeout, connect_ro
 
+from reality_engine.db.dated_identity import ISIN, filing_history, windows
+from reality_engine.db.publication import RESULT_STAMP, published_by
+
 READ_TIMEOUT_S = 30.0
 
 DB_FILES: dict[str, Path] = {
@@ -571,13 +574,55 @@ def _merge_match(base: dict[str, Any], match_type: str, score: int) -> dict[str,
     }
 
 
-def resolve(query: str) -> dict[str, Any]:
+def _dated_match(query: str, day: dt.date, start: dt.date | None,
+                 dates: list[dt.date] | None) -> dict[str, Any]:
+    def read(sql, params):
+        cols, rows = _run_duck(sql, params)
+        return [dict(zip(cols, row)) for row in rows]
+
+    try:
+        hits = windows(read, query, day.isoformat(), start=start.isoformat() if start else None,
+                       dates=[d.isoformat() for d in dates] if dates else None)
+    except DataError:
+        raise
+    except Exception as exc:
+        raise DataError("unproven_identity", f"Cannot verify symbol_isin_history for {query!r} "
+                        f"on {day} ({type(exc).__name__})") from exc
+    if not hits:
+        raise DataError("unproven_identity", f"No unique symbol_isin_history mapping for "
+                        f"{query!r} through {day}. Check the date or split the range.")
+    isin = hits[0]["isin"]
+    try:
+        rows = _identity_rows("isin = ?", [isin])
+    except Exception:  # Optional label. History alone proves the identifier.
+        rows = []
+    names = {row["name"] for row in rows if row.get("name")}
+    by_exchange = {r["exchange"]: r["symbol"] for r in hits}
+    return {
+        "isin": isin, "name": names.pop() if len(names) == 1 else "",
+        "nse_symbol": by_exchange.get("NSE", ""), "bse_code": by_exchange.get("BSE", ""),
+        "bse_symbol": "", "aliases": sorted(set(by_exchange.values())),
+        "isin_history": hits, "isin_changed": False, "as_of": day.isoformat(),
+        "match_type": "isin" if ISIN.fullmatch(query.upper()) else "symbol",
+        "score": 100, "kind": "equity",
+    }
+
+
+def resolve(query: str, as_of: str | dt.date | None = None, *,
+            start: dt.date | None = None, dates: list[dt.date] | None = None) -> dict[str, Any]:
     """Symbol, company name or ISIN -> company identity, ISIN-history aware."""
     q = (query or "").strip()
     if not q:
         raise DataError("bad_query", "resolve() needs a symbol, company name or ISIN")
     if len(q) > 200:
         raise DataError("bad_query", "query is longer than 200 characters")
+    if as_of is not None:
+        day = _parse_date(as_of, "as_of")
+        if day is None:
+            raise DataError("bad_date", "as_of requires a date")
+        hit = _dated_match(q, day, start, dates)
+        return {"query": q, "as_of": day.isoformat(), "count": 1, "ambiguous": False,
+                "matches": [hit], "provenance": provenance(DUCK_KEY, ["symbol_isin_history", "security_master"])}
     matches: dict[str, dict[str, Any]] = {}
 
     def add(base: dict[str, Any], match_type: str, score: int) -> None:
@@ -651,8 +696,9 @@ def resolve(query: str) -> dict[str, Any]:
     }
 
 
-def resolve_one(query: str) -> dict[str, Any]:
-    result = resolve(query)
+def resolve_one(query: str, as_of: str | dt.date | None = None, *,
+                start: dt.date | None = None, dates: list[dt.date] | None = None) -> dict[str, Any]:
+    result = resolve(query, as_of, start=start, dates=dates)
     if not result["matches"]:
         raise DataError("not_found", f"no listed company matches {query!r}")
     return result["matches"][0]
@@ -661,6 +707,22 @@ def resolve_one(query: str) -> dict[str, Any]:
 def _identity_isins(identity: dict[str, Any]) -> list[str]:
     vals = [identity.get("isin")] + [h.get("isin") for h in identity.get("isin_history", [])]
     return [str(v) for v in dict.fromkeys(vals) if v and not _synthetic_isin(str(v))]
+
+
+def _filing_history(identity: dict[str, Any]) -> dict[str, str]:
+    def read(sql, params):
+        return _run_duck(sql, params)[1]
+    # Cache on the private copy for this one lookup, never across snapshots.
+    if "_filing_history" not in identity:
+        identity["_filing_history"] = filing_history(read, identity["isin"])
+    return identity["_filing_history"]
+
+
+def _filing_isins(identity: dict[str, Any]) -> list[str]:
+    """Storage keys only. Keep dated resolution, prices and delivery single-ISIN."""
+    if not identity.get("as_of"):
+        return _identity_isins(identity)
+    return list(dict.fromkeys([identity["isin"], *_filing_history(identity)]))
 
 
 def _identity_symbols(identity: dict[str, Any], query: str = "") -> list[str]:
@@ -688,30 +750,16 @@ def _parse_date(value: str | dt.date | None, field: str) -> dt.date | None:
         raise DataError("bad_date", f"{field} must be YYYY-MM-DD, got {value!r}")
 
 
-def _price_table(table: str, isins: list[str], symbols: list[str], start: dt.date, end: dt.date, limit: int):
-    isin_clause, isin_params = _in_clause(isins)
-    sym_clause, sym_params = _in_clause(symbols)
-    where = []
-    params: list[Any] = []
-    if isins:
-        where.append(f"isin IN {isin_clause}")
-        params.extend(isin_params)
-    if symbols:
-        where.append(f"upper(symbol) IN {sym_clause}")
-        params.extend(sym_params)
-    if not where:
-        return [], []
+def _price_table(table: str, isin: str, start: dt.date, end: dt.date, limit: int):
     cols, rows = _run_duck(
-        f"SELECT * FROM {table} WHERE ({' OR '.join(where)}) AND date >= ? AND date <= ? "
-        "ORDER BY date LIMIT ?",
-        [*params, start, end, limit + 1],
+        f"SELECT * FROM {table} WHERE isin = ? AND date >= ? AND date <= ? ORDER BY date LIMIT ?",
+        [isin, start, end, limit + 1],
     )
     return cols, [dict(zip(cols, row)) for row in rows]
 
 
 def price(symbol: str, start: str, end: str | None = None, adjusted: bool = False) -> dict[str, Any]:
     """OHLCV, delivery quantity/percent and traded value for one date range."""
-    identity = resolve_one(symbol)
     start_d = _parse_date(start, "start")
     end_d = _parse_date(end, "end") if end else start_d
     if start_d is None or end_d is None:
@@ -721,13 +769,12 @@ def price(symbol: str, start: str, end: str | None = None, adjusted: bool = Fals
     if (end_d - start_d).days > 3660:
         raise DataError("bad_range", "date range is longer than 10 years; narrow it")
 
-    isins = _identity_isins(identity)
-    symbols = _identity_symbols(identity, symbol)
+    identity = resolve_one(symbol, end_d, start=start_d)
     chosen_table = ""
     rows: list[dict[str, Any]] = []
     for table, exchange in (("px_nse_adj", "NSE"), ("px_bse_adj", "BSE"),
                             ("px_nse", "NSE"), ("px_bse", "BSE")):
-        _, candidate = _price_table(table, isins, symbols, start_d, end_d, 5000)
+        _, candidate = _price_table(table, identity["isin"], start_d, end_d, 5000)
         if candidate:
             chosen_table, rows = table, candidate
             break
@@ -775,7 +822,7 @@ def price(symbol: str, start: str, end: str | None = None, adjusted: bool = Fals
         "close_used": "adj_close" if adjusted else "close",
         "rows": out_rows,
         "summary": summary,
-        "provenance": provenance(DUCK_KEY, [chosen_table or "px_nse_adj", "px_bse_adj"],
+        "provenance": provenance(DUCK_KEY, [chosen_table or "px_nse_adj", "px_bse_adj", "symbol_isin_history"],
                                  exchange=exchange, price_isin_history=identity["isin_history"]),
     }
 
@@ -822,7 +869,7 @@ def _period_clause(period: str | None, columns: Sequence[str]) -> tuple[str, lis
 def _ar_where(identity: dict[str, Any], kind: str | None, period: str | None,
               quarantine_ids: set[int], by_symbol: bool = False,
               doc_ids: Sequence[int] | None = None) -> tuple[str, list[Any], str]:
-    isins = _identity_isins(identity)
+    isins = _filing_isins(identity)
     symbols = _identity_symbols(identity)
     if doc_ids is not None:
         # Indexed by ar_facts_doc(doc_id, piece); the only always-safe owner
@@ -933,7 +980,7 @@ def _ar_symbol_doc_ids(identity: dict[str, Any], as_of: str | None = None) -> li
     sql = f"SELECT doc_id FROM ar_docs WHERE upper(symbol) IN {clause}"
     args: list[Any] = list(params)
     if as_of:
-        sql += " AND COALESCE(filed_at,'') <> '' AND substr(filed_at,1,10) <= ?"
+        sql += " AND " + published_by("filed_at")
         args.append(str(as_of)[:10])
     try:
         return [int(r["doc_id"]) for r in _run_sqlite("ar_facts", sql, args, timeout=10.0)]
@@ -945,8 +992,7 @@ def _ar_pit(as_of: str | None) -> tuple[str, list[Any]]:
     """SQL point-in-time guard on the AR row's own filing date."""
     if not as_of:
         return "", []
-    return (" AND substr(COALESCE(filed_at,''),1,10) <> ''"
-            " AND substr(filed_at,1,10) <= ?"), [str(as_of)[:10]]
+    return " AND " + published_by("filed_at"), [str(as_of)[:10]]
 
 
 def _facts_ar(identity: dict[str, Any], kind: str | None, period: str | None,
@@ -965,7 +1011,7 @@ def _facts_ar(identity: dict[str, Any], kind: str | None, period: str | None,
     pit, pit_params = _ar_pit(as_of)
     rows = _run_sqlite("ar_facts", select + f"WHERE {where}{pit} " + order,
                        [*params, *pit_params, limit])
-    if not rows:
+    if not rows and not as_of:
         # Old ISINs / rows whose isin column is blank: go through ar_docs so the
         # fact fetch stays on ar_facts_doc(doc_id, piece).  Previously this used
         # `upper(symbol) IN (...)`, a 32M-row scan (15.5 s on a miss).
@@ -996,7 +1042,7 @@ def _facts_results(identity: dict[str, Any], kind: str | None, period: str | Non
                    limit: int, as_of: str | None = None) -> list[dict[str, Any]]:
     if kind in ("ar", "deck", "concall"):
         return []
-    isins = _identity_isins(identity)
+    isins = _filing_isins(identity)
     clause, params = _in_clause(isins)
     where = [f"fi.isin IN {clause}"]
     if period:
@@ -1006,12 +1052,11 @@ def _facts_results(identity: dict[str, Any], kind: str | None, period: str | Non
             where.append("f.period_end BETWEEN ? AND ?")
             params.extend([f"{year - 1}-04-01", f"{year}-03-31"])
     if as_of:
-        where.append("COALESCE(f.dissem_ts, f.broadcast_ts, f.filing_ts) <> ''"
-                     " AND substr(COALESCE(f.dissem_ts, f.broadcast_ts, f.filing_ts),1,10) <= ?")
+        where.append(published_by(RESULT_STAMP))
         params.append(str(as_of)[:10])
     sql = (
         "SELECT f.file, f.symbol, f.period_start, f.period_end, f.fy_start, f.consolidated, "
-        "f.audited, f.xbrl_url, COALESCE(f.dissem_ts, f.broadcast_ts, f.filing_ts) AS known_at_src, fi.isin "
+        f"f.audited, f.xbrl_url, {RESULT_STAMP} AS known_at_src, fi.isin "
         "FROM filings f JOIN filings_isin fi ON fi.file = f.file "
         f"WHERE {' AND '.join(where)} ORDER BY f.period_end DESC LIMIT 25"
     )
@@ -1082,11 +1127,11 @@ def _facts_deck(identity: dict[str, Any], kind: str | None, period: str | None,
                 limit: int, as_of: str | None = None) -> list[dict[str, Any]]:
     if kind in ("ar", "results", "concall"):
         return []
-    isins = _identity_isins(identity)
+    isins = _filing_isins(identity)
     clause, params = _in_clause(isins)
     where = [f"s.isin IN {clause}"]
     if as_of:
-        where.append("COALESCE(s.known_at,'') <> '' AND substr(s.known_at,1,10) <= ?")
+        where.append(published_by("s.known_at"))
         params.append(str(as_of)[:10])
     if kind == "segments":
         where.append("(lower(f.metric) LIKE '%share%' OR lower(f.metric) LIKE '%mix%' OR lower(f.metric) LIKE '%segment%')")
@@ -1138,11 +1183,11 @@ def _facts_concall(identity: dict[str, Any], kind: str | None, period: str | Non
                    limit: int, as_of: str | None = None) -> list[dict[str, Any]]:
     if kind in ("ar", "results", "deck"):
         return []
-    isins = _identity_isins(identity)
+    isins = _filing_isins(identity)
     clause, params = _in_clause(isins)
     where = [f"i.isin IN {clause}"]
     if as_of:
-        where.append("COALESCE(d.filed_at,'') <> '' AND substr(d.filed_at,1,10) <= ?")
+        where.append(published_by("d.filed_at"))
         params.append(str(as_of)[:10])
     if kind == "guidance":
         where.append("(lower(i.list_name) LIKE '%guid%' OR lower(i.list_name) LIKE '%management%' "
@@ -1206,13 +1251,13 @@ def facts(symbol: str, kind: str | None = None, period: str | None = None, limit
     carry its own filing timestamp on or before that day.  Rows with no such
     timestamp are dropped rather than guessed at.
     """
-    identity = resolve_one(symbol)
+    identity = dict(resolve_one(symbol, as_of))
     canonical = _normalise_kind(kind)
     try:
         limit = max(1, min(int(limit), 500))
     except (TypeError, ValueError):
         raise DataError("bad_limit", "limit must be an integer between 1 and 500")
-    as_of = str(as_of)[:10] if as_of else None
+    as_of = _parse_date(as_of, "as_of").isoformat() if as_of else None
     sources = SOURCE_FOR_KIND.get(canonical, ("ar", "results", "deck", "concall"))
     collected: list[dict[str, Any]] = []
     per_source_limit = max(40, min(200, limit * 2))
@@ -1247,7 +1292,7 @@ def facts(symbol: str, kind: str | None = None, period: str | None = None, limit
     if as_of:
         ranked_guard = []
         for fact in collected:
-            stamp = str(fact.get("known_at") or fact.get("date") or "")[:10]
+            stamp = str(fact.get("known_at") or "")[:10]
             if stamp and stamp <= as_of:
                 ranked_guard.append(fact)
         collected = ranked_guard

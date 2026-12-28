@@ -20,7 +20,7 @@ Fails loudly (non-zero exit, nothing written) when a draft id is missing
 from both batches, appears in both batches, a batch id is not in the draft,
 a field is missing, a decision is unknown, or a merge target does not exist.
 
-Outputs in --out-dir: rules.jsonl, proposed_retirements.md, NEEDS_SHIVAM.md,
+Outputs in --out-dir: rules.jsonl, proposed_retirements.md, NEEDS_OWNER.md,
 curation_2026-12-11_notes.md, and RULINGS_GENERATED.md (the
 render_rulings.py view of rules.jsonl; tasks/RULINGS.md is never touched).
 """
@@ -162,9 +162,9 @@ def proposed_retirements_md(rows: list[dict]) -> str:
         "",
         "Neon proposed retiring these rules. Nothing here is retired: every row",
         "is still `status: live` in `rules.jsonl` (with `retire_proposed: true`)",
-        "until Shivam marks it ok. Reason is Neon's `why_incident` text.",
+        "until Owner marks it ok. Reason is Neon's `why_incident` text.",
         "",
-        "| id | rule | Neon's reason | Shivam: ok / keep |",
+        "| id | rule | Neon's reason | Owner: ok / keep |",
         "|---|---|---|---|",
     ]
     for row in proposed:
@@ -175,27 +175,27 @@ def proposed_retirements_md(rows: list[dict]) -> str:
     return "\n".join(lines) + "\n"
 
 
-def needs_shivam_rows(rows: list[dict]) -> list[dict]:
+def needs_owner_rows(rows: list[dict]) -> list[dict]:
     return sorted(
-        (r for r in rows if "NEEDS_SHIVAM" in (r.get("why_incident") or "")),
+        (r for r in rows if "NEEDS_OWNER" in (r.get("why_incident") or "")),
         key=lambda r: r["id"],
     )
 
 
-def needs_shivam_md(rows: list[dict]) -> str:
-    flagged = needs_shivam_rows(rows)
+def needs_owner_md(rows: list[dict]) -> str:
+    flagged = needs_owner_rows(rows)
     lines = [
-        "# NEEDS_SHIVAM questions (T-321 step 5c)",
+        "# NEEDS_OWNER questions (T-321 step 5c)",
         "",
         f"{len(flagged)} numbered questions, one per row whose `why_incident`",
-        "contains NEEDS_SHIVAM (the text is kept as Neon wrote it in",
-        "`rules.jsonl`). Shivam: answer inline or in the ticket thread;",
+        "contains NEEDS_OWNER (the text is kept as Neon wrote it in",
+        "`rules.jsonl`). Owner: answer inline or in the ticket thread;",
         "nothing here blocks the curated store.",
         "",
     ]
     for number, row in enumerate(flagged, 1):
         why = row.get("why_incident") or ""
-        question = why[why.find("NEEDS_SHIVAM"):].strip() if "NEEDS_SHIVAM" in why else why
+        question = why[why.find("NEEDS_OWNER"):].strip() if "NEEDS_OWNER" in why else why
         lines.append(
             f"{number}. **[{row['id']}]** {_one_line(row.get('rule', ''))} — {_one_line(question)}"
         )
@@ -238,7 +238,7 @@ def write_outputs(rows: list[dict], out_dir: Path, notes1_text: str, notes2_text
     (out_dir / "proposed_retirements.md").write_text(
         proposed_retirements_md(rows), encoding="utf-8"
     )
-    (out_dir / "NEEDS_SHIVAM.md").write_text(needs_shivam_md(rows), encoding="utf-8")
+    (out_dir / "NEEDS_OWNER.md").write_text(needs_owner_md(rows), encoding="utf-8")
     (out_dir / "curation_2026-12-11_notes.md").write_text(
         curation_notes_md(notes1_text, notes2_text), encoding="utf-8"
     )
@@ -282,7 +282,7 @@ def main(argv=None) -> int:
         "retired": sum(1 for r in rows if r.get("status") == "retired"),
         "retire_proposed": sum(1 for r in rows if r.get("retire_proposed")),
         "core": sum(1 for r in rows if r.get("core") is True),
-        "NEEDS_SHIVAM": len(needs_shivam_rows(rows)),
+        "NEEDS_OWNER": len(needs_owner_rows(rows)),
     }
     print(f"built rules.jsonl: {len(rows)} rows " + " ".join(f"{k}={v}" for k, v in counts.items()))
     return 0

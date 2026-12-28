@@ -33,13 +33,13 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 AS_OF = "2026-10-19"
 BATCH = 5
 FIX_UNIT_MAX = 10
-MAX_ATTEMPTS = 2  # Haiku attempts before tier 2 (Shivam, 2 Nov: twice in a row, then Sonnet)
+MAX_ATTEMPTS = 2  # Haiku attempts before tier 2 (Owner, 2 Nov: twice in a row, then Sonnet)
 MAX_LIMITED_REPLIES = 8  # usage-limit replies in a row in one unit (either tier) before the run pauses (T-048, 2 Nov)
 MAX_ROUNDS = 5
 BUDGET_USD = 15.0
 FIXED_REGRESSION = 10
 LOG = "logs/loop.log"
-APPROVED_BY = "Shivam, 2 Nov: full permissions inside the T-048 sandbox"
+APPROVED_BY = "Owner, 2 Nov: full permissions inside the T-048 sandbox"
 
 # Fix instructions by gap type; {db} and {symbol} are the active company's database and symbol.
 FIX_INSTRUCTIONS = {
@@ -504,7 +504,7 @@ def run_unit(unit: Unit, accept, sandbox: Path, conn, logfile: Path | None, *, r
             "rows": {}, "unit": current, "escalated": True, "escalated_qids": escalated}
 
 
-# Sessions at once (Shivam, 2 Nov: run in parallel).  Answer units only read the company database, so 4 run together;
+# Sessions at once (Owner, 2 Nov: run in parallel).  Answer units only read the company database, so 4 run together;
 # fix units write doc_text, and run one at a time so each ledger row's added rows are its own.
 PARALLEL = {"answer": 4, "reanswer": 4, "fix": 1}
 

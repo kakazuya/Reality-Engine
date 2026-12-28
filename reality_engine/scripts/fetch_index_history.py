@@ -1,4 +1,4 @@
-"""Dated Nifty index constituent-change notices (Shivam decision 6, 2026-10-27). Raw fetch only.
+"""Dated Nifty index constituent-change notices (Owner decision 6, 2026-10-27). Raw fetch only.
 
 Sources (niftyindices.com):
   notices  ``https://www.niftyindices.com/media`` lists every press release 1998 -> today (one

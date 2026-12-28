@@ -354,7 +354,13 @@ class InputBook:
         self._series: dict[str, list[Reading]] = {}
         for atom, binding in self.bindings.items():
             try:
-                self._series[atom] = store.rows(binding, isin, dims)
+                self._series[atom] = []
+                for row in store.rows(binding, isin, dims):
+                    try:
+                        _day10(row.known_at)
+                    except ValueError:
+                        continue
+                    self._series[atom].append(row)
             except FormulaRefusal as exc:
                 exc.refusal = Refusal(exc.refusal.code, self.formula, exc.refusal.message,
                                       exc.refusal.atoms, as_of, isin)

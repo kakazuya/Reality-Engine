@@ -1,4 +1,4 @@
-"""Shivam's standing-rules sheet (8 Nov 2026): ``D:\\RealityEngine\\reports\\standing_rules.xlsx`` and ``.html``.
+"""Owner's standing-rules sheet (8 Nov 2026): ``D:\\RealityEngine\\reports\\standing_rules.xlsx`` and ``.html``.
 
 Every ruling in ``tasks/RULINGS.md`` (parsed by ``project_context.sections``), and for each one HOW it reaches every
 session and worker:
@@ -31,7 +31,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 OUT_DIR = Path(os.environ.get("REALITY_REPORTS_DIR", r"D:\RealityEngine\reports"))
-MEMORY_DIRS = [Path(os.environ.get("USERPROFILE", "")) / d / "projects" / "C--Users-warri-Downloads-Info-Diffusion-Model" / "memory"
+MEMORY_DIRS = [Path(os.environ.get("USERPROFILE", "")) / d / "projects" / "C--Users-user1-Downloads-Info-Diffusion-Model" / "memory"
                for d in (".claude", ".claude-neo")]
 CODE_GATES = {
     "doc_gate": "pre-commit `reality_engine/scripts/doc_gate.py`: refuses a main commit/merge without docs, and start files over their size",
@@ -48,7 +48,7 @@ CODE_GATES = {
 CODE_EXTRA = [
     (r"off-peak", "dsh-worker `start_worker` refuses a DeepSeek start in peak hours"),
     (r"ticket first", "`.claude/settings.json` denies hand edits of tasks/TASKS.md; only `task_board` writes it"),
-    (r"Shivam_Private", "`.claude/settings.json` denies Read of D:/Shivam_Private/**"),
+    (r"Owner_Private", "`.claude/settings.json` denies Read of D:/Owner_Private/**"),
     (r"Push without", "dsh-worker `push` refuses without confirm=true"),
     (r"Every worker start names `permission`", "dsh-worker `start_worker` refuses a start without the seven brief fields"),
 ]
@@ -68,7 +68,7 @@ MECHANISMS = [
 ]
 STOP = set("the a an and or of to in on for is are be by with from it its at as this that not no only any every each "
            "his her their our we you they them before after then than when one two all per via into over under more "
-           "most must never always shivam nov oct claude".split())
+           "most must never always owner nov oct claude".split())
 
 
 def _words(text: str) -> set[str]:

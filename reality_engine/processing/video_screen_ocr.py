@@ -568,7 +568,7 @@ def find_tool(name: str, bin_dir: str | None = None):
         folders.append(Path(bin_dir))
     if os.environ.get("FFMPEG_BIN_DIR"):
         folders.append(Path(os.environ["FFMPEG_BIN_DIR"]))
-    folders.append(Path(r"C:\Users\warri\AppData\Local\Microsoft\WinGet\Packages"
+    folders.append(Path(r"C:\Users\user1\AppData\Local\Microsoft\WinGet\Packages"
                         r"\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe"
                         r"\ffmpeg-9.0.2-full_build\bin"))
     for folder in folders:
@@ -1276,7 +1276,7 @@ def main(argv=None):
     parser.add_argument("--drive-dir", type=Path,
                         default=Path(r"D:\RealityEngine\raw\user_research"))
     parser.add_argument("--companies-db", type=Path, default=Path(
-        r"C:\Users\warri\Downloads\Info_Diffusion_Model\reality_engine\data\equity_intelligence.db"))
+        r"C:\Users\user1\Downloads\Info_Diffusion_Model\reality_engine\data\equity_intelligence.db"))
     args = parser.parse_args(argv)
 
     if args.video:

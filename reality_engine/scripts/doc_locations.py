@@ -1,4 +1,4 @@
-"""Where every held document is: local disk, the Drive archive, or nowhere (Shivam, 7 Nov 2026).
+"""Where every held document is: local disk, the Drive archive, or nowhere (Owner, 7 Nov 2026).
 
 Reads the ``corporate_documents`` rows of the main store and a full listing of the Drive archive
 (``rclone lsjson -R --files-only --hash`` of each document folder, saved as ``listing_<folder>.json`` in

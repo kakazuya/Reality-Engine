@@ -2,7 +2,7 @@
 
 Reads the page vectors ``reality_engine.pilot3.embed_test embed`` wrote (``<model>_text.npy`` + ``.index.json``,
 rows already L2-normalised) from ``REALITY_PILOT3_EMBED_DIR`` (default: ``embed/`` next to the store).  The pool is
-the question's company only, pages known by ``as_of`` (``COALESCE(page.known_at, doc.known_at)``), optionally one
+the question's company only, pages known by ``as_of`` (``later of page.known_at and doc.known_at``), optionally one
 document type and a filing window; pages without a vector are counted and reported, never guessed.
 
 The query vector is paid (DeepInfra, Nemotron 8B): it is computed only with ``REALITY_DATA_ALLOW_PAID_EMBED=1`` and
@@ -160,12 +160,12 @@ def semantic(symbol: str, query: str, as_of: str | None = None, limit: int = 8, 
         raise DataError("bad_query", "query needs text")
     if model not in MODELS:
         raise DataError("bad_model", f"model must be one of {sorted(MODELS)}")
-    sym = p3.resolve_symbol(symbol)
+    sym = p3.resolve_symbol(symbol, as_of)
     cap, start = p3._window(limit, offset, 8)
     width = max(200, min(int(chars or PAGE_CHARS), MAX_PAGE_CHARS))
     day = p3._day(as_of, "as_of")
     where, args = ["p.symbol=?"], [sym]
-    extra, eargs = p3._asof(as_of, "COALESCE(p.known_at, d.known_at)")
+    extra, eargs = p3._asof(as_of, p3.PAGE_KNOWN)
     dtype = p3._DOC_TYPES.get(doc_type.strip().lower(), doc_type.strip().lower()) if doc_type else None
     if dtype:
         where.append("d.doc_type=?")
@@ -176,7 +176,7 @@ def semantic(symbol: str, query: str, as_of: str | None = None, limit: int = 8, 
             where.append(f"substr(COALESCE(d.filing_date, d.known_at, ''),1,10) {op} ?")
             args.append(date)
     pool = p3._q("SELECT p.doc_key, p.page, d.doc_type, d.title, d.filing_date, "
-                 "COALESCE(p.known_at, d.known_at) known FROM doc_page p JOIN doc d ON d.doc_key=p.doc_key "
+                 f"{p3.PAGE_KNOWN} known FROM doc_page p JOIN doc d ON d.doc_key=p.doc_key "
                  f"WHERE {' AND '.join(where)}{extra}", (*args, *eargs))
     matrix, rows = _vectors(model)
     covered = [(rows[(r["doc_key"], int(r["page"]))], r) for r in pool if (r["doc_key"], int(r["page"])) in rows]

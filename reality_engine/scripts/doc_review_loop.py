@@ -10,7 +10,7 @@ and a whole-file deletion is only proposed in the CSV.  Work stays on the review
     python reality_engine/scripts/doc_review_loop.py --root <worktree> --dry-run
     python reality_engine/scripts/doc_review_loop.py --root <worktree> --archive --log <file>
 
-``--archive`` reviews only ``tasks/archive/``, read-only: Shivam lifted its read rule for T-045
+``--archive`` reviews only ``tasks/archive/``, read-only: Owner lifted its read rule for T-045
 on 2 Nov.  The rule is lifted in the review worktree only, and put back when the run ends.
 """
 from __future__ import annotations
@@ -51,7 +51,7 @@ PROGRESS = "tasks/handoff/DOC_REVIEW_PROGRESS.csv"
 FIELDS = ["file", "lines", "lines_read", "outcome", "reason", "commit"]
 DOC_SUFFIXES = (".md", ".txt", ".rst")
 
-# Never sent to the model: Shivam's rulings and records, or a read rule he has not lifted.
+# Never sent to the model: Owner's rulings and records, or a read rule he has not lifted.
 PROTECTED = re.compile(
     r"^(tasks/RULINGS\.md|tasks/TASKS(_DONE)?\.md|tasks/STATE\.md|AGENTS\.md|tasks/master_bank/|tasks/pilot60/pilot_bank"
     r"|tasks/pilot60/PILOT_BANK|tasks/archive/|tasks/handoff/DOC_REVIEW|tasks/QUESTION_BANK_|tasks/reddit_mining/QUESTION_BANK_)"
@@ -59,7 +59,7 @@ PROTECTED = re.compile(
 ARCHIVE = re.compile(r"^tasks/archive/")
 ARCHIVE_RULE = "Read(tasks/archive/**)"
 SETTINGS = ".claude/settings.json"
-# Annual-report text extracts, not documentation: deleting the folder is Shivam's call.
+# Annual-report text extracts, not documentation: deleting the folder is Owner's call.
 GENERATED = re.compile(r"^tasks/ar_study/text/")
 
 PROMPT = """You are reviewing project documentation for staleness. Task T-045. Work only on the listed files.
@@ -74,7 +74,7 @@ Do not change:
 - A measured result or the only record of a result: grade, score, count, benchmark. Dated reports keep their numbers; only a stale surrounding claim may go.
 - A number about data you cannot check from this repository. Leave it.
 - Anything outside the listed files, or any line outside the given range.
-- Never read D:\\Shivam_Private or any key, and never copy a key into a file.
+- Never read D:\\Owner_Private or any key, and never copy a key into a file.
 
 If the whole file is stale, do not delete it: report outcome "delete-proposed". If it is generated data and not documentation, stop reading it and report "pending-generated".
 
@@ -96,7 +96,7 @@ Read every listed line yourself, with exactly the offset and limit given. Then d
 - delete-proposed: it is superseded, holds no result recorded nowhere else, and nothing outside `tasks/archive/` names it.
 Before proposing a delete, Grep for the file's name across the repository and cite what you found.
 You run in a worktree with no gitignored files, and `.tmp/` and the dsh runtime folder are hidden from you: never write that a file is gone.
-Never read D:\\Shivam_Private or any key.
+Never read D:\\Owner_Private or any key.
 
 Files:
 {files}
@@ -204,7 +204,7 @@ def settle_unsent(root: Path, rows: list[dict], archive: bool = False) -> int:
         if is_protected(name, archive):
             outcome, reason = "skipped-protected", "Not sent to the model: ruling, record or blocked folder"
         elif GENERATED.match(name):
-            outcome, reason = "pending-generated", "Annual-report text extract, not read; deleting is Shivam's call"
+            outcome, reason = "pending-generated", "Annual-report text extract, not read; deleting is Owner's call"
         else:
             continue
         count = line_count(root / name)

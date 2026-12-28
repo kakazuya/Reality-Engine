@@ -1,20 +1,20 @@
-"""T-241 (Shivam, 24 Nov 2026): maker-checker-verifier gate for bulk model reading (hy4 observations).
+"""T-241 (Owner, 24 Nov 2026): maker-checker-verifier gate for bulk model reading (hy4 observations).
 
 maker = the reader model; checker = the row_checks script layer; verifier = an independent hand read.
 
 1. Before a run of more than ``PILOT_PAGES`` pages, every doc type read needs a gate entry for the CURRENT reader
    fingerprint (sha256 of the prompt template + reader id): either ``verdict: pass`` from a reviewer who is not the
-   prompt's author, or an ``override`` by Shivam with a reason.  Changing the prompt changes the fingerprint, so an
+   prompt's author, or an ``override`` by Owner with a reason.  Changing the prompt changes the fingerprint, so an
    old pass no longer counts (rule 3: new instructions go through the same gate).
 2. During a run, each ``CHECKPOINT_PAGES`` pages read into an output DB (counted in its ``page_read`` ledger) write
    a seeded sample of ``SAMPLE_ROWS`` rows to ``<out>.audit/ckpt_NNNN.jsonl``.  A later run on that DB refuses to
    start while any checkpoint has no grade file or a failed one (only with REALITY_READ_GATE_STRICT=1 since
-   Shivam's 26 Nov ruling: reading never stops; a graded sample over 10% W+J loads that output unverified).
+   Owner's 26 Nov ruling: reading never stops; a graded sample over 10% W+J loads that output unverified).
 3. Coverage: ``python -m reality_engine.v2.read_gate status --out <db>`` prints the ledger counts; job_watch's hy4
    entry flags a stall when they stop growing.
 
 Gate entries live in ``reality_engine/v2/read_gates.json`` (tracked in git, so every pass and override is on
-record).  CLI: ``status``, ``record`` (a reviewer's verdict), ``override`` (Shivam only), ``grade`` (a checkpoint).
+record).  CLI: ``status``, ``record`` (a reviewer's verdict), ``override`` (Owner only), ``grade`` (a checkpoint).
 """
 from __future__ import annotations
 
@@ -78,7 +78,7 @@ def allowed(doc_type: str, fp: str, entries: list[dict[str, Any]], out: str | Pa
             continue
         if e.get("verdict") == "pass" and e.get("reviewer") and e.get("reviewer") != e.get("author"):
             ok = e
-        elif e.get("verdict") == "override" and str(e.get("by") or "").lower() == "shivam" and e.get("reason") \
+        elif e.get("verdict") == "override" and str(e.get("by") or "").lower() == "owner" and e.get("reason") \
                 and e.get("quote"):
             if not e.get("scope") or str(e["scope"]) == Path(str(out)).stem:   # a scope names ONE output DB
                 ok = e
@@ -91,7 +91,7 @@ def audit_dir(out: str | Path) -> Path:
     return Path(f"{out}.audit")
 
 
-GRADE_EVERY = 5      # Shivam 27 Nov 2026: a steady output is graded every 5th checkpoint (every 10,000 pages)
+GRADE_EVERY = 5      # Owner 27 Nov 2026: a steady output is graded every 5th checkpoint (every 10,000 pages)
 STEADY_PASSES = 2    # steady = its last 2 graded checkpoints both passed; any fail -> every checkpoint again
 
 
@@ -100,7 +100,7 @@ def _ckpt_index(path: Path) -> int:
 
 
 def grade_needed(out: str | Path, k: int) -> bool:
-    """Does checkpoint ``k`` of ``out`` need a grade?  Shivam 27 Nov 2026 ("ok"): types that keep passing are graded
+    """Does checkpoint ``k`` of ``out`` need a grade?  Owner 27 Nov 2026 ("ok"): types that keep passing are graded
     every GRADE_EVERY-th checkpoint; a failing or just-fixed output (any fail among its last STEADY_PASSES grades
     before ``k``, or fewer grades than that) is graded at every checkpoint.  Skipped samples stay on disk for
     surprise audits; the row checks still run on every row."""
@@ -134,7 +134,7 @@ def pending_checkpoints(out: str | Path) -> list[str]:
     return bad
 
 
-CORRUPT_SHARE = 0.10   # Shivam 26 Nov 2026: block only when more than 10% of the data is corrupt
+CORRUPT_SHARE = 0.10   # Owner 26 Nov 2026: block only when more than 10% of the data is corrupt
 
 
 def latest_grade_share(out: str | Path) -> float | None:
@@ -158,7 +158,7 @@ def verified_allowed(out: str | Path) -> bool:
 
 
 def check(doc_types: list[str], pages: int, out: str | Path, gate_file: Path | None = None) -> None:
-    """Shivam 26 Nov 2026: reading is never blocked by a missing or failed grade ("don't block the readings; block
+    """Owner 26 Nov 2026: reading is never blocked by a missing or failed grade ("don't block the readings; block
     only when more than 10% of the database is corrupt").  Grades now decide what loads as verified (see
     ``verified_allowed``); this only prints what is pending so reviewers can grade it.  The old blocking behaviour
     runs only with REALITY_READ_GATE_STRICT=1."""
@@ -182,7 +182,7 @@ def check(doc_types: list[str], pages: int, out: str | Path, gate_file: Path | N
         if allowed(doc_type, fp, entries, out) is None:
             raise GateError(f"no passing independent audit for doc type {doc_type!r} at reader fingerprint {fp}; "
                             f"a bulk run of {pages} pages needs one (hand-read >= {SAMPLE_ROWS} seeded rows, "
-                            f"then read_gate record), or Shivam's override")
+                            f"then read_gate record), or Owner's override")
 
 
 def _ledger_count(out: str | Path) -> int:
@@ -253,7 +253,7 @@ def main(argv: list[str] | None = None) -> int:
     ov.add_argument("--doc-type", required=True)
     ov.add_argument("--by", required=True)
     ov.add_argument("--reason", required=True)
-    ov.add_argument("--quote", required=True, help="Shivam's own words and the time he gave them (for audit)")
+    ov.add_argument("--quote", required=True, help="Owner's own words and the time he gave them (for audit)")
     ov.add_argument("--scope", default="", help="only output DBs whose path contains this text")
     gr = sub.add_parser("grade")
     gr.add_argument("--ckpt", required=True)
@@ -288,8 +288,8 @@ def main(argv: list[str] | None = None) -> int:
                         "reviewer": a.reviewer, "author": a.author, "rows": a.rows, "evidence": a.evidence,
                         "note": a.note, "at": _now()})
     elif a.cmd == "override":
-        if a.by.strip().lower() != "shivam":
-            print("REFUSED: only Shivam overrides the gate", file=sys.stderr)
+        if a.by.strip().lower() != "owner":
+            print("REFUSED: only Owner overrides the gate", file=sys.stderr)
             return 2
         entries.append({"doc_type": a.doc_type, "fingerprint": fingerprint(a.doc_type), "verdict": "override",
                         "by": a.by, "reason": a.reason, "quote": a.quote, "scope": a.scope,

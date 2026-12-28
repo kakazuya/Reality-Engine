@@ -20,7 +20,7 @@ sys.path.insert(0, str(REPO / "tasks" / "answer_bench"))
 from reality_engine.query.v4 import execute, run  # noqa: E402
 import grade_v2  # noqa: E402
 
-ISIN = "INE0TEST01"
+ISIN = "INE0TEST0101"
 
 
 @pytest.fixture()
@@ -79,7 +79,10 @@ def store() -> run.Stores:
                     "2026-10-30T19:00:00", "2026-10-31"))
     second.commit()
     second.close()
-    return run.Stores(root)
+    with sqlite3.connect(root / "market.db") as market:
+        market.execute("CREATE TABLE symbol_isin_history(exchange, symbol, isin, first_date, last_date)")
+        market.execute("INSERT INTO symbol_isin_history VALUES ('NSE','TESTCO',?,'2020-01-01','2026-12-31')", (ISIN,))
+    return run.Stores(root, market=root / "market.db")
 
 
 @pytest.fixture()
@@ -152,13 +155,14 @@ def test_estimate_reads_the_second_store(store):
 
 
 # --- entity resolution -----------------------------------------------------
-def test_resolver_reads_symbol_name_and_prefix(resolver):
+def test_resolver_rejects_unproven_prefix(store, resolver):
     ask = type("Ask", (), {"entities": [type("E", (), {"isin": None, "symbol": "TEST",
                                                        "level": "stock",
                                                        "how": "caps"})()],
                            "question": "TESTCO revenue"})()
-    isin, found, how = resolver.resolve(ask)
-    assert (isin, how) == (ISIN, "symbol-prefix")
+    ask.as_of = "2026-10-31"
+    isin, found, how = resolver.resolve(ask, store)
+    assert isin is None and not found and "no unique" in how
     assert resolver.by_text("what did Test Co Limited say") == [ISIN]
 
 
@@ -211,7 +215,7 @@ def test_case_entity_outside_the_pilot_is_a_typed_nid(store, resolver):
                         "entities": [{"isin": "INE0OTHER1", "symbol": "OTHER"}]},
                        store, resolver)
     assert row["entity"] is None and row["case_answered"] is False
-    assert "not one of the 1 pilot ISIN" in row["entity_how"]
+    assert "no unique pilot ISIN for OTHER" in row["entity_how"]
     assert all(result["answer_type"] == "not_in_data" for result in row["results"])
 
 

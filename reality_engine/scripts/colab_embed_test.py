@@ -1,4 +1,4 @@
-"""Colab side of the embedding retrieval test (2026-10-19, Shivam: is Qwen3-Embedding-8B worth it vs gemini-embedding-001).
+"""Colab side of the embedding retrieval test (2026-10-19, Owner: is Qwen3-Embedding-8B worth it vs gemini-embedding-001).
 
 Runs INSIDE a Colab GPU runtime (L4 / A100: the 8B in bf16 needs ~16 GB). Inputs are the same files as
 embed_model_test.py (data/embed_test/corpus.json, questions.json), placed in the runtime's working directory.

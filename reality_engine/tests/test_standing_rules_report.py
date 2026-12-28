@@ -1,4 +1,4 @@
-"""Shivam (8 Nov): a standing-rules sheet lists every ruling and how it is enforced."""
+"""Owner (8 Nov): a standing-rules sheet lists every ruling and how it is enforced."""
 import sys
 from pathlib import Path
 

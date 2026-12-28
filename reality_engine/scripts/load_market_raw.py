@@ -233,7 +233,7 @@ def inum(v):
 def ddmmyyyy(s: str) -> str:
     """'02-JAN-2019' / '02-01-2019' / '02012019' -> '2019-01-02'."""
     s = s.strip()
-    for fmt in ("%d-%b-%Y", "%d-%m-%Y", "%d%m%Y", "%d-%b-%Y %H:%M", "%d-%B-%Y"):
+    for fmt in ("%d-%b-%Y", "%d-%m-%Y", "%d/%m/%Y", "%d%m%Y", "%d-%b-%Y %H:%M", "%d-%B-%Y"):
         try:
             return datetime.strptime(s, fmt).strftime("%Y-%m-%d")
         except ValueError:
@@ -585,11 +585,11 @@ def load_corpact(conn, dry_run):
     cols = ["isin", "symbol", "company_name", "subject", "action_type", "ex_date", "rec_date",
             "bc_start_date", "bc_end_date", "nd_start_date", "nd_end_date", "broadcast_date",
             "face_value", "series", "industry", "source"]
-    loaded = {f for (f,) in conn.execute("SELECT file FROM mkt_load_log WHERE source='nse_corpact'")}
+    loaded = set(conn.execute("SELECT source, file FROM mkt_load_log WHERE source IN ('nse_corpact', 'nse_corpact_sme')"))
     before = conn.execute("SELECT COUNT(*) FROM corporate_actions").fetchone()[0]
     n_files = 0
-    for path in ok_files("nse_corpact", "*.json"):
-        if path.name in loaded:
+    for source, path in [(s, p) for s in ("nse_corpact", "nse_corpact_sme") for p in ok_files(s, "*.json")]:
+        if (source, path.name) in loaded:
             continue
         recs = [CorporateActionsClient._normalize(x) for x in json.loads(path.read_text(encoding="utf-8"))]
         recs = [r for r in recs if r["isin"] and r["symbol"]]
@@ -599,7 +599,7 @@ def load_corpact(conn, dry_run):
                     f"INSERT OR IGNORE INTO corporate_actions ({','.join(cols)}) VALUES ({','.join('?' * len(cols))})",
                     [tuple(r[c] for c in cols) for r in recs])
                 conn.execute("INSERT OR REPLACE INTO mkt_load_log VALUES (?,?,?,?)",
-                             ("nse_corpact", path.name, len(recs), datetime.now().isoformat(timespec="seconds")))
+                             (source, path.name, len(recs), datetime.now().isoformat(timespec="seconds")))
         n_files += 1
     after = conn.execute("SELECT COUNT(*) FROM corporate_actions").fetchone()[0]
     print(f"nse_corpact {{'files': {n_files}, 'new_rows': {after - before}}}", flush=True)

@@ -1,4 +1,4 @@
-"""OS-locked merge gate for ``main`` (T-317, Shivam 11 Dec 2026).
+"""OS-locked merge gate for ``main`` (T-317, Owner 11 Dec 2026).
 
 On 10 Dec 2026 two orchestrators committed to ``main`` at the same time and one
 ``git add`` swallowed the other's staged merge. From now on every commit/merge to

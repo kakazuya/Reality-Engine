@@ -1,0 +1,452 @@
+{
+  "version": 1,
+  "max_age_seconds": 3600,
+  "owner_hold": ["codex", "openai_api"],
+  "owner_resets": {"claudeAgent": "2026-12-23T21:55:00+00:00", "antigravity": "2026-12-24T22:45:00+00:00", "antigravity_sv": "2026-12-24T22:45:00+00:00", "codex": "2026-12-26T22:40:00+00:00"},
+  "buffer_pct": 3,
+  "expiry_horizon_hours": 24,
+  "starter": {
+    "floor_pct": 20,
+    "short_hours": 5,
+    "long_hours": 168
+  },
+  "roles": {
+    "planning": [
+      "opus56",
+      "opus56_high",
+      "neon"
+    ],
+    "complex_solo": [
+      "astra",
+      "astra_medium"
+    ],
+    "implementation": [
+      "sonnet56",
+      "helium",
+      "helium_sv",
+      "hydrogen",
+      "hydrogen_sv",
+      "deepseek",
+      "ember",
+      "neo_opus55_medium",
+      "neo_opus55_high",
+      "hy41"
+    ],
+    "review": [
+      "gemini_decision2",
+      "sonnet56",
+      "helium",
+      "helium_sv",
+      "hydrogen_sv",
+      "hydrogen",
+      "astra_medium",
+      "astra",
+      "neo_opus55_medium",
+      "neo_opus55_high",
+      "neo_sonnet55_medium",
+      "neo_sonnet55_high"
+    ],
+    "routine_research": [
+      "ember",
+      "helium_sv",
+      "hydrogen_sv",
+      "sonnet56"
+    ],
+    "test": [
+      "sonnet56",
+      "helium_sv",
+      "hydrogen_sv",
+      "ember",
+      "astra_medium",
+      "astra",
+      "neo_opus55_medium",
+      "neo_opus55_high",
+      "neo_sonnet55_medium",
+      "neo_sonnet55_high"
+    ]
+  },
+  "targets": {
+    "opus56": {
+      "target": {
+        "providerInstanceId": "claudeAgent",
+        "model": "claude-opus-5-6",
+        "options": {
+          "effort": "medium"
+        }
+      },
+      "subscription_only": true,
+      "costs": {
+        "claudeAgent/five_hour": 5,
+        "claudeAgent/seven_day": 1
+      }
+    },
+    "sonnet56": {
+      "target": {
+        "providerInstanceId": "claudeAgent",
+        "model": "claude-sonnet-5-6",
+        "options": {
+          "effort": "medium"
+        }
+      },
+      "subscription_only": true,
+      "costs": {
+        "claudeAgent/five_hour": 5,
+        "claudeAgent/seven_day": 1
+      }
+    },
+    "gemini_decision2": {
+      "target": {
+        "providerInstanceId": "opencode",
+        "model": "opencode-go/gemini-decision-2",
+        "options": {
+          "variant": "t3:default"
+        }
+      },
+      "subscription_only": true,
+      "costs": {
+        "opencode/go_rolling": 5,
+        "opencode/go_weekly": 1,
+        "opencode/go_monthly": 1
+      }
+    },
+    "astra": {
+      "target": {
+        "providerInstanceId": "codex",
+        "model": "gpt-6.3-astra",
+        "options": {
+          "reasoningEffort": "high"
+        }
+      },
+      "subscription_only": true,
+      "costs": {
+        "codex/primary": 1
+      }
+    },
+    "sonnet": {
+      "target": {
+        "providerInstanceId": "claudeAgent",
+        "model": "claude-sonnet-5-5",
+        "options": {
+          "effort": "medium"
+        }
+      },
+      "subscription_only": true,
+      "costs": {
+        "claudeAgent/five_hour": 5,
+        "claudeAgent/seven_day": 1
+      }
+    },
+    "ember": {
+      "target": {
+        "providerInstanceId": "muse",
+        "model": "muse-ember-1.1",
+        "options": {
+          "reasoningEffort": "high"
+        }
+      },
+      "subscription_only": true,
+      "costs": {
+        "muse/session": 5,
+        "muse/weekly": 1
+      }
+    },
+    "helium": {
+      "expiry_windows": [
+        "gemini-weekly"
+      ],
+      "target": {
+        "providerInstanceId": "antigravity",
+        "model": "gemini-helium",
+        "options": {
+          "thought_level": "high"
+        }
+      },
+      "subscription_only": true,
+      "costs": {
+        "antigravity/gemini-5h": 5,
+        "antigravity/gemini-weekly": 1
+      },
+      "unrelated": {
+        "gemini-helium": [
+          "3p-5h",
+          "3p-weekly"
+        ]
+      },
+      "effort_suffix": true
+    },
+    "helium_sv": {
+      "expiry_windows": [
+        "gemini-weekly"
+      ],
+      "target": {
+        "providerInstanceId": "antigravity_sv",
+        "model": "gemini-helium",
+        "options": {
+          "thought_level": "high"
+        }
+      },
+      "subscription_only": true,
+      "costs": {
+        "antigravity_sv/gemini-5h": 5,
+        "antigravity_sv/gemini-weekly": 1
+      },
+      "effort_suffix": true
+    },
+    "opus56_high": {
+      "target": {
+        "providerInstanceId": "claudeAgent",
+        "model": "claude-opus-5-6",
+        "options": {
+          "effort": "high"
+        }
+      },
+      "subscription_only": true,
+      "costs": {
+        "claudeAgent/five_hour": 5,
+        "claudeAgent/seven_day": 1
+      }
+    },
+    "neon": {
+      "expiry_windows": [
+        "gemini-weekly"
+      ],
+      "target": {
+        "providerInstanceId": "antigravity",
+        "model": "gemini-4-neon",
+        "options": {
+          "thought_level": "xhigh"
+        }
+      },
+      "subscription_only": true,
+      "costs": {
+        "antigravity/gemini-5h": 10,
+        "antigravity/gemini-weekly": 3
+      },
+      "unrelated": {
+        "gemini-4-neon": [
+          "3p-5h",
+          "3p-weekly"
+        ]
+      },
+      "effort_suffix": true
+    },
+    "astra_medium": {
+      "target": {
+        "providerInstanceId": "codex",
+        "model": "gpt-6.3-astra",
+        "options": {
+          "reasoningEffort": "medium"
+        }
+      },
+      "subscription_only": true,
+      "costs": {
+        "codex/primary": 1
+      }
+    },
+    "hydrogen": {
+      "expiry_windows": [
+        "gemini-weekly"
+      ],
+      "target": {
+        "providerInstanceId": "antigravity",
+        "model": "gemini-4-hydrogen",
+        "options": {
+          "thought_level": "high"
+        }
+      },
+      "subscription_only": true,
+      "costs": {
+        "antigravity/gemini-5h": 5,
+        "antigravity/gemini-weekly": 1
+      },
+      "unrelated": {
+        "gemini-4-hydrogen": [
+          "3p-5h",
+          "3p-weekly"
+        ]
+      },
+      "effort_suffix": true
+    },
+    "hydrogen_sv": {
+      "expiry_windows": [
+        "gemini-weekly"
+      ],
+      "target": {
+        "providerInstanceId": "antigravity_sv",
+        "model": "gemini-4-hydrogen",
+        "options": {
+          "thought_level": "high"
+        }
+      },
+      "subscription_only": true,
+      "costs": {
+        "antigravity_sv/gemini-5h": 5,
+        "antigravity_sv/gemini-weekly": 1
+      },
+      "effort_suffix": true
+    },
+    "hy41": {
+      "target": {
+        "providerInstanceId": "opencode",
+        "model": "opencode-go/hy4-flash",
+        "options": {
+          "variant": "high"
+        }
+      },
+      "subscription_only": true,
+      "costs": {
+        "opencode/go_rolling": 5,
+        "opencode/go_weekly": 1,
+        "opencode/go_monthly": 1
+      }
+    },
+    "deepseek": {
+      "target": {
+        "providerInstanceId": "opencode",
+        "model": "opencode-go/deepseek-v4.1-flash",
+        "options": {
+          "variant": "max"
+        }
+      },
+      "subscription_only": true,
+      "costs": {
+        "opencode/go_rolling": 5,
+        "opencode/go_weekly": 1,
+        "opencode/go_monthly": 1
+      }
+    },
+    "neo_opus55_medium": {
+      "target": {
+        "providerInstanceId": "antigravity",
+        "model": "claude-opus-5-5",
+        "options": {
+          "thought_level": "medium"
+        }
+      },
+      "subscription_only": true,
+      "costs": {
+        "antigravity/3p-5h": 100,
+        "antigravity/3p-weekly": 50
+      },
+      "unrelated": {
+        "claude-opus-5-5": [
+          "gemini-5h",
+          "gemini-weekly"
+        ]
+      },
+      "expiry_windows": [
+        "3p-weekly"
+      ]
+    },
+    "neo_opus55_high": {
+      "target": {
+        "providerInstanceId": "antigravity",
+        "model": "claude-opus-5-5",
+        "options": {
+          "thought_level": "high"
+        }
+      },
+      "subscription_only": true,
+      "costs": {
+        "antigravity/3p-5h": 100,
+        "antigravity/3p-weekly": 50
+      },
+      "unrelated": {
+        "claude-opus-5-5": [
+          "gemini-5h",
+          "gemini-weekly"
+        ]
+      },
+      "expiry_windows": [
+        "3p-weekly"
+      ]
+    },
+    "neo_sonnet55_medium": {
+      "target": {
+        "providerInstanceId": "antigravity",
+        "model": "claude-sonnet-5-5",
+        "options": {
+          "thought_level": "medium"
+        }
+      },
+      "subscription_only": true,
+      "costs": {
+        "antigravity/3p-5h": 100,
+        "antigravity/3p-weekly": 50
+      },
+      "unrelated": {
+        "claude-sonnet-5-5": [
+          "gemini-5h",
+          "gemini-weekly"
+        ]
+      },
+      "expiry_windows": [
+        "3p-weekly"
+      ]
+    },
+    "neo_sonnet55_high": {
+      "target": {
+        "providerInstanceId": "antigravity",
+        "model": "claude-sonnet-5-5",
+        "options": {
+          "thought_level": "high"
+        }
+      },
+      "subscription_only": true,
+      "costs": {
+        "antigravity/3p-5h": 100,
+        "antigravity/3p-weekly": 50
+      },
+      "unrelated": {
+        "claude-sonnet-5-5": [
+          "gemini-5h",
+          "gemini-weekly"
+        ]
+      },
+      "expiry_windows": [
+        "3p-weekly"
+      ]
+    }
+  },
+  "allocator": {
+    "plan_units": {
+      "codex": 5,
+      "claudeAgent": 1
+    },
+    "window_hours": {
+      "five_hour": 5,
+      "seven_day": 168,
+      "go_rolling": 5,
+      "go_weekly": 168,
+      "go_monthly": 720,
+      "primary": 168,
+      "session": 5,
+      "weekly": 168,
+      "gemini-5h": 5,
+      "gemini-weekly": 168,
+      "3p-5h": 5,
+      "3p-weekly": 168
+    },
+    "blocked_ist": {
+      "deepseek": {
+        "weekdays": [
+          0,
+          1,
+          2,
+          3,
+          4
+        ],
+        "intervals": [
+          [
+            "06:30",
+            "09:30"
+          ],
+          [
+            "11:30",
+            "15:30"
+          ]
+        ]
+      }
+    }
+  }
+}

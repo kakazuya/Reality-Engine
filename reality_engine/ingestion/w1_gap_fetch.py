@@ -851,10 +851,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--extra-csv", type=Path,
                     default=Path("D:/RealityEngine/t260_v7/company_industry_extra.csv"))
     ap.add_argument("--ei-db", type=Path,
-                    default=Path("C:/Users/warri/Downloads/Info_Diffusion_Model/"
+                    default=Path("C:/Users/user1/Downloads/Info_Diffusion_Model/"
                                  "reality_engine/data/equity_intelligence.db"))
     ap.add_argument("--snapshot", type=Path,
-                    default=Path("C:/Users/warri/Downloads/Info_Diffusion_Model/"
+                    default=Path("C:/Users/user1/Downloads/Info_Diffusion_Model/"
                                  "reality_engine/data/snapshots/truth_2026-12-08.duckdb"))
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--min-interval", type=float, default=2.0)

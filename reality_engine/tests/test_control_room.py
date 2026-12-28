@@ -31,9 +31,9 @@ def test_ledger_row_overrides_pc_limit_and_volumes(tmp_path, monkeypatch):
          "wear_pct": 50, "tb_written": 110.0, "rated_tbw": 220},
         {"at": "2026-12-10T10:00:00", "host": "Perfect_Machine", "device": "volumes",
          "volumes": [{"vol": "C", "size_gb": 804, "free_gb": 241, "free_pct": 30.0}]},
-        {"at": "2026-12-10T10:00:00", "host": "agavaibh", "device": "cdi", "model": "PM9C1b Samsung 512GB",
+        {"at": "2026-12-10T10:00:00", "host": "user5", "device": "cdi", "model": "PM9C1b Samsung 512GB",
          "wear_pct": 0, "tb_written": 2.0, "rated_tbw": 300},
-        {"at": "2026-12-10T10:00:00", "host": "agavaibh", "device": "volumes",
+        {"at": "2026-12-10T10:00:00", "host": "user5", "device": "volumes",
          "volumes": [{"vol": "C", "size_gb": 509, "free_gb": 127, "free_pct": 25.0}]},
     ]
     ledger.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")

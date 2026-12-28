@@ -24,7 +24,8 @@ def tmp_path():
 def test_rulings_come_first_and_are_never_cut():
     text = build()
     first = text.splitlines()[0]
-    assert first.startswith("# Shivam's rulings") or first.startswith("RULINGS.md is "), first
+    assert first.startswith("# Policy in force"), first
+    assert "Never print or copy keys or configs." in text
     rulings = (ROOT / "tasks" / "RULINGS.md").read_text(encoding="utf-8")
     last_heading = re.findall(r"^## .*$", rulings, flags=re.M)[-1]
     assert last_heading in text, "the end of RULINGS.md was cut from the hook"
@@ -37,7 +38,7 @@ def test_over_budget_rulings_still_print_whole_with_one_warning_line(tmp_path, m
     tasks.mkdir()
     bullets = "".join(f"- ruling {n}: " + "x" * 100 + "\n" for n in range(100))
     (tasks / "RULINGS.md").write_text(
-        "# Shivam's rulings\n## Scope\n" + bullets + "## Agreed direction\n- last ruling\n",
+        "# Owner's rulings\n## Scope\n" + bullets + "## Agreed direction\n- last ruling\n",
         encoding="utf-8")
     (tasks / "STATE.md").write_text(
         "# STATE\n## Now\nnow text\n## Next action\nnext text\n", encoding="utf-8")
@@ -88,7 +89,7 @@ def test_broken_tracker_never_costs_the_rulings(monkeypatch):
 
     monkeypatch.setattr(board, "card", boom)
     text = load_context.build()
-    assert "# Shivam's rulings" in text and "task card unavailable" in text
+    assert "# Owner's rulings" in text and "task card unavailable" in text
 
 
 def test_due_ideas_lists_open_ideas_past_their_review_date():
@@ -102,7 +103,7 @@ def test_due_ideas_lists_open_ideas_past_their_review_date():
 
 
 def test_latest_journal_points_to_the_newest_entry():
-    """Shivam, 13 Nov: every session reads the latest journal entry; the hook names it (newest first)."""
+    """Owner, 13 Nov: every session reads the latest journal entry; the hook names it (newest first)."""
     from reality_engine.scripts.load_context import latest_journal
 
     text = ("# Journal\n\n## 2026-11-13 Eagle: second\nCarry forward:\n- b1\n- b2\n\n"
@@ -112,12 +113,60 @@ def test_latest_journal_points_to_the_newest_entry():
     assert latest_journal("no entries") == ""
 
 
+def test_pc_handoff_is_bound_to_project_and_newest_entry(tmp_path, monkeypatch):
+    from reality_engine.scripts import load_context as ctx
+
+    tasks = tmp_path / "tasks"
+    tasks.mkdir()
+    monkeypatch.setattr(ctx, "ROOT", tmp_path.resolve())
+    monkeypatch.setattr(ctx, "PC_ROOT", tmp_path)
+    monkeypatch.chdir(tmp_path)
+    (tasks / "RULINGS.md").write_text("standing rules")
+    (tasks / "JOURNAL.md").write_text("## 2026-12-20 now\nfirst\n## 2026-12-19 stale\nlast")
+    valid = "# STATE\n## Now\nassess\n## Next action\ncheck the candidate"
+    path = tasks / "STATE.md"
+    path.write_text(valid)
+    result = ctx.handoff()
+    assert all(x in result for x in ("assess", "check the candidate", "first"))
+    assert "stale" not in result
+    for bad in (valid + "\n## Now\nextra", "lost work\n" + valid,
+                valid.replace("## Now", "## Now (old)"), valid.replace("check the candidate", "")):
+        path.write_text(bad)
+        with pytest.raises(ValueError):
+            ctx.handoff()
+    path.write_text(valid)
+    monkeypatch.chdir(tasks)
+    with pytest.raises(ValueError, match="working directory"):
+        ctx.handoff()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(ctx, "PC_ROOT", tasks)
+    with pytest.raises(ValueError, match="Expected"):
+        ctx.handoff()
+
+
+def test_due_ideas_cannot_displace_handoff(monkeypatch):
+    from reality_engine.scripts import load_context as ctx
+
+    monkeypatch.setattr(ctx, "due_ideas", lambda _: ["x" * 20000])
+    rendered = ctx.build()
+    assert rendered.startswith("# Policy in force")
+    assert "## Next action" in rendered and len(rendered) <= LIMIT
+
+
+def test_state_pointer_is_an_order_and_hook_stays_under_limit():
+    from reality_engine.scripts.load_context import build, LIMIT
+
+    text = build()
+    assert "READ tasks/STATE.md before acting (hook cap)." in text
+    assert len(text) <= LIMIT
+
+
 def test_wrong_checkout_warns_outside_the_laptop_master_repo():
-    """T-253 (Shivam, 5 Dec): on agavaibh only the laptop-main repo is live; a stale clone must say so first."""
+    """T-253 (Owner, 5 Dec): on user5 only the laptop-main repo is live; a stale clone must say so first."""
     from reality_engine.scripts.load_context import CANONICAL, wrong_checkout
 
-    want = Path(CANONICAL["AGAVAIBH"])
-    assert wrong_checkout(want, "agavaibh") == ""
-    stale = Path(r"C:\Users\agarw\OneDrive\Documents\T3 Info Diffusion\Reality-Engine")
-    assert "WRONG CHECKOUT" in wrong_checkout(stale, "AGAVAIBH")
+    want = Path(CANONICAL["USER5"])
+    assert wrong_checkout(want, "user5") == ""
+    stale = Path(r"C:\Users\user4\OneDrive\Documents\T3 Info Diffusion\Reality-Engine")
+    assert "WRONG CHECKOUT" in wrong_checkout(stale, "USER5")
     assert wrong_checkout(stale, "PERFECT_MACHINE") == ""

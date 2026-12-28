@@ -1,4 +1,4 @@
-"""Crash recovery: bring every job back after a reboot or power cut, with nobody logged in (Shivam 2026-10-19).
+"""Crash recovery: bring every job back after a reboot or power cut, with nobody logged in (Owner 2026-10-19).
 
 Runs from the scheduled task 'RealityEngine-BootRecover' (at startup, S4U = runs without a logon and without a stored
 password; pythonw directly, no wscript: Bitdefender quarantined the wscript/VBS startup launcher as malware on
@@ -7,7 +7,7 @@ password; pythonw directly, no wscript: Bitdefender quarantined the wscript/VBS 
   1 readers at once      watchdog, PDF upload (rclone), Gemma re-embed (GPU duty 0.6; reads the DB only)
   2 smoke check          if Windows logged an unexpected shutdown (event 6008) since this boot, or --check: open
                          every database (SQLite rolls back an unfinished write on open) and read its schema and the
-                         first row of every table; seconds, not the ~1 h a full quick_check took (Shivam 2026-10-20:
+                         first row of every table; seconds, not the ~1 h a full quick_check took (Owner 2026-10-20:
                          full checks after every crash waste too much time; 3 cuts x 6 DBs never found damage)
   3 writers              only if every smoke check is ok: PIB backfill, policy register, shareholding, circuit hits /
                          bands, NSE industry, PIB regional sample, DB backup staging (--pack-only)
@@ -69,7 +69,7 @@ JOBS = [
     ("pdf_upload", "reader", ["cmd.exe", "/c", str(SCRIPTS / "run_pdf_upload.cmd")], ["run_pdf_upload", "1A3MOQnFsYw27"],
      lambda: "rc 0 0 0" in tail(LOGS / "pdf_upload.passes.log", 200).strip().splitlines()[-1:][0]
      if tail(LOGS / "pdf_upload.passes.log", 200).strip() else False),
-    # Gemma re-embed STOPPED 2026-10-20 23:35 (Shivam): the rest (ARs, offer docs) goes to Nemotron on DeepInfra.
+    # Gemma re-embed STOPPED 2026-10-20 23:35 (Owner): the rest (ARs, offer docs) goes to Nemotron on DeepInfra.
     ("reembed", "reader", ["cmd.exe", "/c", str(SCRIPTS / "run_reembed_gemma.cmd")], ["reembed_gemma"], lambda: True),
     ("pib_backfill", "writer", ["cmd.exe", "/c", str(SCRIPTS / "run_pib_backfill.cmd")], ["pib_feed --start 2021"],
      lambda: False),

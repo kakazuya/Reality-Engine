@@ -4,7 +4,7 @@
    "book_id": "W3-0115",
    "label": "V1 CANDIDATE (formal run on engine v3): conviction insider buying (buy value relative to the buyer's prior holding, 3 months, point-in-time insider features T-2",
    "spec": {
-    "hypothesis": "V1 CANDIDATE (formal run on engine v3): conviction insider buying (buy value relative to the buyer's prior holding, 3 months, point-in-time insider features T-276), top 20 equal weight, monthly review, daily NIFTY 500 / 200-day gate to cash, orders staged at 2% of the previous session's traded value over at most 10 sessions (Shivam's 2% rule). Same as W3-0077 plus staged execution. Independent recomputation: +30.2338% / Sharpe 1.6977 / max DD -14.2258% (T-291 checker).",
+    "hypothesis": "V1 CANDIDATE (formal run on engine v3): conviction insider buying (buy value relative to the buyer's prior holding, 3 months, point-in-time insider features T-276), top 20 equal weight, monthly review, daily NIFTY 500 / 200-day gate to cash, orders staged at 2% of the previous session's traded value over at most 10 sessions (Owner's 2% rule). Same as W3-0077 plus staged execution. Independent recomputation: +30.2338% / Sharpe 1.6977 / max DD -14.2258% (T-291 checker).",
     "expected": "Beats all five indices on CAGR, Sharpe and drawdown in learn, check and prove; staged execution costs about 0.1 point of CAGR.",
     "score": [
      [

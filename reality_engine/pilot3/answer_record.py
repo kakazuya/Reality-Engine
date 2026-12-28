@@ -70,7 +70,7 @@ def record(symbol: str, kind: str, argument: str, out_dir: Path | None = None) -
         return 2
     tools = [str(t) for t in (payload.get("tools") or [])]
     if any(t in ("sql", "pilot3_sql") for t in tools) and not str(payload.get("workaround_reason") or "").strip():
-        # Run ledger (Shivam 11 Nov): raw SQL is a workaround; the answer says which typed tool could not give it.
+        # Run ledger (Owner 11 Nov): raw SQL is a workaround; the answer says which typed tool could not give it.
         print("NOT recorded: the answer used raw SQL; add \"workaround_reason\" (what the typed tools could not "
               "return) and, if a data gap caused it, \"gap_class\" and \"gap_note\".", file=sys.stderr)
         return 1

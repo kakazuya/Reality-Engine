@@ -1,4 +1,4 @@
-"""Orchestrator usage report for Shivam's review (asked 10 Dec 2026).
+"""Orchestrator usage report for Owner's review (asked 10 Dec 2026).
 
 Writes a phone-readable HTML report plus a JSON twin to
 ``D:/RealityEngine/reports/<YYYY-MM-DD>_orchestrator_usage.html`` (date in IST)
@@ -48,7 +48,7 @@ W_RE = re.compile(r"^\s*(W\d+(?:\+W\d+)*)\b")
 
 
 def parse_time(text: str) -> dt.datetime:
-    """ISO time to aware UTC. A naive time is read as IST (Shivam's clock)."""
+    """ISO time to aware UTC. A naive time is read as IST (Owner's clock)."""
     t = dt.datetime.fromisoformat(str(text).strip().replace("Z", "+00:00"))
     if t.tzinfo is None:
         t = t.replace(tzinfo=IST)

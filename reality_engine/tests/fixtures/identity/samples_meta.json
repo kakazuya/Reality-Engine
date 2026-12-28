@@ -1,0 +1,24 @@
+{
+  "frozen_at": "2026-12-23T00:41:30",
+  "snapshot": "C:/Users/user1/Downloads/Info_Diffusion_Model/reality_engine/data/snapshots/truth_2026-12-05.duckdb",
+  "selection": "deterministic evenly spread; frozen before builder code was written",
+  "counts": {
+    "renamed": 20,
+    "isin_split": 20,
+    "not_trading": 20,
+    "restated_results": 20
+  },
+  "pool_sizes": {
+    "namechange_2019plus_universe": 254,
+    "isin_split_matched_2019plus": 46,
+    "not_trading_2019_2023_exchange_status": 450
+  },
+  "sha256": {
+    "sample_renamed.csv": "fdc87ee554a414e81cf97d3649ce3af05d6a4407dc47e3d8f18be181daabc29a",
+    "sample_isin_split.csv": "a6fe8a3806823af7a39eae7bba172319be65c5e644535665d70695ae53cff54c",
+    "sample_not_trading.csv": "a8de4bbfc67941d73ea505843fb3428de72e21716af7be08e4376250d1b56229",
+    "sample_restated_results.csv": "27c6eb5c54b0f84f35a80e2e6e3aaf75a482793f011f030786d809a9ac2d1ffe"
+  },
+  "frozen_at_restated": "2026-12-23T00:44:08",
+  "restatement_pool_size": 740
+}

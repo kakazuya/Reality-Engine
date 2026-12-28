@@ -26,7 +26,7 @@ from .cards.h02_combine import (
 )
 from .cards.h02_deals import HORIZONS, load_deals, pit_indices, shuffle_dates_within_stock_year
 from .data import ROOT, Snapshot
-from .ledger import append_run_note, append_variants, previous_tests
+from .ledger import append_run_note, append_legacy_refused as append_variants, previous_tests
 from .run_h01 import clean, summarize_arrays, progress
 from .run_h02 import load_h01_lead
 from .stats import bh_fdr, student_p

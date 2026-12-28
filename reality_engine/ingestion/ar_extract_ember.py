@@ -1,6 +1,6 @@
 """Free Muse Ember bulk-reading path for AR atom extraction (T-313 r2).
 
-Shivam 10 Dec 2026: the Colab unit budget no longer caps page delivery -
+Owner 10 Dec 2026: the Colab unit budget no longer caps page delivery -
 Colab (Qwen) reads what its units cover, free Muse Ember 1.1 reads the
 rest. This module is the Ember half (docs/AR_ATOM_CONTRACT.md):
 
@@ -11,7 +11,7 @@ rest. This module is the Ember half (docs/AR_ATOM_CONTRACT.md):
   pages of Ember-assigned docs through two lanes in rotation order
   Go -> Muse Code, rotating to the next lane only on a free-limit
   error, with ``--workers N`` threads and a per-lane concurrency ceiling.
-  OpenCode Zen (``opencode/...``) lanes are never used (Shivam ruling
+  OpenCode Zen (``opencode/...``) lanes are never used (Owner ruling
   10 Dec 2026, main 9a7c5508: NEVER OpenCode Zen, not even as fallback);
 - the same shard format the loader takes (``write_shard_pair`` from
   ``ar_extract_vllm``), so Ember shards load with ``--shards-dir`` (or as
@@ -110,7 +110,7 @@ class Lane:
 
 
 # Rotation order Go -> Muse Code only. NEVER an OpenCode Zen
-# (opencode/...) lane, not even as a fallback (Shivam ruling 10 Dec
+# (opencode/...) lane, not even as a fallback (Owner ruling 10 Dec
 # 2026, main 9a7c5508; the Zen lane here in r2 was removed in r3).
 LANES = (
     Lane("go", "opencode-go/muse-ember-1.1-free#max", "opencode-go",
@@ -129,7 +129,7 @@ def resolve_lanes(lanes: Iterable[str] | str | None = None) -> tuple[Lane, ...]:
     a comma-separated string is also accepted. Unknown names and any
     OpenCode Zen name (``zen``, ``opencode``, ``opencode/...``) are refused
     with ``ValueError``: a run that knows a lane is down should not pay
-    timeouts on it first, and Zen is never used (Shivam 10 Dec 2026)."""
+    timeouts on it first, and Zen is never used (Owner 10 Dec 2026)."""
     if lanes is None:
         return LANES
     if isinstance(lanes, str):
@@ -144,7 +144,7 @@ def resolve_lanes(lanes: Iterable[str] | str | None = None) -> tuple[Lane, ...]:
         if low == "zen" or low == "opencode" or low.startswith("opencode/"):
             raise ValueError(
                 f"refusing OpenCode Zen lane {name!r}: Zen lanes are never "
-                "used, not even as a fallback (Shivam 10 Dec 2026)")
+                "used, not even as a fallback (Owner 10 Dec 2026)")
         if name not in by_name:
             raise ValueError(f"unknown lane {name!r}; choices: {sorted(by_name)}")
     wanted = set(names)

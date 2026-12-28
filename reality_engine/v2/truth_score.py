@@ -1,4 +1,4 @@
-"""Hand-read truth against reader runs and the position check (Shivam, 11 Nov 2026).
+"""Hand-read truth against reader runs and the position check (Owner, 11 Nov 2026).
 
 A person (or Opus, reading the page image and the text layer together) writes the page's figures in the reader's grid
 format (``reference_pages.GRID_PROMPT``): ``TABLE:`` / ``UNIT:`` / ``COLUMNS:`` and one line per printed row.  A page

@@ -1,12 +1,12 @@
-# Control room page (Shivam 9 Dec 2026, T-267)
+# Control room page (Owner 9 Dec 2026, T-267)
 
-One HTML page that shows where the whole project stands. Shivam reads it on the laptop, the PC and the phone.
+One HTML page that shows where the whole project stands. Owner reads it on the laptop, the PC and the phone.
 
 | Copy | Where | Who reads it |
 |---|---|---|
 | Built file | `reports/control_room/control_room.html` (untracked) | laptop |
 | Drive | `gdrive:InfoDiffusion_archive/control_room/control_room.html` | PC (Drive for desktop), download |
-| Phone | the same Drive file, opened in Chrome (Shivam 9 Dec: the Drive copy is the one he reads, so any model can update it) | phone |
+| Phone | the same Drive file, opened in Chrome (Owner 9 Dec: the Drive copy is the one he reads, so any model can update it) | phone |
 
 The old claude.ai artifact https://claude.ai/artifact/6gxS7knhM81duqYQZ13zPs is no longer refreshed. A daily summary is also posted at 21:00 IST in a new thread named "Summary for the project of <date>" (scheduled task `daily-summary-21h`).
 
@@ -16,7 +16,7 @@ The old claude.ai artifact https://claude.ai/artifact/6gxS7knhM81duqYQZ13zPs is 
 `reality_engine/scripts/control_room_template.html`:
 
 - `tasks/control_room_stages.json`: the stage map (two lines: data build in golden order, strategy research),
-  reading gates per document type, and decisions waiting for Shivam. Hand-kept: change a station in the same commit
+  reading gates per document type, and decisions waiting for Owner. Hand-kept: change a station in the same commit
   as the work that moves it. `checked: false` marks a status taken from docs and not re-measured.
 - `tasks/tickets.jsonl` (ticket board), `.scratch/promotable-trading-strategy/issues/` (map tickets 01-10),
   `tasks/efficiency/worker_reviews.jsonl`, git log (last 7 days, 50 shown).

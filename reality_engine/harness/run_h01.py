@@ -23,7 +23,7 @@ from .cards.h01_pead import VARIANTS, TIMINGS, quarter_back, descriptive_quintil
 from .costs_tax import short_term_net, sale
 from .data import ROOT, Snapshot
 from .execution import next_close_indices
-from .ledger import append_variants, previous_tests, append_run_note
+from .ledger import append_legacy_refused as append_variants, previous_tests, append_run_note
 from .stats import bh_fdr, student_p
 
 OUT = ROOT / 'tasks/backtests'
@@ -143,7 +143,7 @@ class Evaluator:
     def timing_meta(self, stamps, available, timing):
         p = self.panel
         decision = stamps if timing == 'bse_next_open' else available
-        signals, entries = p.signal_indices(decision), p.entry_indices(decision)
+        signals, entries = p.signal_indices(decision, naive_is_ist=True), p.entry_indices(decision, naive_is_ist=True)
         safe_signal = np.clip(signals, 0, len(p.days)-1)
         safe_entry = np.clip(entries, 0, len(p.days)-1)
         cols = np.maximum(self.columns, 0)
@@ -339,7 +339,7 @@ def timing_diagnostics(evaluator, meta):
         for gate in ('financial_gate', 'history_gate', 'qualified'):
             ids = np.flatnonzero(block[gate])
             hours = evaluator.lag[ids].astype('timedelta64[s]').astype(float)/3600
-            original_entries = evaluator.panel.entry_indices(evaluator.original[ids])
+            original_entries = evaluator.panel.entry_indices(evaluator.original[ids], naive_is_ist=True)
             delay = block['entry_indices'][ids]-original_entries
             out[timing][gate] = {
                 'n': len(ids), 'positive_lag_n': int(np.sum(hours > 0)),

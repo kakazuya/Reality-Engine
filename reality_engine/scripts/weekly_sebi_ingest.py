@@ -100,6 +100,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--loop-dir", default=None)
     args = ap.parse_args(argv)
 
+    from reality_engine.scripts import gpu_route
+    gpu_route.wait_local("sebi-filing-ocr", "no Colab runner; OCR fires only inside the weekly filing ingest")
     loop_dir = Path(args.loop_dir) if args.loop_dir else ob.default_loop_dir()
     lock_path = loop_dir / LOCK_NAME
     if not _acquire(lock_path):

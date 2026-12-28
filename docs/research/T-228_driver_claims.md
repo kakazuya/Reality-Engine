@@ -1,6 +1,6 @@
 # T-228 stage 1a/1b/2a/2b/2c: driver-tree claims from management text
 
-Built 20 Nov 2026 by a dsh worker for ticket T-228 (Shivam 20 Nov; review Wolf). Stage 1a-fix 21 Nov after
+Built 20 Nov 2026 by a dsh worker for ticket T-228 (Owner 20 Nov; review Wolf). Stage 1a-fix 21 Nov after
 Wolf's first hand read; round 3 after his second (28 right, 4 wrong, 3 doubtful of 35); **round 4** after his
 third (23 right, 1 wrong, 1 doubtful of 25). **Stage 2a** (21 Nov) widens the sources past the call transcript:
 annual-report MD&A / outlook pages, press releases and exchange announcements, a deterministic announcement

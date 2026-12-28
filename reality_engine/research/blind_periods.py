@@ -1,4 +1,4 @@
-"""Blind periods (Shivam ruling 10 Dec 2026, FACTOR_LOOP.md rule 7).
+"""Blind periods (Owner ruling 10 Dec 2026, FACTOR_LOOP.md rule 7).
 
 Single source of truth imported by ``factor_loop``, ``strategy_check``
 and ``strategy_cleanroom`` (never copied). Bounds are inclusive ISO

@@ -290,7 +290,7 @@ def test_key_envs_prefer_key_2_then_key_1(monkeypatch):
     from reality_engine.scripts import resource_watchdog
     from reality_engine import llm_go
 
-    # T-253 (Shivam 5 Dec): whichever key answers; key 2 is tried first when nothing is known yet
+    # T-253 (Owner 5 Dec): whichever key answers; key 2 is tried first when nothing is known yet
     llm_go.reset_memory()
     assert second_read.KEY_ENVS == ("OPENCODE_GO_API_KEY_2", "OPENCODE_GO_API_KEY")
     assert map_vocab_beam.KEY_ENVS == ("OPENCODE_GO_API_KEY_2", "OPENCODE_GO_API_KEY")

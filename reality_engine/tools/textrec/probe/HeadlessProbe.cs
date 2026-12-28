@@ -1,4 +1,4 @@
-// Windowless evidence probe for the "nothing on the HP screen" rule (Shivam,
+// Windowless evidence probe for the "nothing on the HP screen" rule (Owner,
 // 1 Nov 2026).  Runs inside the interactive session as a GUI-subsystem WinExe:
 // no console, no window, no focus.  Every --sample-ms it records the foreground
 // window (process and title) and every *visible* top-level window owned by

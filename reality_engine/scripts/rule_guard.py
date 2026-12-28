@@ -1,14 +1,14 @@
-"""PreToolUse hook: Shivam's "Never" rulings enforced before a tool runs, not only stated in prompts (T-242, 25 Nov).
+"""PreToolUse hook: Owner's "Never" rulings enforced before a tool runs, not only stated in prompts (T-242, 25 Nov).
 
 Claude Code pipes the pending tool call as JSON on stdin ({"tool_name": ..., "tool_input": {...}}). A breach prints
 the rule to stderr and exits 2, which blocks the call and shows Claude why; anything else exits 0. A guard that
 crashes exits 0 (never blocks work on its own bug) and says so on stderr.
 
 Rules (RULINGS.md "Never" + "Data and machines"):
-  private      D:\\Shivam_Private\\Manual Dumps: never read or send anywhere.
+  private      D:\\Owner_Private\\Manual Dumps: never read or send anywhere.
   telegram     Downloads\\Telegram Desktop (his brother's): never touch.
   secrets      never print or copy keys: no reading credential/auth/.env files, no echo/printenv of *KEY*/*TOKEN*.
-  push         no git push without Shivam's OK (merged main was approved 3 Nov; any other branch is blocked).
+  push         no git push without Owner's OK (merged main was approved 3 Nov; any other branch is blocked).
   paid_model   free models only: a model argument naming a paid route (DeepInfra, Zen MiMo/hy4, Kilo/OpenRouter
                Anthropic/OpenAI/Google paid ids) is blocked unless its id carries ":free"/"-free" and is not in PAID_FREE.
 DB-on-HDD, hy4 double writers, heartbeat and quota stay in ops_gate (Stop hook): they are states, not single calls.
@@ -22,7 +22,7 @@ import json
 import re
 import sys
 
-PRIVATE_RE = re.compile(r"shivam_private[\\/]+manual[ _]dumps", re.I)
+PRIVATE_RE = re.compile(r"owner_private[\\/]+manual[ _]dumps", re.I)
 TELEGRAM_RE = re.compile(r"downloads[\\/]+telegram desktop", re.I)
 SECRET_FILE_RE = re.compile(r"(\.credentials\.json|(^|[\\/])auth\.json|(^|[\\/])\.env(\.|$|\b)|api[_-]?keys?\.(txt|json))", re.I)
 SECRET_PRINT_RE = re.compile(
@@ -36,7 +36,7 @@ REDIRECT_RE = re.compile(r"\s\d?>&?\d?\S*|\s\d?>>?\s*\S+")
 MODEL_ARG_RE = re.compile(r"(?:\s-m\s+|--model[=\s]+|\"model\"\s*:\s*\")(?P<m>[\w./:~@-]+)", re.I)
 PAID_PREFIX_RE = re.compile(r"^(deepinfra/|kilo/~?(anthropic|openai|google|x-ai|moonshotai|deepseek)/|"
                             r"openrouter/(anthropic|openai|google)/|opencode/(claude|gpt|gemini|kimi|muse))", re.I)
-# Ids that say "free" but are billed on Zen (Shivam 25 Nov).
+# Ids that say "free" but are billed on Zen (Owner 25 Nov).
 PAID_FREE = {"opencode/mimo-v2.6-flash-free", "opencode/hy4-flash-free"}
 # Killing by image name takes down every worker, reader, MCP server and loop of BOTH accounts (25 Nov 21:14:
 # a helper's `taskkill /IM python.exe` killed 3 dsh workers, the MCP servers and all uploaders). Kill by PID only.
@@ -51,10 +51,10 @@ SSD_COPY_RE = re.compile(r"(?:^|[;&|(\n])\s*(?:cp|copy|Copy-Item|cpi|robocopy|xc
                          re.I)
 
 RULES = {
-    "private": "D:\\Shivam_Private\\Manual Dumps is never read or sent anywhere (RULINGS: Never).",
+    "private": "D:\\Owner_Private\\Manual Dumps is never read or sent anywhere (RULINGS: Never).",
     "telegram": "Downloads\\Telegram Desktop is his brother's: never touch it (RULINGS: Data and machines).",
     "secrets": "Never print or copy keys or credential files (RULINGS: Never).",
-    "push": "No git push without Shivam's OK; only merged main is pre-approved (3 Nov).",
+    "push": "No git push without Owner's OK; only merged main is pre-approved (3 Nov).",
     "paid_model": "Free models only: this model id is paid (DeepInfra / Zen MiMo or hy4 / paid Kilo-OpenRouter routes).",
     "ssd_write": "SSD wear (docs/SSD_WRITE_PROTOCOL.md): no VACUUM and no local copy of a .db/.duckdb store from the "
                  "shell; scope the work or rename. A deliberate case carries `ssd-ok <reason>` in the command.",
@@ -127,7 +127,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if not hits:
         return 0
-    print("Blocked by Shivam's standing rules (reality_engine/scripts/rule_guard.py):", file=sys.stderr)
+    print("Blocked by Owner's standing rules (reality_engine/scripts/rule_guard.py):", file=sys.stderr)
     for h in hits:
         print(f"  RULE {h}: {RULES[h]}", file=sys.stderr)
     return 2

@@ -13,7 +13,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-MAIN_DATA = Path(r"C:\Users\warri\Downloads\Info_Diffusion_Model\reality_engine\data")
+MAIN_DATA = Path(r"C:\Users\user1\Downloads\Info_Diffusion_Model\reality_engine\data")
 SANDBOX = Path(r"D:\RealityEngine\sandbox")
 PAGES_DB = Path(r"D:\RealityEngine\pilot3\pages.db")
 REAL_DB = MAIN_DATA / "pilot3" / "pilot3.db"

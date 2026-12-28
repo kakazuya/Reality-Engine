@@ -80,8 +80,10 @@ def fact_suspect(concept: str, v: float) -> int:
     return 0
 
 
-def nse_ts(s):
+def nse_ts(s, *, require_time=False):
     """'30-Mar-2024 11:26:16' -> '2024-03-30T11:26:16' (IST, as published); None if blank."""
+    if require_time and ":" not in (s or ""):
+        return None
     for fmt in ("%d-%b-%Y %H:%M:%S", "%d-%b-%Y %H:%M", "%d-%b-%Y"):
         try:
             return datetime.strptime((s or "").strip(), fmt).isoformat()
@@ -115,17 +117,23 @@ def load_index():
             for r in rows:
                 u = r.get("xbrl") or ""
                 if u.endswith(".xml"):
-                    idx[os.path.basename(u)] = {
-                        "xbrl": u, "symbol": r.get("symbol"), "companyName": r.get("cmName") or r.get("smName"),
-                        "period": f"Integrated-{r.get('type_Sub') or 'Original'}", "consolidated": r.get("consolidated"),
-                        "audited": r.get("audited"), "broadCastDate": r.get("broadcast_Date"),
-                        "exchdisstime": r.get("broadcast_Date"), "filingDate": r.get("creation_Date")}
+                    idx[os.path.basename(u)] = integrated_meta(r)
     return idx
 
 
-def parse(path):
-    tree = etree.parse(str(path), etree.XMLParser(recover=True, huge_tree=True))
+def integrated_meta(r):
+    """One 'Integrated Filing' list entry under the old index's field names."""
+    return {"xbrl": r.get("xbrl"), "symbol": r.get("symbol"), "companyName": r.get("cmName") or r.get("smName"),
+            "period": f"Integrated-{r.get('type_Sub') or 'Original'}", "consolidated": r.get("consolidated"),
+            "audited": r.get("audited"), "broadCastDate": r.get("broadcast_Date"),
+            "exchdisstime": r.get("broadcast_Date"), "filingDate": r.get("creation_Date")}
+
+
+def parse(path, *, strict=False):
+    tree = etree.parse(path if hasattr(path, "read") else str(path), etree.XMLParser(recover=not strict, huge_tree=not strict, resolve_entities=False))
     root = tree.getroot()
+    if strict and (root.tag != "{%s}xbrl" % NS["xbrli"] or tree.docinfo.doctype):
+        raise ValueError("expected an XBRL instance without a DTD")
     ctx = {}
     for c in root.findall("xbrli:context", NS):
         if c.find(".//xbrli:scenario", NS) is not None or c.find(".//xbrli:segment", NS) is not None:
@@ -157,13 +165,44 @@ def parse(path):
     return facts, text
 
 
+def filing_row(name, r, source, *, strict=False):
+    """The `filings` row of one XBRL file and its facts; `source` is a path or a binary file object."""
+    try:
+        facts, text = parse(source, strict=strict)
+        first = lambda k: next(iter(text.get(k, {}).values()), None)   # noqa: E731
+        if strict:
+            symbol = text.get("Symbol", {}).get("OneD") or first("Symbol")
+            if symbol and r.get("symbol") and symbol.upper() != r["symbol"].strip().upper():
+                raise ValueError("list and filing symbols disagree")
+            end = text.get("DateOfEndOfReportingPeriod", {}).get("OneD") or first("DateOfEndOfReportingPeriod")
+            datetime.strptime(end, "%Y-%m-%d")
+            if any(f[1] == "OneD" and f[3] and f[3] != end for f in facts):
+                raise ValueError("reporting period and current context disagree")
+        status = "ok" if facts else "no_facts"
+    except Exception as e:   # noqa: BLE001  (truncated/HTML error pages saved as .xml)
+        facts, text, status = [], {}, f"error: {str(e)[:80]}"
+        first = lambda k: None   # noqa: E731
+    row = (name, name.split("_")[0], r.get("xbrl"), r.get("isin") or first("ISIN"), r.get("symbol") or first("Symbol"),
+           first("ScripCode"), r.get("companyName") or first("NameOfTheCompany"), r.get("period"),
+           first("ReportingQuarter"), r.get("consolidated") or first("NatureOfReportStandaloneConsolidated"),
+           r.get("audited") or first("WhetherResultsAreAuditedOrUnaudited"),
+           text.get("DateOfStartOfReportingPeriod", {}).get("OneD") or first("DateOfStartOfReportingPeriod"),
+           text.get("DateOfEndOfReportingPeriod", {}).get("OneD") or first("DateOfEndOfReportingPeriod"),
+           first("DateOfStartOfFinancialYear"), first("DateOfEndOfFinancialYear"),
+           first("DateOfBoardMeetingWhenFinancialResultsWereApproved") or first("DateOfEndOfBoardMeeting"),
+           nse_ts(r.get("broadCastDate"), require_time=True), nse_ts(r.get("exchdisstime"), require_time=True), nse_ts(r.get("filingDate")),
+           first("DeclarationOfUnmodifiedOpinionOrStatementOnImpactOfAuditQualification"), len(facts), status,
+           datetime.now().isoformat(timespec="seconds"))
+    return row, facts
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--limit", type=int, default=0)
     ap.add_argument("--reparse", action="store_true", help="drop files that gave no facts or failed, and parse them again")
     a = ap.parse_args()
     db = sqlite3.connect(OUT, timeout=120)
-    db.executescript(SCHEMA)
+    db.executescript(SCHEMA)  # ssd-ok: incremental loader into an existing indexed store, adds only files not held
     if "suspect" not in {r[1] for r in db.execute("PRAGMA table_info(facts)")}:
         db.execute("ALTER TABLE facts ADD COLUMN suspect INTEGER DEFAULT 0")  # F09 migration for old DBs
         db.commit()
@@ -182,26 +221,8 @@ def main():
     t0, n = time.time(), 0
     batch_f, batch_x = [], []
     for name in files:
-        r = idx.get(name, {})
-        try:
-            facts, text = parse(RAW / "nse_results_xbrl" / name)
-            first = lambda k: next(iter(text.get(k, {}).values()), None)   # noqa: E731
-            per = text.get("DateOfStartOfReportingPeriod", {})
-            status = "ok" if facts else "no_facts"
-        except Exception as e:   # noqa: BLE001  (truncated/HTML error pages saved as .xml)
-            facts, text, per, status = [], {}, {}, f"error: {str(e)[:80]}"
-            first = lambda k: None   # noqa: E731
-        batch_f.append((name, name.split("_")[0], r.get("xbrl"), r.get("isin") or first("ISIN"), r.get("symbol") or first("Symbol"),
-                        first("ScripCode"), r.get("companyName") or first("NameOfTheCompany"), r.get("period"),
-                        first("ReportingQuarter"), r.get("consolidated") or first("NatureOfReportStandaloneConsolidated"),
-                        r.get("audited") or first("WhetherResultsAreAuditedOrUnaudited"),
-                        text.get("DateOfStartOfReportingPeriod", {}).get("OneD") or first("DateOfStartOfReportingPeriod"),
-                        text.get("DateOfEndOfReportingPeriod", {}).get("OneD") or first("DateOfEndOfReportingPeriod"),
-                        first("DateOfStartOfFinancialYear"), first("DateOfEndOfFinancialYear"),
-                        first("DateOfBoardMeetingWhenFinancialResultsWereApproved") or first("DateOfEndOfBoardMeeting"),
-                        nse_ts(r.get("broadCastDate")), nse_ts(r.get("exchdisstime")), nse_ts(r.get("filingDate")),
-                        first("DeclarationOfUnmodifiedOpinionOrStatementOnImpactOfAuditQualification"), len(facts), status,
-                        datetime.now().isoformat(timespec="seconds")))
+        row, facts = filing_row(name, idx.get(name, {}), RAW / "nse_results_xbrl" / name)
+        batch_f.append(row)
         batch_x.extend((name, *f) for f in facts)
         n += 1
         if n % 1000 == 0 or n == len(files):

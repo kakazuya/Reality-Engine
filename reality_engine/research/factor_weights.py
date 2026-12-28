@@ -534,7 +534,7 @@ def default_snapshot() -> Path:
         candidates.append(Path(root) / "snapshots" / SNAPSHOT_NAME)
     candidates.append(Path("D:/RealityEngine/rebuild_2026-12") / SNAPSHOT_NAME)
     candidates.append(
-        Path(r"C:/Users/warri/Downloads/Info_Diffusion_Model/reality_engine/data/snapshots") / SNAPSHOT_NAME
+        Path(r"C:/Users/user1/Downloads/Info_Diffusion_Model/reality_engine/data/snapshots") / SNAPSHOT_NAME
     )
     for path in candidates:
         if path.exists():
@@ -957,7 +957,7 @@ def build_sectors(con: duckdb.DuckDBPyConnection) -> pd.DataFrame:
 
 
 def rerating_factors(panel: pd.DataFrame) -> pd.DataFrame:
-    """Re-rating / discovery factors (Shivam, 8 Nov).
+    """Re-rating / discovery factors (Owner, 8 Nov).
 
     P/S and P/E levels are market cap over the TTM figure *known on that date*
     (so a change includes newly reported revenue/earnings). Changes are log
@@ -1042,7 +1042,7 @@ def _apply_sector_cross_section(panel: pd.DataFrame, smed: pd.DataFrame) -> pd.D
 
 
 def sector_factors(panel: pd.DataFrame) -> pd.DataFrame:
-    """Sector re-rating and the company's position inside its own history (Shivam, 8 Nov).
+    """Sector re-rating and the company's position inside its own history (Owner, 8 Nov).
 
     (d) The sector's median log P/S (and median log P/E over names with positive
     earnings) each date, over at least MIN_SECTOR_NAMES names, and its 12- and

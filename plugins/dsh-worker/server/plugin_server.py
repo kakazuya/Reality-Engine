@@ -57,7 +57,7 @@ INSTRUCTIONS = (
     "into the checked-out target under a repo-wide merge lock, runs its declared "
     "test command (or a compile-only default), and rolls the target back if tests "
     "fail; conflicts are reported and aborted cleanly. push refuses unless "
-    "confirm=true and only after Shivam's explicit go-ahead. Data jobs come from "
+    "confirm=true and only after Owner's explicit go-ahead. Data jobs come from "
     "jobs.yaml: list_jobs reports run history and a live read-only SQL freshness "
     "check, start_job runs them through the same supervisor/lease/steering "
     "machinery with named db:/gpu/net: resource locks (every job ships disabled; "
@@ -200,7 +200,7 @@ def _compact_jobs(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         "an approved data job and needs confirm_data_write=true plus a non-empty "
         "writes=[db files] (refused as writes_required otherwise; the supervisor "
         "holds db:<file> locks so two writers never share a DB); 'full' disables "
-        "the dsh file sandbox and needs confirm_full_access=true after Shivam's "
+        "the dsh file sandbox and needs confirm_full_access=true after Owner's "
         "approval. dsh 0.2.1 runs both data and full as danger-full-access, so the "
         "OS sandbox does not separate them: the named DB locks and the brief are "
         "the real scope. approved_by records who approved a data/full job. The "
@@ -566,7 +566,7 @@ def remove_worktree(job_id: str, delete_branch: bool = False) -> dict[str, Any]:
     name="push",
     description=(
         "Push target to origin. Refuses unless confirm=true; only pass confirm=true "
-        "on Shivam's explicit go-ahead. Never forces or pushes tags automatically."
+        "on Owner's explicit go-ahead. Never forces or pushes tags automatically."
     ),
     annotations=ToolAnnotations(
         read_only_hint=False, destructive_hint=True, open_world_hint=True
@@ -598,7 +598,7 @@ def list_jobs() -> dict[str, Any]:
     description=(
         "Start one data job from jobs.yaml through the same supervisor/status/"
         "lease/steering machinery as workers. Jobs ship enabled=false; a disabled "
-        "job requires confirm=true (re-enable only on Shivam's word). Takes named "
+        "job requires confirm=true (re-enable only on Owner's word). Takes named "
         "resource locks (db:<file>, gpu, net:<host>) so two jobs never share one; "
         "refuses with resource_busy otherwise. args are extra argv entries. No "
         "paid/GPU/off-peak job starts without confirm=true during a restricted "

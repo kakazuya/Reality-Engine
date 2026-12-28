@@ -1,4 +1,4 @@
-"""Independent row check layer for extracted rows (T-113; standing rule, Shivam 8 Nov).
+"""Independent row check layer for extracted rows (T-113; standing rule, Owner 8 Nov).
 
 The worker that wrote an extractor never checks it.  This module reads a built pilot3-style database READ-ONLY,
 checks every ``guidance`` and ``kpi_series`` row with scripts that share nothing with the extractors (own number

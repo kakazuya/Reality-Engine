@@ -7,7 +7,7 @@ which tools, what happened last, what is the result so far".
 
 Examples:
     python -m reality_engine.toolbelt.job_peek \\
-        C:\\Users\\warri\\Downloads\\Info_Diffusion_Model\\plugins\\dsh-worker\\runtime\\jobs\\<job_id>
+        C:\\Users\\user1\\Downloads\\Info_Diffusion_Model\\plugins\\dsh-worker\\runtime\\jobs\\<job_id>
     python -m reality_engine.toolbelt.job_peek <job_dir> --activity 20 --format table
 
     from reality_engine.toolbelt.job_peek import peek

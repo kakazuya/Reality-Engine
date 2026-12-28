@@ -1,4 +1,4 @@
-"""T-245 (Shivam 26 Nov 2026): move data-heavy folders off the MSI to Drive so the laptop stays a lean cloud box.
+"""T-245 (Owner 26 Nov 2026): move data-heavy folders off the MSI to Drive so the laptop stays a lean cloud box.
 
 For each planned item: ``rclone copy --checksum`` to ``gdrive:InfoDiffusion_archive/lean_2026-11-26/<dest>``, then
 ``rclone check --one-way --checksum`` (every local file present on Drive with the same hash), and only then delete the

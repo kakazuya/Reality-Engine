@@ -95,7 +95,7 @@ CLOUD_CLAIM = "claude cloud claim "   # pages.error while a cloud Haiku batch ho
 
 def export_deferred(n_pages, per_agent, out_root=None):
     """Deferred second-reading pages (pages.error = SECOND_DEFERRED), oldest decks first, for a Claude Code CLOUD session
-    on Haiku (2026-10-13: Shivam's $99 cloud-session credit). Claims each page (pages.error = CLOUD_CLAIM + run) so the deck
+    on Haiku (2026-10-13: Owner's $99 cloud-session credit). Claims each page (pages.error = CLOUD_CLAIM + run) so the deck
     job skips it from its next restart; import-deferred stores Haiku's reading as the page's final reading, and
     release-deferred hands unanswered pages back. Writes the same bNNN/<k>_image.jpg + <k>_prompt.txt layout as export."""
     import pymupdf
@@ -165,7 +165,7 @@ Pages where the deck pipeline's first and second readings DISAGREE (under {min_j
 
 def export_hard(n_pages, per_agent, out_root=None, min_j=0.5, select="disagree"):
     """Deck pages whose two best readings disagree (Jaccard of their number sets < min_j), most-disagreeing first, for a
-    Claude Code CLOUD session on Haiku (2026-10-14, Shivam: spend the cloud credit on second-reading disagreements).
+    Claude Code CLOUD session on Haiku (2026-10-14, Owner: spend the cloud credit on second-reading disagreements).
     Claims each page (pages.error = CLOUD_CLAIM + run; the page's previous error is kept in the manifest and restored if
     unanswered). Writes CLOUD_TASK.md with the context-budget rules (agents of <= per_agent slides stay under 100K)."""
     import collections
@@ -272,7 +272,7 @@ def import_deferred(run):
 
 def refresh_chart_trends(store):
     """`CHART | measure | span | trend` lines from Haiku readings (charts without printed values; AGENT_INSTRUCTIONS from
-    2026-10-15) into table chart_trends: trend evidence without invented figures (Shivam: keep these charts)."""
+    2026-10-15) into table chart_trends: trend evidence without invented figures (Owner: keep these charts)."""
     store.execute("""CREATE TABLE IF NOT EXISTS chart_trends (sha256 TEXT, page_no INT, symbol TEXT, isin TEXT, known_at TEXT,
         measure TEXT, span TEXT, trend TEXT, model TEXT, PRIMARY KEY (sha256, page_no, measure))""")
     rows = []

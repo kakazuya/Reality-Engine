@@ -428,7 +428,7 @@ def find_number(value: float, number: dict, rows: list[dict]) -> dict | None:
             if same_number(value, unit, other, other_unit, other_scale):
                 return row
         text = row_text(row)
-        # periods_within is kept for a later ruling but not applied: Shivam's rule, a grader is never loosened
+        # periods_within is kept for a later ruling but not applied: Owner's rule, a grader is never loosened
         # to raise a score (Opus at merge, 3 Nov; it moved 5 classes, 2 of them to match).
         if text and same and number_in_text(value, unit, text):
             return row

@@ -9,6 +9,7 @@ security_master when the ISIN-less row's scrip code is known.
 
     python -m reality_engine.scripts.fetch_bse_announcements_daily [--start 2026-10-10] [--end 2026-10-19]
 """
+
 import argparse
 import datetime as dt
 import sqlite3
@@ -18,10 +19,41 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "analysis"))
-from bse_announcement_harvest import COLS, H, URL, session  # noqa: E402
+from bse_announcement_harvest import COLS, URL, H, session
 
 OUT = ROOT / "analysis/bse_announcements.db"
 MAIN = ROOT / "reality_engine/data/equity_intelligence.db"
+
+
+def day_rows(client, day: dt.date) -> list[dict]:
+    """No caller receives a partial day, even when the server returns HTTP 200 and {}."""
+    stamp = day.strftime("%Y%m%d")
+    total = None
+    seen = set()
+    rows = []
+    page = 1
+    while True:
+        response = client.get(URL.format(p=page, f=stamp, c="", t=stamp), headers=H, timeout=30)
+        if response.status_code != 200:
+            raise RuntimeError(f"{day} page {page} HTTP {response.status_code}")
+        payload = response.json()
+        (count,) = payload["Table1"]
+        reported = int(count["ROWCNT"])
+        if total is None:
+            total = reported
+        batch = payload["Table"]
+        if reported != total or not isinstance(batch, list) or len(batch) != min(50, total - len(rows)):
+            raise ValueError(f"{day} inconsistent page {page}")
+        for item in batch:
+            key = str(item["NEWSID"] or "").strip()
+            if not key or key in seen or not item["SCRIP_CD"] or item["DT_TM"][:10] != str(day):
+                raise ValueError(f"{day} invalid announcement on page {page}")
+            seen.add(key)
+            rows.append(item)
+        if len(rows) == total:
+            return rows
+        page += 1
+        time.sleep(1)
 
 
 def main():
@@ -44,29 +76,14 @@ def main():
     end = dt.date.fromisoformat(a.end)
     total_new = 0
     while d <= end:
-        day = f"{d:%Y%m%d}"
-        p, new, rows_day = 1, 0, 0
-        while True:
-            for attempt in range(4):
-                try:
-                    r = s.get(URL.format(p=p, f=day, c="", t=day), headers=H, timeout=30)
-                    if r.status_code == 403:
-                        time.sleep(600); s = session(); continue
-                    tb = r.json().get("Table", [])
-                    break
-                except Exception:
-                    time.sleep(10 * (attempt + 1)); s = session()
-            else:
-                tb = []
-            before = db.total_changes
-            db.executemany(f"INSERT OR IGNORE INTO ann({','.join(COLS)},symbol) VALUES({','.join('?' * (len(COLS) + 1))})",
-                           [tuple(x.get(c) for c in COLS) + (sym.get(str(x.get("SCRIP_CD"))),) for x in tb])
-            new += db.total_changes - before; rows_day += len(tb)
-            if len(tb) < 50:
-                break
-            p += 1
-            time.sleep(0.3)
-        db.commit()
+        batch = day_rows(s, d)
+        before = db.total_changes
+        with db:
+            db.executemany(
+                f"INSERT OR IGNORE INTO ann({','.join(COLS)},symbol) VALUES({','.join('?' * (len(COLS) + 1))})",
+                [tuple(x.get(c) for c in COLS) + (sym.get(str(x.get("SCRIP_CD"))),) for x in batch],
+            )
+        new, rows_day = db.total_changes - before, len(batch)
         print(f"{d} rows {rows_day} new {new}", flush=True)
         total_new += new
         d += dt.timedelta(days=1)

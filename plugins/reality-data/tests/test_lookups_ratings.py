@@ -233,7 +233,8 @@ def test_ratings_returns_actions_and_sections():
     assert out["latest_by_agency"]["CARE"]["rating"] == "CARE AAA"
 
 
-def test_as_of_drops_a_later_action():
+def test_as_of_drops_a_later_action(monkeypatch):
+    monkeypatch.setattr(lr.core, "resolve_one", lambda key, day: {"nse_symbol": key})
     out = lr.ratings("TITAN", as_of="2026-08-01")
     assert out["found"] is True
     assert out["as_of"] == "2026-08-01"
@@ -241,8 +242,7 @@ def test_as_of_drops_a_later_action():
     assert {action["agency"] for action in out["actions"]} == {"ICRA"}
     out = lr.ratings("HAVELLS", as_of="2026-08-01")
     assert out["found"] is False
-    assert out["held"] == [{"agency": "CARE", "latest": "2026-10-14", "docs": 1,
-                            "first_known": "2026-10-14"}]
+    assert out["held"] == []  # no later agency or rationale dates in the fallback
 
 
 def test_agency_filter():

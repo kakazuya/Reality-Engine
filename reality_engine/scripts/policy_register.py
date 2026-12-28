@@ -1,4 +1,4 @@
-"""Policy register: dated policy changes extracted from Government / RBI documents (2026-10-19, Shivam: policy change -
+"""Policy register: dated policy changes extracted from Government / RBI documents (2026-10-19, Owner: policy change -
 announced or still in the pipeline - is a core pillar of the trading policy).
 
 Sources: pib_releases (body + minute posting time), and search-layer documents (Union / State budgets, Economic
@@ -92,7 +92,12 @@ def sources(con, kind, limit, doc_ids):
 
 
 def run_one(item, model, key, con_path):
+    from reality_engine.reader_input_guard import NO_TEXT_STATE, check_text_input
     kind, sid, pub, title, text, section = item
+    ok, state = check_text_input(text)
+    if not ok:
+        return (kind, sid, section, state, None, 0, None, None, model,
+                dt.datetime.now().isoformat(timespec="seconds"), state), []
     p = PROMPT.replace("{kind}", kind).replace("{published}", str(pub)).replace("{title}", title or "").replace("{text}", text)
     data, err = None, None
     for attempt in range(3):   # long answers sometimes come back as broken JSON (1 of 5 budget sections in the pilot)

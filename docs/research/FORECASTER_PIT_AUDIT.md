@@ -13,7 +13,7 @@ snapshot before any reliance; they do not overturn the target/training verdict.
 
 Audited 2026-12-09 (worktree branch `t3/forecaster-pit-leak-audit`). Auditor code was
 read-only on `truth_2026-12-08.duckdb`
-(`C:/Users/warri/Downloads/Info_Diffusion_Model/reality_engine/data/snapshots/`),
+(`C:/Users/user1/Downloads/Info_Diffusion_Model/reality_engine/data/snapshots/`),
 `D:/RealityEngine/forecaster/panel_features.parquet` (99,202 rows, 112 cols),
 `predictions.parquet` (85,559 rows, 2021-01-29..2026-11-30) and `fit_log.parquet`
 (426 rows), with own session conversion (15:30 IST rule) and own recomputations.

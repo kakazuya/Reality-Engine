@@ -377,10 +377,8 @@ class TestCorporateActionsClient(unittest.TestCase):
             "Buy Back of Equity Shares": "BUYBACK",
             "Scheme of Merger": "MERGER",
             "Amalgamation": "MERGER",
-            # NOTE: 'merger' is matched before 'demerger' in the rule order, so a
-            # subject containing "demerger" (which also contains "merger") resolves
-            # to MERGER. The canonical DEMERGER match is the "spin off" keyword.
-            "Demerger of Power Business": "MERGER",
+            "Demerger of Power Business": "DEMERGER",  # before "merger", which it contains
+            "De-merger of Power Business": "DEMERGER",
             "Spin Off": "DEMERGER",
             "Payment of Interest": "INTEREST",
             "Notice of AGM": "AGM",

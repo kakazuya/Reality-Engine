@@ -1,7 +1,7 @@
 """Count the WF-05 information-speed tests in the strategy ledger (FRAMEWORK s5).
 
 Two sets of event measurements from the WF-05 audit, both on data ending
-2025-12-31: the after-day-0 cells and the T-259 re-run without 2026. Shivam
+2025-12-31: the after-day-0 cells and the T-259 re-run without 2026. Owner
 approved counting them on 8 Dec 2026. They are not books and had no
 pre-registered direction, so every row is ``status=event_test`` with no
 p-value: it raises ``m_total_cumulative`` and counts as p=1 in BH. The measured

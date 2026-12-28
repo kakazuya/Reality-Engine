@@ -13,7 +13,7 @@ ENGINE_DIR = Path(__file__).resolve().parent
 DATA_DIR = Path(os.environ.get("REALITY_ENGINE_DATA_DIR", ENGINE_DIR / "data"))
 DB_PATH = Path(os.environ.get("REALITY_ENGINE_DB_PATH", DATA_DIR / "equity_intelligence.db"))
 
-# Raw fetched source files (PDFs, bhavcopies, API dumps) live on D (Shivam 2026-10-25):
+# Raw fetched source files (PDFs, bhavcopies, API dumps) live on D (Owner 2026-10-25):
 # C keeps code, logs and the processed databases. raw_dir() is the single entry point for
 # both the fetchers that write raw files and the readers that load them.
 RAW_ROOT = Path(os.environ.get("REALITY_RAW_ROOT", r"D:\RealityEngine\raw"))

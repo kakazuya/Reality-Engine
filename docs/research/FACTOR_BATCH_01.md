@@ -6,7 +6,7 @@ ran **zero trials**. It verifies the price data, builds batch-scoped
 2016–2025 panels and Plan 12 features on `truth_2026-12-12`, snapshots
 the ledger baseline, and locks the acceptance tests. Stage B (the
 five holdout trials) does **not** start from this document: P1 failed
-and P5 is blocked, so the parent/Neon/Shivam review rules first
+and P5 is blocked, so the parent/Neon/Owner review rules first
 (tripwire `P1_PRICE_DEFECT_STILL_OPEN`).
 
 Code in this change: `reality_engine/research/factor_batch_01_prechecks.py`
@@ -27,7 +27,7 @@ baseline: `.../pre_registration.json`.
 | P2 panels | PASS | Holdout `minimal_panel_2016_2020` 172,973 rows, 4,633 entities, 2016-01-29..2020-12-31, 60 months; prove slice 70,133 rows, 60 months, 2021-01-29..2025-12-31; 0 duplicate keys; `blind_guard.assert_train_window`/`assert_no_blind_dates` pass on both |
 | P3 features | PASS | Holdout window (≥2016-07-29) coverage: mom_12_1 88.64%, neg_vol_252 88.27%, high52_prox 88.31%, deal_net_63_to_adv 93.42% (all ≥60%); deliv_shift_20_120 52.86% (below floor, stays excluded); `px_hygiene_fail` 6.58% (<7%). Prove 2021-23: signals ≈99.8%, hygiene 0.15%. Prove 2024-25: signals ≈99.8%, hygiene 0.07% |
 | P4 index check | PASS | `index_tri` in truth_2026-12-12 natively covers 2016-07-29..2025-12-31 for all 6 series (5 verdict + NIFTY 500): 2,336 rows each, max gap 5 days, so the parquet-overlap contingency was not needed |
-| P5 Plan 11 diff | **BLOCKED** | truth_2026-12-08 exists (warri checkout path) but held stock-months for W3-0239/W3-0240 are in no artifact on this machine (postmortems list best/worst names ever only; runs.jsonl has no holdings). Supplementary panel-wide diff (12-08 px cache vs 12-12 loader, month-end `tr_close` returns): 232 of 151,828 entity-months (0.15%) changed by >1pp |
+| P5 Plan 11 diff | **BLOCKED** | truth_2026-12-08 exists (user1 checkout path) but held stock-months for W3-0239/W3-0240 are in no artifact on this machine (postmortems list best/worst names ever only; runs.jsonl has no holdings). Supplementary panel-wide diff (12-08 px cache vs 12-12 loader, month-end `tr_close` returns): 232 of 151,828 entity-months (0.15%) changed by >1pp |
 | P6 ledger baseline | PASS | trials.csv 816 rows, 242 W3-*, last trial W3-0242, m_total_cumulative 701 = 701 distinct book_keys; live_looks.jsonl 3 lines, SHA-256 recorded; locks v1/v2a/v2b. Written to pre_registration.json with blueprint/locked-tests/diagnosis SHA-256 |
 | P7 locked tests | PASS | `pytest reality_engine/tests/factor_batch_01/ -q` → 11 passed, 12 skipped, 0 failed (12.6s). Preconditions gate green on P2/P3 outputs; acceptance gate skips on the empty Stage B row set plus the T5.3 spec-conflict skip below |
 

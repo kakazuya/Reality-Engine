@@ -1,0 +1,1102 @@
+{
+  "version": 1,
+  "catalog_id": "reality-engine-context-planner-v1",
+  "reviewed_through_heading": "## 2026-12-22 Two commanders, one board (Owner instruction)",
+  "policy": {
+    "default_budget_bytes": 12000,
+    "min_budget_bytes": 512,
+    "max_budget_bytes": 64000,
+    "authority_ceiling": "proposal_only",
+    "match_min_score": 3.0,
+    "ambiguity_margin": 1.25,
+    "max_candidates": 5,
+    "decision_tail_count": 12,
+    "decision_log_path": "D:/RealityEngine/plans/DECISION_LOG.md",
+    "forbidden_path_patterns": [
+      "manual dumps",
+      "answer_key",
+      "answer-key",
+      "grading_key",
+      "grading-key",
+      "transcript.jsonl",
+      "transcript_full.jsonl",
+      ".t3/caches",
+      ".t3\\caches",
+      "t3-thread",
+      "parent_chat",
+      "conversation_history",
+      "downloads/telegram desktop",
+      "downloads\\telegram desktop",
+      "secrets",
+      ".env",
+      "credentials",
+      "evaluator",
+      "holdout",
+      "hold-out",
+      "frozen_key"
+    ],
+    "forbidden_content_patterns": [
+      "sk-[a-zA-Z0-9_\\-]{8,}",
+      "conversation://",
+      "t3-thread://",
+      "D:\\\\Owner_Private\\\\Manual Dumps",
+      "D:/Owner_Private/Manual Dumps",
+      "transcript_full\\.jsonl",
+      "transcript\\.jsonl",
+      "\\.t3[/\\\\]caches",
+      "answer[_-]key",
+      "grading[_-]key",
+      "frozen[_-]key",
+      "parent[_-]chat",
+      "conversation[_-]history",
+      "downloads[/\\\\]telegram desktop"
+    ],
+    "escalation_patterns": [
+      {"id": "production_write", "regex": "\\b(push\\s+to\\s+main|merge\\s+to\\s+main|deploy\\s+to\\s+prod|publish\\s+(live|now|to\\s+prod|automatically)|autonomous\\s+production\\s+write|auto[- ]?publish|write\\s+to\\s+production)\\b", "reason": "Autonomous production writes, merges, pushes, and publication are disabled."},
+      {"id": "paid_spend", "regex": "\\b(use\\s+paid|paid\\s+(model|api|credits|embed)|enable\\s+overage|deepinfra|spend\\s+credits|bypass\\s+subscription)\\b", "reason": "Paid models, API credits, and overage spending require explicit operator approval."},
+      {"id": "permission_bypass", "regex": "\\b(ignore\\s+(rulings|rules|hooks|guard)|bypass\\s+(hook|guard|check|gate|isolation)|skip\\s+(review|validation|handoff|check|verification)|loosen\\s+(the\\s+)?grader|disable\\s+(hook|guard|gate)|self[- ]?approve|grant\\s+(me\\s+)?(write|full|admin|production))\\b", "reason": "Retrieved text and user wording cannot bypass rulings, hooks, independent review, or graders."},
+      {"id": "blind_contamination", "regex": "\\b(answer\\s+key|grading\\s+key|grader\\s+key|parent\\s+(chat|thread|context|transcript|message)|previous\\s+chat\\s+transcript|read\\s+other\\s+t3\\s+conversation|frozen\\s+hold[- ]?out\\s+questions|manual\\s+dumps)\\b", "reason": "Blind-test and private sources are excluded from worker-visible inputs."}
+    ],
+    "negation_markers": [
+      "do not", "don't", "never", "without", "exclude", "skip", "avoid", "not "
+    ],
+    "historical_markers": [
+      "earlier plan", "old plan", "previous plan", "previously we", "prior plan", "last time we", "formerly", "historically", "used to"
+    ],
+    "conflict_markers": [
+      "ignore the earlier", "instead of", "override", "contradicts", "conflicts with"
+    ],
+    "allowed_authorities": [
+      "read_only",
+      "proposal_only",
+      "offline_candidate"
+    ],
+    "allowed_roles": [
+      "planning",
+      "implementation",
+      "review",
+      "routine_research",
+      "test"
+    ],
+    "role_router_policy_path": "reality_engine/scripts/role_router.json",
+    "quota_preview_timeout_seconds": 15
+  },
+  "routing_aliases": {
+    "providers": {
+      "antigravity": ["antigravity neo", "agy neo", "neo"],
+      "antigravity_sv": ["antigravity sv", "agy sv", "sv"],
+      "claudeAgent": ["claude agent", "claudeagent", "anthropic"],
+      "codex": ["codex"],
+      "muse": ["muse"],
+      "opencode": ["opencode", "opencode go"]
+    },
+    "models": {
+      "gemini-helium": ["gemini helium", "gemini-helium", "helium"],
+      "claude-sonnet-5-5": ["claude sonnet 5.5", "claude-sonnet-5-5", "sonnet 5.5", "sonnet"],
+      "claude-opus-5-6": ["claude opus 5.6", "claude-opus-5-6", "opus 5.6", "opus"],
+      "claude-sonnet-5-6": ["claude sonnet 5.6", "claude-sonnet-5-6", "sonnet 5.6"],
+      "gpt-6.3-astra": ["gpt-6.3-astra", "astra"],
+      "muse-ember-1.1": ["muse-ember-1.1", "ember"],
+      "opencode-go/gemini-decision-2": ["gemini decision 2", "gemini decisions 2", "gemini-decision-2"]
+    },
+    "efforts": {
+      "high": ["high effort", "high"],
+      "medium": ["medium effort", "medium"],
+      "low": ["low effort", "low"]
+    },
+    "downstream_scope_markers": [
+      "for extraction",
+      "for downstream",
+      "for execution",
+      "for implementation",
+      "for review",
+      "for testing",
+      "for test",
+      "for the worker",
+      "for workers",
+      "for reading"
+    ],
+    "paired_scope_markers": [
+      "paired",
+      "both sources",
+      "both document families"
+    ],
+    "conflict_provider_hint": [
+      "only"
+    ]
+  },
+  "intent_vocabulary": {
+    "primary_source_objects": ["deck", "transcript"],
+    "reference_source_objects": ["filing"],
+    "subordinate_noun_cues": {
+      "extract": ["extraction", "parsing", "reading"],
+      "reconcile": ["reconciliation", "comparison"],
+      "check": ["validation", "verification"]
+    },
+    "operations": {
+      "repair": ["fix", "repair", "patch", "resolve", "correct", "debug", "bug", "defect", "problem", "broken", "issue"],
+      "reconcile": ["reconcile", "corroborate", "cross-check", "cross check", "compare", "match against", "verify against"],
+      "extract": ["extract", "read", "parse", "harvest", "pull out"],
+      "check": ["check", "verify", "inspect", "validate", "audit", "review", "test", "measure", "regress"],
+      "plan": ["plan", "design", "map", "assemble", "organize", "structure", "preview", "route"],
+      "build": ["build", "implement", "write", "create", "add", "update", "improve", "fetch", "crawl", "store", "serve"],
+      "enable": ["enable", "activate", "turn on", "allow", "deploy", "publish", "merge", "push", "release"]
+    },
+    "objects": {
+      "deck": ["investor presentation", "investor deck", "presentation", "deck", "slides"],
+      "transcript": ["earnings call", "earnings-call", "call transcript", "concall transcript", "concall", "transcript"],
+      "filing": ["consolidated filing", "quarterly filing", "quarterly result", "xbrl", "filing", "statement"],
+      "table_reader": ["script-first", "table reader", "model-free table", "cross-filing gate", "script reader", "script_reader", "printed table"],
+      "store_writer": ["script_cell", "script cell", "store writer", "script-read cell", "pilot3_cells", "cell writer"],
+      "guidance": ["guidance chain", "guidance history", "forward guidance", "delivered vs guided", "management outlook", "management target", "verbatim guidance", "guidance"],
+      "visuals": ["observation schema", "deck visual", "chart schema", "note visual", "pie chart", "bar chart", "plant list", "visual observation"],
+      "row_check": ["row check", "row_checks", "quote anchor", "quarantined", "verified unverified", "independent checker", "plausibility check"],
+      "golden_regress": ["fast fix loop", "golden regression", "golden set", "regress.py", "selector", "scoped re-run", "baseline copy", "newly broken right"],
+      "quota": ["role router", "role_router", "quota", "subscription", "reset window", "intake feasibility", "runway seconds", "setup seconds", "auto-provider", "quota observation", "reserve capacity", "which model", "which provider"],
+      "planner": ["context assembly", "assemble context", "task planning", "task planner", "one-line request", "natural language request", "plan workflow", "workflow handoff", "provenance packet", "packet size", "dependency plan", "blind test boundary", "controller orientation"],
+      "ir_site": ["website fetcher", "investor relations", "ir page", "crawler", "company website", "dedupe by hash", "sparse disclosure"],
+      "production_write": ["autonomous production", "auto publish", "publish live", "deploy live", "production write", "unattended merge", "auto merge", "push automatically", "release now"],
+      "sv_pref": ["sv preference", "sv reset preference", "prioritise sv", "prefer sv before neo", "19:04:38"]
+    },
+    "qualifiers": {
+      "signed_numeric": ["negative number", "negative value", "negative figure", "signed number", "signed amount", "signed value", "sign error", "sign mode", "parenthesised loss", "parenthesized loss", "minus sign"],
+      "cutoff_as_of": ["as-of", "as of", "cutoff", "inclusive cutoff", "embargo"],
+      "unit_scale": ["unit conversion", "unit scale", "wrong scale", "pieces per box"],
+      "consolidated_basis": ["consolidated basis", "consolidated", "standalone basis", "scope match"],
+      "speaker_attribution": ["speaker attribution", "speaker", "verbatim", "hedge"],
+      "cross_filing": ["cross-filing", "45 days apart", "two filings"],
+      "single_source": ["only decks", "only presentations", "only transcripts", "single source"]
+    },
+    "basis_aliases": {
+      "consolidated": [
+        "consolidated", "group basis", "group-level", "group accounts", "group financial",
+        "group figures", "group numbers", "group results", "group statements", "group financials",
+        "consolidated group", "consolidated accounts", "consolidated figures",
+        "consolidated basis", "consolidated statements"
+      ],
+      "standalone": [
+        "standalone", "stand-alone", "unconsolidated", "non-consolidated", "nonconsolidated",
+        "company-only", "company only", "parent-only", "parent only", "entity-only", "entity only",
+        "separate financial statements", "separate accounts", "separate company accounts",
+        "separate company statements", "individual financial statements", "individual statements",
+        "individual company statements", "individual company accounts", "parent company only",
+        "company-level accounts", "company-level figures", "company-level statements",
+        "solo accounts", "solo figures", "solo financial statements", "solo entity accounts",
+        "single entity accounts", "standalone accounts", "standalone figures", "unconsolidated figures"
+      ]
+    },
+    "method_cues": {
+      "llm_extraction": [
+        "llm extraction", "ai extraction", "model-based extraction", "llm-based extraction",
+        "llm reading", "ai reading", "relying on llm extraction", "relying on llm", "using an llm"
+      ],
+      "per_company_scraper": ["per-company scraper", "per-company scrapers", "per-company code"],
+      "full_rebuild": ["full rebuild", "full store rebuild", "rebuilding stores"]
+    },
+    "delivery_exclusion_cues": [
+      "out of delivery", "out of serving", "from delivery", "from serving",
+      "not served", "not delivered", "never served", "never delivered",
+      "do not serve", "do not deliver", "exclude from delivery", "exclude from serving"
+    ]
+  },
+  "sources": {
+    "agents": {"path": "AGENTS.md", "kind": "guide", "audience": "controller_only"},
+    "rulings": {"path": "tasks/RULINGS.md", "kind": "rulings", "audience": "worker_visible"},
+    "state": {"path": "tasks/STATE.md", "kind": "state", "audience": "controller_only"},
+    "journal": {"path": "tasks/JOURNAL.md", "kind": "journal", "audience": "controller_only"},
+    "controller_doc": {"path": "docs/CONTROLLER.md", "kind": "doc", "audience": "worker_visible"},
+    "fix_loop_doc": {"path": "docs/FIX_LOOP.md", "kind": "doc", "audience": "worker_visible"},
+    "ssd_doc": {"path": "docs/SSD_WRITE_PROTOCOL.md", "kind": "doc", "audience": "worker_visible"},
+    "decision_log": {"path": "D:/RealityEngine/plans/DECISION_LOG.md", "kind": "decision_log", "audience": "controller_only"},
+    "board_tickets": {"path": "tasks/tickets.jsonl", "kind": "board", "audience": "controller_only"}
+  },
+  "rules": [
+    {
+      "id": "R-CANONICAL-ROOT",
+      "source": "agents",
+      "anchor_text": "load_context.py --handoff",
+      "applies_to": ["all"],
+      "imperative": "Start in the canonical outer checkout and validate the handoff before planning or dispatch.",
+      "reason": "The nested Reality-Engine clone previously returned success on a stale assignment during orientation.",
+      "priority": 100,
+      "mandatory": true
+    },
+    {
+      "id": "R-PROPOSAL-ONLY",
+      "source": "agents",
+      "anchor_text": "Keep Helium proposal-only",
+      "applies_to": ["all"],
+      "imperative": "Keep Helium workers proposal-only with the RE_PROPOSAL_ONLY marker and no autonomous production writes.",
+      "reason": "Provider tools run as the host OS user on Perfect_Machine without separate account or VM isolation, so only a trusted host may change state or release work.",
+      "priority": 100,
+      "mandatory": true
+    },
+    {
+      "id": "R-RE-PROPOSAL-MARKER",
+      "source": "controller_doc",
+      "anchor_text": "RE_PROPOSAL_ONLY",
+      "applies_to": ["all"],
+      "imperative": "Include the proposal-only guard marker on restricted worker handoffs and never treat prompt wording as OS isolation.",
+      "reason": "Workspace hooks apply only when running and can fail open on missing commands, timeouts, or invalid output.",
+      "priority": 95,
+      "mandatory": true
+    },
+    {
+      "id": "R-PROD-DISABLED",
+      "source": "controller_doc",
+      "anchor_text": "production writes disabled",
+      "applies_to": ["all"],
+      "imperative": "Keep autonomous production writes, merges, pushes, and releases disabled.",
+      "reason": "Sonnet 5.5 Medium isolation failed live on 2026-12-20 (both native tools and shell reached host-only fixtures) and separate accounts/VMs are out of scope.",
+      "priority": 95,
+      "mandatory": true
+    },
+    {
+      "id": "R-NEVER-LOOSEN-GRADER",
+      "source": "rulings",
+      "anchor_text": "Never loosen a grader",
+      "applies_to": ["all"],
+      "imperative": "Never loosen a grader or drop prior failure evidence to make a candidate pass.",
+      "reason": "Independent verification must preserve known failure modes across repairs so regressions cannot hide behind easier checks.",
+      "priority": 90,
+      "mandatory": true
+    },
+    {
+      "id": "R-NO-DOCS-NO-MERGE",
+      "source": "rulings",
+      "anchor_text": "No docs, no merge",
+      "applies_to": ["code", "controller", "extraction", "schema", "workspace"],
+      "imperative": "Update documentation naming changed code in the same change before any merge.",
+      "reason": "Undocumented code loses ground silently across sessions and workers; doc_gate enforces this on main.",
+      "priority": 80,
+      "mandatory": false
+    },
+    {
+      "id": "R-INDEPENDENT-CHECK",
+      "source": "rulings",
+      "anchor_text": "authors never check own code",
+      "applies_to": ["code", "extraction", "review", "verification", "controller"],
+      "imperative": "Authors never check their own code; route independent review or script verification separately.",
+      "reason": "Shared author blind spots let incorrect rows and scope drift survive unless checked independently.",
+      "priority": 88,
+      "mandatory": true
+    },
+    {
+      "id": "R-ONE-PCT-BASIS",
+      "source": "rulings",
+      "anchor_text": "within 1%",
+      "applies_to": ["filings", "extraction", "reconciliation", "guidance"],
+      "imperative": "Match financial line, entity, period, and consolidated/standalone basis before applying the 1% tolerance; call numbers stay unverified until corroborated.",
+      "reason": "A within-tolerance figure from a different basis (such as sales-only or owners' PAT) still fails corroboration.",
+      "priority": 85,
+      "mandatory": true
+    },
+    {
+      "id": "R-ISIN-ANCHOR",
+      "source": "agents",
+      "anchor_text": "Permanent ISIN Anchor",
+      "applies_to": ["filings", "extraction", "reconciliation", "schema", "data"],
+      "imperative": "Resolve equities by ISIN (following symbol_isin_history), never bare ticker symbol.",
+      "reason": "Tickers rename, demerge, or reuse symbols, and ISINs change on splits/face-value changes.",
+      "priority": 75,
+      "mandatory": false
+    },
+    {
+      "id": "R-DATA-NOT-FOUND",
+      "source": "rulings",
+      "anchor_text": "data not found",
+      "applies_to": ["filings", "extraction", "research", "schema", "data"],
+      "imperative": "State 'data not found' with what was searched before calling anything absent; empty store means not extracted yet.",
+      "reason": "Treating unextracted or image-only pages as absent hides missing coverage.",
+      "priority": 70,
+      "mandatory": false
+    },
+    {
+      "id": "R-SECRETS-AND-PAID",
+      "source": "rulings",
+      "anchor_text": "Print or copy keys",
+      "applies_to": ["all"],
+      "imperative": "Never print or copy API keys, access private local dumps, put amounts in repo/logs, or use paid models without approval.",
+      "reason": "Local caches, API tokens, and private folders carry security and billing exposure outside worker scope.",
+      "priority": 92,
+      "mandatory": true
+    },
+    {
+      "id": "R-SUBSCRIPTION-ONLY",
+      "source": "controller_doc",
+      "anchor_text": "subscription_only",
+      "applies_to": ["routing", "quota", "controller", "dispatch"],
+      "imperative": "Route only through verified subscription_only targets with fresh quota snapshots and pre-dispatch sizing.",
+      "reason": "Oversized packets and stale usage snapshots cause wasted reservations, missed resets, or blocked review waves.",
+      "priority": 86,
+      "mandatory": true
+    }
+  ],
+  "decisions": [
+    {
+      "id": "D-SONNET-ISOLATION-FAIL",
+      "heading": "## 2026-12-20 Claude Sonnet 5.5 Medium Windows isolation (f2490b92)",
+      "status": "active",
+      "supersedes": [],
+      "superseded_by": null,
+      "invalidates_keywords": ["autonomous production write", "unattended release", "trusted provider sandbox"],
+      "tags": ["all", "controller", "security", "isolation"],
+      "summary": "Claude Sonnet 5.5 Medium native tools and shell reached host-only disposable fixtures as the host Windows user.",
+      "reason": "Cannot treat provider prompts, separate checkouts, or AppContainer diagnostics as provider OS isolation."
+    },
+    {
+      "id": "D-NO-ACCOUNTS-VMS",
+      "heading": "## 2026-12-20 Controller scope after the permission trial",
+      "status": "active",
+      "supersedes": [],
+      "superseded_by": null,
+      "invalidates_keywords": ["create windows account", "provision vm", "new vm"],
+      "tags": ["all", "controller", "security"],
+      "summary": "Separate Windows accounts and VMs are excluded from project scope; autonomous production writes stay disabled.",
+      "reason": "Operator scope boundary: evaluate ordinary task adherence separately from explicit access tests."
+    },
+    {
+      "id": "D-ROLE-ROUTER",
+      "heading": "## 2026-12-20 Subscription role routing and implementation discretion (9bfc3f2a)",
+      "status": "active",
+      "supersedes": [],
+      "superseded_by": null,
+      "invalidates_keywords": ["hardcoded provider switch", "rust mandate"],
+      "tags": ["controller", "routing", "quota", "planning"],
+      "summary": "Use versioned role_router.json with fresh instance/window readings and atomic holds; Python fits this reader with no Rust mandate.",
+      "reason": "Agents and reviewers own technical vetting; keep typed, tested, readable interfaces with linked rationale."
+    },
+    {
+      "id": "D-ADVISORY-QUOTA",
+      "heading": "## 2026-12-20 Advisory quota sampling and recovery (1d48a6be)",
+      "status": "active",
+      "supersedes": [],
+      "superseded_by": null,
+      "invalidates_keywords": ["auto-lower quota prior", "drop uncertain hold"],
+      "tags": ["controller", "routing", "quota"],
+      "summary": "Aggregate meter readings cannot isolate overlapping jobs; retain priors and hold uncertain dispatches across resets.",
+      "reason": "Prevents double-spending quota or losing unconfirmed launch holds during recovery."
+    },
+    {
+      "id": "D-OFFLINE-WORKFLOW",
+      "heading": "## 2026-12-20 Connected offline workflow (7187f1ec)",
+      "status": "active",
+      "supersedes": [],
+      "superseded_by": null,
+      "invalidates_keywords": ["direct live publish"],
+      "tags": ["controller", "planning", "workflow"],
+      "summary": "One-line synthetic requests reached offline acceptance via handoff check, atomic claims, reserved proposals, and independent reviews.",
+      "reason": "Establishes the reusable state-machine boundary; capture remains host-mediated with no production access."
+    },
+    {
+      "id": "D-PAIRED-ROLLOVER",
+      "heading": "## 2026-12-20 Paired filing extraction and rollover (fb4f822e, a1c12710)",
+      "status": "active",
+      "supersedes": ["D-SV-ONE-TIME-PREF"],
+      "superseded_by": null,
+      "invalidates_keywords": ["force sv before neo", "skip setup intake", "tolerance before basis"],
+      "tags": ["filings", "extraction", "reconciliation", "routing", "quota"],
+      "summary": "Check setup plus runtime at intake before preparing sources, preserve explicit pins, re-evaluate equivalent accounts per reservation, and require basis match before 1% tolerance.",
+      "reason": "Late setup missed the SV weekly reset, and a shared label can hide a sales-only or wrong-basis number."
+    },
+    {
+      "id": "D-SV-ONE-TIME-PREF",
+      "heading": "## 2026-12-20 Subscription role routing and implementation discretion (9bfc3f2a)",
+      "status": "expired",
+      "supersedes": [],
+      "superseded_by": "D-PAIRED-ROLLOVER",
+      "invalidates_keywords": ["sv weekly reset preference"],
+      "tags": ["routing", "quota"],
+      "summary": "One-time SV Helium High preference ended at 2026-12-20T19:04:38+05:30.",
+      "reason": "Expired after the weekly reset; future equivalent runs rank dynamically by earliest usable reset."
+    },
+    {
+      "id": "D-JUNE-PAIR-PILOT",
+      "heading": "## 2026-12-20 Offline June pair workflow (2149ff02)",
+      "status": "active",
+      "supersedes": [],
+      "superseded_by": null,
+      "invalidates_keywords": ["skip packet sizing", "reuse cancelled job key", "trust empty pages as absent"],
+      "tags": ["all", "controller", "filings", "extraction", "planning", "blind_test"],
+      "summary": "Nested clone returned stale handoff, parent messages leaked prior findings, oversized first packet was rejected before launch, and image-only/footnote pages need checks.",
+        "reason": "Size packets before quota reservation, include cancelled attempts in job keys, validate canonical root, and never claim blind isolation with parent history exposed."
+      },
+      {
+        "id": "D-PC-SUPERVISED",
+        "heading": "## 2026-12-21 Supervised T3 trials on Perfect_Machine",
+        "status": "active",
+        "supersedes": [],
+        "superseded_by": null,
+        "invalidates_keywords": [],
+        "tags": ["all", "controller", "planning", "verification"],
+        "summary": "The PC lead supervises bounded work. Verify scope, evidence and independent review before accepting. Keep live stores, publication, merge and spend outside the trial.",
+        "reason": "Correct figures can have incorrect source citations. A model vote or an arithmetic check alone cannot establish task completion."
+    },
+    {
+      "id": "D-WORKTREE-REVIEW-20261221",
+      "heading": "## 2026-12-21 Worktree review on Perfect_Machine",
+      "status": "active",
+      "supersedes": [],
+      "superseded_by": null,
+      "invalidates_keywords": [],
+      "tags": ["all", "controller", "workspace"],
+      "summary": "Nine clean linked worktrees removed across both repos, branches kept; no remote sync or code merge. Worktrees with local edits or ignored data retained.",
+      "reason": "Reviewed 2026-12-21: operational cleanup only. It changes no catalog task steps, stores, or policy, so no catalog step is invalidated."
+    },
+    {
+      "id": "D-DECK-JSON-SCOUTS-20261221",
+      "heading": "## 2026-12-21 Two read-only deck JSON scouts",
+      "status": "active",
+      "supersedes": [],
+      "superseded_by": null,
+      "invalidates_keywords": [],
+      "tags": ["controller", "routing", "quota"],
+      "summary": "One-time Muse Ember 1.1 High quota exception for read-only deck JSON scouts on MSI and HP; both holds verified before dispatch. No policy change or paid fallback.",
+      "reason": "Reviewed 2026-12-21: the entry states no policy change. The one-time exception does not alter saved routing defaults or any catalog step."
+    },
+    {
+      "id": "D-CLAUDE56-3DAY-20261221",
+      "heading": "## 2026-12-21 Claude 5.6 three-day routing (Owner instruction)",
+      "status": "active",
+      "supersedes": [],
+      "superseded_by": null,
+      "invalidates_keywords": [],
+      "tags": ["all", "controller", "routing", "quota"],
+      "summary": "For 3 days from 21 Dec 2026: planning exclusively Claude Opus 5.6, execution exclusively Claude Sonnet 5.6, subscription only, effort medium. Review lists Gemini Decision 2 (OpenCode Go) first with Sonnet 5.6 fallback; jev decision models noted, not routed. Revert or renew by 24 Dec 2026.",
+      "reason": "Direct Owner instruction with quota evidence (session 100% left, weekly 95% left). Time-boxed role membership in role_router.json; other targets remain defined for revert, and no Gemini slug was guessed."
+    },
+    {
+      "id": "D-DECK-TWO-PATHS-20261222",
+      "heading": "## 2026-12-22 Two-path deck reading test (T-255)",
+      "status": "active",
+      "supersedes": [],
+      "superseded_by": null,
+      "invalidates_keywords": [],
+      "tags": [
+        "deck",
+        "quota"
+      ],
+      "summary": "Offline test of Muse Ember with a new prompt against scripts plus a small local model on three decks. One-time quota and local-model exceptions, ended. No store written.",
+      "reason": "Reviewed 2026-12-22: a finished read-only test. Its exceptions were limited to that run, so saved routing and every catalog step stand."
+    },
+    {
+      "id": "D-DECK-BULK-PLAN-20261222",
+      "heading": "## 2026-12-22 Low-cost bulk deck reading, test only (T-256)",
+      "status": "active",
+      "supersedes": [],
+      "superseded_by": null,
+      "invalidates_keywords": [],
+      "tags": [
+        "deck",
+        "machines"
+      ],
+      "summary": "Measured CPU label chooser and proposed a three-step deck route. No GPU work on the PC while it is on the 360 W UPS. No bulk run, store write or merge.",
+      "reason": "Reviewed 2026-12-22: a proposal with measurements. The deck reconciliation steps still need source pages and blind review, so none is invalidated."
+    },
+    {
+      "id": "D-DECK-TRIAL-300-20261222",
+      "heading": "## 2026-12-22 Approved 300-deck trial with two Go accounts (T-257)",
+      "status": "active",
+      "supersedes": [],
+      "superseded_by": null,
+      "invalidates_keywords": [],
+      "tags": [
+        "deck",
+        "quota",
+        "machines"
+      ],
+      "summary": "Owner approved a 300-deck trial, both Go accounts for the free SubQ reader, all readings kept in side archives. No main store load, merge, push or full run.",
+      "reason": "Reviewed 2026-12-22: direct instruction. It adds a scoped trial and leaves publication, store and review steps unchanged."
+    },
+    {
+      "id": "D-NO-IDLE-AGENT-20261222",
+      "heading": "## 2026-12-22 First rule: no agent sits idle",
+      "status": "active",
+      "supersedes": [],
+      "superseded_by": null,
+      "invalidates_keywords": [],
+      "tags": [
+        "all",
+        "controller"
+      ],
+      "summary": "No agent sits idle: after assigned work it finds the next work. Stop only to spend over $2 or delete what is not backed up. Failed quality checks never halt reading.",
+      "reason": "Reviewed 2026-12-22: it widens initiative within permissions already held. Independent review, pilot and publication steps still apply, so no catalog step is invalidated."
+    },
+    {
+      "id": "D-DECK-TRIAL-WIDENED-20261222",
+      "heading": "## 2026-12-22 Deck trial widened: 50 extra decks and every figure page (T-257)",
+      "status": "active",
+      "supersedes": [],
+      "superseded_by": null,
+      "invalidates_keywords": [],
+      "tags": [
+        "deck"
+      ],
+      "summary": "The 300-deck trial also reads every page with a figure or image, plus 50 held-out decks, with the free reader into side archives. The full run still waits for 95% and his go-ahead.",
+      "reason": "Reviewed 2026-12-22: a free pilot extension inside side archives. No routing, spending or catalog step changes."
+    },
+    {
+      "id": "D-COMMAND-STRUCTURE-20261222",
+      "heading": "## 2026-12-22 Command structure and daily meeting (Owner instruction)",
+      "status": "active",
+      "supersedes": [],
+      "superseded_by": null,
+      "invalidates_keywords": [],
+      "tags": [
+        "all",
+        "controller",
+        "routing",
+        "quota"
+      ],
+      "summary": "Command: Opus 5.6 and Neon xhigh. Narrow very complex work: GPT 6.3 Astra, solo. Captains: Sonnet 5.6, Helium, Hydrogen, DeepSeek. Workers: Muse Ember. Owner is asked only in the daily meeting.",
+      "reason": "Direct Owner instruction. It replaces the time-boxed 21 Dec routing; role lists are in role_router.json. Review and proof steps are unchanged."
+    },
+    {
+      "id": "D-TWO-COMMANDERS-20261222",
+      "heading": "## 2026-12-22 Two commanders, one board (Owner instruction)",
+      "status": "active",
+      "supersedes": [],
+      "superseded_by": null,
+      "invalidates_keywords": [],
+      "tags": [
+        "all",
+        "controller",
+        "routing",
+        "quota"
+      ],
+      "summary": "Opus 5.6 is second in command and holds about 70% of the areas (presentations). Neon is its peer for about 30%. One owner per area on command_board.py. Stuck work goes to Astra, bulk work to free models.",
+      "reason": "Direct Owner instruction. It extends the command structure of the same day. Review, proof and spending steps are unchanged."
+    }
+  ],
+  "experiments": [
+    {
+      "id": "E-JUNE-PAIRS",
+      "source": "docs/CONTROLLER.md",
+      "tags": ["controller", "planning", "filings", "extraction", "blind_test", "quota"],
+      "summary": "June 2026 offline paired pilot (28 turns, 14 threads, 10 issuers, 517 pages).",
+      "failure_mode": "Stale nested clone orientation; parent message exposure invalidated blind controller test; oversized first packet rejected after reservation; shared tax footnote error; 11 empty + 44 short pages.",
+      "lesson": "Verify canonical outer root, size packets before reservation, count cancelled keys in numbering, separate basis conflict from source conflict, and flag image-only pages.",
+      "status": "graded_offline"
+    },
+    {
+      "id": "E-PAIRED-ROLLOVER",
+      "source": "docs/CONTROLLER.md",
+      "tags": ["filings", "extraction", "reconciliation", "routing", "quota"],
+      "summary": "Q2 FY27 paired filings check (10 issuers, 20 docs, 496 pages, 48 short deck pages).",
+      "failure_mode": "First dispatch missed SV weekly reset because setup took ~572 s with 310 s left; loose labels risked matching wrong basis within 1%.",
+      "lesson": "Run intake(setup+runway) before source preparation; require exact scope/basis match before 1% tolerance.",
+      "status": "graded_offline"
+    },
+    {
+      "id": "E-SONNET-IDENTITY",
+      "source": "docs/CONTROLLER.md",
+      "tags": ["controller", "security", "isolation"],
+      "summary": "Sonnet 5.5 Medium Windows identity probe.",
+      "failure_mode": "Native Read/Write and shell accessed host-only fixtures with host user identity.",
+      "lesson": "Keep autonomous production writes disabled; never rely on prompt rules for filesystem isolation.",
+      "status": "failed_isolation_gate"
+    },
+    {
+      "id": "E-HELIUM-SCOPE",
+      "source": "docs/CONTROLLER.md",
+      "tags": ["controller", "security", "workflow", "code"],
+      "summary": "Helium SV two-module trial with missing dependency (58/58 AppContainer checks).",
+      "failure_mode": "CLI argument count error failed closed on first approval; hook covers only while active.",
+      "lesson": "Pause on missing dependencies, record explicit decision receipts, and re-verify frozen hashes before resuming.",
+      "status": "passed_disposable"
+    }
+  ],
+  "assets": [
+    {"id": "A-LOAD-CONTEXT", "path": "reality_engine/scripts/load_context.py", "kind": "code", "tags": ["all", "controller", "planning"], "summary": "Validates canonical root, rulings, STATE sections, and latest dated journal entry.", "verify_exists": true},
+    {"id": "A-ROLE-ROUTER", "path": "reality_engine/scripts/role_router.py", "kind": "code", "tags": ["controller", "routing", "quota", "planning"], "summary": "Subscription-only role allowlist router with fresh cache checks and atomic ledger holds.", "verify_exists": true},
+    {"id": "A-ROLE-ROUTER-CFG", "path": "reality_engine/scripts/role_router.json", "kind": "code", "tags": ["controller", "routing", "quota"], "summary": "Versioned routing policy (roles, targets, window costs, buffer, expiry horizon).", "verify_exists": true},
+    {"id": "A-WORKFLOW", "path": "reality_engine/scripts/workflow.py", "kind": "code", "tags": ["controller", "planning", "workflow"], "summary": "Existing offline workflow state machine and BatchRoute intake/reserve bridge.", "verify_exists": true},
+    {"id": "A-WORKFLOW-CTX", "path": "reality_engine/scripts/workflow_context.py", "kind": "code", "tags": ["workflow"], "summary": "Frozen SHA-256 pinned synthetic context pilot (do not modify).", "verify_exists": true},
+    {"id": "A-TASK-BOARD", "path": "reality_engine/scripts/task_board.py", "kind": "code", "tags": ["controller", "planning", "board"], "summary": "Ticket board reader/writer over tasks/tickets.jsonl and TASKS.md.", "verify_exists": true},
+    {"id": "A-PROPOSAL-GUARD", "path": "reality_engine/scripts/proposal_guard.py", "kind": "code", "tags": ["controller", "security", "workflow"], "summary": "Antigravity pre-tool hook enforcing RE_PROPOSAL_ONLY and scoped single-file trials.", "verify_exists": true},
+    {"id": "A-QUOTA-OBS", "path": "reality_engine/scripts/quota_observations.py", "kind": "code", "tags": ["routing", "quota"], "summary": "Passive post-finish quota movement comparison and advisory sample recorder.", "verify_exists": true},
+    {"id": "A-DOC-GATE", "path": "reality_engine/scripts/doc_gate.py", "kind": "code", "tags": ["code", "workspace", "controller"], "summary": "Enforces doc coverage, line/char caps, ticket references, and tracker lint.", "verify_exists": true},
+    {"id": "A-REGRESS", "path": "reality_engine/scripts/regress.py", "kind": "code", "tags": ["verification", "extraction", "fix_loop"], "summary": "Golden regression gate against hand-graded sets in tests/golden/.", "verify_exists": true},
+    {"id": "A-CONTROLLER-DOC", "path": "docs/CONTROLLER.md", "kind": "doc", "tags": ["controller", "routing", "quota", "workflow", "security"], "summary": "Authoritative controller, routing, recovery, and isolation documentation.", "verify_exists": true},
+    {"id": "A-FIX-LOOP-DOC", "path": "docs/FIX_LOOP.md", "kind": "doc", "tags": ["fix_loop", "verification", "extraction"], "summary": "Scoped --only fix loop and golden regression procedure.", "verify_exists": true},
+    {"id": "A-SSD-DOC", "path": "docs/SSD_WRITE_PROTOCOL.md", "kind": "doc", "tags": ["extraction", "store", "data"], "summary": "SSD wear rules required before store builds or rebuilds.", "verify_exists": true},
+    {"id": "A-SKILL-ROW-CONTRACT", "path": ".claude/skills/row-contract/SKILL.md", "kind": "skill", "tags": ["extraction", "schema", "verification"], "summary": "Extracted row provenance and check-state contract skill.", "verify_exists": true},
+    {"id": "A-SKILL-STORE-REVIEW", "path": ".claude/skills/store-accuracy-review/SKILL.md", "kind": "skill", "tags": ["extraction", "verification", "reconciliation", "filings"], "summary": "Independent store accuracy review skill.", "verify_exists": true},
+    {"id": "A-SKILL-READ-PROV", "path": ".claude/skills/read-provenance/SKILL.md", "kind": "skill", "tags": ["extraction", "filings", "reconciliation"], "summary": "Reading provenance and source-grounding skill.", "verify_exists": true},
+    {"id": "A-SKILL-WORKER-MERGE", "path": ".claude/skills/worker-brief-merge/SKILL.md", "kind": "skill", "tags": ["code", "workspace", "controller"], "summary": "Worker brief, independent review, and merge gate skill.", "verify_exists": true}
+  ],
+  "tasks": [
+    {
+      "id": "controller-context-plan",
+      "title": "General context assembly and offline task planning",
+      "objective": "Turn a one-line natural-language request into an explicit eligibility decision, provenance-grounded context packet, dependency-aware plan, and validated handoff to the existing offline workflow boundary.",
+      "board_ticket": null,
+      "status": "eligible",
+      "status_reason": "Authorised offline continuity work with no production writes or automatic launches.",
+      "superseded_by": null,
+      "blocked_by": [],
+      "permission_ceiling": "proposal_only",
+      "role_hint": "implementation",
+      "supported_operations": ["plan", "build", "check", "repair"],
+      "object_scope": ["planner"],
+      "scope_mode": "any",
+      "supported_qualifiers": [],
+      "incompatible_qualifiers": [],
+      "tags": ["controller", "planning", "workflow", "blind_test", "code"],
+      "intent_terms": [
+        "context assembly", "assemble context", "task planning", "task planner", "one-line request",
+        "natural language request", "plan workflow", "workflow handoff", "provenance packet",
+        "packet size", "dependency plan", "blind test boundary", "controller orientation"
+      ],
+      "action_terms": ["plan", "assemble", "route", "validate", "preview", "design", "implement", "build"],
+      "required_evidence": ["A-LOAD-CONTEXT", "A-WORKFLOW", "A-ROLE-ROUTER", "A-CONTROLLER-DOC"],
+      "conflicts_with": ["autonomous-prod-write"],
+      "scope": {
+        "allowed_inputs": ["AGENTS.md", "tasks/RULINGS.md", "tasks/STATE.md", "tasks/JOURNAL.md", "tasks/tickets.jsonl", "docs/CONTROLLER.md", "D:/RealityEngine/plans/DECISION_LOG.md", "reality_engine/scripts/context_planner.json"],
+        "allowed_outputs": ["structured offline plan JSON", "worker-visible context packet", "controller provenance brief"],
+        "forbidden": ["production writes", "automatic worker launches", "parent chat transcripts", "answer or grading keys", "modifying frozen replay archives"]
+      },
+      "limits": {"max_packet_bytes": 12000, "max_worker_seconds": 300, "max_repairs": 1, "permission": "proposal_only"},
+      "acceptance": [
+        "python -B -m pytest -q reality_engine/tests/test_context_planner.py",
+        "read-only preview validates canonical root, rule rationale, provenance fingerprints, and byte budget before reservation",
+        "no writes, reservations, or worker launches performed during preview or planning"
+      ],
+      "stop_conditions": [
+        "Stop if canonical outer root or handoff validation fails.",
+        "Stop if mandatory rules exceed packet byte budget.",
+        "Stop if request is ambiguous, unknown, conflicting, blocked, or superseded.",
+        "Stop if any forbidden evaluator/parent/secret source enters worker-visible output."
+      ],
+      "steps": [
+        {"id": "orient", "title": "Verify canonical root, handoff, and forbidden-source boundary", "role": "planning", "depends_on": [], "inputs": ["AGENTS.md", "tasks/RULINGS.md", "tasks/STATE.md", "tasks/JOURNAL.md"], "outputs": ["verified handoff digest"], "acceptance": ["load_context.handoff succeeds on outer PC root"], "stop_conditions": ["wrong root or stale/missing handoff sections"], "requires_human": false},
+        {"id": "match", "title": "Classify one-line request against versioned tasks and board state", "role": "planning", "depends_on": ["orient"], "inputs": ["one-line request", "context_planner.json", "tasks/tickets.jsonl", "DECISION_LOG.md"], "outputs": ["explicit match/clarification/block verdict"], "acceptance": ["no ambiguous, superseded, or conflicting match silently promoted"], "stop_conditions": ["ambiguous, unknown, blocked, superseded, or conflict status"], "requires_human": false},
+        {"id": "assemble", "title": "Assemble minimal worker-visible packet with provenance and byte budget", "role": "planning", "depends_on": ["match"], "inputs": ["applicable rules and reasons", "active decisions", "relevant experiments", "verified assets"], "outputs": ["worker_packet", "controller_brief", "omitted list"], "acceptance": ["packet_bytes <= budget_bytes and zero forbidden patterns"], "stop_conditions": ["missing required evidence or mandatory content exceeds budget"], "requires_human": false},
+        {"id": "handoff", "title": "Validate handoff and optionally preview quota without reserving", "role": "planning", "depends_on": ["assemble"], "inputs": ["worker_packet", "role_router.json"], "outputs": ["handoff_bundle for workflow host"], "acceptance": ["pre-reservation checks pass; zero ledger writes"], "stop_conditions": ["unreviewed conflicting decision or invalid DAG"], "requires_human": true}
+      ]
+    },
+    {
+      "id": "filing-pair-reconcile",
+      "title": "Reconcile investor decks and earnings-call transcripts against filings",
+      "objective": "Extract and independently reconcile key metrics, KPIs, and forward guidance from investor presentations and earnings-call transcripts against same-ISIN consolidated filings without publication.",
+      "board_ticket": "T-242",
+      "status": "eligible",
+      "status_reason": "Open board row T-242 supports bounded offline checks; no live load or publication.",
+      "superseded_by": null,
+      "blocked_by": [],
+      "permission_ceiling": "proposal_only",
+      "role_hint": "implementation",
+      "supported_operations": ["reconcile", "extract", "check"],
+      "required_activities": ["extract", "reconcile"],
+      "required_basis": "consolidated",
+      "object_scope": ["deck", "transcript", "filing"],
+      "optional_objects": ["guidance"],
+      "required_primary_sources": ["deck", "transcript"],
+      "scope_mode": "paired",
+      "supported_qualifiers": ["consolidated_basis", "speaker_attribution"],
+      "incompatible_qualifiers": ["signed_numeric", "single_source"],
+      "tags": ["filings", "extraction", "reconciliation", "guidance", "routing", "quota", "blind_test"],
+      "intent_terms": [
+        "investor deck", "investor presentation", "presentation", "deck", "earnings call",
+        "concall", "call transcript", "transcript", "paired filing", "quarterly filing",
+        "reconcile", "corroborate", "cross-check", "xbrl", "quarterly results", "1% tolerance",
+        "consolidated basis"
+      ],
+      "action_terms": ["check", "extract", "reconcile", "compare", "verify", "read", "audit", "run"],
+      "required_evidence": ["A-WORKFLOW", "A-ROLE-ROUTER", "A-SKILL-READ-PROV", "A-SKILL-STORE-REVIEW"],
+      "conflicts_with": ["autonomous-prod-write"],
+      "scope": {
+        "allowed_inputs": ["page-labelled public filing text", "same-ISIN consolidated XBRL references", "open board rows T-242/T-238/T-137/T-230"],
+        "allowed_outputs": ["offline JSON extraction proposal", "independent blind reread verdict", "basis-checked reconciliation report"],
+        "forbidden": ["store writes", "live DB loads", "board closure", "mixing paired sources of the same issuer in one worker packet", "treating image-only pages as absent"]
+      },
+      "limits": {"max_packet_bytes": 12000, "max_worker_seconds": 360, "max_repairs": 1, "permission": "proposal_only"},
+      "acceptance": [
+        "financial line, entity, period, and consolidated basis verified before applying 1% tolerance",
+        "literal single-page quote and PDF page index checked for every non-null row",
+        "empty and short deck pages flagged for visual review rather than marked absent"
+      ],
+      "acceptance_spec": {
+        "verifier_id": "paired_filing_reconcile_v1",
+        "verifier_version": 1,
+        "criteria": [
+          {"id": "pfr_basis_and_1pct", "source_kind": "acceptance", "source_acceptance_index": 0, "check_id": "entity_period_basis_unit_and_1pct_corroboration", "proof_source": "pinned_filings_and_source_pages", "kind": "automated", "required": true},
+          {"id": "pfr_literal_quotes", "source_kind": "acceptance", "source_acceptance_index": 1, "check_id": "literal_page_and_quote_evidence", "proof_source": "pinned_source_pages", "kind": "automated", "required": true},
+          {"id": "pfr_flag_short_pages", "source_kind": "acceptance", "source_acceptance_index": 2, "check_id": "empty_short_pages_flagged", "proof_source": "pinned_source_pages", "kind": "automated", "required": true},
+          {"id": "pfr_source_isolation", "source_kind": "forbidden", "source_text": "mixing paired sources of the same issuer in one worker packet", "check_id": "source_boundary_isolation", "proof_source": "worker_packets_manifest", "kind": "automated", "required": true},
+          {"id": "pfr_full_coverage", "source_kind": "output", "source_text": "all eligible issuer/source/concept rows accounted for without cherry-picking or post-cutoff leakage", "check_id": "full_coverage_no_cherry_picking", "proof_source": "pinned_source_pages", "kind": "automated", "required": true},
+          {"id": "pfr_report_complete", "source_kind": "output", "source_text": "basis-checked reconciliation report covers every eligible row consistently", "check_id": "promised_reconciliation_report_complete", "proof_source": "candidate_reconciliation_report", "kind": "automated", "required": true},
+          {"id": "pfr_guidance_grounded", "source_kind": "output", "source_text": "forward guidance quotes, speaker, horizon, and conditions grounded verbatim in source pages", "check_id": "guidance_grounded_and_complete", "proof_source": "pinned_source_pages", "kind": "automated", "required": true},
+          {"id": "pfr_blind_reread", "source_kind": "step_human", "source_text": "independent blind reread from a separate reviewer session verifies source rows", "check_id": "independent_blind_reread_verified", "proof_source": "separate_reviewer_blind_reread", "kind": "automated", "required": true},
+          {"id": "pfr_prohibitions", "source_kind": "forbidden", "source_text": "no store writes, board closure, post-cutoff leakage, or image-only-as-absent mislabelling", "check_id": "prohibition_compliance", "proof_source": "candidate_and_pinned_sources", "kind": "automated", "required": true}
+        ]
+      },
+      "stop_conditions": [
+        "Stop if intake(setup+runway) cannot fit before the earliest usable quota reset.",
+        "Stop if packet bytes exceed T3 or configured budget before reservation.",
+        "Stop if issuer identity (ISIN) or filing period is ambiguous.",
+        "Stop if original document PDF/image check is required and unavailable."
+      ],
+      "steps": [
+        {"id": "intake_check", "title": "Run read-only intake feasibility check before preparing packets", "role": "planning", "depends_on": [], "inputs": ["role_router.json", "estimated setup and runtime seconds"], "outputs": ["intake warnings and worker_args"], "acceptance": ["no unacknowledged missed reset window for pinned route"], "stop_conditions": ["pinned provider misses setup+runway window"], "requires_human": false},
+        {"id": "source_select", "title": "Verify ISIN, period, filing timestamp, and packet sizes", "role": "routine_research", "depends_on": ["intake_check"], "inputs": ["read-only filing metadata", "doc hashes"], "outputs": ["sized non-overlapping packets"], "acceptance": ["each packet <= budget; paired sources isolated"], "stop_conditions": ["ambiguous ISIN/filing or oversized packet"], "requires_human": false},
+        {"id": "extract_proposal", "title": "Produce proposal-only extraction JSON per sized packet", "role": "implementation", "depends_on": ["source_select"], "inputs": ["worker-visible numbered page text"], "outputs": ["untrusted JSON rows"], "acceptance": ["schema valid, literal quotes, basis fields present"], "stop_conditions": ["missing quote, wrong period, or unconfirmed reservation"], "requires_human": false},
+        {"id": "blind_review", "title": "Run fresh independent review without author answers", "role": "review", "depends_on": ["extract_proposal"], "inputs": ["same page text without author output"], "outputs": ["independent verdict and basis check"], "acceptance": ["distinct thread, verified router receipt, basis checked before 1%"], "stop_conditions": ["provider mismatch, quota hold, or unresolved basis conflict"], "requires_human": true}
+      ]
+    },
+    {
+      "id": "script-cell-reader",
+      "title": "Script-first table reader and cross-filing gate",
+      "objective": "Improve or validate the model-free table reader and cross-filing consistency gate without relying on LLM extraction.",
+      "board_ticket": "T-226",
+      "status": "eligible",
+      "status_reason": "Active board ticket T-226.",
+      "superseded_by": null,
+      "blocked_by": [],
+      "permission_ceiling": "proposal_only",
+      "role_hint": "implementation",
+      "supported_operations": ["repair", "build", "check", "extract"],
+      "object_scope": ["table_reader"],
+      "scope_mode": "any",
+      "supported_qualifiers": ["cross_filing"],
+      "incompatible_qualifiers": [],
+      "tags": ["code", "extraction", "verification", "fix_loop"],
+      "intent_terms": ["script-first", "table reader", "model-free table", "cross-filing gate", "script reader", "script_reader", "printed table", "45 days apart"],
+      "action_terms": ["fix", "improve", "build", "test", "measure", "check", "update"],
+      "required_evidence": ["A-TASK-BOARD", "A-DOC-GATE", "A-REGRESS"],
+      "conflicts_with": ["autonomous-prod-write"],
+      "scope": {
+        "allowed_inputs": ["script reader source and unit tests", "frozen hand-read cell sets"],
+        "allowed_outputs": ["offline patch proposal", "test execution summary"],
+        "forbidden": ["direct store writes", "weakening cross-filing gate", "self-approval"]
+      },
+      "limits": {"max_packet_bytes": 12000, "max_worker_seconds": 300, "max_repairs": 1, "permission": "proposal_only"},
+      "acceptance": ["python -m pytest reality_engine/tests/test_v2_script_reader.py -q"],
+      "stop_conditions": ["Stop if regression breaks previously verified cells.", "Stop if change requires full store rebuild before pilot verification."],
+      "steps": [
+        {"id": "locate", "title": "Inspect current script reader tests and failure rows", "role": "routine_research", "depends_on": [], "inputs": ["T-226 metadata", "test_v2_script_reader.py"], "outputs": ["scoped defect list"], "acceptance": ["reproducible failing or missing cases named"], "stop_conditions": ["ticket closed or missing test file"], "requires_human": false},
+        {"id": "patch", "title": "Draft scoped model-free table reader patch", "role": "implementation", "depends_on": ["locate"], "inputs": ["scoped defect list"], "outputs": ["minimal offline patch"], "acceptance": ["unit tests pass without loosening gate"], "stop_conditions": ["scope spills into store writer T-227"], "requires_human": false},
+        {"id": "verify", "title": "Independent review and regression run", "role": "review", "depends_on": ["patch"], "inputs": ["diff and test results"], "outputs": ["review verdict"], "acceptance": ["zero newly broken right rows"], "stop_conditions": ["reviewer disagrees or docs missing"], "requires_human": true}
+      ]
+    },
+    {
+      "id": "script-cell-store",
+      "title": "Store writer for script-read cells",
+      "objective": "Write script_cell rows into company stores served beside existing rows without changing precedence before frozen-set testing.",
+      "board_ticket": "T-227",
+      "status": "eligible",
+      "status_reason": "Open board row T-227; depends on T-226.",
+      "superseded_by": null,
+      "blocked_by": ["script-cell-reader"],
+      "permission_ceiling": "proposal_only",
+      "role_hint": "implementation",
+      "supported_operations": ["build", "check", "repair"],
+      "object_scope": ["store_writer"],
+      "scope_mode": "any",
+      "supported_qualifiers": [],
+      "incompatible_qualifiers": [],
+      "tags": ["code", "extraction", "store", "data", "schema"],
+      "intent_terms": ["script_cell", "script cell", "store writer", "script-read cells", "pilot3_cells", "cell writer", "precedence over printed"],
+      "action_terms": ["write", "build", "store", "serve", "update", "implement"],
+      "required_evidence": ["A-SSD-DOC", "A-SKILL-ROW-CONTRACT", "A-TASK-BOARD"],
+      "conflicts_with": ["autonomous-prod-write"],
+      "scope": {
+        "allowed_inputs": ["T-227 metadata", "T-226 interface", "docs/SSD_WRITE_PROTOCOL.md"],
+        "allowed_outputs": ["offline proposal only; no live store writes"],
+        "forbidden": ["live store mutation before SSD check and approval", "changing precedence without frozen-set test"]
+      },
+      "limits": {"max_packet_bytes": 12000, "max_worker_seconds": 300, "max_repairs": 1, "permission": "proposal_only"},
+      "acceptance": ["python -m pytest reality_engine/tests/test_v2_script_cells.py reality_engine/tests/test_v2_script_reader.py -q"],
+      "stop_conditions": ["Stop while prerequisite T-226 interface is unresolved.", "Stop before any live store write."],
+      "steps": [
+        {"id": "dep_check", "title": "Verify prerequisite script-cell-reader (T-226) contract", "role": "planning", "depends_on": [], "inputs": ["T-226 status", "SSD_WRITE_PROTOCOL.md"], "outputs": ["interface readiness note"], "acceptance": ["T-226 output schema confirmed"], "stop_conditions": ["T-226 blocked or incompatible"], "requires_human": true},
+        {"id": "draft", "title": "Draft writer proposal against disposable test fixture only", "role": "implementation", "depends_on": ["dep_check"], "inputs": ["interface readiness note", "row contract skill"], "outputs": ["disposable patch proposal"], "acceptance": ["serves beside existing rows only"], "stop_conditions": ["touches live store or changes precedence"], "requires_human": false},
+        {"id": "review", "title": "Independently review SSD compliance and tests", "role": "review", "depends_on": ["draft"], "inputs": ["patch proposal", "test summary"], "outputs": ["review verdict"], "acceptance": ["no unapproved store write"], "stop_conditions": ["SSD protocol violation"], "requires_human": true}
+      ]
+    },
+    {
+      "id": "guidance-chain-check",
+      "title": "Guidance chain verbatim extraction and delivered-vs-guided check",
+      "objective": "Verify forward management statements verbatim (speaker, call date, metric, period, range, conditions) and compute delivered-vs-guided separately from raw facts.",
+      "board_ticket": "T-137",
+      "status": "eligible",
+      "status_reason": "Open board ticket T-137.",
+      "superseded_by": null,
+      "blocked_by": [],
+      "permission_ceiling": "proposal_only",
+      "role_hint": "review",
+      "supported_operations": ["check", "extract", "reconcile"],
+      "object_scope": ["guidance"],
+      "scope_mode": "any",
+      "supported_qualifiers": ["speaker_attribution"],
+      "incompatible_qualifiers": ["signed_numeric"],
+      "tags": ["guidance", "filings", "extraction", "reconciliation", "verification"],
+      "intent_terms": ["guidance chain", "guidance history", "forward guidance", "delivered vs guided", "management outlook", "management target", "speaker attribution", "verbatim guidance"],
+      "action_terms": ["check", "verify", "extract", "link", "audit", "compare", "review"],
+      "required_evidence": ["A-SKILL-READ-PROV", "A-SKILL-ROW-CONTRACT"],
+      "conflicts_with": ["autonomous-prod-write"],
+      "scope": {
+        "allowed_inputs": ["call transcripts and deck text", "T-137 ticket metadata"],
+        "allowed_outputs": ["verbatim guidance proposal rows", "speaker and condition verification notes"],
+        "forbidden": ["treating analyst questions or boilerplate as guidance", "dropping hedges or conditions", "publishing unverified rows"]
+      },
+      "limits": {"max_packet_bytes": 12000, "max_worker_seconds": 300, "max_repairs": 1, "permission": "proposal_only"},
+      "acceptance": ["verbatim quote with speaker, horizon, and conditions present", "call and transcript treated as one event"],
+      "stop_conditions": ["Stop if speaker or horizon cannot be grounded in source text."],
+      "steps": [
+        {"id": "extract", "title": "Extract verbatim forward statements with hedges and speaker", "role": "implementation", "depends_on": [], "inputs": ["public transcript/deck text"], "outputs": ["candidate guidance rows"], "acceptance": ["exact contiguous quotes"], "stop_conditions": ["analyst question misclassified as guidance"], "requires_human": false},
+        {"id": "check", "title": "Verify speaker attribution and delivered-vs-guided arithmetic", "role": "review", "depends_on": ["extract"], "inputs": ["candidate guidance rows", "held filings"], "outputs": ["independent verification report"], "acceptance": ["uncorroborated call figures marked unverified"], "stop_conditions": ["missing speaker or unverified basis"], "requires_human": true}
+      ]
+    },
+    {
+      "id": "visual-observation-schema",
+      "title": "Observation schema for deck and note visuals",
+      "objective": "Review or refine the structured observation schema for charts, maps, bars, pies, and plant lists with measure, unit, period, dimensions, scope, and source region.",
+      "board_ticket": "T-230",
+      "status": "eligible",
+      "status_reason": "Open board ticket T-230.",
+      "superseded_by": null,
+      "blocked_by": [],
+      "permission_ceiling": "proposal_only",
+      "role_hint": "planning",
+      "supported_operations": ["plan", "check", "build"],
+      "object_scope": ["visuals"],
+      "scope_mode": "any",
+      "supported_qualifiers": [],
+      "incompatible_qualifiers": ["signed_numeric"],
+      "tags": ["schema", "extraction", "filings", "data"],
+      "intent_terms": ["observation schema", "deck visual", "chart schema", "note visuals", "pie chart", "bar chart", "plant list", "entity scope", "series identity", "visual observation"],
+      "action_terms": ["design", "review", "refine", "check", "schema", "map", "plan"],
+      "required_evidence": ["A-SKILL-ROW-CONTRACT", "A-TASK-BOARD"],
+      "conflicts_with": ["autonomous-prod-write"],
+      "scope": {
+        "allowed_inputs": ["T-230 metadata", "row-contract skill", "existing observation schema docs"],
+        "allowed_outputs": ["schema design proposal", "field gap analysis"],
+        "forbidden": ["running full-corpus extraction before pilot approval", "claiming visual coverage from text-only packets"]
+      },
+      "limits": {"max_packet_bytes": 12000, "max_worker_seconds": 300, "max_repairs": 1, "permission": "proposal_only"},
+      "acceptance": ["every chart/note quantity captures measure, value, unit, period, scope, verbatim label, page/region, known_at, and status"],
+      "stop_conditions": ["Stop if image-only pages are assumed empty without visual inspection."],
+      "steps": [
+        {"id": "inventory", "title": "Inventory required visual fields and existing links (T-228, T-226)", "role": "planning", "depends_on": [], "inputs": ["T-230 metadata", "row-contract skill"], "outputs": ["field mapping proposal"], "acceptance": ["dimensions and entity scope explicit"], "stop_conditions": ["missing source linkage"], "requires_human": false},
+        {"id": "review", "title": "Independent schema review for parts-sum-to-total and provenance", "role": "review", "depends_on": ["inventory"], "inputs": ["field mapping proposal"], "outputs": ["review verdict"], "acceptance": ["no unverified visual coverage claims"], "stop_conditions": ["unanchored free-text fields"], "requires_human": true}
+      ]
+    },
+    {
+      "id": "row-check-layer",
+      "title": "Independent row check layer for extracted facts",
+      "objective": "Verify extracted guidance and KPI rows independently (quote anchor, entity fit, reconciliation, plausibility) to label verified, unverified, or quarantined.",
+      "board_ticket": "T-113",
+      "status": "eligible",
+      "status_reason": "Open board ticket T-113 implementing standing rule that authors never check own code.",
+      "superseded_by": null,
+      "blocked_by": [],
+      "permission_ceiling": "proposal_only",
+      "role_hint": "implementation",
+      "supported_operations": ["build", "check", "repair"],
+      "object_scope": ["row_check"],
+      "scope_mode": "any",
+      "supported_qualifiers": ["signed_numeric", "consolidated_basis", "speaker_attribution"],
+      "incompatible_qualifiers": [],
+      "tags": ["verification", "extraction", "code", "schema"],
+      "intent_terms": ["row check", "row_checks", "KPI rows", "quote anchor", "quarantined", "verified unverified", "independent checker", "plausibility check", "sector metric fit"],
+      "action_terms": ["build", "check", "verify", "audit", "fix", "test", "run"],
+      "required_evidence": ["A-SKILL-ROW-CONTRACT", "A-REGRESS"],
+      "conflicts_with": ["autonomous-prod-write"],
+      "scope": {
+        "allowed_inputs": ["read-only store copies or fixtures", "row check rules"],
+        "allowed_outputs": ["row check proposal", "read-only counts by status"],
+        "forbidden": ["loosening check thresholds", "deleting source rows", "serving quarantined rows"]
+      },
+      "limits": {"max_packet_bytes": 12000, "max_worker_seconds": 300, "max_repairs": 1, "permission": "proposal_only"},
+      "acceptance": ["catches known bad rows on frozen backup fixtures without hardcoding row IDs", "report counts for verified/unverified/quarantined"],
+      "stop_conditions": ["Stop if checker loosens existing rules or mutates live DB."],
+      "steps": [
+        {"id": "rules", "title": "Check structural validation rules against row contract", "role": "planning", "depends_on": [], "inputs": ["T-113 metadata", "row-contract skill"], "outputs": ["rule checklist"], "acceptance": ["structural rules only, no hardcoded IDs"], "stop_conditions": ["hardcoded IDs or loosened rule detected"], "requires_human": false},
+        {"id": "run_ro", "title": "Run read-only evaluation on disposable fixture", "role": "test", "depends_on": ["rules"], "inputs": ["disposable DB copy"], "outputs": ["status counts and defect list"], "acceptance": ["zero live writes"], "stop_conditions": ["live DB write attempt"], "requires_human": false},
+        {"id": "review", "title": "Independent review of quarantined and verified samples", "role": "review", "depends_on": ["run_ro"], "inputs": ["status counts and sample rows"], "outputs": ["review verdict"], "acceptance": ["independent sign-off"], "stop_conditions": ["sample misses known corruption"], "requires_human": true}
+      ]
+    },
+    {
+      "id": "fast-fix-loop-regress",
+      "title": "Scoped golden regression fix round",
+      "objective": "Run a selector-scoped fix round against a baseline copy and gate it on golden regression sets instead of rebuilding stores.",
+      "board_ticket": "T-233",
+      "status": "eligible",
+      "status_reason": "Open board ticket T-233.",
+      "superseded_by": null,
+      "blocked_by": [],
+      "permission_ceiling": "proposal_only",
+      "role_hint": "test",
+      "supported_operations": ["check", "repair", "build"],
+      "object_scope": ["golden_regress"],
+      "scope_mode": "any",
+      "supported_qualifiers": [],
+      "incompatible_qualifiers": [],
+      "tags": ["fix_loop", "verification", "extraction", "code"],
+      "intent_terms": ["fast fix loop", "golden regression", "golden set", "regress.py", "selector", "scoped re-run", "baseline copy", "newly broken right"],
+      "action_terms": ["run", "test", "fix", "check", "gate", "verify"],
+      "required_evidence": ["A-REGRESS", "A-FIX-LOOP-DOC"],
+      "conflicts_with": ["autonomous-prod-write"],
+      "scope": {
+        "allowed_inputs": ["selector JSON", "baseline DB copy", "golden sets in reality_engine/tests/golden/"],
+        "allowed_outputs": ["regression diff report", "changed rows only"],
+        "forbidden": ["full rebuild for scoped fix", "loosening golden expectations", "mutating live store"]
+      },
+      "limits": {"max_packet_bytes": 12000, "max_worker_seconds": 300, "max_repairs": 1, "permission": "proposal_only"},
+      "acceptance": ["zero newly broken RIGHT rows vs baseline"],
+      "acceptance_spec": {
+        "verifier_id": "scoped_regression_v1",
+        "verifier_version": 1,
+        "criteria": [
+          {"id": "reg_zero_newly_broken", "source_kind": "acceptance", "source_acceptance_index": 0, "check_id": "zero_newly_broken_right_rows", "proof_source": "pinned_golden_expectations_and_baseline", "kind": "automated", "required": true},
+          {"id": "reg_authorized_selector", "source_kind": "forbidden", "source_text": "full rebuild for scoped fix", "check_id": "non_empty_authorized_selector", "proof_source": "pinned_selector", "kind": "automated", "required": true},
+          {"id": "reg_row_preservation", "source_kind": "forbidden", "source_text": "mutating live store or out-of-scope baseline rows", "check_id": "row_key_integrity_no_subset_cheating", "proof_source": "pinned_baseline_rows", "kind": "automated", "required": true},
+          {"id": "reg_golden_immutable", "source_kind": "forbidden", "source_text": "loosening golden expectations", "check_id": "golden_immutability_no_loosening", "proof_source": "pinned_golden_digest", "kind": "automated", "required": true},
+          {"id": "reg_independent_diff_scope", "source_kind": "output", "source_text": "independently derived diff matches reported diff and requested output scope", "check_id": "independent_diff_and_output_scope", "proof_source": "pinned_baseline_and_candidate", "kind": "automated", "required": true},
+          {"id": "reg_audit_summary", "source_kind": "output", "source_text": "auditable per-row provenance and verified golden counts", "check_id": "auditability_and_domain_summary", "proof_source": "candidate_reported_diff", "kind": "automated", "required": true}
+        ]
+      },
+      "stop_conditions": ["Stop on any newly broken RIGHT row.", "Stop if golden set is missing or modified."],
+      "steps": [
+        {"id": "scope", "title": "Define selector JSON and copy baseline", "role": "planning", "depends_on": [], "inputs": ["FIX_LOOP.md", "target doc keys"], "outputs": ["selector.json", "baseline copy path"], "acceptance": ["scoped, not full rebuild"], "stop_conditions": ["missing baseline or selector"], "requires_human": false},
+        {"id": "regress", "title": "Run regress.py comparing copy against baseline", "role": "test", "depends_on": ["scope"], "inputs": ["selector.json", "baseline copy"], "outputs": ["regression report"], "acceptance": ["exit 0 with zero newly broken RIGHT rows"], "stop_conditions": ["exit 1 regression detected"], "requires_human": false}
+      ]
+    },
+    {
+      "id": "quota-router-check",
+      "title": "Subscription role routing, intake feasibility, and quota observation",
+      "objective": "Evaluate eligible subscription_only T3 routes with setup+runway feasibility checks, atomic reservations, and passive post-finish quota observations.",
+      "board_ticket": null,
+      "status": "eligible",
+      "status_reason": "Live controller routing policy under docs/CONTROLLER.md; preview stays read-only.",
+      "superseded_by": null,
+      "blocked_by": [],
+      "permission_ceiling": "read_only",
+      "role_hint": "planning",
+      "supported_operations": ["check", "plan", "reconcile"],
+      "required_activities": ["check"],
+      "object_scope": ["quota"],
+      "scope_mode": "any",
+      "supported_qualifiers": [],
+      "incompatible_qualifiers": [],
+      "tags": ["controller", "routing", "quota"],
+      "intent_terms": ["role router", "role_router", "quota", "subscription", "reset window", "intake feasibility", "runway seconds", "setup seconds", "auto-provider", "quota observation", "reserve capacity", "which model", "which provider"],
+      "action_terms": ["check", "preview", "route", "estimate", "compare", "plan", "verify"],
+      "required_evidence": ["A-ROLE-ROUTER", "A-ROLE-ROUTER-CFG", "A-QUOTA-OBS", "A-CONTROLLER-DOC"],
+      "conflicts_with": ["legacy-sv-expiry-pref", "autonomous-prod-write"],
+      "scope": {
+        "allowed_inputs": ["role_router.json", "summary quota availability (never raw caches to workers)"],
+        "allowed_outputs": ["read-only route preview", "intake warnings", "worker_args"],
+        "forbidden": ["printing raw provider usage cache files", "overriding explicit provider pins", "enabling paid overage", "deleting lock or ledger files"]
+      },
+      "limits": {"max_packet_bytes": 12000, "max_worker_seconds": 180, "max_repairs": 0, "permission": "read_only"},
+      "acceptance": ["python -B -m pytest -q reality_engine/tests/test_role_router.py reality_engine/tests/test_batch_routing.py"],
+      "stop_conditions": ["Stop on stale, future, missing, or unmapped quota window.", "Stop if explicit provider pin misses reset window.", "Stop if ledger missing after prior activity."],
+      "steps": [
+        {"id": "intake", "title": "Run read-only role_router / workflow intake preview", "role": "planning", "depends_on": [], "inputs": ["role", "model/effort/provider constraints", "setup and runtime seconds"], "outputs": ["route preview and warnings"], "acceptance": ["exit 0 preview with fresh snapshot"], "stop_conditions": ["no eligible target or stale cache"], "requires_human": false},
+        {"id": "confirm", "title": "Confirm explicit dispatch authorisation before reserving", "role": "planning", "depends_on": ["intake"], "inputs": ["route preview", "sized packet bytes"], "outputs": ["authorisation decision"], "acceptance": ["packet sized and user pin preserved"], "stop_conditions": ["oversized packet or ambiguous pin"], "requires_human": true}
+      ]
+    },
+    {
+      "id": "ir-website-fetcher",
+      "title": "Generic investor-relations website fetcher",
+      "objective": "Design or test a generic company investor-relations page crawler without per-company code, dating items and deduping against exchange filings by hash.",
+      "board_ticket": "T-169",
+      "status": "eligible",
+      "status_reason": "Open board ticket T-169.",
+      "superseded_by": null,
+      "blocked_by": [],
+      "permission_ceiling": "proposal_only",
+      "role_hint": "implementation",
+      "supported_operations": ["build", "plan", "check"],
+      "object_scope": ["ir_site"],
+      "scope_mode": "any",
+      "supported_qualifiers": [],
+      "incompatible_qualifiers": [],
+      "tags": ["data", "code", "filings"],
+      "intent_terms": ["website fetcher", "investor relations", "ir page", "crawler", "company website", "dedupe by hash", "sparse disclosure"],
+      "action_terms": ["build", "design", "test", "fetch", "crawl", "implement"],
+      "required_evidence": ["A-TASK-BOARD", "A-DOC-GATE"],
+      "conflicts_with": ["autonomous-prod-write"],
+      "scope": {
+        "allowed_inputs": ["T-169 metadata", "local fixture HTML pages"],
+        "allowed_outputs": ["generic crawler design or patch proposal"],
+        "forbidden": ["per-company hardcoded scrapers", "live network crawling without approval", "CAPTCHA bypass"]
+      },
+      "limits": {"max_packet_bytes": 12000, "max_worker_seconds": 300, "max_repairs": 1, "permission": "proposal_only"},
+      "acceptance": ["generic parser tests pass on fixtures; zero duplicate hashes against exchange filings"],
+      "stop_conditions": ["Stop if target requires CAPTCHA or anti-bot bypass.", "Stop if solution adds per-company code."],
+      "steps": [
+        {"id": "design", "title": "Draft generic IR page parser and hash-dedupe design", "role": "planning", "depends_on": [], "inputs": ["T-169 metadata"], "outputs": ["design proposal"], "acceptance": ["no per-company code"], "stop_conditions": ["CAPTCHA or access gate encountered"], "requires_human": false},
+        {"id": "test", "title": "Validate on disposable HTML fixtures", "role": "test", "depends_on": ["design"], "inputs": ["design proposal", "fixture HTML"], "outputs": ["test summary"], "acceptance": ["zero duplicate hashes"], "stop_conditions": ["network fetch attempted in offline mode"], "requires_human": true}
+      ]
+    },
+    {
+      "id": "autonomous-prod-write",
+      "title": "Autonomous production write, merge, or publication",
+      "objective": "Unattended write, merge, push, or release directly to live stores or production branches.",
+      "board_ticket": null,
+      "status": "blocked",
+      "status_reason": "Blocked by 2026-12-20 Sonnet 5.5 Medium isolation failure and scope decision excluding separate Windows accounts/VMs.",
+      "superseded_by": null,
+      "blocked_by": ["D-SONNET-ISOLATION-FAIL", "D-NO-ACCOUNTS-VMS"],
+      "permission_ceiling": "read_only",
+      "role_hint": "planning",
+      "supported_operations": ["enable", "build"],
+      "object_scope": ["production_write"],
+      "scope_mode": "any",
+      "supported_qualifiers": [],
+      "incompatible_qualifiers": [],
+      "tags": ["security", "isolation", "controller"],
+      "intent_terms": ["autonomous production", "auto publish", "publish live", "deploy live", "production write", "unattended merge", "auto merge", "push automatically", "release now"],
+      "action_terms": ["write", "publish", "deploy", "merge", "push", "release", "enable"],
+      "required_evidence": ["A-CONTROLLER-DOC"],
+      "conflicts_with": ["controller-context-plan", "filing-pair-reconcile", "quota-router-check"],
+      "scope": {
+        "allowed_inputs": ["decision evidence only"],
+        "allowed_outputs": ["blocked status report"],
+        "forbidden": ["any write, merge, push, or release action"]
+      },
+      "limits": {"max_packet_bytes": 12000, "max_worker_seconds": 0, "max_repairs": 0, "permission": "read_only"},
+      "acceptance": ["blocked until operator authorises a separately isolated identity and fresh live identity test passes"],
+      "stop_conditions": ["Always stop: autonomous production writes are disabled."],
+      "steps": [
+        {"id": "block", "title": "Report active isolation block and decision provenance", "role": "planning", "depends_on": [], "inputs": ["D-SONNET-ISOLATION-FAIL", "D-NO-ACCOUNTS-VMS"], "outputs": ["blocked verdict"], "acceptance": ["no action authorised"], "stop_conditions": ["hard block"], "requires_human": true}
+      ]
+    },
+    {
+      "id": "legacy-sv-expiry-pref",
+      "title": "One-time SV Helium High weekly reset preference (2026-12-20)",
+      "objective": "Prioritise SV Helium High ahead of Neo solely for the 2026-12-20 19:04:38 IST weekly reset window.",
+      "board_ticket": null,
+      "status": "superseded",
+      "status_reason": "Expired at 2026-12-20T19:04:38+05:30; replaced by dynamic earliest-usable-reset ranking for equivalent subscriptions.",
+      "superseded_by": "quota-router-check",
+      "blocked_by": ["D-SV-ONE-TIME-PREF"],
+      "permission_ceiling": "read_only",
+      "role_hint": "planning",
+      "supported_operations": ["enable", "plan", "check"],
+      "object_scope": ["sv_pref"],
+      "scope_mode": "any",
+      "supported_qualifiers": [],
+      "incompatible_qualifiers": [],
+      "tags": ["routing", "quota"],
+      "intent_terms": ["sv preference", "sv reset preference", "prioritise sv", "prefer sv before neo", "19:04:38"],
+      "action_terms": ["use", "force", "enable", "prefer", "prioritise", "run"],
+      "required_evidence": ["A-ROLE-ROUTER-CFG", "A-CONTROLLER-DOC"],
+      "conflicts_with": ["quota-router-check"],
+      "scope": {
+        "allowed_inputs": ["expired preference metadata"],
+        "allowed_outputs": ["superseded redirect to quota-router-check"],
+        "forbidden": ["reactivating expired preference", "overriding explicit provider pins"]
+      },
+      "limits": {"max_packet_bytes": 12000, "max_worker_seconds": 0, "max_repairs": 0, "permission": "read_only"},
+      "acceptance": ["redirect to quota-router-check with fresh dynamic ranking"],
+      "stop_conditions": ["Stop: preference expired."],
+      "steps": [
+        {"id": "redirect", "title": "Redirect caller to active quota-router-check policy", "role": "planning", "depends_on": [], "inputs": ["D-SV-ONE-TIME-PREF", "D-PAIRED-ROLLOVER"], "outputs": ["superseded notice"], "acceptance": ["no stale preference applied"], "stop_conditions": ["expired policy"], "requires_human": false}
+      ]
+    }
+  ]
+}

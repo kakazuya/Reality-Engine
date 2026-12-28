@@ -95,57 +95,50 @@ WHERE s.shares_out IS NOT NULL;
 
 -- ---------------------------------------------------------------------------
 -- market: price.open/high/low/volume/delivery_qty/delivery_pct/traded_value
--- The NSE bhavcopy is symbol-keyed; pilot_universe carries the pilot symbol.
+-- The NSE bhavcopy is symbol-keyed; _nse_pilot proves ownership per session.
 -- series is included once per (symbol, date) in the held bhavcopy (verified), so no
 -- series preference is applied - the unique key would reject a duplicate.
 -- ---------------------------------------------------------------------------
 INSERT INTO fact
-SELECT u.isin, 'price.open', 'exchange=NSE', b.date, b.date, b.open, 'INR',
+SELECT b.owner_isin, 'price.open', 'exchange=NSE', b.date, b.date, b.open, 'INR',
        b.date || 'T23:59:59', 'market_state_b.mkt_nse_full_daily'
-FROM market_state_b.mkt_nse_full_daily b
-JOIN pilot_universe u ON u.symbol = b.symbol
+FROM _nse_pilot b
 WHERE b.open IS NOT NULL AND b.symbol <> '';
 
 INSERT INTO fact
-SELECT u.isin, 'price.high', 'exchange=NSE', b.date, b.date, b.high, 'INR',
+SELECT b.owner_isin, 'price.high', 'exchange=NSE', b.date, b.date, b.high, 'INR',
        b.date || 'T23:59:59', 'market_state_b.mkt_nse_full_daily'
-FROM market_state_b.mkt_nse_full_daily b
-JOIN pilot_universe u ON u.symbol = b.symbol
+FROM _nse_pilot b
 WHERE b.high IS NOT NULL AND b.symbol <> '';
 
 INSERT INTO fact
-SELECT u.isin, 'price.low', 'exchange=NSE', b.date, b.date, b.low, 'INR',
+SELECT b.owner_isin, 'price.low', 'exchange=NSE', b.date, b.date, b.low, 'INR',
        b.date || 'T23:59:59', 'market_state_b.mkt_nse_full_daily'
-FROM market_state_b.mkt_nse_full_daily b
-JOIN pilot_universe u ON u.symbol = b.symbol
+FROM _nse_pilot b
 WHERE b.low IS NOT NULL AND b.symbol <> '';
 
 INSERT INTO fact
-SELECT u.isin, 'price.volume', 'exchange=NSE', b.date, b.date, b.volume, 'shares',
+SELECT b.owner_isin, 'price.volume', 'exchange=NSE', b.date, b.date, b.volume, 'shares',
        b.date || 'T23:59:59', 'market_state_b.mkt_nse_full_daily'
-FROM market_state_b.mkt_nse_full_daily b
-JOIN pilot_universe u ON u.symbol = b.symbol
+FROM _nse_pilot b
 WHERE b.volume IS NOT NULL AND b.symbol <> '';
 
 INSERT INTO fact
-SELECT u.isin, 'price.delivery_qty', 'exchange=NSE', b.date, b.date, b.deliverable_qty,
+SELECT b.owner_isin, 'price.delivery_qty', 'exchange=NSE', b.date, b.date, b.deliverable_qty,
        'shares', b.date || 'T23:59:59', 'market_state_b.mkt_nse_full_daily'
-FROM market_state_b.mkt_nse_full_daily b
-JOIN pilot_universe u ON u.symbol = b.symbol
+FROM _nse_pilot b
 WHERE b.deliverable_qty IS NOT NULL AND b.symbol <> '';
 
 INSERT INTO fact
-SELECT u.isin, 'price.delivery_pct', 'exchange=NSE', b.date, b.date, b.delivery_pct, '%',
+SELECT b.owner_isin, 'price.delivery_pct', 'exchange=NSE', b.date, b.date, b.delivery_pct, '%',
        b.date || 'T23:59:59', 'market_state_b.mkt_nse_full_daily'
-FROM market_state_b.mkt_nse_full_daily b
-JOIN pilot_universe u ON u.symbol = b.symbol
+FROM _nse_pilot b
 WHERE b.delivery_pct IS NOT NULL AND b.symbol <> '';
 
 INSERT INTO fact
-SELECT u.isin, 'price.traded_value', 'exchange=NSE', b.date, b.date, b.turnover_lacs,
+SELECT b.owner_isin, 'price.traded_value', 'exchange=NSE', b.date, b.date, b.turnover_lacs,
        'INR_LAKH', b.date || 'T23:59:59', 'market_state_b.mkt_nse_full_daily'
-FROM market_state_b.mkt_nse_full_daily b
-JOIN pilot_universe u ON u.symbol = b.symbol
+FROM _nse_pilot b
 WHERE b.turnover_lacs IS NOT NULL AND b.symbol <> '';
 
 -- ---------------------------------------------------------------------------
@@ -250,44 +243,53 @@ WHERE o.intake_cr IS NOT NULL;
 
 -- ---------------------------------------------------------------------------
 -- ownership: hold.pct (holder_class dim) and hold.pledge_pct
+-- Legacy build_t1 writes quarter-end 23:59:59 when the broadcast is missing.
 -- ---------------------------------------------------------------------------
+CREATE TEMP VIEW _published_ownership AS
+SELECT * FROM market_state.company_ownership_pit
+WHERE known_at <> quarter_end || 'T23:59:59'
+  AND known_at GLOB '????-??-??[T ]??:??:??*'
+  AND date(substr(known_at,1,10), '+0 days') = substr(known_at,1,10)
+  AND time(known_at) IS NOT NULL;
+
 INSERT INTO fact
 SELECT q.isin, 'hold.pct', 'holder_class=promoter', q.quarter_end, q.quarter_end,
        q.promoter_pct, '%', q.known_at, 'market_state.company_ownership_pit'
-FROM market_state.company_ownership_pit q
+FROM _published_ownership q
 JOIN pilot_universe u ON u.isin = q.isin
 WHERE q.promoter_pct IS NOT NULL
 UNION ALL
 SELECT q.isin, 'hold.pct', 'holder_class=fii', q.quarter_end, q.quarter_end,
        q.fii_pct, '%', q.known_at, 'market_state.company_ownership_pit'
-FROM market_state.company_ownership_pit q
+FROM _published_ownership q
 JOIN pilot_universe u ON u.isin = q.isin
 WHERE q.fii_pct IS NOT NULL
 UNION ALL
 SELECT q.isin, 'hold.pct', 'holder_class=dii', q.quarter_end, q.quarter_end,
        q.dii_pct, '%', q.known_at, 'market_state.company_ownership_pit'
-FROM market_state.company_ownership_pit q
+FROM _published_ownership q
 JOIN pilot_universe u ON u.isin = q.isin
 WHERE q.dii_pct IS NOT NULL
 UNION ALL
 SELECT q.isin, 'hold.pct', 'holder_class=mf', q.quarter_end, q.quarter_end,
        q.mf_pct, '%', q.known_at, 'market_state.company_ownership_pit'
-FROM market_state.company_ownership_pit q
+FROM _published_ownership q
 JOIN pilot_universe u ON u.isin = q.isin
 WHERE q.mf_pct IS NOT NULL
 UNION ALL
 SELECT q.isin, 'hold.pct', 'holder_class=public', q.quarter_end, q.quarter_end,
        q.public_pct, '%', q.known_at, 'market_state.company_ownership_pit'
-FROM market_state.company_ownership_pit q
+FROM _published_ownership q
 JOIN pilot_universe u ON u.isin = q.isin
 WHERE q.public_pct IS NOT NULL;
 
 INSERT INTO fact
 SELECT q.isin, 'hold.pledge_pct', 'holder_class=promoter', q.quarter_end, q.quarter_end,
        q.pledge_pct, '%', q.known_at, 'market_state.company_ownership_pit'
-FROM market_state.company_ownership_pit q
+FROM _published_ownership q
 JOIN pilot_universe u ON u.isin = q.isin
 WHERE q.pledge_pct IS NOT NULL;
+DROP VIEW _published_ownership;
 
 -- flows.net_inr: the pilot's event_leakage_window is empty; the branch stays so the
 -- atom is wired the day the window is filled.

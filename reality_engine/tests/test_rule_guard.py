@@ -16,11 +16,11 @@ def read(path):
 
 
 @pytest.mark.parametrize("call,rule", [
-    (read(r"D:\Shivam_Private\Manual Dumps\a.pdf"), "private"),
-    (bash("ls 'D:/Shivam_Private/Manual Dumps'"), "private"),
-    ({"tool_name": "Glob", "tool_input": {"pattern": "*.pdf", "path": r"C:\Users\warri\Downloads\Telegram Desktop"}},
+    (read(r"D:\Owner_Private\Manual Dumps\a.pdf"), "private"),
+    (bash("ls 'D:/Owner_Private/Manual Dumps'"), "private"),
+    ({"tool_name": "Glob", "tool_input": {"pattern": "*.pdf", "path": r"C:\Users\user1\Downloads\Telegram Desktop"}},
      "telegram"),
-    (read(r"C:\Users\warri\.claude-neo\.credentials.json"), "secrets"),
+    (read(r"C:\Users\user1\.claude-neo\.credentials.json"), "secrets"),
     (bash("cat ~/.local/share/opencode/auth.json"), "secrets"),
     (bash("echo $OPENCODE_GO_API_KEY"), "secrets"),
     (bash("env | grep KEY"), "secrets"),
@@ -28,7 +28,7 @@ def read(path):
     (bash("taskkill /F /IM python.exe"), "mass_kill"),
     ({"tool_name": "PowerShell", "tool_input": {"command": "Stop-Process -Name python -Force"}}, "mass_kill"),
     (bash("pkill -f python"), "mass_kill"),
-    (bash("python - <<'E'\nimport os; os.listdir(r'C:/Users/warri/Downloads/Telegram Desktop')\nE"), "telegram"),
+    (bash("python - <<'E'\nimport os; os.listdir(r'C:/Users/user1/Downloads/Telegram Desktop')\nE"), "telegram"),
     (bash("cat > x.txt <<'EOF'\nnotes\nEOF\ngit push origin feature"), "push"),
     (bash("git push"), "push"),
     (bash("git push --force origin dsh/abc"), "push"),
@@ -58,8 +58,8 @@ def test_blocks(call, rule):
     bash("grep -rn deepinfra reality_engine/"),
     bash("python -m reality_engine.v2.observations --reader hy4-flash-free --out x.db"),
     bash("echo done; date"),
-    read(r"C:\Users\warri\Downloads\Info_Diffusion_Model\docs\DEVELOPER_GUIDE.md"),
-    read(r"C:\Users\warri\Downloads\Info_Diffusion_Model\reality_engine\v2\envelope.py"),
+    read(r"C:\Users\user1\Downloads\Info_Diffusion_Model\docs\DEVELOPER_GUIDE.md"),
+    read(r"C:\Users\user1\Downloads\Info_Diffusion_Model\reality_engine\v2\envelope.py"),
     {"tool_name": "Write", "tool_input": {"file_path": "x.py", "content": "Telegram Desktop in text only"}},
 ])
 def test_allows(call):

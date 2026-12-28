@@ -1,8 +1,8 @@
-"""Control room: one self-contained HTML page with where the whole project stands (Shivam 9 Dec 2026).
+"""Control room: one self-contained HTML page with where the whole project stands (Owner 9 Dec 2026).
 
 The page is a renderer only. Every number in it is read at build time from the records the project already keeps:
 
-  tasks/control_room_stages.json         hand-kept stage map, reading gates, decisions waiting for Shivam
+  tasks/control_room_stages.json         hand-kept stage map, reading gates, decisions waiting for Owner
   tasks/tickets.jsonl                    ticket board (task_board)
   .scratch/promotable-trading-strategy/  strategy map tickets 01-10 (main checkout only)
   D:/RealityEngine/ledger/ledger.db      run ledger (every model run)
@@ -152,7 +152,7 @@ def models() -> dict[str, Any]:
 
 def disk_health_summary(ledger_path: Path | str | None = None) -> dict[str, Any]:
     """Machines and SSD write limits (docs/DISK_HEALTH.md). Latest ledger row per drive wins when present;
-    otherwise the verified fallback reading is used (PC: 10 Dec 2026 SMART, laptop agavaibh: 9 Dec 2026)."""
+    otherwise the verified fallback reading is used (PC: 10 Dec 2026 SMART, laptop user5: 9 Dec 2026)."""
     path = Path(ledger_path) if ledger_path is not None else DISK_LEDGER
     rows = _read_jsonl(path)
     drives = [r for r in rows if r.get("device") != "volumes" and r.get("model")]
@@ -196,7 +196,7 @@ def disk_health_summary(ledger_path: Path | str | None = None) -> dict[str, Any]
     else:
         wear, tb, rated, c_free, at, source = 0, 1.563, 300, 12.6, "2026-12-09", "fallback: docs/DISK_HEALTH.md (9 Dec 2026)"
     fallback_gb = int(round((rated - tb) * 1000 / (365 * 5 * 0.85))) if tb is not None and rated else 192
-    laptop = {"machine": "agavaibh (laptop)", "model": "PM9C1b Samsung 512GB", "wear_pct": wear, "tb_written": tb,
+    laptop = {"machine": "user5 (laptop)", "model": "PM9C1b Samsung 512GB", "wear_pct": wear, "tb_written": tb,
               "rated_tbw": rated, "daily_limit_gb": None, "cautious_limit_gb": None, "adopted_limit_gb": None,
               "fallback_limit_gb": fallback_gb, "uncapped_below_wear_pct": 1, "w6_gate_gb_day": W6_GATE_GB_DAY,
               "passes_w6": None, "c_free_pct": c_free, "at": at, "source": source,

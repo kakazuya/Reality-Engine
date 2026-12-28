@@ -1,6 +1,6 @@
 """T-228: turn verbatim management text into quantified claims on the driver tree.
 
-Shivam 20 Nov 2026; stage 1a-fix 21 Nov (Wolf's review): claims now carry the two statements before them and
+Owner 20 Nov 2026; stage 1a-fix 21 Nov (Wolf's review): claims now carry the two statements before them and
 the analyst question, carry script checks on unit/period/sign, and pass a second, independent judge
 (``beam-contributor``; ``beam-free`` before T-249) before they may be called ``verified``.
 
@@ -2419,7 +2419,14 @@ def retry_after_of(client: Any) -> float:
 def process_batch(batch: list[dict[str, Any]], client: Any, writer: Writer, limiter: Adaptive,
                   run_id: str, brief: str = "") -> Stats:
     """One extraction batch: one successful request (plus retries).  Never raises on a bad reply."""
+    from reality_engine.reader_input_guard import NO_TEXT_STATE, check_text_input
     stats = Stats()
+    readable = [it for it in batch if check_text_input(it.get("text"))[0]]
+    if len(readable) < len(batch):
+        stats.add(drops=Counter({NO_TEXT_STATE: len(batch) - len(readable)}))
+    if not readable:
+        return stats
+    batch = readable
     store = batch[0]["store"]
     prompt = build_prompt(batch, brief)
     ids = {it["id"]: it for it in batch}

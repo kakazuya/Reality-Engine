@@ -2,7 +2,7 @@
  "generated_at": "2026-10-24T04:04:10+05:30",
  "databases": {
   "truth_duckdb": {
-   "path": "C:\\Users\\warri\\Downloads\\Info_Diffusion_Model\\reality_engine\\data\\snapshots\\truth_2026-10-19.duckdb",
+   "path": "C:\\Users\\user1\\Downloads\\Info_Diffusion_Model\\reality_engine\\data\\snapshots\\truth_2026-10-19.duckdb",
    "kind": "duckdb",
    "tables": {
     "adj_factor": {
@@ -3744,7 +3744,7 @@
    }
   },
   "equity_intelligence": {
-   "path": "C:\\Users\\warri\\Downloads\\Info_Diffusion_Model\\reality_engine\\data\\equity_intelligence.db",
+   "path": "C:\\Users\\user1\\Downloads\\Info_Diffusion_Model\\reality_engine\\data\\equity_intelligence.db",
    "kind": "sqlite",
    "tables": {
     "amfi_months": {
@@ -9423,7 +9423,7 @@
    }
   },
   "ar_facts": {
-   "path": "C:\\Users\\warri\\Downloads\\Info_Diffusion_Model\\reality_engine\\data\\ar_facts.db",
+   "path": "C:\\Users\\user1\\Downloads\\Info_Diffusion_Model\\reality_engine\\data\\ar_facts.db",
    "kind": "sqlite",
    "tables": {
     "ar_claims": {
@@ -9895,7 +9895,7 @@
    }
   },
   "deck_figures": {
-   "path": "C:\\Users\\warri\\Downloads\\Info_Diffusion_Model\\reality_engine\\data\\deck_figures.db",
+   "path": "C:\\Users\\user1\\Downloads\\Info_Diffusion_Model\\reality_engine\\data\\deck_figures.db",
    "kind": "sqlite",
    "tables": {
     "bad_docs": {
@@ -10415,7 +10415,7 @@
    }
   },
   "concall_facts": {
-   "path": "C:\\Users\\warri\\Downloads\\Info_Diffusion_Model\\reality_engine\\data\\concall_facts.db",
+   "path": "C:\\Users\\user1\\Downloads\\Info_Diffusion_Model\\reality_engine\\data\\concall_facts.db",
    "kind": "sqlite",
    "tables": {
     "cc_docs": {
@@ -10679,7 +10679,7 @@
    }
   },
   "results_xbrl": {
-   "path": "C:\\Users\\warri\\Downloads\\Info_Diffusion_Model\\reality_engine\\data\\results_xbrl.db",
+   "path": "C:\\Users\\user1\\Downloads\\Info_Diffusion_Model\\reality_engine\\data\\results_xbrl.db",
    "kind": "sqlite",
    "tables": {
     "facts": {
@@ -11014,7 +11014,7 @@
    }
   },
   "bse_announcements": {
-   "path": "C:\\Users\\warri\\Downloads\\Info_Diffusion_Model\\reality_engine\\data\\bse_announcements.db",
+   "path": "C:\\Users\\user1\\Downloads\\Info_Diffusion_Model\\reality_engine\\data\\bse_announcements.db",
    "kind": "sqlite",
    "tables": {
     "ann": {

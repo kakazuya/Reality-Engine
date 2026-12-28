@@ -1,7 +1,7 @@
 import sqlite3, json, csv, pathlib, os, zipfile, sys, datetime
 from reality_engine import config as cfg
 
-base = pathlib.Path(r"C:\Users\warri\Downloads\Info_Diffusion_Model")
+base = pathlib.Path(r"C:\Users\user1\Downloads\Info_Diffusion_Model")
 pack = base / "data_pack_2026-08-31"
 substrate = pack / "substrate"
 audit_dir = pack / "audit"

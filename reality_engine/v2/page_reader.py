@@ -604,7 +604,7 @@ def _write(con: sqlite3.Connection, res: dict[str, Any]) -> None:
 
 
 def _ledger(args: Any, con: sqlite3.Connection, started: datetime, stopped: str) -> None:
-    """Run ledger (Shivam 11 Nov): one run row per page-reader invocation."""
+    """Run ledger (Owner 11 Nov): one run row per page-reader invocation."""
     import os
 
     from reality_engine.scripts import run_ledger

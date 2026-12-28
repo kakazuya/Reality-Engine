@@ -1,13 +1,13 @@
-"""SSD health log (T-248, Shivam 3 Dec 2026): wear, total writes, temperature, unsafe shutdowns, free space.
+"""SSD health log (T-248, Owner 3 Dec 2026): wear, total writes, temperature, unsafe shutdowns, free space.
 
 Reads each NVMe/SATA SSD's own health log through smartmontools (`smartctl -j -a`, needs an elevated
 process on Windows), appends one JSON line per drive to the ledger, and prints flags against the
 limits in docs/DISK_HEALTH.md. Run daily by a scheduled task; reviewed monthly.
 
-Where smartctl is absent (laptop agavaibh, 9 Dec: its NVMe sits behind the Intel RST VMD driver, which refuses
+Where smartctl is absent (laptop user5, 9 Dec: its NVMe sits behind the Intel RST VMD driver, which refuses
 smartctl's NVMe query, so smartctl was uninstalled) the drive is read with CrystalDiskInfo (`DiskInfo64.exe /CopyExit`,
 elevated), whose DiskInfo.txt report carries the raw NVMe health log. The laptop's ssd_budget has no daily cap while
-this wear reading stays below 1% (Shivam 9 Dec, ops_rules.json), so the reading must stay fresh (<= 8 days).
+this wear reading stays below 1% (Owner 9 Dec, ops_rules.json), so the reading must stay fresh (<= 8 days).
 
     python -m reality_engine.scripts.disk_health            # record + flags
     python -m reality_engine.scripts.disk_health --show 30  # last 30 days per drive, no new record
@@ -30,7 +30,7 @@ CDI = Path("C:/Program Files/CrystalDiskInfo/DiskInfo64.exe")  # winget install 
 LEDGER = Path("C:/RealityEngine/ledger/disk_health.jsonl")  # real folder; D:/RealityEngine/ledger is a junction to it
 
 # Rated endurance (TB written) from the maker's datasheet, by model prefix.
-# PM9C1b 512 GB (laptop agavaibh): no Samsung datasheet figure found; retailers list 300 TBW. Shivam 9 Dec: assume
+# PM9C1b 512 GB (laptop user5): no Samsung datasheet figure found; retailers list 300 TBW. Owner 9 Dec: assume
 # 300 TB (was half, 150, since T-253). Windows and CrystalDiskInfo report the model as "PM9C1b Samsung 512GB".
 RATED_TBW = {"CT1000P3SSD8": 220, "WDC PC SN520 SDAPNUW-512G": 300,
              "PM9C1b Samsung 512GB": 300, "SAMSUNG MZVL8512HFLU": 300}

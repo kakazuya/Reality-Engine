@@ -1,4 +1,4 @@
-"""Re-embed every document chunk with EmbeddingGemma-300M (Shivam approved 2026-10-19).
+"""Re-embed every document chunk with EmbeddingGemma-300M (Owner approved 2026-10-19).
 
 Why: on 51 paraphrased analyst questions over our own transcript chunks EmbeddingGemma found the right chunk in the
 top 5 for 80% vs bge-small 51% (scripts/embed_model_test.py, 2026-10-18); production chunks (~550 tokens) also overflow

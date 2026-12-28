@@ -193,7 +193,7 @@ def default_db_path():
     from reality_engine.config import DB_PATH
     if DB_PATH.exists():
         return DB_PATH
-    laptop_main = Path(r"C:/Users/warri/Downloads/Info_Diffusion_Model/"
+    laptop_main = Path(r"C:/Users/user1/Downloads/Info_Diffusion_Model/"
                        r"reality_engine/data/equity_intelligence.db")
     return laptop_main if laptop_main.exists() else DB_PATH
 

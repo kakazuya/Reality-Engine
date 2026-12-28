@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, asdict
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
@@ -30,6 +31,11 @@ class DocumentChunk:
     # accounts, audit notes). Kept in the lexical index — searchable — but not
     # worth a dense vector: the numbers themselves live in the structured tables.
     is_boilerplate: bool = False
+    # Slice of this chunk's body inside the cleaned text that was chunked
+    # (-1 when unknown). Lets callers map a chunk back to source pages by
+    # offset instead of searching for its (possibly repeated) body again.
+    char_start: int = -1
+    char_end: int = -1
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -114,6 +120,29 @@ class DocumentParser:
     )
 
     @staticmethod
+    def _encode(tok, text: str):
+        """Encode without special tokens ([CLS]/[SEP]) when the tokenizer allows it.
+
+        Boundaries are computed over content tokens only; the specials the
+        embedder adds are budgeted separately (see `_special_count`), so a
+        512-token window holds 510 content tokens and encodes to exactly 512.
+        """
+        try:
+            return tok.encode(text, add_special_tokens=False)
+        except TypeError:
+            return tok.encode(text)
+
+    @staticmethod
+    def _special_count(tok) -> int:
+        """Special tokens ([CLS]/[SEP]) the embedder adds around each chunk."""
+        try:
+            with_s = len(DocumentParser._enc_ids(tok.encode("word")))
+            without_s = len(DocumentParser._enc_ids(tok.encode("word", add_special_tokens=False)))
+            return max(0, with_s - without_s)
+        except Exception:  # noqa: BLE001 - a tokenizer without the kwarg adds none we can count
+            return 0
+
+    @staticmethod
     def _bpe_tokenize(text: str) -> Optional[list]:
         """Tokenise with the same tokenizer the embedder uses, when available.
 
@@ -129,11 +158,82 @@ class DocumentParser:
             tok = onnx_embedder._tokenizer
             if tok is None:
                 return None
-            return tok.encode(text).ids
+            return DocumentParser._enc_ids(DocumentParser._encode(tok, text))
         except Exception:  # noqa: BLE001
             return None
 
-    def chunk_text(self, text: str, metadata: Optional[dict[str, Any]] = None, source_path: str = "") -> list[DocumentChunk]:
+    @staticmethod
+    def _enc_ids(enc) -> list:
+        return list(getattr(enc, "ids", enc) or [])
+
+    @staticmethod
+    def _past_combining(text: str, i: int) -> int:
+        """First index at or after `i` that is not a combining mark (Mn/Mc/Me)."""
+        while i < len(text) and (unicodedata.combining(text[i]) or unicodedata.category(text[i]).startswith("M")):
+            i += 1
+        return i
+
+    @classmethod
+    def _char_boundaries(cls, text: str, tok, enc) -> Optional[list[int]]:
+        """Char offset for each token boundary (len == tokens+1), in the ORIGINAL text.
+
+        The tokenizer only counts window lengths here; chunk text is always sliced
+        from ``text`` itself. Decoding token ids back is not an option: an uncased
+        tokenizer lower-cases and re-spaces its decode, so stored chunks would no
+        longer be slices of the source (T-258 part 4). Uses the encoding's offsets
+        when present; otherwise finds each boundary by counting tokens over word
+        prefixes of the original text (token counts grow monotonically there).
+        """
+        ids = cls._enc_ids(enc)
+        offsets = getattr(enc, "offsets", None)
+        if offsets is not None and len(offsets) == len(ids):
+            bounds = [int(offsets[0][0]) if offsets else 0]
+            for _, end in offsets:
+                bounds.append(max(bounds[-1], int(end)))
+            if len(bounds) == len(ids) + 1 and bounds[-1] <= len(text):
+                # BGE offsets can end a token before its combining marks (Hindi
+                # vowel signs, a Tamil pulli): extend every boundary past the
+                # marks of the character it follows, and pin the last to the
+                # true end of the text, so no suffix is ever sliced away.
+                fixed = [bounds[0]]
+                for k in range(1, len(bounds) - 1):
+                    fixed.append(min(max(fixed[-1], cls._past_combining(text, bounds[k])), bounds[k + 1]))
+                fixed.append(len(text))
+                return fixed
+
+        def count_upto(pos: int) -> int:
+            return len(cls._enc_ids(cls._encode(tok, text[:pos])))
+
+        def bisect_bounds(ends: list[int]) -> list[int]:
+            out = [0]
+            for k in range(1, len(ids) + 1):
+                lo, hi = 0, len(ends) - 1
+                while lo < hi:  # first end whose token count reaches k
+                    mid = (lo + hi) // 2
+                    if count_upto(ends[mid]) >= k:
+                        hi = mid
+                    else:
+                        lo = mid + 1
+                out.append(max(out[-1], ends[lo]))
+            return out
+
+        ends = [0] + [m.end() for m in re.finditer(r"\S+", text)] + [len(text)]
+        bounds = bisect_bounds(ends)
+        if len(set(bounds)) < len(bounds) and len(text) > 1:
+            # Long text without spaces collapses word-end boundaries onto one
+            # point; re-bisect over grapheme-cluster ends instead, so windows
+            # still split inside the token budget instead of emitting one chunk.
+            clusters = [0] + [i for i in range(1, len(text) + 1)
+                              if i == len(text) or not (unicodedata.combining(text[i])
+                                                       or unicodedata.category(text[i]).startswith("M"))]
+            refined = bisect_bounds(clusters)
+            if len(set(refined)) > len(set(bounds)):
+                bounds = refined
+        bounds[-1] = len(text)
+        return bounds if len(bounds) == len(ids) + 1 else None
+
+    def chunk_text(self, text: str, metadata: Optional[dict[str, Any]] = None, source_path: str = "",
+                   tokenizer: Optional[Any] = None) -> list[DocumentChunk]:
         metadata = metadata or {}
         cleaned = re.sub(r"\s+", " ", self.pruner.prune(text) or "").strip()
         if not cleaned:
@@ -142,35 +242,79 @@ class DocumentParser:
         header = self._metadata_header(metadata)
         chunk_meta = {k: metadata.get(k, "") for k in ("symbol", "isin", "fiscal_year", "doc_type", "document_date")}
 
-        ids = self._bpe_tokenize(cleaned)
-        if ids:
-            # Decode per window so stored text and embedded text are identical.
-            from reality_engine.ingestion.onnx_embedder import onnx_embedder
-            tok = onnx_embedder._tokenizer
-            step = max(1, self.chunk_tokens - self.overlap_tokens)
-            spans = [(s, min(s + self.chunk_tokens, len(ids))) for s in range(0, len(ids), step)]
-        else:
-            step = max(1, self.chunk_tokens - self.overlap_tokens)
-            spans = [(s, min(s + self.chunk_tokens, len(words))) for s in range(0, len(words), step)]
+        # The tokenizer only measures window lengths; bodies are slices of
+        # ``cleaned`` itself, never a decode (which may lower-case/re-space).
+        bounds: Optional[list[int]] = None
+        total = len(words)
+        specials = 0
+        tok_for_check = None
+        if tokenizer is not None:
+            try:
+                enc = self._encode(tokenizer, cleaned)
+                ids = self._enc_ids(enc)
+                if ids:
+                    bounds = self._char_boundaries(cleaned, tokenizer, enc)
+                    total = len(ids) if bounds else len(words)
+                    specials = self._special_count(tokenizer) if bounds else 0
+                    tok_for_check = tokenizer if bounds else None
+            except Exception:  # noqa: BLE001 - a bad tokenizer falls back to words
+                bounds, total = None, len(words)
+        elif ids := self._bpe_tokenize(cleaned):
+            try:
+                from reality_engine.ingestion.onnx_embedder import onnx_embedder
+                tok = onnx_embedder._tokenizer
+                enced = self._encode(tok, cleaned)
+                bounds = self._char_boundaries(cleaned, tok, enced)
+                total = len(ids) if bounds else len(words)
+                specials = self._special_count(tok) if bounds else 0
+                tok_for_check = tok if bounds else None
+            except Exception:  # noqa: BLE001
+                bounds, total = None, len(words)
+        # Every chunk must fit the embedder's limit WITH its special tokens:
+        # content window = chunk_tokens - specials, overlap counted in content.
+        window = max(1, self.chunk_tokens - specials) if bounds else self.chunk_tokens
+        step = max(1, window - self.overlap_tokens)
+        spans = [(s, min(s + window, total)) for s in range(0, total, step)]
+        word_starts: list[int] = []
+        pos0 = 0
+        for w in words:
+            word_starts.append(pos0)
+            pos0 += len(w) + 1
 
         chunks: list[DocumentChunk] = []
         for idx, (start, end) in enumerate(spans):
-            if ids:
-                body = tok.decode(ids[start:end]).strip()
+            if bounds:
+                raw = cleaned[bounds[start]:bounds[end]]
+                body = raw.strip()
+                char_start = bounds[start] + (len(raw) - len(raw.lstrip()))
+                char_end = bounds[end] - (len(raw) - len(raw.rstrip()))
+                # Boundary extension (combining marks) and re-encoding a slice can
+                # cost one token over the budget; shrink whole tokens until the
+                # body as the embedder will encode it (specials included) fits.
+                while body and tok_for_check is not None and end > start \
+                        and len(self._enc_ids(tok_for_check.encode(body))) > self.chunk_tokens:
+                    end -= 1
+                    raw = cleaned[bounds[start]:bounds[end]]
+                    body = raw.strip()
+                    char_end = bounds[end] - (len(raw) - len(raw.rstrip()))
             else:
                 body = " ".join(words[start:end]).strip()
+                char_start = word_starts[start] if start < len(word_starts) else -1
+                char_end = (word_starts[end - 1] + len(words[end - 1])) if end > start else char_start
             if not body:
                 continue
             chunks.append(DocumentChunk(
                 id=f"{metadata.get('symbol', 'DOCUMENT')}-{idx}",
                 text=f"{header}\n{body}",
                 embed_text=body,
+                char_start=char_start,
+                char_end=char_end,
                 is_boilerplate=bool(self._BOILER_SECTION.search(body)),
                 source_path=source_path,
                 **chunk_meta,
                 industry_id=metadata.get("industry_id"),
             ))
-            if end >= (len(ids) if ids else len(words)):
+            if end >= total:
                 break
         return chunks
 

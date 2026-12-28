@@ -848,7 +848,7 @@ def _recurring_entities(full_text: str, speaker_names: set[str], own_tokens: set
         if span.lower() in speaker_lower:
             continue
         # drop any span that is a speaker name or part of one (exact token; a fuzzy match would eat names
-        # that merely resemble a person's token, e.g. "Summit Plaza" vs "Sumit") (T-164 r6)
+        # that merely resemble a person's token, e.g. "Summit Plaza" vs "User2") (T-164 r6)
         if any(t in name_tokens for t in toks):
             continue
         if all(t in own_tokens for t in toks) and toks:

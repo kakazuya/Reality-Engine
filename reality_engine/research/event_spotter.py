@@ -1,6 +1,6 @@
 """T-315 (W7): fast event spotter + 2021-2025 event study.
 
-Purpose (Shivam, 10 Dec): when a policy change, world event or black swan
+Purpose (Owner, 10 Dec): when a policy change, world event or black swan
 arrives, name which stocks should gain or lose, size the effect where the
 held quantities allow it, and test whether that ranking predicted 6m/12m/24m
 excess returns on dated 2021-2025 events.

@@ -8,7 +8,7 @@ from reality_engine.query import router
 
 
 def case(**over):
-    base = {"mid": "T0001", "source_bank": "shivam30", "family": [2], "entity_level": "stock",
+    base = {"mid": "T0001", "source_bank": "owner30", "family": [2], "entity_level": "stock",
             "answer_kind": "number", "question": "AAA revenue FY26",
             "entities": [{"symbol": "AAA"}], "period": "FY26", "as_of": "2026-10-19",
             "template": None, "archetype": None,

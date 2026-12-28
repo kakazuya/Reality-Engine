@@ -1,4 +1,4 @@
-"""PIB (Press Information Bureau) English releases: daily feed + backfill (2026-10-19; Shivam: government policy change,
+"""PIB (Press Information Bureau) English releases: daily feed + backfill (2026-10-19; Owner: government policy change,
 announced or in the pipeline, is a core pillar of the trading policy).
 
 The old fetcher (run_pib_ingest / policy_press_client) walked release IDs one by one; PIB gives every language its own

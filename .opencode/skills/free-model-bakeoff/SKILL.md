@@ -7,4 +7,4 @@ description: Test, benchmark, and judge free models across ANY gateway (Kilo Gat
 
 The one live copy is `.claude/skills/free-model-bakeoff/SKILL.md` in this repo. Read and follow that file; this copy is a pointer only (audit 10 Dec 2026: the mirrors had drifted).
 
-Current model pick: `tasks/RULINGS.md` (Models and keys). Do not bake off or pick another model without asking Shivam while RULINGS says the pick is already made.
+Current model pick: `tasks/RULINGS.md` (Models and keys). Do not bake off or pick another model without asking Owner while RULINGS says the pick is already made.

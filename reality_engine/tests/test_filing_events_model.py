@@ -1334,7 +1334,7 @@ def test_r3_fund_raise_w1_w2_w3_p_j_and_same_day_counters(tmp_path: Path, monkey
     assert "d-reg30" in ev_by_dk and "d-vr" not in ev_by_dk and am_by_dk["d-vr"] == "d-reg30"
 
 
-# ---- Read provenance: four columns on every event row (Shivam 26 Nov 2026, T-242) ------------------------
+# ---- Read provenance: four columns on every event row (Owner 26 Nov 2026, T-242) ------------------------
 def test_model_row_carries_read_provenance_and_env_harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     doc = _doc(
         "Company has received an order from Acme Ltd",

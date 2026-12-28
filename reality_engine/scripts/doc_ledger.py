@@ -1,8 +1,8 @@
-"""Full, never-trimmed ledgers of the size-limited start files (Shivam, 26 Nov 2026).
+"""Full, never-trimmed ledgers of the size-limited start files (Owner, 26 Nov 2026).
 
 The files every session loads (``tasks/RULINGS.md``, ``tasks/STATE.md``, ``AGENTS.md``, ``tasks/TASKS.md``) have
 line/character caps (``doc_gate.LINE_LIMITS`` / ``CHAR_LIMITS``), so their wording gets condensed and lines get
-dropped.  Shivam: keep two copies - the short one sessions read, and a full one where the exact earlier wording is
+dropped.  Owner: keep two copies - the short one sessions read, and a full one where the exact earlier wording is
 always at hand.  Each limited file gets ``docs/ledgers/<NAME>_LEDGER.md``: every line ever added to or removed from
 it, with the date, branch and author, appended in order and never edited.
 
@@ -23,7 +23,7 @@ LEDGER_DIR = Path("docs") / "ledgers"
 LIMITED = ("tasks/RULINGS.md", "tasks/STATE.md", "AGENTS.md", "tasks/TASKS.md")
 HEADER = ("# Full ledger of `{name}` (never trimmed)\n\n"
           "`{name}` is the short copy every session loads; it is condensed to fit its size cap. This file keeps every "
-          "line ever added (`+`) or removed (`-`) there, with date, branch and author, oldest first (Shivam, "
+          "line ever added (`+`) or removed (`-`) there, with date, branch and author, oldest first (Owner, "
           "26 Nov 2026). Earlier full wording of the rulings: `docs/rulings/RULINGS_full_2026-11-08.md`.\n")
 
 
@@ -123,7 +123,7 @@ def full_rulings(root: Path = ROOT) -> Path:
     out = ["# Rulings, full wording (never trimmed)", "",
            "`tasks/RULINGS.md` is the short copy loaded into every session (capped at 8,000 characters). This file "
            "holds the same rules in full plus every earlier wording that was condensed or replaced, so the exact "
-           "rule as set is always at hand (Shivam, 26 Nov 2026). Shivam's own words: `docs/rulings/RULINGS_VERBATIM.md`."
+           "rule as set is always at hand (Owner, 26 Nov 2026). Owner's own words: `docs/rulings/RULINGS_VERBATIM.md`."
            " Line-by-line history: `docs/ledgers/RULINGS_LEDGER.md`. Before 8 Nov: `docs/rulings/RULINGS_full_2026-11-08.md`.",
            "", "## In force (as in tasks/RULINGS.md)", "", live.strip(), "",
            "## Earlier wording, condensed or replaced (newest first; check the live rule before applying)", ""]

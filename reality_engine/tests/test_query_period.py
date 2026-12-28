@@ -51,6 +51,9 @@ def build_root(root: Path) -> None:
          (ISIN, "AAA", "500001", "Alpha Ltd", "Capital Goods", "Industrials", "LARGE", 1, 1)),
     ])
     con = sqlite3.connect(eq)
+    con.execute("CREATE TABLE symbol_isin_history(exchange, symbol, isin, first_date, last_date)")
+    con.execute("INSERT INTO symbol_isin_history SELECT 'NSE', nse_symbol, isin, '2019-01-01', '2026-12-31' "
+                "FROM master_companies")
     for i, day in enumerate(("2026-06-01", "2026-06-02", "2026-06-03", "2026-06-04")):
         con.execute("INSERT INTO daily_price_delivery(date,symbol,isin,open,high,low,close,"
                     "prev_close,change_pct,total_volume,delivery_pct,rsi_14) "
@@ -71,11 +74,11 @@ def build_root(root: Path) -> None:
         "value REAL, unit TEXT, period TEXT, basis TEXT, quote TEXT)",
     ], [
         ("INSERT INTO ar_facts VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-         (11, 1, ISIN, "AAA", "FY26", "2026-06-20", 5, "operations",
+         (11, 1, ISIN, "AAA", "FY26", "2026-06-20T12:00:00", 5, "operations",
           "Manufacturing capacity", 10.0, "MW", "FY26", "consolidated",
           "manufacturing capacity of 10 MW")),
         ("INSERT INTO ar_facts VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-         (12, 1, ISIN, "AAA", "FY25", "2025-06-20", 9, "operations",
+         (12, 1, ISIN, "AAA", "FY25", "2025-06-20T12:00:00", 9, "operations",
           "Manufacturing capacity", 4.0, "MW", "FY25", "consolidated",
           "manufacturing capacity of 4 MW")),
     ])

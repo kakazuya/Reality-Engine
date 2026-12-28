@@ -10,6 +10,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from reality_engine.db.dated_identity import ISIN
+
 CANONICAL_ORDER = ["resolve", "EXPECTATIONS", "SCREEN", "EVENT", "RIPPLE", "COMPARE",
                    "FACTS", "SERIES", "EVIDENCE"]
 
@@ -553,8 +555,8 @@ def route(case: dict) -> dict[str, Any]:
     metric, terms = metric_of(question)
     date_from, date_to, basis = period_bounds(case)
     symbols_found = symbols(case)
-    isin = next((s for s in symbols_found if s.startswith("IN")), None)
-    symbol = next((s for s in symbols_found if not s.startswith("IN")), None)
+    isin = next((s for s in symbols_found if ISIN.fullmatch(s)), None)
+    symbol = next((s for s in symbols_found if not ISIN.fullmatch(s)), None)
     needs = needs_of(case, refs, metric)
     status, status_reason = _status(case)
     table = status.split(":", 1)[-1] if status.startswith("needs_new_table:") else None

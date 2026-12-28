@@ -6,7 +6,7 @@ strategy_check and strategy_cleanroom). This module only re-exports
 them under the name job scripts (e.g. the Colab forecaster) import.
 
 Train window is 2016-2025 only: no training, labels or outcome joins
-on 2010-2015, 2026 or any 2027 date (Shivam ruling 10 Dec 2026,
+on 2010-2015, 2026 or any 2027 date (Owner ruling 10 Dec 2026,
 FACTOR_LOOP rule 7; T-322).
 """
 

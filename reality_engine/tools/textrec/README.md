@@ -5,7 +5,7 @@ OmniBook.  The engine is `Microsoft.Windows.AI.Imaging.TextRecognizer`; it only
 answers from a **packaged, signed** process with package identity and the
 `systemAIModels` capability, launched in the interactive user session.
 
-## Headless rule (Shivam's ruling, 1 Nov 2026)
+## Headless rule (Owner's ruling, 1 Nov 2026)
 
 **No HP work may come onto the screen.**  Nothing may show a window or take
 focus.  The helper is therefore built as a **GUI-subsystem `WinExe`** (both

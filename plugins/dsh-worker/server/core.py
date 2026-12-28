@@ -26,7 +26,7 @@ import heartbeat
 import jobs
 import procutil
 import progress
-from context_pack import attach_brief as attach_context_pack, brief_missing_fields, brief_ticket
+from context_pack import attach_brief as attach_context_pack, brief_missing_fields, brief_ticket, host_machine
 from store import (
     JOB_LOCK_NAME,
     LEASE_FILE,
@@ -64,24 +64,24 @@ SERVER_VERSION = "0.4.0"
 SERVER_STARTED_AT = datetime.now(timezone.utc)
 MODEL = "deepseek-v4.1-flash"
 EFFORT = "max"
-# Models start_worker accepts (Shivam 10 Nov: Beam is the peak-hours worker and
+# Models start_worker accepts (Owner 10 Nov: Beam is the peak-hours worker and
 # may build code too).  peak_refused=True keeps the DeepSeek peak-hour start
 # refusal; Beam is free on Go and is not refused in peak hours (the harness
 # itself refuses only DeepSeek models in peak).  effort None = the model's own.
 WORKER_MODELS: dict[str, dict[str, Any]] = {
-    MODEL: {"effort": EFFORT, "peak_refused": True},
-    # T-249 (4 Dec 2026): beam-free left Go; Beam Contributor is the same model, free (trains on prompts; Shivam OK).
-    "beam-contributor": {"effort": None, "peak_refused": False},
-    "beam-free": {"effort": None, "peak_refused": False},
-    # Shivam 11 Nov: free on OpenCode Go (ids from GET /zen/go/v1/models): LongCat 2.5 (free to 24 Nov) and Iceman.
-    "longcat-2.5-free": {"effort": None, "peak_refused": False},
-    "iceman-contributor-free": {"effort": None, "peak_refused": False},
+    MODEL: {"effort": EFFORT, "peak_refused": True, "provider": "opencode"},
+    # T-249 (4 Dec 2026): beam-free left Go; Beam Contributor is the same model, free (trains on prompts; Owner OK).
+    "beam-contributor": {"effort": None, "peak_refused": False, "provider": "opencode"},
+    "beam-free": {"effort": None, "peak_refused": False, "provider": "opencode"},
+    # Owner 11 Nov: free on OpenCode Go (ids from GET /zen/go/v1/models): LongCat 2.5 (free to 24 Nov) and Iceman.
+    "longcat-2.5-free": {"effort": None, "peak_refused": False, "provider": "opencode"},
+    "iceman-contributor-free": {"effort": None, "peak_refused": False, "provider": "opencode"},
 }
-ACCOUNT = "2"   # T-234 (Shivam 4 Dec): every Go call uses key 2
-# Shivam 10 Nov: up to 4 code workers on the MSI (was 2 while the browser shared its RAM).
+ACCOUNT = "2"   # T-234 (Owner 4 Dec): every Go call uses key 2
+# Owner 10 Nov: up to 4 code workers on the MSI (was 2 while the browser shared its RAM).
 MAX_CODE_WORKERS = 4
 KEY_ENV = "OPENCODE_GO_API_KEY_2"
-# account -> key env (the harness uses the same map; reality_engine/llm_go.py names the keys). T-234 (Shivam 4 Dec):
+# account -> key env (the harness uses the same map; reality_engine/llm_go.py names the keys). T-234 (Owner 4 Dec):
 # key 1's subscription lapsed, so account 2 is the default and account 1 is only an explicit fallback.
 KEY_ENV_BY_ACCOUNT = {"2": "OPENCODE_GO_API_KEY_2", "1": "OPENCODE_GO_API_KEY"}
 
@@ -141,9 +141,9 @@ PROGRESS_NOTES_INSTRUCTION = (
     "variable): what's done, what's next, blockers. Do not stop or wait after "
     "writing it."
 )
-# Appended to every worker brief, MSI and HP (Shivam, 2026-10-31: strict rule).
+# Appended to every worker brief, MSI and HP (Owner, 2026-10-31: strict rule).
 DOCS_INSTRUCTION = (
-    "Standing documentation rule (Shivam, strict): any work you touch goes into "
+    "Standing documentation rule (Owner, strict): any work you touch goes into "
     "the documentation in the same change. Update every doc that describes what "
     "you changed: numbers, status, commands, paths. Search for the old value or "
     "name and fix or remove each stale copy; do not leave an old copy beside a "
@@ -152,7 +152,7 @@ DOCS_INSTRUCTION = (
     "repo or the stores; if a doc is wrong, fix it and say so. End your final "
     "report with 'Docs updated:' listing each file, or the branch is not merged."
 )
-# Appended to every worker brief (Shivam, 2026-11-04 / T-054: code-intel is
+# Appended to every worker brief (Owner, 2026-11-04 / T-054: code-intel is
 # retired, replaced by the run-and-exit code-tools server).  The headless dsh
 # profile loads the reality-data MCP server; run_deepseek_harness adds
 # code-tools, pointed at the worker's own workspace.
@@ -181,7 +181,7 @@ TOOL_INSTRUCTION = (
 )
 DEFAULT_PROGRESS_INTERVAL_SECONDS = 1200
 MAX_PROGRESS_INTERVAL_SECONDS = 86_400
-# The real wall-clock limit of an MSI job (Shivam, 2026-11-01).  The supervisor
+# The real wall-clock limit of an MSI job (Owner, 2026-11-01).  The supervisor
 # renews the controller lease on its own while the worker lives, so the hard
 # timeout -- not a forgotten renewal -- is what ends a long job.
 DEFAULT_HARD_TIMEOUT_SECONDS = 4 * 3600
@@ -1107,7 +1107,7 @@ class Manager:
     def _running_code_workers(self) -> list[str]:
         """Jobs that hold a code slot: running, on this host, worktree or mutating permission.
 
-        Shivam's rule: max ``MAX_CODE_WORKERS`` code workers at once (2 until 10 Nov; 4 since,
+        Owner's rule: max ``MAX_CODE_WORKERS`` code workers at once (2 until 10 Nov; 4 since,
         when the MSI stopped being used for anything else).  Read-only jobs and HP jobs are data or
         research work, not code, so they are neither counted nor refused.
         """
@@ -1327,7 +1327,7 @@ class Manager:
         if write_scope == "full" and not confirm_full_access:
             raise PluginError(
                 "confirm_full_access_required",
-                "write_scope='full' removes the file sandbox entirely; ask Shivam first, "
+                "write_scope='full' removes the file sandbox entirely; ask Owner first, "
                 "then pass confirm_full_access=true",
             )
         write_dbs = _normalize_writes(writes)
@@ -1369,7 +1369,7 @@ class Manager:
                 "this mutating job would write the main checkout root, where code "
                 "that runs unsandboxed lives (the context-pack builder, supervisor.py, "
                 ".git/config and other jobs' records). Pass confirm_repo_root_write="
-                "true only after Shivam approved a worker that may rewrite the repo root.",
+                "true only after Owner approved a worker that may rewrite the repo root.",
             )
         data_locks = [f"db:{name}" for name in write_dbs]
         if not isinstance(heartbeat_interval_seconds, int) or not 30 <= heartbeat_interval_seconds <= 86_400:
@@ -1479,7 +1479,7 @@ class Manager:
             if write_scope in ("data", "full"):
                 write_roots += [str(self.config.data_root), D_REALITY_ENGINE]
             # The generated repo/data map (tasks/worker_context/CONTEXT.md) is
-            # attached before the task brief by default (Shivam, 2026-10-30);
+            # attached before the task brief by default (Owner, 2026-10-30);
             # pass context_pack=false to opt out.  The path is the MAIN
             # checkout's, so a worktree worker gets the same pack by absolute
             # path.  A stale pack is regenerated with a 60 s bound; failure is
@@ -1506,6 +1506,8 @@ class Manager:
                     # this unsandboxed manager would execute; never run it
                     # while such a writer holds the repo-root lock.
                     allow_regeneration=not self._repo_root_writer_active(),
+                    machine=host_machine(),
+                    provider=WORKER_MODELS[model].get("provider", "opencode"),
                 )
                 warnings.extend(pack_warnings)
             # Standing instruction, not a question: the worker must never stop
@@ -1596,7 +1598,7 @@ class Manager:
                 )
             if write_scope == "full":
                 warnings.append(
-                    "full_access: the file sandbox is disabled for this job; Shivam must "
+                    "full_access: the file sandbox is disabled for this job; Owner must "
                     "approve it before Claude passes confirm_full_access=true"
                 )
             if write_scope in ("data", "full") and not approved_by:
@@ -3091,7 +3093,7 @@ class Manager:
         long job no longer dies from a forgotten renewal; the hard timeout is
         the real limit.  This call remains for ownership changes (claim_worker)
         and for a controller that wants a longer explicit extension.  Each call
-        may extend by at most the 7200-second cap (Shivam, 2026-10-24).
+        may extend by at most the 7200-second cap (Owner, 2026-10-24).
         """
         testing = (self.config.environ or {}).get("DSH_WORKER_TESTING") == "1"
         minimum = 1 if testing else 60
@@ -3891,7 +3893,7 @@ class Manager:
                 "error": {
                     "code": "confirmation_required",
                     "message": (
-                        "push is outward-facing; pass confirm=true only after Shivam's "
+                        "push is outward-facing; pass confirm=true only after Owner's "
                         "explicit go-ahead"
                     ),
                 },
@@ -4164,7 +4166,7 @@ class Manager:
         if not entry["enabled"] and not confirm:
             raise PluginError(
                 "job_disabled",
-                f"data job {name!r} is disabled; re-enable only on Shivam's word, or "
+                f"data job {name!r} is disabled; re-enable only on Owner's word, or "
                 "pass confirm=true for an explicit one-off run",
                 name=name,
             )

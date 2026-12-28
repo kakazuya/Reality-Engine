@@ -15,22 +15,28 @@
 --   equity_intelligence  equity_intelligence.db  (shp_index, symbol_isin_history)
 --   pilot_universe       seeded by build_membership.seed_universe()
 --
--- PIT: known_at is the filing's own broadcast/dissemination time (falling back to
--- its submission date), never the crawl date of the feed.  A filing row with
--- neither timestamp is not copied: a value is not usable before its filing record.
+-- PIT: only a valid exchange broadcast proves publication. Never substitute
+-- submission_date. Filter before ranking so an undated revision cannot hide a filing.
 -- INSERT OR IGNORE keeps every row fact_view.sql already built (current ISINs).
 -- =============================================================================
 
 DROP VIEW IF EXISTS _shp_latest;
 CREATE TEMP VIEW _shp_latest AS
-SELECT isin, symbol, quarter_end, promoter_pct, public_pct, known_at
-FROM (SELECT s.isin, s.symbol, s.quarter_end, s.promoter_pct, s.public_pct,
-             COALESCE(s.broadcast_at, s.submission_date) AS known_at,
+SELECT (SELECT CASE WHEN count(DISTINCT h.isin)=1 AND count(h.isin)=count(*) THEN min(h.isin) END
+        FROM equity_intelligence.symbol_isin_history h
+        WHERE h.exchange='NSE' AND h.symbol=upper(r.symbol)
+          AND r.quarter_end BETWEEN h.first_date AND h.last_date) AS isin,
+       symbol, quarter_end, promoter_pct, public_pct, known_at
+FROM (SELECT s.symbol, s.quarter_end, s.promoter_pct, s.public_pct,
+             s.broadcast_at AS known_at,
              ROW_NUMBER() OVER (
                  PARTITION BY upper(s.symbol), s.quarter_end
-                 ORDER BY COALESCE(s.broadcast_at, s.submission_date) DESC) AS rn
+                 ORDER BY s.broadcast_at DESC) AS rn
       FROM equity_intelligence.shp_index s
-      WHERE s.symbol IS NOT NULL AND s.quarter_end IS NOT NULL)
+      WHERE s.symbol IS NOT NULL AND s.quarter_end IS NOT NULL
+        AND s.broadcast_at GLOB '????-??-??[T ]??:??:??*'
+        AND date(substr(s.broadcast_at,1,10), '+0 days') = substr(s.broadcast_at,1,10)
+        AND time(s.broadcast_at) IS NOT NULL) r
 WHERE rn = 1;
 
 INSERT OR IGNORE INTO fact
@@ -38,9 +44,7 @@ SELECT u.isin, 'hold.pct', 'holder_class=promoter', s.quarter_end, s.quarter_end
        s.promoter_pct, '%', s.known_at,
        'equity_intelligence.shp_index#symbol_isin_history'
 FROM _shp_latest s
-JOIN equity_intelligence.symbol_isin_history h
-  ON h.exchange = 'NSE' AND upper(h.symbol) = upper(s.symbol)
-JOIN pilot_universe u ON u.isin = h.isin
+JOIN pilot_universe u ON u.isin = s.isin
 WHERE s.promoter_pct IS NOT NULL AND s.known_at IS NOT NULL;
 
 INSERT OR IGNORE INTO fact
@@ -48,9 +52,7 @@ SELECT u.isin, 'hold.pct', 'holder_class=public', s.quarter_end, s.quarter_end,
        s.public_pct, '%', s.known_at,
        'equity_intelligence.shp_index#symbol_isin_history'
 FROM _shp_latest s
-JOIN equity_intelligence.symbol_isin_history h
-  ON h.exchange = 'NSE' AND upper(h.symbol) = upper(s.symbol)
-JOIN pilot_universe u ON u.isin = h.isin
+JOIN pilot_universe u ON u.isin = s.isin
 WHERE s.public_pct IS NOT NULL AND s.known_at IS NOT NULL;
 
 DROP VIEW IF EXISTS _shp_latest;

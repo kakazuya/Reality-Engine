@@ -1,8 +1,8 @@
-"""Whole-conversation context for worker models (Shivam, 2026-10-20: "how would DeepSeek know what happened in the whole
+"""Whole-conversation context for worker models (Owner, 2026-10-20: "how would DeepSeek know what happened in the whole
 chat?"). Turns Claude Code session transcripts (~/.claude/projects/<project>/<session>.jsonl) into readable digests a
 worker can load, so the orchestrator never has to retell the story (no orchestrator tokens: a script does it).
 
-Kept: Shivam's messages, Claude's replies, and (--tools brief) one line per command Claude ran with the start of its
+Kept: Owner's messages, Claude's replies, and (--tools brief) one line per command Claude ran with the start of its
 result. Dropped: Claude's private reasoning, images (shown as [image]), and system reminders. Keys are masked.
 Output (part of the hotline, see data/hotline/README.md): data/hotline/generated/sessions/<session id>.md per session
 plus data/hotline/generated/sessions/INDEX.md (newest first, with each session's first request). Default: every session
@@ -37,7 +37,7 @@ def when(e):
 
 
 def digest(src, tools):
-    """-> (markdown lines, first request of Shivam, number of Shivam messages)"""
+    """-> (markdown lines, first request of Owner, number of Owner messages)"""
     L, pending, first, n_user = [], {}, "", 0
     with src.open(encoding="utf-8") as f:
         for line in f:
@@ -53,11 +53,11 @@ def digest(src, tools):
                 if t == "user" and k == "text":
                     txt = clean(b.get("text", ""))
                     if txt and not txt.startswith("[Request interrupted"):
-                        L += [f"## {ts} Shivam", txt, ""]
+                        L += [f"## {ts} Owner", txt, ""]
                         n_user += 1
                         first = first or txt[:160].replace("\n", " ")
                 elif t == "user" and k == "image":
-                    L += [f"## {ts} Shivam", "[image]", ""]
+                    L += [f"## {ts} Owner", "[image]", ""]
                 elif t == "assistant" and k == "text" and b.get("text", "").strip():
                     L += [f"## {ts} Claude", clean(b["text"]), ""]
                 elif t == "assistant" and k == "tool_use" and tools != "none":
@@ -96,10 +96,10 @@ def main():
             continue
         upd = dt.datetime.fromtimestamp(src.stat().st_mtime, IST)
         head = [f"# Session {src.stem}", f"Digest made {dt.datetime.now(IST):%Y-%m-%d %H:%M} IST; transcript last written "
-                f"{upd:%Y-%m-%d %H:%M}. Shivam = the user, Claude = that session's agent. Times IST.", ""]
+                f"{upd:%Y-%m-%d %H:%M}. Owner = the user, Claude = that session's agent. Times IST.", ""]
         out = OUT_DIR / f"{src.stem}.md"
         out.write_text("\n".join(head + L) + "\n", encoding="utf-8")
-        index.append(f"- {upd:%m-%d %H:%M} [{src.stem}]({src.stem}.md) {n_user} messages from Shivam, "
+        index.append(f"- {upd:%m-%d %H:%M} [{src.stem}]({src.stem}.md) {n_user} messages from Owner, "
                      f"{out.stat().st_size / 1024:.0f} KB. First request: {first}")
     (OUT_DIR / "INDEX.md").write_text("# Claude Code sessions (newest first)\n\n" + "\n".join(index) + "\n", encoding="utf-8")
     print(f"wrote {len(index)} session digests to {OUT_DIR}")

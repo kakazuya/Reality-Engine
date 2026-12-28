@@ -1,6 +1,6 @@
 # T-210: factor-reward deep study (T-207 round 3)
 
-Study for ticket T-210 (Shivam, 14 Nov). Round 1 (`docs/research/T-207_factor_rewards.md`) asked
+Study for ticket T-210 (Owner, 14 Nov). Round 1 (`docs/research/T-207_factor_rewards.md`) asked
 which factors were rewarded at each month-end, using only returns already realised. This round goes
 deep: the same question **inside each sector group**, per single company (shrunk to its sector's
 estimate), then the questions a per-factor list cannot answer — which factor exposures are the same

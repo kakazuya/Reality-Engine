@@ -168,7 +168,7 @@ def test_capital_expenditure_reaches_the_capex_row(store: Path) -> None:
 
 
 def test_a_quarantined_kpi_is_held_and_never_served(store: Path) -> None:
-    # fix 8b: Shivam's 8 Nov ruling is that a quarantined row is NEVER served.  The only match is quarantined, so
+    # fix 8b: Owner's 8 Nov ruling is that a quarantined row is NEVER served.  The only match is quarantined, so
     # the reply is found=false with held_quarantined naming the period/dimension and the include_quarantined=true way.
     reply = p3.kpi(SYM, "order intake", "Q1FY27")
     assert reply["found"] is False, reply

@@ -1,4 +1,4 @@
-"""Shivam's Excel ticket board follows the tracker (8 Nov 2026)."""
+"""Owner's Excel ticket board follows the tracker (8 Nov 2026)."""
 import sys
 from pathlib import Path
 
@@ -24,11 +24,11 @@ def tmp_path():
 def test_groups():
     assert tb.group("OPEN") == "Open"
     assert tb.group("DOING Wolf") == "In progress"
-    assert tb.group("WAITING Shivam") == "Pending a bottleneck"
+    assert tb.group("WAITING Owner") == "Pending a bottleneck"
     assert tb.group("LOOKING") == "Pending a bottleneck"
     assert tb.group("DONE") == "Closed (resolved)"
     assert tb.group("DROPPED merged 6 Nov") == "Closed (resolved)"
-    assert tb.group("DROPPED Shivam 6 Nov: settled") == "Sidelined"
+    assert tb.group("DROPPED Owner 6 Nov: settled") == "Sidelined"
 
 
 def test_write_matches_tracker(tmp_path):

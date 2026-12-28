@@ -1,21 +1,21 @@
-"""Front desk intake (T-319): file Shivam's asks as tickets, store his answers.
+"""Front desk intake (T-319): file Owner's asks as tickets, store his answers.
 
-One cheap-model thread is the front desk. Shivam drops thoughts, questions
+One cheap-model thread is the front desk. Owner drops thoughts, questions
 and images there at any time; this script is the only write path it uses, so
 nothing is lost across threads:
 
-* ``ticket`` files a ticket through ``task_board add`` with Shivam's words
-  verbatim in ``why`` (dated, IST) and ``from: Shivam <date> front desk``.
+* ``ticket`` files a ticket through ``task_board add`` with Owner's words
+  verbatim in ``why`` (dated, IST) and ``from: Owner <date> front desk``.
   Images are copied to ``tasks/ticket_files/T-<id>/`` and linked on the row.
   A near-duplicate title (token overlap >= 0.6 against ``tasks/TASKS.md``)
   is printed and refused unless ``--force`` is given.
-* ``answer`` stores Shivam's answer to a question. One-off answers go to
+* ``answer`` stores Owner's answer to a question. One-off answers go to
   ``tasks/decisions/answers.jsonl``. Standing (rule-shaped) answers go to
   ``docs/rulings/proposed_rules.jsonl`` with status ``proposed`` -- never to
-  ``docs/rulings/rules.jsonl``, which needs Neon curation and Shivam's
+  ``docs/rulings/rules.jsonl``, which needs Neon curation and Owner's
   confirmation first.
 * ``search`` checks the stored answers (and ``rules.jsonl`` when present)
-  before a thread asks Shivam the same question again.
+  before a thread asks Owner the same question again.
 
 Usage: ``python -m reality_engine.scripts.front_desk_intake <command> ...``
 See ``docs/FRONT_DESK.md``.
@@ -41,8 +41,8 @@ TICKET_FILES_RELATIVE = Path("tasks") / "ticket_files"
 
 DEFAULT_SECTION = "Workspace"
 DEFAULT_PRIORITY = "P2"
-DEFAULT_ACCEPT = "Shivam"
-DEFAULT_CLOSE_WHEN = "Shivam reviews the ticket and marks it done or dropped"
+DEFAULT_ACCEPT = "Owner"
+DEFAULT_CLOSE_WHEN = "Owner reviews the ticket and marks it done or dropped"
 DUPLICATE_THRESHOLD = 0.6
 
 _TOKEN = re.compile(r"[a-z0-9]+")
@@ -50,7 +50,7 @@ _RULE_LIKE = re.compile(r"\b(always|never|every worker must)\b", re.I)
 
 
 class FrontDeskError(Exception):
-    """An intake refusal the desk thread can show Shivam as-is."""
+    """An intake refusal the desk thread can show Owner as-is."""
 
 
 class DuplicateTicket(FrontDeskError):
@@ -103,7 +103,7 @@ def default_title(text: str) -> str:
         title = title[:cut] if cut > 20 else title[:70]
     title = _RULE_LIKE.sub("", title).strip(" ,")
     title = clean_one_line(title)
-    return title[:1].upper() + title[1:] if title else "Shivam front desk ask"
+    return title[:1].upper() + title[1:] if title else "Owner front desk ask"
 
 
 def existing_titles(root=None) -> list[tuple[str, str]]:
@@ -186,7 +186,7 @@ def file_ticket(*, text: str, title: str | None = None, section: str = DEFAULT_S
                 root=None) -> str:
     """File one front-desk ticket; returns the new ticket id (T-<n>)."""
     if not (text or "").strip():
-        raise FrontDeskError("ticket text must not be empty: pass Shivam's words verbatim")
+        raise FrontDeskError("ticket text must not be empty: pass Owner's words verbatim")
     title = clean_one_line(title) if title else default_title(text)
     if not title:
         raise FrontDeskError("ticket title must not be empty")
@@ -196,12 +196,12 @@ def file_ticket(*, text: str, title: str | None = None, section: str = DEFAULT_S
         if duplicate:
             raise DuplicateTicket(*duplicate)
     today = today_ist()
-    why = f"Shivam, {today} IST: {text.strip()}"
+    why = f"Owner, {today} IST: {text.strip()}"
     try:
         ticket_id = task_board.add(
             section=section, title=title, accept=accept or DEFAULT_ACCEPT,
             why=why, close_when=clean_one_line(close_when or DEFAULT_CLOSE_WHEN),
-            source=f"Shivam {today} front desk", priority=priority, root=root)
+            source=f"Owner {today} front desk", priority=priority, root=root)
     except task_board.BoardError as exc:
         raise FrontDeskError(str(exc)) from exc
     if image_paths:
@@ -220,7 +220,7 @@ def _append_jsonl(root, relative: Path, record: dict) -> Path:
 
 def record_answer(*, question: str, text: str, kind: str, asked_by: str = "",
                   root=None) -> Path:
-    """Store Shivam's answer; returns the file written.
+    """Store Owner's answer; returns the file written.
 
     ``one_off`` -> tasks/decisions/answers.jsonl. ``standing`` ->
     docs/rulings/proposed_rules.jsonl with status "proposed"; the live
@@ -229,7 +229,7 @@ def record_answer(*, question: str, text: str, kind: str, asked_by: str = "",
     if not (question or "").strip():
         raise FrontDeskError("answer question must not be empty")
     if not (text or "").strip():
-        raise FrontDeskError("answer text must not be empty: pass Shivam's words verbatim")
+        raise FrontDeskError("answer text must not be empty: pass Owner's words verbatim")
     if kind not in ("one_off", "standing"):
         raise FrontDeskError(f"kind must be one_off or standing, not {kind!r}")
     record = {"date": today_ist(), "question": question.strip(), "text": text,
@@ -299,21 +299,21 @@ def _parser() -> argparse.ArgumentParser:
                         help="checkout root to write into (default: this repo; tests pass a temp copy)")
     commands = parser.add_subparsers(dest="command", required=True)
 
-    ticket = commands.add_parser("ticket", help="file a ticket from Shivam's words")
-    ticket.add_argument("--text", required=True, help="Shivam's words, verbatim")
+    ticket = commands.add_parser("ticket", help="file a ticket from Owner's words")
+    ticket.add_argument("--text", required=True, help="Owner's words, verbatim")
     ticket.add_argument("--image", action="append", default=[], metavar="PATH",
                         help="image to copy onto the ticket (repeatable)")
     ticket.add_argument("--section", default=DEFAULT_SECTION, choices=task_board.SECTIONS)
     ticket.add_argument("--priority", default=DEFAULT_PRIORITY, choices=task_board.PRIORITIES)
     ticket.add_argument("--title", default=None, help="plain title (default: from the text)")
-    ticket.add_argument("--accept", default=None, help="accept command, or Shivam (default)")
+    ticket.add_argument("--accept", default=None, help="accept command, or Owner (default)")
     ticket.add_argument("--close-when", dest="close_when", default=None)
     ticket.add_argument("--force", action="store_true",
                         help="file even when a near-duplicate title exists")
 
-    answer = commands.add_parser("answer", help="store Shivam's answer to a question")
+    answer = commands.add_parser("answer", help="store Owner's answer to a question")
     answer.add_argument("--question", required=True)
-    answer.add_argument("--text", required=True, help="Shivam's answer, verbatim")
+    answer.add_argument("--text", required=True, help="Owner's answer, verbatim")
     answer.add_argument("--kind", required=True, choices=("one_off", "standing"))
     answer.add_argument("--asked-by", dest="asked_by", default="")
 

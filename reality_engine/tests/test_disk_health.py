@@ -1,4 +1,4 @@
-"""disk_health.parse_cdi: CrystalDiskInfo DiskInfo.txt -> ledger rows (laptop agavaibh, Shivam 9 Dec)."""
+"""disk_health.parse_cdi: CrystalDiskInfo DiskInfo.txt -> ledger rows (laptop user5, Owner 9 Dec)."""
 import unittest
 
 from reality_engine.scripts import disk_health
@@ -46,7 +46,7 @@ class ParseCdi(unittest.TestCase):
         self.assertEqual(r["tb_written"], 1.563)             # 0x2E922A x 512,000 bytes = 1.5627 TB
         self.assertEqual(r["temp_c"], 63)                    # 0x150 = 336 K
         self.assertEqual((r["spare_pct"], r["power_on_hours"], r["unsafe_shutdowns"], r["media_errors"]), (100, 156, 18, 0))
-        self.assertEqual(r["rated_tbw"], 300)                # Shivam 9 Dec: assume 300 TB
+        self.assertEqual(r["rated_tbw"], 300)                # Owner 9 Dec: assume 300 TB
         self.assertEqual(r["serial_tail"], "0912")
 
 

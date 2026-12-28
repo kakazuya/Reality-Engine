@@ -1,6 +1,6 @@
 # Store v2 schema contract (T-131)
 
-Owner: Wolf (Opus). Status: DRAFT, 9 Nov 2026 02:30 IST, waiting for Shivam's OK. DDL: `reality_engine/v2/schema_v2.sql`
+Owner: Wolf (Opus). Status: DRAFT, 9 Nov 2026 02:30 IST, waiting for Owner's OK. DDL: `reality_engine/v2/schema_v2.sql`
 (applied by `reality_engine.v2.schema.create`, test `reality_engine/tests/test_v2_schema.py`). Plan and lanes:
 `D:/RealityEngine/reports/2026-11-09_v2_design_plan.html`.
 
@@ -101,7 +101,7 @@ stored rows.
 4. Pilot20 v2 build, same questions as the baseline (`D:/RealityEngine/p20/answers/questions_{P,Q}.json`), grade,
    delta report. Then a fresh unseen set (T-144).
 
-## 7. Shivam's decisions (9 Nov 2026, 16:50)
+## 7. Owner's decisions (9 Nov 2026, 16:50)
 
 - **Contract approved (T-131 OK).** Work order as in section 6; T-134 period engine started first (DeepSeek worker), T-132 table store next.
 - **Semantic search runs alongside the table store, not after it.** Page vectors (Nemotron 8B text, `<store>/embed/`) are part of v2: built per `doc.sha256` page at ingest, served by `pilot3_semantic` today and the v2 read tools later. Measured on pilot20 re-asks (A+B, 78 questions): 33 of 54 partly/wrong answers became right, 22 of 24 right answers stayed right; with semantic 28/44, without 5/10 (no clean control).
@@ -1629,7 +1629,7 @@ store text while `is_table_page` reads word boxes, so the two can disagree.
 
 ## 16. Script-first page reading (T-226, 19 Nov 2026, Eagle)
 
-Shivam 19 Nov: model quota is finite, so parse as much as possible with scripts; losing a right cell is fine, serving
+Owner 19 Nov: model quota is finite, so parse as much as possible with scripts; losing a right cell is fine, serving
 a wrong one never is. Earlier "scripts 4 of 60" (`reports/2026-11-18_model_vs_script.html`) measured COVERAGE: no
 script handled 56 of those pages (no deck reader at all). It said nothing about what a geometry reader could do.
 
@@ -1702,7 +1702,7 @@ box, eval scripts `.tmp/sf/eval2.py` + `.tmp/sf/regate.py` (Eagle's checkout):
   line (right value, partial label); R3-6 the wrap rule refuses 424 model-verified right cells (0 of them
   mislabelled). The eval scores label and column by the printed box, not the sign. Round 8: 2,621 passed (822 equal
   a model cell, 20 model-disputed, 1,779 no model read); `basis_unknown` now holds 3,071 cells.
-- Rule patching converged slowly (three reviews, each finding new synthetic bypasses), so (Shivam 19 Nov) a cell
+- Rule patching converged slowly (three reviews, each finding new synthetic bypasses), so (Owner 19 Nov) a cell
   is now served VERIFIED only on an independent witness (`witness_gate`, after `arith_witness` per page):
   arithmetic, the figure sits in a printed identity (a row = the sum of the rows just above it, or the sum or
   difference of two rows above it, `ARITH_LOOKBACK` 15) that holds over the same printed rows in at least two
@@ -1834,7 +1834,7 @@ box, eval scripts `.tmp/sf/eval2.py` + `.tmp/sf/regate.py` (Eagle's checkout):
   only, open): the 25 pt x-bin splits one printed column into several vote keys (c61 p10 total revenue);
   keying the vote by header text instead was measured worse (round 27: -16 +8, two date columns sharing one
   damaged header tie), so the bin stays.
-- Store writer (T-227, Shivam 20 Nov: option 1). `reality_engine/v2/script_cells.py` reads every results page of
+- Store writer (T-227, Owner 20 Nov: option 1). `reality_engine/v2/script_cells.py` reads every results page of
   one store, runs the full gate (settled, arith, `date_columns_by_xbrl`, `basis_columns_by_xbrl`, `witness_gate`)
   and replaces the store's own `script_cell` table with the served cells (verified, unverified; refused cells get no
   row), keeping printed fields (row label, section, column header, value text, page box) and resolved ones (period
@@ -1876,7 +1876,7 @@ box, eval scripts `.tmp/sf/eval2.py` + `.tmp/sf/regate.py` (Eagle's checkout):
   script quarter that maps to a line item already has its XBRL row, and the 12 that overlap printed rows agree, so
   arm B as built changes no answer. Of the 5,245 served cells, 3,468 equal an XBRL figure the store holds, 656 repeat
   a held fin row, 183 are line-period pairs the fin tables lack and 921 have no canonical line (segments, notes,
-  balance sub-lines, nine months). Option 2 is re-aimed (pending Shivam): fill gaps, not replace; frozen questions
+  balance sub-lines, nine months). Option 2 is re-aimed (pending Owner): fill gaps, not replace; frozen questions
   drawn from those lines.
 - Seventh witness review (dsh 20261120T100157Z-8fa41c0d, 20 Nov, on `t227-r30` over the 81 unseen stores): no
   wrong value and no wrong basis; the standalone-only rule never met a company with consolidated annual facts and
@@ -1933,7 +1933,7 @@ box, eval scripts `.tmp/sf/eval2.py` + `.tmp/sf/regate.py` (Eagle's checkout):
 
 ## 17. Observation schema for visuals (T-230 stage A, 21 Nov 2026, Wolf)
 
-Shivam's T-230 (promotes I-016): deck and annual-report visuals (maps of plants/ports, capacity bars, revenue-mix pies,
+Owner's T-230 (promotes I-016): deck and annual-report visuals (maps of plants/ports, capacity bars, revenue-mix pies,
 plant lists) must be stored so their figures can feed a factor study: **one row per printed quantity WITH its
 meaning**. The flat `page_cell` (`row_label`, `col_header`, `value_text`) loses the slide's groups, the chart a number
 belongs to, and whether a figure is the company's or the industry's; it also carries no period kind, stage or scope.
@@ -2302,7 +2302,7 @@ command. Report `.tmp/t230ar/report_f.md` (30 random core-operating rows with th
 
 ### Stage G (dictionary expansion, applied 21 Nov 2026 after Wolf's review)
 
-Shivam: grow the KPI dictionary before more decks are read. Stage G mined `obs_91.db` and `deck_figures.facts`,
+Owner: grow the KPI dictionary before more decks are read. Stage G mined `obs_91.db` and `deck_figures.facts`,
 wrote the proposal (`.tmp/t230g/dictionary_proposal.csv`), Wolf reviewed it with corrections, and it is now in
 `observations.py`; stage H keeps away from the dictionary tables.
 
@@ -2768,7 +2768,7 @@ Kilo `/models` answers 200 even without a key and proves nothing). OpenCode Go a
 stored Go login gets 401); `beam-free`, `longcat-2.5-free` and `hungerg-free` are 410 deprecated. Google AI Studio:
 Gemma 4 31B read 1 page in 532 s, then 30 x 429 over 34 min; Gemma 4 26B gave no JSON in 362 s. **OpenRouter `:free`
 is the only live route.** The account is free tier (`is_free_tier`, `X-RateLimit-Limit: 50`): **50 requests/day**,
-reset 05:30 IST, 20/min; 1,000/day needs 10 credits bought, which is Shivam's call. Usage stayed at its starting value
+reset 05:30 IST, 20/min; 1,000/day needs 10 credits bought, which is Owner's call. Usage stayed at its starting value
 throughout. **Truncation:** at `max_tokens` 16000 a dense page ended `finish_reason=length`; reasoning effort low
 cut verified rows 241 -> 207 on 3 pages; the registry entries `<id>@openrouter` therefore use 32000 with reasoning off
 (0 length stops, 0 reasoning tokens). **Scores, Nemotron 3.5 Super VL `:free` on OpenRouter:** golden RIGHT kept
@@ -2781,7 +2781,7 @@ disagreement rows, 15 were RIGHT, 18 MINOR and 7 WRONG, with 0 invented numbers.
 differed, hy4 was RIGHT 4/4. The WRONG rows are label or scope errors: an ASEAN export macro figure stored as revenue,
 140+ tools stored as a plant count, gas reserves stored as production, and "Other current financial assets" taken
 for "Other current assets". **Verdict:** Nemotron VL `@openrouter` is the best free reader alive, but it is below
-hy4 on quality and its capacity is 50 pages/day, so the loops cannot restart on it. The next step needs Shivam:
+hy4 on quality and its capacity is 50 pages/day, so the loops cannot restart on it. The next step needs Owner:
 re-issued Kilo keys (Nemotron VL read 20.9 pages/min on Kilo, 22 Nov) or 10 OpenRouter credits (1,000/day).
 
 #### 17.w T-238: the OCR-routed pages (22 Nov 2026)
@@ -2842,7 +2842,7 @@ the Opus comparison artifacts are under `.tmp/t238/` (`obs_ocr_read.db`, `measur
 
 #### 17.v Stage M: call transcripts and the dictionary-or-NEW measure contract (T-238, 22 Nov 2026)
 
-Shivam 22 Nov: the reader must put every fact into the dictionary, and create a labelled new measure only when
+Owner 22 Nov: the reader must put every fact into the dictionary, and create a labelled new measure only when
 nothing fits. T-237's Opus deep read found both holes: the reader never read a call transcript (SOMANYCERA's 122
 transcript pages gave Opus 1,197 numbers and 589 verbatim management statements), and a bare invented measure id was
 accepted with no definition (the annual-report read coined 23,250 names). `reality_engine/v2/observations.py` now
@@ -3221,5 +3221,14 @@ review fixes only restore periods (`slide_title`, deck as-of) that the over-broa
   "aspire to 10 GW" do not; the AJMERA-shaped bare title with a bare number under it gets `H1 FY26` and
   `slide_title` while the one-line and two-line multi-period pages still refuse; the growth/money change pair;
   the whole "FY 2023-24" label); `typecheck` clean on `observations.py` and `test_observations.py`.
+
+## Empty-input guard (25 Dec 2026)
+
+`reality_engine/reader_input_guard.py` is wired into `reality_engine/v2/observations.py` (`process_window` and
+`process_page`), `reality_engine/scripts/extract_deck_figures.py` (`Client._post`, `process`),
+`reality_engine/research/filing_events.py` (`ask`, `run_model`), and `reality_engine/research/driver_claims.py`
+(`process_batch`). Inputs with no readable text or numbers after stripping page headers/markers (and, for vision calls,
+only when the page picture is also blank) are refused before any model call and recorded as `"no text on the page"`
+(`skip` / `skips` / drop counter), never counted as read. Tests: `reality_engine/tests/test_reader_input_guard.py`.
 
 

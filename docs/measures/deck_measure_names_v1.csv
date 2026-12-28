@@ -1,0 +1,1849 @@
+printed_name,measure_id,unit_family,how,decks,figures
+EBITDA,ebitda,money,id,213,2314
+PAT,pat,money,id,188,1521
+Other Income,other_income,money,id,171,1285
+Revenue,revenue.value,money,judged,153,1081
+Scrip Code,,,not_a_measure,144,155
+Page number,,,not_a_measure,137,893
+Revenue from Operations,revenue_from_operations,money,id,127,1284
+Depreciation,depreciation_and_amortisation_expense,money,judged,124,939
+Total Assets,total_assets,money,id,119,419
+EBITDA Margin,ebitda_margin,percent,id,116,795
+PBT,profit_before_tax,money,judged,115,990
+Other Expenses,other_expenses,money,id,111,761
+Total Income,total_income,money,id,109,1005
+CIN,,,not_a_measure,108,131
+Profit After Tax,pat,money,judged,97,683
+Profit Before Tax,profit_before_tax,money,id,94,731
+Tax,,,unmapped,92,598
+PAT Margin,pat_margin,percent,id,91,475
+Other Current Liabilities,other_current_liabilities,money,id,91,311
+Finance Cost,finance_cost,money,id,89,626
+Printed page number,,,not_a_measure,88,327
+Other Current Assets,other_current_assets,money,id,87,293
+Slide number,,,not_a_measure,87,274
+Inventories,inventories,money,id,82,279
+Other non-current assets,other_non_current_assets,money,id,77,256
+Trade Receivables,trade_receivables,money,judged,76,266
+Trade Payables,trade_payables,money,judged,75,270
+Total Current Assets,total_current_assets,money,id,64,230
+EBITDA growth,ebitda_growth,percent,proposed,64,146
+Total Current Liabilities,total_current_liabilities,money,id,63,220
+Other Equity,other_equity,money,id,63,206
+Digital signature timestamp,,,not_a_measure,63,63
+Total Non-Current Liabilities,total_non_current_liabilities,money,id,62,230
+Total Non-Current Assets,total_non_current_assets,money,id,62,222
+EBITDA Margin (%),ebitda_margin,percent,id,61,465
+Net Worth,net_worth,money,proposed,59,282
+Telephone,,,not_a_measure,58,86
+EPS,eps,money_per_unit,judged,57,353
+Revenue growth,revenue_growth,percent,proposed,57,159
+EBIT,ebit,money,id,56,437
+ROCE,roce,percent,id,56,209
+Years of experience,management.experience_years,time,proposed,56,172
+PAT Margin (%),pat_margin,percent,id,55,414
+Finance Costs,finance_cost,money,judged,55,343
+PAT growth,pat_growth,percent,proposed,55,121
+Total Expenses,total_expenses,money,id,53,439
+Total Revenue,revenue.value,money,judged,52,294
+Phone,,,not_a_measure,52,69
+Other Financial Liabilities,other_financial_liabilities,money,id,51,207
+ROE,roe,percent,id,49,172
+Current Liabilities,current_liabilities,money,id,49,168
+Current Assets,current_assets,money,id,48,174
+Total Equity,total_equity,money,id,48,162
+Telephone number,,,not_a_measure,48,80
+BSE Scrip Code,,,not_a_measure,48,55
+Equity Share Capital,equity_share_capital,money,id,47,170
+Fax,,,not_a_measure,46,64
+Total Equity and Liabilities,total_equity_and_liabilities,money,id,44,155
+Non-Current Liabilities,non_current_liabilities,money,id,44,154
+Digital signature date,,,not_a_measure,44,44
+Capital work-in-progress,capital_work_in_progress,money,judged,43,146
+Interest,,,unmapped,42,360
+Borrowings,borrowings,money,id,42,217
+Employees,count.employees,count,judged,42,48
+Non Current Assets,non_current_assets,money,id,41,147
+Equity,,,unmapped,41,137
+DIN,,,not_a_measure,41,44
+Other Financial Assets,other_financial_assets,money,id,40,160
+Total Liabilities,total_liabilities,money,id,40,150
+Letter date,,,not_a_measure,40,42
+Total Expenditure,total_expenses,money,judged,39,302
+Provisions,provisions,money,id,39,226
+Digital signature time,,,not_a_measure,39,39
+Revenues,revenue.value,money,judged,37,201
+Investments,investments,money,id,37,144
+Deferred Tax Liabilities (Net),deferred_tax_liabilities_net,money,id,37,124
+Total Equity & Liabilities,total_equity_and_liabilities,money,judged,37,111
+Gross Profit,gross_profit,money,id,36,297
+EBITDA %,ebitda_margin,percent,judged,36,258
+"Property, plant and equipment",property_plant_and_equipment,money,judged,36,121
+Net Profit,pat,money,judged,34,206
+Capacity,capacity.total,capacity,judged,34,175
+Short Term Borrowings,borrowings,money,alias,34,118
+Short Term Provisions,,,unmapped,34,111
+Countries,count.countries,count,judged,34,42
+Corporate Identity Number (CIN),,,not_a_measure,32,35
+ISIN,,,not_a_measure,31,36
+Other Non Current Liabilities,other_non_current_liabilities,money,id,30,85
+Tax expense,total_tax_expense,money,judged,29,205
+Cash and cash equivalents,cash_and_cash_equivalents,money,judged,29,112
+Current Tax Liabilities (Net),current_tax_liabilities_net,money,id,29,91
+Intangible Assets,other_intangible_assets,money,judged,29,85
+Deferred Tax Assets (Net),deferred_tax_assets_net,money,id,29,72
+Total Comprehensive Income,total_comprehensive_income,money,id,28,246
+Employee Cost,employee_benefits_expense,money,judged,28,168
+CAGR,,,unmapped,28,89
+Face Value,face_value_per_share,money_per_unit,judged,28,29
+Lease Liabilities,lease_liabilities,money,judged,27,137
+Share Capital,equity_share_capital,money,judged,27,84
+Current Tax Assets (Net),current_tax_assets_net,money,id,27,77
+Date,,,not_a_measure,27,32
+Shareholding,shareholding_pct,percent,alias,26,135
+Exceptional Items,exceptional_items,money,id,26,119
+Long Term Borrowings,,,unmapped,26,92
+Revenue CAGR,revenue_growth_cagr,percent,judged,26,30
+Employee Expenses,employee_benefits_expense,money,judged,25,165
+Installed Capacity,capacity.total,capacity,judged,25,94
+PIN code,,,not_a_measure,25,70
+Phone number,,,not_a_measure,25,37
+Experience,,,unmapped,24,112
+Operating profit before working capital changes,operating_profit_before_working_capital_changes,money,id,24,93
+Cash generated from operations,cash_generated_from_operations,money,id,24,88
+Non Current Investments,non_current_investments,money,id,24,75
+Loans,loans,money,id,24,72
+Fixed Assets,property_plant_and_equipment,money,alias,23,78
+Revenue from operations growth,,,unmapped,23,62
+Other Comprehensive Income,other_comprehensive_income,money,id,22,149
+Slide page number,,,not_a_measure,22,37
+Market Capitalization,market_cap,money,proposed,22,32
+Net Sales,revenue.value,money,judged,21,159
+Operating Expenses,operating_expenses,money,id,21,144
+PAT %,pat_margin,percent,judged,21,118
+Gross Margin,gross_profit_margin,percent,judged,21,75
+Current Ratio,current_ratio,ratio,id,21,71
+Deferred Tax Liabilities,,,unmapped,21,58
+Postal code,,,not_a_measure,21,54
+Employee benefits expense,employee_benefits_expense,money,id,20,140
+Cost of materials consumed,raw_material_cost,money,judged,20,126
+Cash & Bank Balance,,,unmapped,20,67
+Other Intangible Assets,other_intangible_assets,money,id,20,65
+Share Price,share_price,money_per_unit,judged,20,28
+Section number,,,not_a_measure,19,80
+Capex,capex,money,id,19,77
+Debt to Equity,debt_equity,ratio,judged,19,67
+CIN No.,,,not_a_measure,19,19
+Presentation period,,,not_a_measure,19,19
+Total,,,unmapped,18,190
+EBIDTA,ebitda,money,judged,18,153
+Employee Benefit Expenses,employee_benefits_expense,money,judged,18,132
+Sales,,,unmapped,18,93
+Changes in working capital,changes_in_working_capital,money,id,18,69
+Cash & Cash Equivalents,cash_and_cash_equivalents,money,judged,18,57
+"Property, Plant & Equipment",property_plant_and_equipment,money,judged,18,54
+Right of use assets,right_to_use,money,judged,18,50
+Non-Controlling Interest,non_controlling_interest,money,id,17,77
+Net Cash from Operating Activities,cash_flow.operating,money,judged,17,75
+Reserves,,,unmapped,17,72
+Net Debt,net_debt,money,id,17,66
+ROCE (%),roce,percent,id,17,66
+Long Term Provisions,long_term_provisions,money,id,17,61
+Diluted EPS,eps,money_per_unit,judged,16,100
+Deferred Tax,deferred_tax,money,id,16,92
+Current tax,current_tax,money,id,16,89
+Cost of Material Consumed,raw_material_cost,money,judged,16,87
+(i) Investments,investments,money,id,16,61
+Order Book,order.book,money,judged,16,58
+Long Term Provision,,,unmapped,16,53
+Other Current Financial Assets,other_financial_assets,money,alias,16,52
+Total Income growth,total_income_growth_yoy,percent,alias,16,44
+Customers,count.customers,count,judged,16,31
+Fax number,,,not_a_measure,16,21
+Regulation,,,not_a_measure,16,21
+Reporting period,,,not_a_measure,16,21
+Profit After Tax (PAT),pat,money,judged,15,110
+Depreciation and amortisation expense,depreciation_and_amortisation_expense,money,id,15,102
+Tax expenses,total_tax_expense,money,judged,15,88
+Turnover,revenue.value,money,judged,15,88
+PBT Margin,pbt_margin,percent,id,15,83
+Deferred Tax Assets,deferred_tax_assets_net,money,alias,15,45
+Membership No.,,,not_a_measure,15,16
+Presentation date,,,not_a_measure,15,16
+Date of letter,,,not_a_measure,15,15
+Digital signature date and time,,,not_a_measure,15,15
+EBITDA CAGR,ebitda_growth_cagr,percent,judged,15,15
+Operating Profit,,,unmapped,14,103
+EBITDA Margins,ebitda_margin,percent,judged,14,61
+Networth,net_worth,money,proposed,14,59
+EBIT Margin,ebit_margin,percent,id,14,58
+Area,,,unmapped,14,53
+Long Term Borrowing,,,unmapped,14,50
+Footer page number,,,not_a_measure,14,47
+Investment Property,investment_in_property,money,judged,14,41
+Production capacity,capacity.total,capacity,judged,14,38
+Market size,market.size,count,judged,14,36
+Regulation year,,,not_a_measure,14,20
+Manufacturing Units,count.plants,count,judged,14,17
+Corporate Identity Number,,,not_a_measure,14,16
+Membership number,,,not_a_measure,14,14
+SEBI Regulations year,,,not_a_measure,14,14
+EBITDA Margins (%),ebitda_margin,percent,judged,13,105
+Income from Operations,revenue_from_operations,money,judged,13,89
+EPS (Rs.),eps,money_per_unit,judged,13,82
+Revenue from Operation,revenue_from_operations,money,judged,13,76
+(i) Borrowings,borrowings,money,id,13,62
+Interest Income,interest_income,money,id,13,57
+Exceptional item,exceptional_items,money,judged,13,48
+Reserves & Surplus,reserves_and_surplus,money,judged,13,43
+Intangible Assets Under Development,intangible_assets_under_development,money,id,13,42
+ISO,,,not_a_measure,13,30
+Regulation number,,,not_a_measure,13,19
+PAT CAGR,pat_growth_cagr,percent,judged,13,15
+SEBI regulation cited,,,not_a_measure,13,15
+Manufacturing facilities,count.plants,count,judged,13,14
+BSE Code,,,not_a_measure,13,13
+Reference number,,,not_a_measure,13,13
+PAT Margins (%),pat_margin,percent,judged,12,106
+Depreciation and amortization expense,depreciation_and_amortisation_expense,money,judged,12,97
+Gross Margin %,gross_profit_margin,percent,judged,12,90
+Working Capital Days,working_capital_days,time,id,12,63
+EPS in Rs.,eps,money_per_unit,judged,12,58
+Return on Equity,roe,percent,judged,12,50
+(iii) Other financial liabilities,other_financial_liabilities,money,id,12,46
+Y-axis range,,,not_a_measure,12,46
+Other Non Current Financial Assets,other_non_current_financial_assets,money,id,12,39
+ROE (%),roe,percent,id,12,38
+Exports,,,unmapped,12,37
+(b) Other equity,other_equity,money,id,12,36
+(ii) Other Financial Assets,other_financial_assets,money,id,12,35
+52 Week High-Low (₹),,,unmapped,12,22
+Quarter ended,,,not_a_measure,12,19
+SEBI regulation number,,,not_a_measure,12,13
+Revenue Mix,,,unmapped,11,154
+Expenses,,,unmapped,11,110
+Other Operating Income,other_operating_revenue,money,judged,11,90
+Production,,,unmapped,11,77
+COGS,cost_of_goods_sold,money,judged,11,74
+Interest Cost,finance_cost,money,judged,11,71
+Net Cash Flow,cash_flow.net_change,money,judged,11,51
+Employee Costs,employee_benefits_expense,money,judged,11,49
+Earnings Per Share,eps,money_per_unit,judged,11,45
+Direct taxes paid (net of refund),direct_taxes_paid,money,judged,11,43
+Market Share,market.share,percent,judged,11,42
+Non controlling interests,non_controlling_interest,money,judged,11,38
+Shareholders Funds,,,unmapped,11,37
+(ii) Trade receivables,trade_receivables,money,judged,11,34
+Interest Coverage,interest_coverage_ratio,ratio,judged,11,31
+Branches,count.outlets,count,judged,11,22
+Distributors,count.distributors,count,judged,11,15
+No. of Shares Outstanding,,,unmapped,11,11
+AUM,aum.value,money,alias,10,74
+Lease Liability,lease_liabilities,money,judged,10,60
+Changes in Inventories,changes_in_inventories,money,judged,10,56
+Profit for the period,pat,money,judged,10,55
+Revenue Contribution,,,unmapped,10,44
+Shareholders Fund,,,unmapped,10,44
+Cash & Cash equivalents at the end of the period,cash_and_cash_equivalents,money,judged,10,43
+Cash Flow from Financing Activities,cash_flow.financing,money,judged,10,42
+Cash Flow from Investing Activities,cash_flow.investing,money,judged,10,42
+Short Term Loans and Advances,short_term_loans_and_advances,money,id,10,42
+Net Cash from Financing Activities,cash_flow.financing,money,judged,10,41
+(ii) Trade payables,trade_payables,money,judged,10,33
+(iii) Cash and cash equivalents,cash_and_cash_equivalents,money,judged,10,33
+a) Equity Share Capital,equity_share_capital,money,id,10,33
+Award year,,,not_a_measure,10,30
+Shareholding pattern,shareholding_pct,percent,judged,10,28
+(i) Trade receivables,trade_receivables,money,judged,10,27
+Capacity Utilization,capacity.utilisation,percent,judged,10,26
+EBITDA Margin change,,,unmapped,10,24
+Investment,investments,money,alias,10,22
+Cities,count.cities,count,judged,10,16
+Dealers,count.distributors,count,judged,10,12
+Incorporation year,,,not_a_measure,10,11
+Diluted EPS (INR),eps,money_per_unit,judged,9,88
+Y-axis tick label,,,not_a_measure,9,78
+PBIT,ebit,money,judged,9,77
+Total Revenue from Operations,revenue_from_operations,money,judged,9,70
+(ii) Lease liabilities,lease_liabilities,money,judged,9,65
+Net Interest Income,net_interest_income,money,id,9,61
+Depreciation and amortisation expenses,depreciation_and_amortisation_expense,money,judged,9,59
+Total Tax Expense,total_tax_expense,money,id,9,59
+Purchases of stock-in-trade,purchase_of_finished_goods,money,judged,9,58
+Operating Revenue,revenue_from_operations,money,judged,9,56
+Cost of Goods Sold,cost_of_goods_sold,money,id,9,52
+Employee Benefit Expense,employee_benefits_expense,money,judged,9,50
+Basic EPS,eps,money_per_unit,judged,9,47
+Purchase of stock in trade,purchase_of_finished_goods,money,judged,9,44
+Utilization,,,unmapped,9,44
+Debt-Equity Ratio,debt_equity,ratio,judged,9,40
+Employee benefits expenses,employee_benefits_expense,money,judged,9,40
+Net Cash from Investing Activities,cash_flow.investing,money,judged,9,39
+CWIP,capital_work_in_progress,money,judged,9,35
+Goodwill,goodwill,money,judged,9,35
+Debt to Equity Ratio,debt_equity,ratio,judged,9,34
+Gross Profit Margin,gross_profit_margin,percent,id,9,34
+(a) Inventories,inventories,money,id,9,30
+b) Capital Work - in - Progress,capital_work_in_progress,money,judged,9,30
+Others,,,unmapped,9,29
+(v) Other Financial Assets,other_financial_assets,money,id,9,25
+Income tax assets (net),,,unmapped,9,24
+Profit After Tax growth,pat_growth,percent,proposed,9,18
+Footnote,,,not_a_measure,9,17
+Total Capacity,capacity.total,capacity,judged,9,17
+Contact phone number,,,not_a_measure,9,13
+SKUs,count.products,count,judged,9,13
+Countries served,count.countries,count,judged,9,11
+Regulations year,,,not_a_measure,9,10
+Script Code,,,not_a_measure,9,10
+Revenue share,mix.share,percent,judged,8,165
+Milestone year,,,not_a_measure,8,95
+PAT & PAT Margin,,,unmapped,8,66
+Operating Margin,,,unmapped,8,56
+Margin,,,unmapped,8,53
+EBIDTA Margin (%),ebitda_margin,percent,judged,8,49
+Raw Material costs,raw_material_cost,money,judged,8,49
+Depreciation & Amortization,depreciation_and_amortisation_expense,money,judged,8,45
+Volume,,,unmapped,8,43
+EPS (Diluted),eps,money_per_unit,judged,8,42
+Net Profit Margin,pat_margin,percent,judged,8,42
+Raw Material Expenses,raw_material_cost,money,judged,8,37
+Net Profit Before Tax,profit_before_tax,money,judged,8,34
+Add: Cash & Cash equivalents at the beginning of the period,opening_cash_and_cash_equivalents,money,judged,8,33
+PAT Margins,pat_margin,percent,judged,8,30
+Return on Capital Employed,roce,percent,judged,8,30
+Earning per share,eps,money_per_unit,judged,8,28
+Other Liabilities,,,unmapped,8,26
+Book Value,,,unmapped,8,25
+Certification,,,unmapped,8,23
+Other Long Term Liabilities,,,unmapped,8,22
+Current Borrowings,,,unmapped,8,21
+Growth,,,unmapped,8,21
+Current Tax Liabilities,,,unmapped,8,20
+Share holding pattern,shareholding_pct,percent,judged,8,19
+Age,,,unmapped,8,17
+Current Investments,current_investments,money,id,8,17
+Stores,count.stores,count,judged,8,17
+Printed slide number,,,not_a_measure,8,15
+Market Cap,market_cap,money,proposed,8,13
+Plot No.,,,not_a_measure,8,11
+Manufacturing Capacity,capacity.total,capacity,judged,8,8
+SEBI regulation year,,,not_a_measure,8,8
+Net Revenue,revenue.value,money,judged,7,110
+Taxes,total_tax_expense,money,judged,7,67
+Timeline year,,,not_a_measure,7,64
+Timeline milestone year,,,not_a_measure,7,60
+Sales volume,volume.sales,count,judged,7,57
+Profit Before Taxes,profit_before_tax,money,judged,7,55
+PBT Margin %,pbt_margin,percent,id,7,44
+EBIT Margin (%),ebit_margin,percent,id,7,43
+Capacity utilisation,capacity.utilisation,percent,judged,7,40
+Depreciation and Amortisation,depreciation_and_amortisation_expense,money,judged,7,37
+Minority Interest,non_controlling_interest,money,judged,7,33
+Reserves and Surplus,reserves_and_surplus,money,judged,7,26
+Revenue (INR Mn),revenue.value,money,judged,7,25
+Other Bank Balances,other_bank_balances,money,id,7,24
+PBT growth,,,unmapped,7,24
+(iv) Other Financial Liabilities,other_financial_liabilities,money,id,7,23
+Short Term Provision,,,unmapped,7,23
+Short term Loans & Advances,,,unmapped,7,22
+"a) Property, Plant and Equipment",property_plant_and_equipment,money,judged,7,22
+Cash and Cash Equivalents at the end of the year,cash_and_cash_equivalents,money,judged,7,21
+Non Current Borrowings,,,unmapped,7,21
+EPS growth,eps_growth_yoy,percent,alias,7,20
+Postal pin code,,,not_a_measure,7,19
+(ii) Cash and cash equivalents,cash_and_cash_equivalents,money,judged,7,17
+Market Capitalisation,market_cap,money,proposed,7,17
+Other Current Financial Liabilities,,,unmapped,7,17
+PAT Margin change,,,unmapped,7,16
+States covered,count.states,count,judged,7,15
+Land area,land_area,area,id,7,13
+Products,,,unmapped,7,13
+Stake acquired,,,unmapped,7,11
+Net Profit growth,pat_growth,percent,proposed,7,10
+Total Revenue growth,,,unmapped,7,10
+Clients,count.customers,count,judged,7,9
+Mobile number,,,not_a_measure,7,8
+Team size,count.employees,count,judged,7,8
+CIN line,,,not_a_measure,7,7
+Company Code,,,not_a_measure,7,7
+Digital signature time zone,,,not_a_measure,7,7
+Establishment year,,,not_a_measure,7,7
+Year of incorporation,,,not_a_measure,7,7
+EBITDA & EBITDA Margin,,,unmapped,6,68
+Total Operating Expenses,,,unmapped,6,65
+Net Revenue from Operations,revenue_from_operations,money,judged,6,63
+Adjusted EBITDA,,,unmapped,6,57
+Profit After Taxes,pat,money,judged,6,52
+Operating EBITDA,ebitda,money,judged,6,51
+NPM(%),pat_margin,percent,judged,6,50
+Revenue Break-up,,,unmapped,6,46
+Depreciation and amortization,depreciation_and_amortisation_expense,money,judged,6,45
+Total Income from Operations^,revenue_from_operations,money,judged,6,45
+EBITDA (Rs. Crs.),ebitda,money,id,6,44
+PAT (Rs. Crs.),pat,money,id,6,39
+Cash PAT,,,unmapped,6,38
+Net Profit Margin (%),pat_margin,percent,judged,6,38
+Net Interest Margin,nim,percent,judged,6,37
+EPS (Basic),eps,money_per_unit,judged,6,35
+Free Cash Flow,,,unmapped,6,34
+Profit/(Loss) before tax,profit_before_tax,money,judged,6,34
+Gross NPA,,,unmapped,6,33
+Profit After Tax Margin,pat_margin,percent,judged,6,33
+Inventory Days,inventory_days,time,id,6,32
+Profit Before Tax (PBT),profit_before_tax,money,judged,6,32
+Return on Equity (%),,,unmapped,6,31
+b) Provisions,provisions,money,id,6,31
+Adjustments for: Non Cash Items / Other Investment or Financial Items,,,unmapped,6,29
+Adjustment for Non-Operating Items,adjustment_for_non_operating_items,money,id,6,26
+Less: Direct Taxes paid,direct_taxes_paid,money,judged,6,26
+Financial Assets,financial_asset,money,id,6,25
+Deferred Tax Liability,,,unmapped,6,23
+Tangible Assets,,,unmapped,6,23
+GRAND TOTAL – ASSETS,,,unmapped,6,22
+Total Area,,,unmapped,6,22
+(iv) Other Financial Assets,other_financial_assets,money,id,6,21
+GNPA,,,unmapped,6,21
+(v) Loans,,,unmapped,6,20
+Bank balances,,,unmapped,6,20
+Inventory,,,unmapped,6,20
+PAT%,,,unmapped,6,20
+Book Value per share,book_value_per_share,money_per_unit,id,6,18
+Annual revenue,,,unmapped,6,16
+Interest Coverage Ratio,interest_coverage_ratio,ratio,id,6,16
+Operating profit growth,,,unmapped,6,16
+Sales growth,,,unmapped,6,16
+Debt,,,unmapped,6,15
+Current Tax Assets,,,unmapped,6,14
+Cash Flow from Operations,,,unmapped,6,13
+Regulation cited,,,not_a_measure,6,13
+Active Clients,,,unmapped,6,12
+Presentation page number,,,not_a_measure,6,12
+Annual Capacity,,,unmapped,6,11
+Revenue from Operations CAGR,,,unmapped,6,11
+YoY Growth,,,unmapped,6,11
+Dividend Paid,dividend_paid,money,id,6,10
+Investor presentation period,,,not_a_measure,6,10
+Plot number,,,unmapped,6,9
+Section heading,,,unmapped,6,9
+Workforce,,,unmapped,6,8
+Corporate office telephone,,,not_a_measure,6,7
+Director Identification Number (DIN),,,not_a_measure,6,7
+1 Year Avg Trading Volume (‘000),,,unmapped,6,6
+Countries exported to,,,unmapped,6,6
+Registered office PIN code,,,not_a_measure,6,6
+Registered office postal code,,,not_a_measure,6,6
+Segment Revenue,,,unmapped,5,155
+Disbursements,loans.disbursement,money,alias,5,111
+Product mix share,,,unmapped,5,98
+Margin (%),,,unmapped,5,94
+% of Revenue,,,unmapped,5,56
+X-axis label,,,unmapped,5,54
+EBIDTA(%),,,unmapped,5,44
+EBITDA & EBITDA Margin (%),,,unmapped,5,43
+Other Expense,,,unmapped,5,42
+Gross Profit Margin %,gross_profit_margin,percent,id,5,36
+GNPA (%),,,unmapped,5,34
+g) Other expenses,,,unmapped,5,34
+Cash Profit,cash_profit,money,id,5,33
+PAT & PAT Margin (%),,,unmapped,5,31
+Total Income (I + II),,,unmapped,5,30
+Cash & Bank Balances,,,unmapped,5,27
+Exceptional Item (Gain) / Loss,,,unmapped,5,27
+Legend entry,,,unmapped,5,27
+Card number,,,unmapped,5,26
+Net Working Capital,,,unmapped,5,26
+Profit for the year,pat,money,judged,5,26
+PBT before exceptional items,,,unmapped,5,25
+Total AUM,,,unmapped,5,24
+Net Decrease in Cash and Cash equivalents,,,unmapped,5,23
+Net NPA,,,unmapped,5,23
+Others Financial Assets,,,unmapped,5,23
+PBT before Exceptional Item,,,unmapped,5,23
+(ii) Others,,,unmapped,5,22
+Debt Equity,debt_equity,ratio,id,5,22
+Dividend,,,unmapped,5,22
+Other Assets,other_assets,money,id,5,22
+Return on Equity (ROE),,,unmapped,5,22
+(ii) Other financial liabilities,other_financial_liabilities,money,id,5,21
+Operating Cash Flow,,,unmapped,5,20
+Gross Debt,,,unmapped,5,19
+Net Debt/Equity,,,unmapped,5,19
+Panel number,,,unmapped,5,19
+Right of Use Asset,,,unmapped,5,18
+(iv) Bank balances other than (iii) above,,,unmapped,5,17
+EBIT growth,,,unmapped,5,17
+Long Term Loans and Advances,long_term_loans_and_advances,money,id,5,17
+Net debt to equity (x),,,unmapped,5,17
+ROCE%,,,unmapped,5,17
+Receivable Days,,,unmapped,5,17
+(c) Other current assets,other_current_assets,money,id,5,16
+(iii) Trade Payables,trade_payables,money,judged,5,16
+Chart legend entry,,,unmapped,5,16
+Fixed Asset Turnover,fixed_asset_turnover,ratio,id,5,16
+Project value,,,unmapped,5,16
+Total Debt,,,unmapped,5,16
+Cash and Cash Equivalents at the beginning of the year,,,unmapped,5,15
+Cashflow from Financing,,,unmapped,5,15
+Cashflow from Investments,,,unmapped,5,15
+Closing Cash Balance,,,unmapped,5,15
+Opening Cash Balance,,,unmapped,5,15
+Other Long Terms Liabilities,,,unmapped,5,15
+Current assets Inventories,,,unmapped,5,14
+EBIDTA Margin,ebitda_margin,percent,judged,5,14
+Margins,,,unmapped,5,14
+Net Worth (INR Mn),net_worth,money,proposed,5,14
+Status bar time,,,unmapped,5,14
+(b) Other current liabilities,other_current_liabilities,money,id,5,13
+(c) Provisions,provisions,money,id,5,13
+(d) Current Tax Liabilities (Net),,,unmapped,5,13
+(i) Short Term Borrowings,,,unmapped,5,13
+Current Capacity,,,unmapped,5,13
+Domestic Sales,,,unmapped,5,13
+Inventory Turnover Ratio,inventory_turnover,ratio,alias,5,13
+Goodwill on Consolidation,,,unmapped,5,12
+Price,,,unmapped,5,12
+Since,,,unmapped,5,12
+Occupancy,occupancy,percent,id,5,11
+Total Equities & Liabilities,,,unmapped,5,11
+iv) Loans,,,unmapped,5,11
+Capacity Expansion,,,unmapped,5,10
+Contact telephone,,,not_a_measure,5,9
+EBITDA YoY growth,,,unmapped,5,9
+Quarter,,,unmapped,5,9
+52 Week H/L,,,unmapped,5,8
+Page number printed,,,not_a_measure,5,8
+years of experience in,management.experience_years,time,proposed,5,8
+Capacity of,,,unmapped,5,7
+Financial year,,,unmapped,5,7
+Locations,,,unmapped,5,7
+Registered office phone number,,,not_a_measure,5,7
+EBITDA at,,,unmapped,5,6
+Installed capacity of,,,unmapped,5,6
+Period label,,,unmapped,5,6
+Professional experience,,,unmapped,5,6
+Registered office phone,,,not_a_measure,5,6
+Registered office telephone,,,not_a_measure,5,6
+Registered office telephone number,,,not_a_measure,5,6
+Total installed capacity,,,unmapped,5,6
+Year established,,,unmapped,5,6
+Year of establishment,,,unmapped,5,6
+Years of excellence,,,unmapped,5,6
+Equity Shares Outstanding (Mn),count.shares,count,id,5,5
+Funds raised,,,unmapped,5,5
+Reporting period label,,,not_a_measure,5,5
+SEBI (LODR) Regulations year,,,not_a_measure,5,5
+SEBI regulation number cited,,,not_a_measure,5,5
+Security Code,,,unmapped,5,5
+of sales,,,unmapped,5,5
+revenue at,,,unmapped,5,5
+Operating Income,,,unmapped,4,88
+Store Count,,,unmapped,4,44
+Earnings Per Share (Rs),eps,money_per_unit,judged,4,37
+Operating EBITDA* margin,,,unmapped,4,37
+Interest Expense,finance_cost,money,alias,4,36
+e) Finance costs,,,unmapped,4,34
+Other costs,,,unmapped,4,33
+Operational Revenue (INR Mn),,,unmapped,4,32
+Depreciation and amortization expenses,depreciation_and_amortisation_expense,money,judged,4,31
+EBITDA y-axis tick,,,not_a_measure,4,31
+PBT %,,,unmapped,4,31
+Project Cost,,,unmapped,4,31
+Raw Material*,,,unmapped,4,31
+TAX Expense (Including Deferred Tax),,,unmapped,4,31
+b) Purchases of stock-in-trade,,,unmapped,4,31
+Basic EPS in Rs.,eps,money_per_unit,judged,4,30
+Cash from Operating Activities,,,unmapped,4,30
+Material Cost,,,unmapped,4,30
+Units sold,,,unmapped,4,30
+NNPA (%),,,unmapped,4,29
+Opex,,,unmapped,4,29
+Income,,,unmapped,4,28
+Units,,,unmapped,4,28
+Credit Cost,credit_cost,percent,id,4,27
+Operating Expense,operating_expenses,money,alias,4,27
+Debtors,,,unmapped,4,26
+EBITDA (Rs. Cr),ebitda,money,id,4,25
+-Other operating revenue,other_operating_revenue,money,id,4,24
+Depreciation & Amortisation,,,unmapped,4,23
+Net Block,property_plant_and_equipment,money,alias,4,23
+Return on Capital Employed (ROCE),,,unmapped,4,23
+Revenue (₹ Mn),revenue.value,money,judged,4,23
+Annual Production,,,unmapped,4,21
+Operational Revenue,,,unmapped,4,21
+Total Expenses (IV),,,unmapped,4,21
+Cash from Financing Activities,,,unmapped,4,20
+Cash from Investing Activities,,,unmapped,4,20
+Expenses a) Cost of materials consumed,,,unmapped,4,20
+Financial liabilities,,,unmapped,4,19
+Followers,,,unmapped,4,19
+Net increase/ decrease in cash and cash equivalents,,,unmapped,4,19
+EPS (in ₹),eps,money_per_unit,judged,4,18
+Interest / Finance Cost,,,unmapped,4,18
+Net Profit after Tax,,,unmapped,4,18
+Other comprehensive profit / loss,,,unmapped,4,18
+"Total Expenses excluding Depreciation, Amortization & Finance Cost",,,unmapped,4,18
+CASH FLOW FROM OPERATING ACTIVITIES,,,unmapped,4,17
+Dividend per share,dividend_per_share,money_per_unit,id,4,17
+NNPA,,,unmapped,4,17
+Return on Assets,roa,percent,id,4,17
+Capacity Utilization (%),,,unmapped,4,16
+Capital Employed,capital_employed,money,id,4,16
+Cash Conversion Cycle,cash_conversion_cycle,time,id,4,16
+Debt to Equity (x),,,unmapped,4,16
+Depreciation & Amortization Expenses,,,unmapped,4,16
+Interest received,,,unmapped,4,16
+Net increase/ (decrease) in Cash & Cash equivalent,,,unmapped,4,16
+Total Borrowings,,,unmapped,4,16
+(vi) Other Financial Assets,,,unmapped,4,15
+Operating Revenue growth,,,unmapped,4,15
+Power,,,unmapped,4,15
+Cashflow from Operations,,,unmapped,4,14
+EBITDA%,,,unmapped,4,14
+Imports,,,unmapped,4,14
+Net Debt to Equity,net_debt_equity,ratio,id,4,14
+Non-Current Investment,,,unmapped,4,14
+Non-Financial Liabilities,,,unmapped,4,14
+Return on Capital Employed (%),,,unmapped,4,14
+|Earning per Share (Rs.),eps,money_per_unit,judged,4,14
+Borrowing,,,unmapped,4,13
+Export Sales,,,unmapped,4,13
+(i) Long term borrowings,,,unmapped,4,12
+Equity Capital,,,unmapped,4,12
+Fleet size,,,unmapped,4,12
+GRAND TOTAL - EQUITIES & LIABILITES,,,unmapped,4,12
+Income Tax Liabilities (Net),,,unmapped,4,12
+Interest Paid,,,unmapped,4,12
+Non-Current Tax Assets (Net),,,unmapped,4,12
+Revenues growth,,,unmapped,4,12
+Right to use assets,,,unmapped,4,12
+Trade Receivable,,,unmapped,4,12
+(iii) Bank balances other than (ii) above,,,unmapped,4,11
+Cash and Bank Balance,,,unmapped,4,11
+Cash and Cash Equivalent,,,unmapped,4,11
+Disbursement,loans.disbursement,money,alias,4,11
+ROA,roa,percent,id,4,11
+(e) Other Non - Current Assets,other_non_current_assets,money,id,4,10
+Contract Assets,,,unmapped,4,10
+Cost to Income Ratio (%),,,unmapped,4,10
+Other Non-Financial Assets,,,unmapped,4,10
+PAT change,,,unmapped,4,10
+Revenue from Exports,,,unmapped,4,10
+Total Clients,,,unmapped,4,10
+a) Long Term Borrowings,,,unmapped,4,10
+year CAGR,,,unmapped,4,10
+ARR,,,unmapped,4,9
+Assets,,,unmapped,4,9
+No. of Shares,,,unmapped,4,9
+Operational capacity,,,unmapped,4,9
+Profit before Tax growth,profit_before_tax_growth_yoy,percent,alias,4,9
+Shareholder’s Funds,,,unmapped,4,9
+Tel,,,unmapped,4,9
+Years Experience,,,unmapped,4,9
+Associated with the Company since,,,unmapped,4,8
+Capacity addition,,,unmapped,4,8
+Capital WIP,,,unmapped,4,8
+ISO certification,,,not_a_measure,4,8
+Transactions,,,unmapped,4,8
+Unit,,,unmapped,4,8
+Warehouses,,,unmapped,4,8
+Capital Expenditure,,,unmapped,4,7
+Consolidated Revenue,,,unmapped,4,7
+Operating EBITDA growth,,,unmapped,4,7
+PAT | YoY Growth,,,unmapped,4,7
+Partners,,,unmapped,4,7
+Revenue growth (YoY),revenue_growth_yoy,percent,id,4,7
+Revenue | YoY Growth,,,unmapped,4,7
+,,,not_a_measure,4,6
+Experience of over,,,unmapped,4,6
+Export share,,,unmapped,4,6
+Gross Profit growth,gross_profit_growth_yoy,percent,alias,4,6
+Plants,,,unmapped,4,6
+Revenue from,,,unmapped,4,6
+Stock Code,,,unmapped,4,6
+Subsidiary ownership,,,unmapped,4,6
+Work experience,,,unmapped,4,6
+Acquisition year,,,unmapped,4,5
+BSE Ticker,,,unmapped,4,5
+CAGR of,,,unmapped,4,5
+Channel partners,,,unmapped,4,5
+Contact phone,,,not_a_measure,4,5
+EBITDA of,,,unmapped,4,5
+Established,,,unmapped,4,5
+Face value per equity share,,,unmapped,4,5
+PAT at,,,unmapped,4,5
+SEBI Listing Regulations year,,,not_a_measure,4,5
+SEBI Regulation,,,not_a_measure,4,5
+Year founded,,,unmapped,4,5
+of AUM,,,unmapped,4,5
+52 Week High,,,unmapped,4,4
+52 Week Low,,,unmapped,4,4
+BSE script code,,,not_a_measure,4,4
+Brands,,,unmapped,4,4
+Corporate Identification Number (CIN),,,not_a_measure,4,4
+Corporate Office fax,,,not_a_measure,4,4
+Current Market Price,,,unmapped,4,4
+Customers served,,,unmapped,4,4
+Digital signature timezone,,,not_a_measure,4,4
+Downloads,,,unmapped,4,4
+Legacy,,,unmapped,4,4
+M. No.,,,unmapped,4,4
+Manufacturing plants,,,unmapped,4,4
+Market Cap (INR Mn),market_cap,money,proposed,4,4
+Market Cap (Mn),market_cap,money,proposed,4,4
+Reference,,,unmapped,4,4
+Regulation number cited,,,not_a_measure,4,4
+Sector,,,unmapped,4,4
+Shares outstanding,count.shares,count,alias,4,4
+Total Capex,,,unmapped,4,4
+Year of SEBI regulations cited,,,not_a_measure,4,4
+Years in business,,,unmapped,4,4
+of experience,,,unmapped,4,4
+Net Income,,,unmapped,3,94
+Growth %,,,unmapped,3,87
+Y-axis scale tick,,,not_a_measure,3,59
+Revenue split,,,unmapped,3,53
+Gross Revenue,,,unmapped,3,48
+Sub total,,,unmapped,3,44
+Interest & Finance Charges,,,unmapped,3,42
+Adjusted PAT,,,unmapped,3,41
+EBITDA (INR Mn) & EBITDA Margin (%),,,unmapped,3,40
+EBITDA (INR Mn) & EBITDA Margins (%),,,unmapped,3,36
+EBITDA (Excluding Other Income),,,unmapped,3,35
+Operational Income,,,unmapped,3,33
+Employee Expense,,,unmapped,3,32
+PAT (INR Mn) & PAT Margin (%),,,unmapped,3,31
+Revenue Breakup,,,unmapped,3,31
+Price axis tick label,,,unmapped,3,30
+Working Capital,,,unmapped,3,29
+Completed Projects,,,unmapped,3,28
+Absorption,,,unmapped,3,27
+Ongoing Projects,,,unmapped,3,27
+Operating Margin %,,,unmapped,3,27
+PAT (INR Mn) & PAT Margins (%),,,unmapped,3,27
+Portfolio share,,,unmapped,3,27
+Total Tax Expenses,,,unmapped,3,27
+Dealer Network,,,unmapped,3,26
+Power & Fuel,,,unmapped,3,26
+Revenue (Rs. Crs.),revenue.value,money,judged,3,26
+Footer date,,,unmapped,3,25
+Reported Profit After Tax,,,unmapped,3,25
+Revenue (Rs. Cr),revenue.value,money,judged,3,25
+Distribution network,,,unmapped,3,24
+X-axis category,,,unmapped,3,24
+d) Employee benefits expense,,,unmapped,3,24
+EBITDA (excl. Other Income),,,unmapped,3,23
+Interest expenses,,,unmapped,3,23
+Net NPA (%),,,unmapped,3,23
+Other Comprehensive Income (OCI),,,unmapped,3,23
+Section page number,,,not_a_measure,3,23
+Y-axis scale,,,not_a_measure,3,23
+Coal Production,,,unmapped,3,22
+PBT after Exceptional Item,,,unmapped,3,22
+Page No.,,,not_a_measure,3,22
+Provision for Tax,,,unmapped,3,21
+EPS (As per Profit after Tax),,,unmapped,3,20
+"Changes in inventories of finished goods, work in progress and stock-in- trade",,,unmapped,3,19
+Debt service coverage ratio;,dscr,ratio,id,3,19
+Gross NPA (%),,,unmapped,3,19
+Growth driver number,,,unmapped,3,19
+Net Debt / EBITDA,,,unmapped,3,19
+PAT y-axis tick,,,not_a_measure,3,19
+Rooms,,,unmapped,3,19
+a) Revenue from operations,,,unmapped,3,19
+b) Other Income,other_income,money,id,3,19
+Expenditure,,,unmapped,3,18
+Solar capacity,,,unmapped,3,18
+"c) Changes in inventories of finished goods, work-in-progress and stock-in-trade",,,unmapped,3,18
+Dividend Payout,,,unmapped,3,17
+Payable days,payable_days,time,id,3,17
+Table of contents page number,,,not_a_measure,3,17
+Total Other Comprehensive Income,,,unmapped,3,17
+Average Order Value,,,unmapped,3,16
+EBITDA (incl. other income),,,unmapped,3,16
+Earnings Per Share (EPS),,,unmapped,3,16
+Reported PAT,,,unmapped,3,16
+Export (%),,,unmapped,3,15
+Net Debt/EBITDA,,,unmapped,3,15
+Net PAT,,,unmapped,3,15
+PBT after exceptional items,,,unmapped,3,15
+Profit before tax and exceptional items,,,unmapped,3,15
+Raw Materials,,,unmapped,3,15
+Adjusted Profit After Tax,,,unmapped,3,14
+Cash at the Beginning of Year,,,unmapped,3,14
+Cash at the End of Year,,,unmapped,3,14
+Change in Inventories,changes_in_inventories,money,alias,3,14
+Chargeable Area,,,unmapped,3,14
+Profit/(Loss) before exceptional items,,,unmapped,3,14
+Revenues (Rs. Crs),revenue.value,money,judged,3,14
+Fixed Asset Turnover Ratio,fixed_asset_turnover,ratio,alias,3,13
+Less: Finance Cost,,,unmapped,3,13
+Net Working Capital days,,,unmapped,3,13
+Receivables days,,,unmapped,3,13
+Sales mix,,,unmapped,3,13
+Stations,,,unmapped,3,13
+Timeline period heading,,,unmapped,3,13
+Total Raw Material,,,unmapped,3,13
+c) Other current liabilities,other_current_liabilities,money,id,3,13
+Cash and cash equivalents at beginning of the year,,,unmapped,3,12
+Global market size,,,unmapped,3,12
+Net Cash (used in) Investing Activities,,,unmapped,3,12
+Timeline period,,,unmapped,3,12
+(d) Other current assets,other_current_assets,money,id,3,11
+(ii) Loans,,,unmapped,3,11
+Add: Cash and cash equivalents as at 1st April,,,unmapped,3,11
+Bank balances other than Above,,,unmapped,3,11
+Cash Balance,,,unmapped,3,11
+Cash and bank,,,unmapped,3,11
+Cash and cash equivalents at end of the year,,,unmapped,3,11
+EBT,,,unmapped,3,11
+Extraordinary Items,,,unmapped,3,11
+Net Current Assets,,,unmapped,3,11
+Net Debt / Equity *,,,unmapped,3,11
+Net Fixed Assets,,,unmapped,3,11
+Net sales growth,,,unmapped,3,11
+Non-financial assets,,,unmapped,3,11
+Rent,,,unmapped,3,11
+Yield on Advances,yield_on_advances,percent,id,3,11
+(iii) Other Financial Assets,other_financial_assets,money,id,3,10
+Cash and cash equivalents as at 31st March,,,unmapped,3,10
+Debt Securities,,,unmapped,3,10
+Dividend Income,,,unmapped,3,10
+Dividend Payout Ratio,dividend_payout_ratio,percent,id,3,10
+Total Comprehensive Income for the Period,,,unmapped,3,10
+Amount,,,unmapped,3,9
+CONTENTS,,,unmapped,3,9
+Employee Benefit Obligation,,,unmapped,3,9
+Equity attributable to equity holders of the parent,,,unmapped,3,9
+Opportunity size,,,unmapped,3,9
+Profit before Exceptional items,,,unmapped,3,9
+Reported EBITDA,,,unmapped,3,9
+Total Liabilities and Equity,,,unmapped,3,9
+Average Ticket Size,average_ticket_size,money,id,3,8
+Financial Assets Investments,,,unmapped,3,8
+Net Cash from Financing Activities (C),,,unmapped,3,8
+Net Cash from Investing Activities (B),,,unmapped,3,8
+Net Cash from Operating Activities (A),,,unmapped,3,8
+Net Change in cash and cash equivalents,,,unmapped,3,8
+Table column heading,,,unmapped,3,8
+Target capacity,,,unmapped,3,8
+Weight,,,unmapped,3,8
+"ASSETS Non ‐ Current Assets Property, plant and equipment",,,unmapped,3,7
+Contract Liabilities,,,unmapped,3,7
+Deferred Tax Asset,,,unmapped,3,7
+Page number (printed footer),,,not_a_measure,3,7
+Sales volume growth,,,unmapped,3,7
+Total Income YoY growth,,,unmapped,3,7
+c) Deferred Tax Liabilities (Net),,,unmapped,3,7
+d) Other Non-Current Liabilities,other_non_current_liabilities,money,id,3,7
+52 Week H/L (INR),,,unmapped,3,6
+52 Week High/Low,,,unmapped,3,6
+As on date,,,unmapped,3,6
+Contact telephone number,,,not_a_measure,3,6
+Equity Attributable to Owners,,,unmapped,3,6
+Listing Regulations year,,,not_a_measure,3,6
+Net increase/(decrease) in cash and cash equivalents (A+B+C),,,unmapped,3,6
+Profit,,,unmapped,3,6
+Provision Coverage Ratio,pcr,percent,id,3,6
+Revenue from Operations change,,,unmapped,3,6
+Share holding,,,unmapped,3,6
+Total sales,,,unmapped,3,6
+▪ Beneficiaries,count.beneficiaries,count,id,3,6
+Board member since,,,unmapped,3,5
+Certification standard,,,unmapped,3,5
+EBITDA margin improvement,,,unmapped,3,5
+ISO certification standard,,,not_a_measure,3,5
+Interest rate,,,unmapped,3,5
+Manufacturing Sites,,,unmapped,3,5
+Market Capitalization (₹ Cr),market_cap,money,proposed,3,5
+Mobile,,,not_a_measure,3,5
+Projected revenue,,,unmapped,3,5
+Receivables,,,unmapped,3,5
+Retailers,,,unmapped,3,5
+Revenue Target,,,unmapped,3,5
+Storage capacity,,,unmapped,3,5
+Tel No,,,unmapped,3,5
+VOLUME GROWTH,,,unmapped,3,5
+Active Users,,,unmapped,3,4
+Clients Served,,,unmapped,3,4
+Copyright year,,,unmapped,3,4
+Final Dividend,,,unmapped,3,4
+Languages,,,unmapped,3,4
+Launch year,launch_year,count,id,3,4
+MTF Book,,,unmapped,3,4
+Manufacturing,,,unmapped,3,4
+Market CAGR,,,unmapped,3,4
+Market Cap (INR Cr),market_cap,money,proposed,3,4
+Market size CAGR,,,unmapped,3,4
+Offices,,,unmapped,3,4
+Order Book growth,order.book_growth_yoy,percent,alias,3,4
+Panel heading,,,unmapped,3,4
+Panel title,,,unmapped,3,4
+Power generation growth,,,unmapped,3,4
+Profit before exceptional items and tax,profit_before_exceptional_items_and_tax,money,id,3,4
+Reporting quarter,,,unmapped,3,4
+Retail Touch points,,,unmapped,3,4
+Revenue from Operations at,,,unmapped,3,4
+States of presence,,,unmapped,3,4
+TAM,,,unmapped,3,4
+TEAM STRENGTH,,,unmapped,3,4
+TPA capacity,,,unmapped,3,4
+Towers,,,unmapped,3,4
+Towns covered,,,unmapped,3,4
+% free-float,,,unmapped,3,3
+Annual Manufacturing Capacity,,,unmapped,3,3
+Average Daily Volume,,,unmapped,3,3
+BSE,,,unmapped,3,3
+CIN (Corporate Identity Number),,,not_a_measure,3,3
+CMP,,,unmapped,3,3
+Career span,,,unmapped,3,3
+Conference call time,,,unmapped,3,3
+Corporate Identity Number line,,,not_a_measure,3,3
+Current Price,,,unmapped,3,3
+DIN line,,,not_a_measure,3,3
+Date and time of digital signature,,,not_a_measure,3,3
+Date line,,,unmapped,3,3
+EBITDA margins stood at,,,unmapped,3,3
+EBITDA per ton,,,unmapped,3,3
+Face Value (INR),face_value_per_share,money_per_unit,judged,3,3
+Facilities,,,unmapped,3,3
+Final dividend per share,,,unmapped,3,3
+Floor,,,unmapped,3,3
+Founded,,,unmapped,3,3
+Founding year,,,unmapped,3,3
+Gross margin change,,,unmapped,3,3
+ISO standard number,,,not_a_measure,3,3
+Independent directors,,,unmapped,3,3
+Letter reference number,,,not_a_measure,3,3
+Market Price,,,unmapped,3,3
+Net Zero Emissions target year,,,unmapped,3,3
+Operating since,,,unmapped,3,3
+PAT increase,,,unmapped,3,3
+Page number printed on slide,,,not_a_measure,3,3
+Period covered,,,unmapped,3,3
+Reach,,,unmapped,3,3
+Regional offices,,,unmapped,3,3
+Registered office address number,,,unmapped,3,3
+Registered office fax number,,,not_a_measure,3,3
+Registered office plot number,,,unmapped,3,3
+Revenue grew by,,,unmapped,3,3
+SEBI regulation reference,,,not_a_measure,3,3
+Satisfied customers,,,unmapped,3,3
+Scrip Code No.,,,not_a_measure,3,3
+Sectors covered,,,unmapped,3,3
+Team Members,,,unmapped,3,3
+Total Dividend,,,unmapped,3,3
+Trading Volume (',,,unmapped,3,3
+Year of SEBI (Listing Obligations and Disclosure Requirements) Regulations,,,unmapped,3,3
+Years of experience in the textile industry,,,unmapped,3,3
+Years of industry experience,,,unmapped,3,3
+stake,,,unmapped,3,3
+stood at,,,unmapped,3,3
+Contract Value,,,unmapped,2,90
+X-axis date label,,,unmapped,2,88
+Cost of Funds,cost_of_funds,percent,id,2,77
+Expense,,,unmapped,2,71
+Crude Steel Production,,,unmapped,2,50
+Contents page number,,,not_a_measure,2,49
+No. of borrowers,,,unmapped,2,49
+X-axis period label,,,unmapped,2,44
+PAT and PAT Margin,,,unmapped,2,43
+EBITDA and EBITDA Margin,,,unmapped,2,42
+PBT & PBT Margin,,,unmapped,2,38
+Area Sold,area.sold,area,id,2,34
+Marketing,,,unmapped,2,34
+Gross Profit & Gross Profit Margin,,,unmapped,2,30
+Sales value,,,unmapped,2,28
+ARPU,,,unmapped,2,27
+Y-axis tick value,,,not_a_measure,2,26
+Production volume,,,unmapped,2,25
+|Staff Costs,,,unmapped,2,25
+NO OF DEALERS,,,unmapped,2,24
+Profit Before Interest & Tax,,,unmapped,2,23
+X-axis month label,,,unmapped,2,23
+Head count,,,unmapped,2,22
+Net Revenues,,,unmapped,2,22
+Occupancy Rate,,,unmapped,2,22
+# Active Customers,,,unmapped,2,21
+Income Revenue from operations,,,unmapped,2,21
+Total Revenue (Rs Mn),revenue.value,money,judged,2,21
+Advances,,,unmapped,2,20
+Depreciation & Ammortization,,,unmapped,2,20
+EBITDA (Excluding OI & EI),,,unmapped,2,20
+Volume axis tick label,,,unmapped,2,20
+PAT (Rs. Crores),pat,money,id,2,19
+Spread Across,,,unmapped,2,19
+Y-axis scale label,,,not_a_measure,2,19
+EBITDA and Margins,,,unmapped,2,18
+Operating Costs,,,unmapped,2,18
+Reported Net Profit,,,unmapped,2,18
+Return Ratios (%),,,unmapped,2,18
+Revenue (Rs mn),revenue.value,money,judged,2,18
+Write off,,,unmapped,2,18
+- Owners of the Company,,,unmapped,2,17
+Change in Inventories of Finished goods & Work in Progress,,,unmapped,2,17
+DSO (Total),,,unmapped,2,17
+Depreciation & Ammortisation,,,unmapped,2,17
+EBDITA,,,unmapped,2,17
+EBITDA (Excluding OI),,,unmapped,2,17
+EBITDA (Excluding OI) %,,,unmapped,2,17
+Net Debt / Equity Ratio,,,unmapped,2,17
+Net Profit and Margins,,,unmapped,2,17
+Normalised EBITDA,,,unmapped,2,17
+Operating Cost,,,unmapped,2,17
+Profit before Tax(%),,,unmapped,2,17
+Total Revenues,,,unmapped,2,17
+b) Purchase of stock-in-trade,,,unmapped,2,17
+Cost of revenue,cost_of_revenue,money,id,2,16
+Less : i) Finance Costs,,,unmapped,2,16
+Less: Tax expense,,,unmapped,2,16
+Operating Profit Margin (%),,,unmapped,2,16
+Reduction,,,unmapped,2,16
+Transaction Value,,,unmapped,2,16
+Borrowing mix (%),,,unmapped,2,15
+Document date,,,unmapped,2,15
+Gross Profit (%),,,unmapped,2,15
+LAP,,,unmapped,2,15
+Net Assets,,,unmapped,2,15
+Profit/(Loss) After Tax,,,unmapped,2,15
+Provision,,,unmapped,2,15
+RevPAR,,,unmapped,2,15
+Textile & apparel exports,,,unmapped,2,15
+Total Income (INR mn),total_income,money,id,2,15
+Total Saleable Area,,,unmapped,2,15
+(f) Depreciation and amortisation expense,,,unmapped,2,14
+ASSETS UNDER MANAGEMENT (AUM),,,unmapped,2,14
+Completion Date,,,unmapped,2,14
+EBITDA Margin%,ebitda_margin,percent,id,2,14
+GDP growth,,,unmapped,2,14
+Net Interest Income (NII),,,unmapped,2,14
+Net Profit/ (Loss) for the Period,,,unmapped,2,14
+PAT (Rs Cr),pat,money,id,2,14
+PAT Margin%,pat_margin,percent,id,2,14
+Paid-up equity share capital (face value of ₹ 10/- each),,,unmapped,2,14
+Promoters,,,unmapped,2,14
+Provisions & Contingencies,,,unmapped,2,14
+Total Segment Assets,,,unmapped,2,14
+Total Segment Liabilities,,,unmapped,2,14
+Total Tax,,,unmapped,2,14
+Total other comprehensive income (net of tax),,,unmapped,2,14
+Utilisation,,,unmapped,2,14
+b) Diluted,,,unmapped,2,14
+Assets under management,aum.value,money,id,2,13
+Cost to Income,,,unmapped,2,13
+Deposits,deposits,money,id,2,13
+EBITDA (₹Mn),ebitda,money,id,2,13
+Earnings per share (Basic),,,unmapped,2,13
+Employees Cost,,,unmapped,2,13
+Financial Assets (i) Investments,,,unmapped,2,13
+Generation capacity,,,unmapped,2,13
+Gross - Stage 3,,,unmapped,2,13
+Investors,,,unmapped,2,13
+Net Debt Equity ratio,,,unmapped,2,13
+PAT & Margins,,,unmapped,2,13
+PCR,pcr,percent,id,2,13
+Profit before Tax Margin,,,unmapped,2,13
+ROCE and ROE,,,unmapped,2,13
+Recognition year,,,unmapped,2,13
+|Purchase of Traded Goods,,,unmapped,2,13
+- Other Cost,,,unmapped,2,12
+AUM (Rs. crore),aum.value,money,alias,2,12
+AUM crossed,,,unmapped,2,12
+Adjusted EBITDA Margin,,,unmapped,2,12
+Changes in Inventories of Finished Goods and Work in Progress,,,unmapped,2,12
+EBITDA (incl. other income) margin,,,unmapped,2,12
+GP %,,,unmapped,2,12
+Long-term Debt to Working Capital,,,unmapped,2,12
+Other Expenditure,,,unmapped,2,12
+Profit before tax (3+4),,,unmapped,2,12
+RONW,,,unmapped,2,12
+Share price axis tick,,,unmapped,2,12
+Timeline period label,,,unmapped,2,12
+Trade payable,,,unmapped,2,12
+f) Other expenses,other_expenses,money,id,2,12
+10 Paid up Equity share capital,,,unmapped,2,11
+Holding,,,unmapped,2,11
+Interest on Investments,,,unmapped,2,11
+Land,,,unmapped,2,11
+Long Term Loans & Advances,,,unmapped,2,11
+Net Increase in Cash and Cash equivalents,,,unmapped,2,11
+Net profit for the period,,,unmapped,2,11
+Other Comprehensive Income (net of tax),,,unmapped,2,11
+PAT (₹Mn),pat,money,id,2,11
+PAT(Cr.),pat,money,id,2,11
+Price Range,,,unmapped,2,11
+Profit After Tax Margin (%),pat_margin,percent,judged,2,11
+ROCE & ROE,,,unmapped,2,11
+ROCE (%) and ROE (%),,,unmapped,2,11
+Total Operating Expense,,,unmapped,2,11
+Year,,,unmapped,2,11
+(1) Current tax,,,unmapped,2,10
+Assets classified as held for sale,assets_held_for_sale,money,alias,2,10
+Bank balance other than above,,,unmapped,2,10
+COST INCOME RATIO (%),,,unmapped,2,10
+Debt EBITDA,,,unmapped,2,10
+EBITDA1,,,unmapped,2,10
+Financial Cost,,,unmapped,2,10
+Logo text,,,unmapped,2,10
+Manufacturing plant capacity,,,unmapped,2,10
+NET DEBT / EQUITY (X),,,unmapped,2,10
+Net Cash used in Financing Activities,,,unmapped,2,10
+OTHER INCOME GROWTH,other_income_growth_yoy,percent,alias,2,10
+PBT and Margins,,,unmapped,2,10
+Profit before Tax before Exceptional Items,,,unmapped,2,10
+Profit before tax (V-VI),,,unmapped,2,10
+RETURN ON CAPITAL EMPLOYED (IN %),,,unmapped,2,10
+Rank,,,unmapped,2,10
+Revenue (₹ in Crs),revenue.value,money,judged,2,10
+Seats,,,unmapped,2,10
+Table of contents section number,,,not_a_measure,2,10
+Total Assets (I+II),,,unmapped,2,10
+Total Operating Income,,,unmapped,2,10
+Total equity (A),,,unmapped,2,10
+Units sold growth,,,unmapped,2,10
+a) Cost of materials consumed,,,unmapped,2,10
+% EBITDA,,,unmapped,2,9
+(2) Deferred tax,,,unmapped,2,9
+(g) Other non-current assets,,,unmapped,2,9
+Capital Adequacy Ratio (%),,,unmapped,2,9
+Cash Profit After Tax,,,unmapped,2,9
+Column header,,,unmapped,2,9
+Cost of Deposits,cost_of_funds,percent,alias,2,9
+Deferred Tax Asset (Net),,,unmapped,2,9
+Depreciation & Amortization Expense,,,unmapped,2,9
+Diluted,,,unmapped,2,9
+EBITDA (Rs. Mn),ebitda,money,id,2,9
+EBITDA and EBITDA Margins,,,unmapped,2,9
+Earnings Per Share (in Rs.),eps,money_per_unit,judged,2,9
+GRAND TOTAL - EQUITIES & LIABILITIES,,,unmapped,2,9
+Geography wise,,,unmapped,2,9
+Industry Growth,,,unmapped,2,9
+Market Cap(Cr.),market_cap,money,proposed,2,9
+Milestone period,,,unmapped,2,9
+On the Board since,,,unmapped,2,9
+Opening Balance,,,unmapped,2,9
+Orders Received,,,unmapped,2,9
+Profit after tax for the year,,,unmapped,2,9
+Profit before exceptional items and tax (1-2),,,unmapped,2,9
+Revenue (Rs Crore),revenue.value,money,judged,2,9
+RoCE & RoE (%),,,unmapped,2,9
+Sundry debtors,,,unmapped,2,9
+Taxation,,,unmapped,2,9
+Timeline,,,unmapped,2,9
+Total Current assets (II),,,unmapped,2,9
+Total Non-current Assets (I),,,unmapped,2,9
+Total Shareholders Funds,,,unmapped,2,9
+Total assets (A + B),,,unmapped,2,9
+Total market size,,,unmapped,2,9
+Total tenure,,,unmapped,2,9
+Yield,,,unmapped,2,9
+i. Trade receivable,,,unmapped,2,9
+(a) Investments,investments,money,id,2,8
+(c) Investment property,,,unmapped,2,8
+(f) Other Non-current Assets,other_non_current_assets,money,id,2,8
+- Income tax relating to items that will not be reclassified to profit or loss,,,unmapped,2,8
+Add: other income,,,unmapped,2,8
+Asset Turnover,asset_turnover,ratio,id,2,8
+Average Cost of Borrowing,,,unmapped,2,8
+Cash and bank balances,,,unmapped,2,8
+Cash generated from/(used in) operations,,,unmapped,2,8
+Closing balance,,,unmapped,2,8
+Diameter,,,unmapped,2,8
+Diluted EPS (In Rs),eps,money_per_unit,judged,2,8
+EBIT % Margin,ebit_margin,percent,id,2,8
+EBITDA % Margin,ebitda_margin,percent,id,2,8
+Financial Liabilities Borrowings,,,unmapped,2,8
+Group EBITDA,,,unmapped,2,8
+Lock-in tenure,,,unmapped,2,8
+Net Cash at Beginning of Year,,,unmapped,2,8
+Net Debt/TTM EBITDA,,,unmapped,2,8
+Net cash (used) in investing activities·(B),,,unmapped,2,8
+No of Clients,,,unmapped,2,8
+"Non Current assets Property, Plant and Equipment",,,unmapped,2,8
+Non-Current Provisions,,,unmapped,2,8
+Operating profit Margin,,,unmapped,2,8
+Pillar number,,,unmapped,2,8
+Profit After Tax (%),,,unmapped,2,8
+Relationship duration,,,unmapped,2,8
+Revenue From Operations (INR Mn),revenue_from_operations,money,id,2,8
+Sales Volume (MT),,,unmapped,2,8
+Share of Profit of Joint Venture (net of tax),,,unmapped,2,8
+Short Term Borrowing,,,unmapped,2,8
+Timeline phase,,,unmapped,2,8
+(iii) Trade Receivables,trade_receivables,money,judged,2,7
+(iv) Others,,,unmapped,2,7
+(vi) Other current financial assets,,,unmapped,2,7
+AVG ORDER VALUE,,,unmapped,2,7
+Aggregate area,,,unmapped,2,7
+Annual sales,,,unmapped,2,7
+Average Selling Price,,,unmapped,2,7
+BESS capacity,,,unmapped,2,7
+Borrowings (other than Debt Securities),,,unmapped,2,7
+Cash,,,unmapped,2,7
+Cash & Cash Equivalents at the Beginning of the Period,,,unmapped,2,7
+Cash Flow from Operations (₹ Cr),,,unmapped,2,7
+Constructed Area,,,unmapped,2,7
+Creditors,,,unmapped,2,7
+Customer Satisfaction Score,,,unmapped,2,7
+EBIDTA & EBIDTA Margin,,,unmapped,2,7
+EBITA,,,unmapped,2,7
+EPS change,,,unmapped,2,7
+EQUITY Equity share capital,,,unmapped,2,7
+Export value,,,unmapped,2,7
+Fixed Asset,,,unmapped,2,7
+Inventory turnover,inventory_turnover,ratio,id,2,7
+Less: Tax,,,unmapped,2,7
+Manufacturing facility area,,,unmapped,2,7
+New Launch,,,unmapped,2,7
+Operational Income (INR Mn),,,unmapped,2,7
+Pincode,,,not_a_measure,2,7
+Pipeline capacity,,,unmapped,2,7
+Reserve & Surplus,,,unmapped,2,7
+Return on Asset,,,unmapped,2,7
+Revenue in,revenue.value,money,judged,2,7
+Tank Capacity,,,unmapped,2,7
+Total Debt (Rs. Crore),,,unmapped,2,7
+Total Revenue (1+2),,,unmapped,2,7
+c) Right of use assets,,,unmapped,2,7
+loans disbursed,,,unmapped,2,7
+of Revenues,,,unmapped,2,7
+(A) Share Capital,,,unmapped,2,6
+(D) Short term Provisions,,,unmapped,2,6
+(c) Deferred tax liability,,,unmapped,2,6
+- Dividend %,,,unmapped,2,6
+AVERAGE DAILY TURNOVER,,,unmapped,2,6
+Assets Held for Sale,assets_held_for_sale,money,id,2,6
+Bank balances other than cash and cash equivalents,,,unmapped,2,6
+Built up area,,,unmapped,2,6
+Cash & cash Equivalent,,,unmapped,2,6
+Cash from Financing,,,unmapped,2,6
+Cash from Investments,,,unmapped,2,6
+Cash from Operation,,,unmapped,2,6
+Consolidated revenue from operations,,,unmapped,2,6
+Constant Currency Growth,,,unmapped,2,6
+Current liabilities Short term borrowings,,,unmapped,2,6
+Debt Outstanding,,,unmapped,2,6
+Debt/Equity,,,unmapped,2,6
+Dividend (% of Face Value),,,unmapped,2,6
+EPS in Rs ( Basic ),,,unmapped,2,6
+EPS in Rs. ( Diluted),,,unmapped,2,6
+Earning Per Share ( ₹ ) [EPS ],,,unmapped,2,6
+Equity and liabilities Equity Equity share capital,,,unmapped,2,6
+Expected Completion Date,,,unmapped,2,6
+Export Revenue,,,unmapped,2,6
+Franchisees,,,unmapped,2,6
+GMV,,,unmapped,2,6
+Gross Margins,,,unmapped,2,6
+Income Tax Liabilities,,,unmapped,2,6
+Industry,,,unmapped,2,6
+LT Provisions,,,unmapped,2,6
+Land parcel,,,unmapped,2,6
+NET INTEREST INCOME GROWTH,,,unmapped,2,6
+NIM,nim,percent,id,2,6
+Net Cash & Cash Equivalents,,,unmapped,2,6
+Net cash generated from operating activities (A),,,unmapped,2,6
+Other,,,unmapped,2,6
+Other bank balance,,,unmapped,2,6
+Other non-financial liabilities,,,unmapped,2,6
+Page number badge,,,not_a_measure,2,6
+Page range,,,unmapped,2,6
+Paper capacity,,,unmapped,2,6
+Properties,,,unmapped,2,6
+Raw Material Cost,raw_material_cost,money,id,2,6
+Receivable Turnover Ratio,,,unmapped,2,6
+Return on Net Worth (%),,,unmapped,2,6
+Revenue growth multiple,,,unmapped,2,6
+Shrimp export value,,,unmapped,2,6
+Stocks covered,,,unmapped,2,6
+Total Financial Assets,,,unmapped,2,6
+Total Financial Liabilities,,,unmapped,2,6
+Total Headcount,,,unmapped,2,6
+Total outstanding dues of micro enterprises and small enterprises,,,unmapped,2,6
+Width,,,unmapped,2,6
+year CAGR of,,,unmapped,2,6
+(B) Deferred Tax Liabilities (net),,,unmapped,2,5
+(Increase)/Decrease in Trade Receivables,,,unmapped,2,5
+(a) Short-Term Borrowings,,,unmapped,2,5
+(a) Total outstanding dues of micro enterprises and small enterprises,,,unmapped,2,5
+(b) Total outstanding dues of creditors other than micro enterprises and small enterprises,,,unmapped,2,5
+AUM growth,,,unmapped,2,5
+Asset Classified as held for sale,,,unmapped,2,5
+Bank Balance,,,unmapped,2,5
+Capital outlay,,,unmapped,2,5
+Centres,,,unmapped,2,5
+Chart title,,,unmapped,2,5
+Column heading,,,unmapped,2,5
+Current Liabilities Financial liabilities (i) Borrowings,,,unmapped,2,5
+EBIT Margin change,,,unmapped,2,5
+Geographical presence,,,unmapped,2,5
+Income Tax Assets,,,unmapped,2,5
+Long Term,,,unmapped,2,5
+Market value,market.value,money,id,2,5
+Net Increase in Cash & Cash Equivalents,,,unmapped,2,5
+No of Warrants,,,unmapped,2,5
+On ground sales force,,,unmapped,2,5
+Other Non-Current Asset,,,unmapped,2,5
+Other income change,,,unmapped,2,5
+PP&E,,,unmapped,2,5
+PPE,,,unmapped,2,5
+Page number printed on page,,,not_a_measure,2,5
+Phone No.,,,not_a_measure,2,5
+Power generation,generation.volume,energy,id,2,5
+Product price,,,unmapped,2,5
+Professional fees,,,unmapped,2,5
+Project area,,,unmapped,2,5
+Return on net worth,roe,percent,alias,2,5
+Share of installed capacity,,,unmapped,2,5
+Shareholding Pattern (%),,,unmapped,2,5
+Solar plant capacity,,,unmapped,2,5
+Sub Total Current Liabilities,,,unmapped,2,5
+Total Workforce,,,unmapped,2,5
+Trade Payables - Due to Micro and Small Enterprises,,,unmapped,2,5
+Trade Payables - Due to Others,,,unmapped,2,5
+Wells,,,unmapped,2,5
+c) Others,,,unmapped,2,5
+shares,,,unmapped,2,5
+(ii) Cash & Cash Equivalents,cash_and_cash_equivalents,money,judged,2,4
+- in current accounts,,,unmapped,2,4
+52 Week (High / Low),,,unmapped,2,4
+ASSETS (Rs. Crs),,,unmapped,2,4
+Adj. EBITDA,,,unmapped,2,4
+Adjustments,,,unmapped,2,4
+Analyst Day year,,,unmapped,2,4
+Bank balances other than cash & cash equivalents,,,unmapped,2,4
+CLOSING STOCK,,,unmapped,2,4
+CSR Expenditure,,,unmapped,2,4
+Cattle Feed Market Size,,,unmapped,2,4
+Commercialized products,,,unmapped,2,4
+Deck page number,,,not_a_measure,2,4
+EBITDA change,,,unmapped,2,4
+EQUITY AND LIABILITIES (Rs. Crs),,,unmapped,2,4
+Finance cost growth,,,unmapped,2,4
+Fortune,,,unmapped,2,4
+Foundation year,,,unmapped,2,4
+Gross Block,gross_block,money,id,2,4
+Growth rate,,,unmapped,2,4
+INTERNATIONAL,,,unmapped,2,4
+ISO standard,,,not_a_measure,2,4
+Income taxes paid,,,unmapped,2,4
+Intangible Asset,,,unmapped,2,4
+Leverage,,,unmapped,2,4
+Loans and Advances,,,unmapped,2,4
+Net capital turnover ratio,net_capital_turnover,ratio,alias,2,4
+Net cash,,,unmapped,2,4
+Net cash inflow from operating activities (A),,,unmapped,2,4
+Net cash inflow/(outflow) from investing activities (B),,,unmapped,2,4
+Net cash outflow from financing activities (C),,,unmapped,2,4
+No. of Employees,,,unmapped,2,4
+Ownership stake,ownership_stake_pct,percent,alias,2,4
+PBT grew by,,,unmapped,2,4
+Page heading,,,unmapped,2,4
+Page number (footer),,,not_a_measure,2,4
+Page number printed in footer,,,not_a_measure,2,4
+Payment of Lease Liabilities,,,unmapped,2,4
+Pipeline length,pipeline.length,length,id,2,4
+Postal code (PIN),,,not_a_measure,2,4
+"Proceeds from sale of property, plant and equipment",,,unmapped,2,4
+Projects,,,unmapped,2,4
+Retail outlets,,,unmapped,2,4
+Retention,,,unmapped,2,4
+Section,,,unmapped,2,4
+Semiconductor market size,,,unmapped,2,4
+Share issue expenses,,,unmapped,2,4
+Short Term Debt,,,unmapped,2,4
+Spinning capacity,,,unmapped,2,4
+Spread,,,unmapped,2,4
+Super Stockists,,,unmapped,2,4
+Top-10 client concentration,,,unmapped,2,4
+Total Shareholder funds,,,unmapped,2,4
+Total Stores,,,unmapped,2,4
+Total production capacity,,,unmapped,2,4
+Trade Payable Turnover Ratio,,,unmapped,2,4
+Trade Receivable Turnover Ratio,,,unmapped,2,4
+Turnover growth,,,unmapped,2,4
+Year Avg Trading Volume (‘,,,unmapped,2,4
+c) Other Intangible Assets,other_intangible_assets,money,id,2,4
+Annual installed capacity,,,unmapped,2,3
+Bad Debts written off,,,unmapped,2,3
+Branch offices,,,unmapped,2,3
+CNG stations,,,unmapped,2,3
+Capital expenditure (CAPEX),,,unmapped,2,3
+Cash & Bank,,,unmapped,2,3
+Cash and cash equivalents at the end of the period,,,unmapped,2,3
+Cities of presence,,,unmapped,2,3
+Close Price,,,unmapped,2,3
+Companies Act year,,,unmapped,2,3
+Company logo,,,unmapped,2,3
+Consolidated PAT,,,unmapped,2,3
+Consolidated Total Income growth,,,unmapped,2,3
+Consolidated sales,,,unmapped,2,3
+Container length,,,unmapped,2,3
+Contribution,,,unmapped,2,3
+Corporate office phone number,,,not_a_measure,2,3
+Customer retention,,,unmapped,2,3
+Customers globally,,,unmapped,2,3
+Date note,,,unmapped,2,3
+Decades of experience,,,unmapped,2,3
+Delivery time,,,unmapped,2,3
+Distance north of Mumbai,,,unmapped,2,3
+EBITDA (INR MN.),ebitda,money,id,2,3
+EBITDA Margin at,,,unmapped,2,3
+EBITDA Margin growth,,,unmapped,2,3
+Employee count,count.employees,count,alias,2,3
+Employee strength,,,unmapped,2,3
+Enterprise Value,,,unmapped,2,3
+Event year,,,unmapped,2,3
+Generation capacity target,,,unmapped,2,3
+Growth capex,,,unmapped,2,3
+Hotel star rating,,,unmapped,2,3
+Income Tax Liability (Net),,,unmapped,2,3
+Index base,,,unmapped,2,3
+Leverage (X),,,unmapped,2,3
+Logo mark,,,unmapped,2,3
+MRP,,,unmapped,2,3
+Market Cap (Rs Mn),market_cap,money,proposed,2,3
+Market position,,,unmapped,2,3
+Operating EBITDA margin expansion,,,unmapped,2,3
+Other expenses growth,other_expenses_growth_yoy,percent,alias,2,3
+PBT change,,,unmapped,2,3
+Paid-up equity share capital (face value of,,,unmapped,2,3
+Paper production capacity,,,unmapped,2,3
+Period,,,unmapped,2,3
+Plant area,,,unmapped,2,3
+Press release date,,,unmapped,2,3
+Product Categories,,,unmapped,2,3
+Product SKUs,,,unmapped,2,3
+Profit After Tax YoY growth,,,unmapped,2,3
+Projects executed,,,unmapped,2,3
+Quarter end date,,,unmapped,2,3
+Quarter label,,,unmapped,2,3
+Recipient postal code,,,not_a_measure,2,3
+Recyclable,,,unmapped,2,3
+Revenue Contributor,,,unmapped,2,3
+Revenue potential,,,unmapped,2,3
+Revenue stood at,,,unmapped,2,3
+Shareholding Pattern as on 30th September 2021,,,unmapped,2,3
+Standalone sales,,,unmapped,2,3
+Star rating,,,unmapped,2,3
+Topline growth,,,unmapped,2,3
+Total investment,,,unmapped,2,3
+Unexecuted order book,,,unmapped,2,3
+Villages covered,,,unmapped,2,3
+Warehouse Capacity,,,unmapped,2,3
+Wind capacity,,,unmapped,2,3
+Years of expertise,,,unmapped,2,3
+branch,,,unmapped,2,3
+collection,,,unmapped,2,3
+of the revenue,,,unmapped,2,3
+shares of,,,unmapped,2,3
+▪ EBITDA was,,,unmapped,2,3
+▪ PAT stood at,,,unmapped,2,3
+$ Revenue Growth of,,,unmapped,2,2
+/- per equity share,,,unmapped,2,2
+3M ADTV (Shares),,,unmapped,2,2
+ACS number,,,unmapped,2,2
+ADTO,,,unmapped,2,2
+Acquisition consideration,,,unmapped,2,2
+Acquisition date,,,unmapped,2,2
+Acquisition stake,,,unmapped,2,2
+Active Lenders,,,unmapped,2,2
+Active projects,,,unmapped,2,2
+Address building number,,,unmapped,2,2
+Advertising revenue,,,unmapped,2,2
+All margins are calculated on Total Income,,,unmapped,2,2
+Awards,,,unmapped,2,2
+BSE listing code,,,unmapped,2,2
+Block,,,unmapped,2,2
+Block number,,,unmapped,2,2
+Board meeting commencement time,,,unmapped,2,2
+Bookings,,,unmapped,2,2
+Building number,,,unmapped,2,2
+Business Verticals,,,unmapped,2,2
+CAC,,,unmapped,2,2
+CFO,,,unmapped,2,2
+Capacity by,,,unmapped,2,2
+Capacity expansion (from),,,unmapped,2,2
+Capacity increase,,,unmapped,2,2
+Capacity target,,,unmapped,2,2
+Capex of,,,unmapped,2,2
+Capital Adequacy,,,unmapped,2,2
+Cash PAT growth,,,unmapped,2,2
+Certification validity period,,,unmapped,2,2
+Chart x-axis range,,,unmapped,2,2
+Client Base,,,unmapped,2,2
+Code,,,unmapped,2,2
+Committed investment,,,unmapped,2,2
+Company telephone,,,not_a_measure,2,2
+Conference call date,,,unmapped,2,2
+Consolidated revenue growth,,,unmapped,2,2
+Contact number,,,unmapped,2,2
+Corporate Identification Number,,,unmapped,2,2
+Corporate clients,,,unmapped,2,2
+Corporate office postal code,,,not_a_measure,2,2
+Cost reduction,,,unmapped,2,2
+Countries Presence,,,unmapped,2,2
+Countries covered,,,unmapped,2,2
+Cr revenue,,,unmapped,2,2
+Credit rating,,,unmapped,2,2
+Current installed capacity,,,unmapped,2,2
+Customer Satisfaction,,,unmapped,2,2
+Customer base,,,unmapped,2,2
+Dated,,,unmapped,2,2
+Dealers & retailers,,,unmapped,2,2
+Dealers across India,,,unmapped,2,2
+Debt Reduction,,,unmapped,2,2
+Digital,,,unmapped,2,2
+Director identification number,,,unmapped,2,2
+Disbursement growth,,,unmapped,2,2
+Domestic Presence,,,unmapped,2,2
+Domestic business growth,,,unmapped,2,2
+EBITDA Y-o-Y Growth,,,unmapped,2,2
+EBITDA by,,,unmapped,2,2
+EBITDA grew by,,,unmapped,2,2
+EBITDA growth of,,,unmapped,2,2
+EBITDA improvement,,,unmapped,2,2
+EBITDA margin expansion,,,unmapped,2,2
+EBITDA stood at,,,unmapped,2,2
+Earlier letter date,,,not_a_measure,2,2
+Earnings Call time,,,unmapped,2,2
+Earnings conference call date,,,unmapped,2,2
+Earnings conference call time,,,unmapped,2,2
+Engineers,,,unmapped,2,2
+Equity Shares of,,,unmapped,2,2
+Existing Capacity,,,unmapped,2,2
+Expected completion,,,unmapped,2,2
+Exports growth,,,unmapped,2,2
+FCS number,,,unmapped,2,2
+Footnote (1),,,unmapped,2,2
+Free cashflow,,,unmapped,2,2
+Fulfilment Centres,,,unmapped,2,2
+GP growth,,,unmapped,2,2
+Gender Diversity,,,unmapped,2,2
+Go-live duration,,,unmapped,2,2
+Green Hydrogen,,,unmapped,2,2
+Gross Profit CAGR,,,unmapped,2,2
+Gross Profit margin expansion,,,unmapped,2,2
+Gross yield,,,unmapped,2,2
+Growth in PAT,,,unmapped,2,2
+Hospital beds,,,unmapped,2,2
+Household penetration,,,unmapped,2,2
+Households reached,,,unmapped,2,2
+IPO size,,,unmapped,2,2
+Incorporated in,,,unmapped,2,2
+Industry experience,,,unmapped,2,2
+Infrastructure investment,,,unmapped,2,2
+International markets,,,unmapped,2,2
+Intimation date,,,unmapped,2,2
+Investor relations phone,,,not_a_measure,2,2
+Issue price,,,unmapped,2,2
+Issued Shares,,,unmapped,2,2
+JV ownership split,,,unmapped,2,2
+LED screen size,,,unmapped,2,2
+Land acquired,,,unmapped,2,2
+Land bank,,,unmapped,2,2
+Leadership experience,,,unmapped,2,2
+Letter reference,,,unmapped,2,2
+Life Insurance Corporation Of India,,,unmapped,2,2
+Manpower,,,unmapped,2,2
+Manufacturing locations,,,unmapped,2,2
+Manufacturing partners,,,unmapped,2,2
+Market Capitalization (Mn),market_cap,money,proposed,2,2
+Market Capitalization growth,,,unmapped,2,2
+Market Price (INR),,,unmapped,2,2
+Marquee clients served,,,unmapped,2,2
+Meals served,,,unmapped,2,2
+Meeting date,,,unmapped,2,2
+Membership number (M.NO),,,not_a_measure,2,2
+Million farmers,,,unmapped,2,2
+Mumbai postal code,,,not_a_measure,2,2
+Net Profit Ratio,pat_margin,percent,alias,2,2
+Net content,,,unmapped,2,2
+Net worth growth,,,unmapped,2,2
+New Products,,,unmapped,2,2
+Number of employees,,,unmapped,2,2
+Operating history,,,unmapped,2,2
+Operating margins,,,unmapped,2,2
+Order backlog,,,unmapped,2,2
+Outlets,,,unmapped,2,2
+Ownership,,,unmapped,2,2
+PAT growth (YoY),pat_growth_yoy,percent,id,2,2
+PAT growth of,,,unmapped,2,2
+PAT margin expansion,,,unmapped,2,2
+PAT up by,,,unmapped,2,2
+PBT at,,,unmapped,2,2
+PM Awas Yojana commitment increase,,,unmapped,2,2
+Page number printed on the slide,,,not_a_measure,2,2
+Panel note,,,unmapped,2,2
+Patents filed,,,unmapped,2,2
+Planned capacity,,,unmapped,2,2
+Plastic waste recycled,,,unmapped,2,2
+Plot area,,,unmapped,2,2
+Postal code in BSE address,,,not_a_measure,2,2
+Processing Capacity,,,unmapped,2,2
+Product portfolio,,,unmapped,2,2
+Production Lines,,,unmapped,2,2
+Products in portfolio,,,unmapped,2,2
+Products manufactured,,,unmapped,2,2
+Profit After Tax CAGR,,,unmapped,2,2
+Profit After Tax at,,,unmapped,2,2
+Profit after tax (PAT) growth,,,unmapped,2,2
+Projects completed,,,unmapped,2,2
+QIP,,,unmapped,2,2
+Raised,,,unmapped,2,2
+Reference No.,,,unmapped,2,2
+Reference line,,,unmapped,2,2
+Registered office PIN,,,unmapped,2,2
+Registered office fax,,,not_a_measure,2,2
+Registered office floor,,,unmapped,2,2
+Registered office unit number,,,unmapped,2,2
+Regulation cited for the disclosure,,,not_a_measure,2,2
+Repeat Business,,,unmapped,2,2
+Repeat Orders,,,unmapped,2,2
+Reporting period heading,,,not_a_measure,2,2
+Research team members,,,unmapped,2,2
+Revenue CAGR FY21-25,,,unmapped,2,2
+Revenue growth guidance,,,unmapped,2,2
+Revenue increase,,,unmapped,2,2
+Revenue up by,,,unmapped,2,2
+S&P Global ESG score,,,unmapped,2,2
+SEBI (LODR) regulation number,,,not_a_measure,2,2
+SEBI circular number,,,unmapped,2,2
+Sales Office,,,unmapped,2,2
+Sales crossed,,,unmapped,2,2
+Saplings planted,,,unmapped,2,2
+Scrip Code (BSE),,,not_a_measure,2,2
+Scrip No,,,unmapped,2,2
+Share application Money (Pending Allotment),,,unmapped,2,2
+Share holding pattern as on date,,,unmapped,2,2
+Share of global population,,,unmapped,2,2
+Shareholding total,,,unmapped,2,2
+Shares O/S (Mn),,,unmapped,2,2
+Signature date,,,unmapped,2,2
+Solvency Ratio,,,unmapped,2,2
+State-of-the-Art Manufacturing Facilities,,,unmapped,2,2
+Stock data as on date,,,unmapped,2,2
+Stock points,,,unmapped,2,2
+Stock split ratio,,,unmapped,2,2
+Subsidiaries,,,unmapped,2,2
+Subsidiary,,,unmapped,2,2
+Subsidiary stake,,,unmapped,2,2
+Support availability,,,unmapped,2,2
+Target,,,unmapped,2,2
+Team of,,,unmapped,2,2
+Telephone contact line,,,not_a_measure,2,2
+Telephone label and number,,,not_a_measure,2,2
+Telephone line,,,not_a_measure,2,2
+Total Employees,,,unmapped,2,2
+Turbine capacity,,,unmapped,2,2
+Turnover CAGR,,,unmapped,2,2
+Under Construction Projects,,,unmapped,2,2
+Units per Month,,,unmapped,2,2
+Urban population,,,unmapped,2,2
+Water requirement,,,unmapped,2,2
+Website,,,unmapped,2,2
+Windmill capacity,,,unmapped,2,2
+Year of SEBI Regulations,,,not_a_measure,2,2
+Year of the SEBI regulations cited,,,not_a_measure,2,2
+Years,,,unmapped,2,2
+Years of heritage,,,unmapped,2,2
+Years of operational experience,,,unmapped,2,2
+YoY Change,,,unmapped,2,2
+capacity to,,,unmapped,2,2
+commissioning of,,,unmapped,2,2
+countries across,,,unmapped,2,2
+farmers,,,unmapped,2,2
+market share of,,,unmapped,2,2
+of our revenues.,,,unmapped,2,2
+years of experience in finance,,,unmapped,2,2
+ Revenue of,,,unmapped,2,2
+Assets under Management (₹Cr),aum.value,money,id,1,23
+Revenue (Rs. Crores),revenue.value,money,judged,1,21
+Net Sales (₹ Crores),revenue.value,money,judged,1,20
+Revenue from operations (Rs. Cr),revenue_from_operations,money,id,1,20
+EBITDA (Rs. Crores),ebitda,money,id,1,18
+Disbursements (₹Cr),loans.disbursement,money,alias,1,16
+EBITDA per KG,ebitda_per_kg,money_per_unit,id,1,14
+Total Revenue (₹ mn),revenue.value,money,judged,1,13
+Collection Efficiency,collection_efficiency,percent,id,1,12
+EPS (INR),eps,money_per_unit,judged,1,12
+Revenue (₹ lakhs),revenue.value,money,judged,1,11
+CASA,casa,money,id,1,10
+Disbursement (INR Crore),loans.disbursement,money,alias,1,10
+Purchases,purchase_of_finished_goods,money,alias,1,10
+Turnover (Cr.),revenue.value,money,judged,1,10
+Profit after Tax (₹ Mn),pat,money,judged,1,9
+Total Income (₹ Mn),total_income,money,id,1,9
+(iv) Other bank balances,other_bank_balances,money,id,1,8
+Debtor days,debtor_days,time,id,1,8
+EBIT ( in Crs),ebit,money,id,1,8
+EPS Basic (Rs.),eps,money_per_unit,judged,1,8
+Excise Duty,excise_duty,money,id,1,8
+Face Value (Rs.),face_value_per_share,money_per_unit,judged,1,8
+Product launches,product.launches,count,id,1,8
+Profit After Tax (INR Cr),pat,money,judged,1,8
+Profit After Tax (Rs. Cr),pat,money,judged,1,8
+Profit After Tax - ` Crores,pat,money,judged,1,8
+Total Income (INR Cr),total_income,money,id,1,8
+Total Revenue* (₹ Cr),revenue.value,money,judged,1,8
+Basic EPS (in ₹),eps,money_per_unit,judged,1,7
+Net Profit* (₹ crs),pat,money,judged,1,7
+Profit Before Tax * (Rs. Mn),profit_before_tax,money,id,1,7
+Profit before tax (₹Cr),profit_before_tax,money,id,1,7
+Revenues (Rs. in mn),revenue.value,money,judged,1,7
+TOTAL REVENUE (RS. IN LAKHS),revenue.value,money,judged,1,7
+iii. Other assets,other_assets,money,id,1,7
+(iii) Cash & Cash Equivalents,cash_and_cash_equivalents,money,judged,1,6
+Debtors' turnover,receivable_turnover,ratio,alias,1,6
+EBITDA (₹ crs),ebitda,money,id,1,6
+II. Other Income,other_income,money,id,1,6
+Net Debt (Rs. Crores),net_debt,money,id,1,6
+Networth (₹Cr),net_worth,money,proposed,1,6
+Profit After Tax * (Rs. Mn),pat,money,judged,1,6
+Total Revenue (₹ crs),revenue.value,money,judged,1,6
+(iv) Investments,investments,money,id,1,5
+Average Ticket Size (Rs. Lakhs),average_ticket_size,money,id,1,5
+Creditors (Days),payable_days,time,alias,1,5
+Disbursements (Rs. Crore),loans.disbursement,money,alias,1,5
+Dividend per Share (Rs.),dividend_per_share,money_per_unit,id,1,5
+EBIDTA* (Rs. Crores),ebitda,money,judged,1,5
+EBIT (₹Mn),ebit,money,id,1,5
+EBITDA (RS. IN LAKHS),ebitda,money,id,1,5
+EBITDA (₹ Crore),ebitda,money,id,1,5
+Earning Per Share (in Rs.),eps,money_per_unit,judged,1,5
+Gross Block^ (Rs Mn),gross_block,money,id,1,5
+Gross Profit % Margin,gross_profit_margin,percent,id,1,5
+Net Profit (₹ Crore),pat,money,judged,1,5
+Net Worth (Rs. Crores),net_worth,money,proposed,1,5
+Net worth (Rs Mn),net_worth,money,proposed,1,5
+PAT (RS. IN LAKHS),pat,money,id,1,5
+Purchase of Finished Goods,purchase_of_finished_goods,money,id,1,5
+Revenues (₹ Crore),revenue.value,money,judged,1,5
+Total Asset Turnover,asset_turnover,ratio,alias,1,5
+Total Income (Rs. Crs),total_income,money,id,1,5
+Total Revenue* (Rs. Crores),revenue.value,money,judged,1,5
+|Market Cap. - Rs. Cr.,market_cap,money,proposed,1,5
+(ii) Borrowings,borrowings,money,id,1,4
+Basic EPS (Rs.),eps,money_per_unit,judged,1,4
+CASA Deposits,casa,money,id,1,4
+EPS (in. INR),eps,money_per_unit,judged,1,4
+Gross Profit (In,gross_profit,money,id,1,4
+Loan Book,loans,money,alias,1,4
+Loan Book (Rs cr),loans,money,alias,1,4
+NET WORTH (RS. IN LAKHS),net_worth,money,proposed,1,4
+Net Interest Margin (%),nim,percent,judged,1,4
+Net Total Income,net_total_income,money,id,1,4
+OPERATING REVENUE (in ₹ Mn),revenue_from_operations,money,judged,1,4
+PBT (INR MN.),profit_before_tax,money,judged,1,4
+PBT (Rs Mn),profit_before_tax,money,judged,1,4
+REVENUES (INR Mn),revenue.value,money,judged,1,4
+Revenue from Operation (₹ Cr),revenue_from_operations,money,judged,1,4
+Revenue from Operations (Rs. lakhs),revenue_from_operations,money,id,1,4
+Revenue from operations (in,revenue_from_operations,money,id,1,4
+TOTAL INCOME (In ₹ Cr),total_income,money,id,1,4
+Tangible Net worth,tangible_net_worth,money,id,1,4
+Total Income (Rs. Cr),total_income,money,id,1,4
+a) Other income,other_income,money,id,1,4
+f) Other intangible assets,other_intangible_assets,money,id,1,4
+"(A) Property, Plant & Equipment",property_plant_and_equipment,money,judged,1,3
+(B) Trade Payables,trade_payables,money,judged,1,3
+(B) Trade Receivables,trade_receivables,money,judged,1,3
+(C ) Cash & cash equivalents,cash_and_cash_equivalents,money,judged,1,3
+(C) Other Non Current Assets,other_non_current_assets,money,id,1,3
+(E) Other Current Assets,other_current_assets,money,id,1,3
+(b) Inventories,inventories,money,id,1,3
+(b) Lease Liabilities,lease_liabilities,money,judged,1,3
+(c) Lease Liabilities,lease_liabilities,money,judged,1,3
+(c) Other Financial Liabilities,other_financial_liabilities,money,id,1,3
+(d) Cash and Cash Equivalents,cash_and_cash_equivalents,money,judged,1,3
+(d) Other Bank Balances,other_bank_balances,money,id,1,3
+(f) Other Current Assets,other_current_assets,money,id,1,3
+(ii) Capital work-in-progress,capital_work_in_progress,money,judged,1,3
+Asset Turnover Ratio,asset_turnover,ratio,alias,1,3
+BOOK VALUE PER SHARE (In ₹),book_value_per_share,money_per_unit,id,1,3
+CRAR,crar,percent,id,1,3
+EBITDA (Rs. Crore),ebitda,money,id,1,3
+EBITDA (₹ in crore),ebitda,money,id,1,3
+EPS (basic) (in Rs.),eps,money_per_unit,judged,1,3
+Employee Headcount,count.employees,count,alias,1,3
+Gross Advances,loans,money,alias,1,3
+Long Term Debt to Equity,long_term_debt_equity,ratio,id,1,3
+Net Debt (₹ Cr),net_debt,money,id,1,3
+Net Profit (Rs. Cr),pat,money,judged,1,3
+Networth (` crs),net_worth,money,proposed,1,3
+PAT % margin,pat_margin,percent,id,1,3
+Profit after tax (₹Cr),pat,money,judged,1,3
+Revenue (₹ in crore),revenue.value,money,judged,1,3
+Revenue growth (QoQ),revenue_growth_qoq,percent,id,1,3
+Revenues (₹ Cr.),revenue.value,money,judged,1,3
+Total Asset Turnover Ratio,asset_turnover,ratio,alias,1,3
+Total Revenue (Rs. Cr),revenue.value,money,judged,1,3
+Trade payables turnover ratio,payable_turnover,ratio,alias,1,3
+Trade receivables turnover ratio,receivable_turnover,ratio,alias,1,3
+Turnover (Rs. Crore),revenue.value,money,judged,1,3
+b) Other Current Assets,other_current_assets,money,id,1,3
+(a) Borrowings,borrowings,money,id,1,2
+(a) Provisions,provisions,money,id,1,2
+(a) Trade Receivables,trade_receivables,money,judged,1,2
+(b) Cash and Cash Equivalents,cash_and_cash_equivalents,money,judged,1,2
+(c) Other Financial Assets,other_financial_assets,money,id,1,2
+(c) Trade Receivables,trade_receivables,money,judged,1,2
+(d) Other current liabilities,other_current_liabilities,money,id,1,2
+(ii) Other non-current liabilities,other_non_current_liabilities,money,id,1,2
+(iii) Capital work in Progress,capital_work_in_progress,money,judged,1,2
+(iii) Other bank balances,other_bank_balances,money,id,1,2
+CITIES IN,count.cities,count,judged,1,2
+EBITDA (in Rs. Lakhs),ebitda,money,id,1,2
+EBITDA (lakh),ebitda,money,id,1,2
+Equity shares,count.shares,count,alias,1,2
+II. Lease Liability,lease_liabilities,money,judged,1,2
+III. Lease Liabilities,lease_liabilities,money,judged,1,2
+Market Cap (in Cr),market_cap,money,proposed,1,2
+Opening Cash and Cash Equivalents,opening_cash_and_cash_equivalents,money,id,1,2
+Ownership share,ownership_stake_pct,percent,alias,1,2
+PAT (in million),pat,money,id,1,2
+PBT (in million),profit_before_tax,money,judged,1,2
+PBT (lakh),profit_before_tax,money,judged,1,2
+Pre-provision Operating Profit,pre_provision_operating_profit,money,id,1,2
+Profit Before Tax (₹ lakhs),profit_before_tax,money,id,1,2
+Revenue (in million),revenue.value,money,judged,1,2
+Right to Use,right_to_use,money,id,1,2
+Trees Planted,tree_plantations,count,id,1,2
+c) Lease Liability,lease_liabilities,money,judged,1,2
+c) Other non-current liabilities,other_non_current_liabilities,money,id,1,2
+Area delivered,area.delivered,area,id,1,1
+Attrition rate,attrition,percent,id,1,1
+CAPEX investment,capex.investment,money,id,1,1
+Capacity under construction,capacity.under_construction,capacity,id,1,1
+Countries in,count.countries,count,judged,1,1
+DSCR,dscr,ratio,id,1,1
+EBIDTA (Rs. Crore),ebitda,money,judged,1,1
+EBITDA growth (YoY),ebitda_growth_yoy,percent,id,1,1
+Equity Shares Outstanding,count.shares,count,id,1,1
+Equity Shares Outstanding (Lakhs),count.shares,count,id,1,1
+Estimated capex,capex.estimated,money,id,1,1
+Face value per share,face_value_per_share,money_per_unit,id,1,1
+Gross Profit growth (YOY),gross_profit_growth_yoy,percent,id,1,1
+Gross margin%,gross_profit_margin,percent,judged,1,1
+I) Trade payables,trade_payables,money,judged,1,1
+Liabilities classified as held for sale,liabilities_classified_as_held_for_sale,money,id,1,1
+Manufacturing Units in,count.plants,count,judged,1,1
+Market Cap (INR),market_cap,money,proposed,1,1
+Market Cap (₹ Crs),market_cap,money,proposed,1,1
+Market Cap. (in crores),market_cap,money,proposed,1,1
+Net Debt : Equity,net_debt_equity,ratio,id,1,1
+Networth (' crore,net_worth,money,proposed,1,1
+Number of cities,count.cities,count,id,1,1
+Number of countries,count.countries,count,id,1,1
+Number of states,count.states,count,id,1,1
+Number of stores,count.stores,count,id,1,1
+Orderbook,order.book,money,alias,1,1
+PAT (INR MN.),pat,money,id,1,1
+PAT (Rs. Crore),pat,money,id,1,1
+PAT growth (QOQ),pat_growth_qoq,percent,id,1,1
+PBT growth (QOQ),profit_before_tax_growth_qoq,percent,alias,1,1
+PBT growth (YOY),profit_before_tax_growth_yoy,percent,alias,1,1
+PLF,plf,percent,id,1,1
+Power Cost,power_cost,money,id,1,1
+Share Price (INR),share_price,money_per_unit,judged,1,1
+Total carpet area,area.carpet,area,alias,1,1
+Water intensity reduction,water_intensity_reduction,percent,id,1,1

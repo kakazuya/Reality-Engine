@@ -34,7 +34,7 @@ python -m reality_engine.research.strategy_runner --books t258 --workers 6
 the book-set hash. The book-set hash covers every `BookSpec` field of every book, in order. A new snapshot, a
 rebuilt panel, new vetoes or any book change makes the ledger stale. Nothing else does.
 
-**The scheduled job is pinned (8 Dec 2026).** `scheduled-task:5741ec2b` passes `--snapshot reality_engine/data/snapshots/truth_2026-12-05.duckdb`: the default takes the newest snapshot (now 12-08) but the panel and veto defaults are `t260_v3`, which would mix old and new data and write Prove and Live rows. Remove the pin only when Shivam moves the ledger to the new data, with `--panel` and `--reg30-vetoes` from the same build.
+**The scheduled job is pinned (8 Dec 2026).** `scheduled-task:5741ec2b` passes `--snapshot reality_engine/data/snapshots/truth_2026-12-05.duckdb`: the default takes the newest snapshot (now 12-08) but the panel and veto defaults are `t260_v3`, which would mix old and new data and write Prove and Live rows. Remove the pin only when Owner moves the ledger to the new data, with `--panel` and `--reg30-vetoes` from the same build.
 
 ## The ledger (`--ledger-dir`)
 | File | Content |
@@ -163,7 +163,7 @@ The four books were picked after factor-set, weight and drawdown-brake sweeps th
 - Rule from now: a sweep is not finished until every variant is in the ledger.
 
 ## WF-05: the information-speed audit tests, counted (`research/wf05_ledger.py`, 8 Dec 2026)
-The v4 and information-speed audit computed two sets of event measurements on data ending 2025-12-31. Shivam approved counting them (8 Dec).
+The v4 and information-speed audit computed two sets of event measurements on data ending 2025-12-31. Owner approved counting them (8 Dec).
 
 | Set | Computed | Appended |
 |---|---|---|

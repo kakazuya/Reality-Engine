@@ -1,8 +1,8 @@
-# Document map (Shivam 17 Nov): which data sits in which document, in which section, how the section reads,
+# Document map (Owner 17 Nov): which data sits in which document, in which section, how the section reads,
 # roughly where it sits, and the store table it must land in.  Read by reality_engine/pilot3/doc_map.py, which
 # labels every held page with its section and checks that each held section produced its rows.
 #
-# Scope (Shivam 17 Nov): financial statements, quarterly and annual notes, management discussion, investor
+# Scope (Owner 17 Nov): financial statements, quarterly and annual notes, management discussion, investor
 # presentations and conference calls.  Sector-neutral wording only: no company names, no page numbers.
 #
 # Per section:

@@ -292,7 +292,7 @@ class StoredPathTest(unittest.TestCase):
 
     def test_old_c_pdf_path_resolves_to_the_d_pile(self):
         d_file = self._write(self.pdfs / "X" / "AR" / "a.pdf")
-        stored = r"C:\Users\warri\Downloads\Info_Diffusion_Model\reality_engine\data\pdfs\X\AR\a.pdf"
+        stored = r"C:\Users\user1\Downloads\Info_Diffusion_Model\reality_engine\data\pdfs\X\AR\a.pdf"
 
         self.assertEqual(cfg.resolve_stored_path(stored), d_file)
         self.assertEqual(cfg.resolve_stored_path(stored.replace("\\", "/")), d_file)

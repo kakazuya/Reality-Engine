@@ -117,7 +117,7 @@ def restart_zen_worker():
     return False
 
 
-# 2026-10-19 (Shivam): OpenCode blocked its free Zen models for this IP ('abusive traffic'); our Zen reader route and these
+# 2026-10-19 (Owner): OpenCode blocked its free Zen models for this IP ('abusive traffic'); our Zen reader route and these
 # 2-hourly Zen admission-test resumes were the likely cause. No Zen calls at all while this is True (no listing, no test
 # resume, no Zen worker restart). Go and Kilo checks continue.
 ZEN_BLOCKED = True
@@ -215,7 +215,7 @@ def main():
                              creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP)
             watch["tests"][m] = {"run": run, "started": now()}
             lines.append(f"- test {m}: **started** (run {run})")
-        # Go free models (2026-10-14, Shivam: auto-test Go too; Go's API is where free models run at volume). A model
+        # Go free models (2026-10-14, Owner: auto-test Go too; Go's API is where free models run at volume). A model
         # already a main-run reader, or already tested on any route, is skipped. The test reads through the Go API.
         prof = load(PROFILES, {})
         in_main = set(prof.get("workers", {}).get("python", {}).get("readers", []))

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import re
+import socket
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -175,6 +176,33 @@ def ensure_pack(
     return info
 
 
+def host_machine(name: str | None = None) -> str:
+    """The policy machine name for this host, never a fixed laptop name."""
+    key = str(name or os.environ.get("COMPUTERNAME") or socket.gethostname() or "").strip().casefold().replace("-", "_")
+    return {"user2": "MSI", "msi": "MSI", "user2_hp": "HP", "hp": "HP"}.get(key, "Perfect_Machine")
+
+
+def _policy_block(repo_root: Path, role: str = "worker", machine: str | None = None,
+                  provider: str | None = None) -> str:
+    """Active policy show for this worker, loaded from the checkout's policy.py."""
+    script = Path(repo_root).resolve() / "reality_engine" / "scripts" / "policy.py"
+    if not script.is_file():
+        return ""
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("_re_worker_policy", script)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        machine = machine or host_machine()
+        data = module.load(script.with_name("policy.json"))
+        text = module.show_text(data, role=role, machine=machine, provider=provider)
+    except Exception as exc:
+        return "POLICY REGISTER BROKEN: " + " ".join(str(exc).split())[:400] + "\n"
+    parts = ["--role", role] + (["--machine", machine] if machine else []) + (
+        ["--provider", provider] if provider else [])
+    return f"## Policy in force (python -I -B reality_engine/scripts/policy.py show {' '.join(parts)})" + f"\n{text}\n"
+
+
 def attach_brief(
     text: str,
     *,
@@ -182,6 +210,8 @@ def attach_brief(
     data_root: Path,
     now: datetime | None = None,
     allow_regeneration: bool = True,
+    machine: str | None = None,
+    provider: str | None = None,
 ) -> tuple[str, list[str], dict[str, Any]]:
     """Prepend the standing header + absolute CONTEXT.md path to a brief."""
     info = ensure_pack(repo_root, data_root, now, allow_regeneration=allow_regeneration)
@@ -202,12 +232,12 @@ def attach_brief(
         )
     template = str(Path(repo_root).resolve() / TEMPLATE_RELATIVE)
     header = STANDING_HEADER.format(pack=info["path"], template=template)
-    return f"{header}\n{text}", warnings, info
+    return f"{header}\n{_policy_block(repo_root, machine=machine, provider=provider)}{text}", warnings, info
 
 
 # ---------------------------------------------------------------- brief lint
 # A brief is refused unless it carries these seven labelled lines or sections
-# (Shivam, 2026-11-01: the start gate, gate 1 of WORKSPACE_FIX_2026-11-01; the
+# (Owner, 2026-11-01: the start gate, gate 1 of WORKSPACE_FIX_2026-11-01; the
 # Ticket line is the tracker's start gate, approved 2026-11-01; Evidence: is the
 # 4 Nov project rule, made required by T-054).
 _LABELLED = r"(?im)^\s{{0,3}}(?:#{{1,6}}\s*|\*\*\s*)?{}"

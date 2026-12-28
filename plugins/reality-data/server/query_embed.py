@@ -120,7 +120,7 @@ PAID_EMBED_FLAG = "REALITY_DATA_ALLOW_PAID_EMBED"
 
 
 def _key_for(cfg: dict[str, Any]) -> str:
-    # Query embedding spends the provider allowance (DeepInfra). Shivam,
+    # Query embedding spends the provider allowance (DeepInfra). Owner,
     # 2026-10-24: never without his explicit permission, so it is off unless the
     # flag is set; search_docs then falls back to FTS.
     env = _env()

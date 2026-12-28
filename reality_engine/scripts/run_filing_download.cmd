@@ -6,7 +6,7 @@ rem Chunking waits for the annual-report value study (tasks/ANNUAL_REPORT_VALUE_
 rem Log: reality_engine\data\logs\annual_report_ingest.log
 rem Usage: run_filing_download.cmd [ar|concall|both]   (default both)
 cd /d "%~dp0\..\.."
-set PY="C:\Users\warri\AppData\Local\Programs\Python\Python314\python.exe"
+set PY="C:\Users\user1\AppData\Local\Programs\Python\Python314\python.exe"
 set WHAT=%1
 if "%WHAT%"=="" set WHAT=both
 if not "%WHAT%"=="concall" for /l %%i in (1,1,5) do %PY% -u -m reality_engine.scripts.run_annual_report_ingest --download-only --since 2019-04-01 --workers 3

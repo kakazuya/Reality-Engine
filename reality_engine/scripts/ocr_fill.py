@@ -541,7 +541,7 @@ _STATS: dict[str, Any] = {}
 def _stats() -> dict[str, Any]:
     with _META_LOCK:
         if not _STATS:
-            _STATS.update({"written": 0, "skipped": 0, "errors": 0, "attempt_errors": 0,
+            _STATS.update({"written": 0, "skipped": 0, "skipped_empty": 0, "errors": 0, "attempt_errors": 0,
                           "route": Counter(), "kinds": Counter(), "seconds": [], "figures": [],
                           "pages_with_4_figures": 0, "samples": [], "paid": ""})
         return _STATS
@@ -635,8 +635,26 @@ def parse_slide_kind(raw: str) -> tuple[str, bool]:
     return kind, kind in DATA_SLIDE_KINDS
 
 
+def _skip_empty(item: dict[str, Any], route: str, model: dict[str, Any] | None, reason: str, fh) -> None:
+    stats = _stats()
+    label = _label(route, model) if model else route
+    with _META_LOCK:
+        stats["skipped"] += 1
+        stats["skipped_empty"] += 1
+        _log(fh, {"symbol": item["symbol"], "store": item["store"], "doc_key": item["doc_key"],
+                  "page": item["page"], "route": route, "model": (model or {}).get("id", ""), "seconds": 0,
+                  "error": "", "skip": reason, "written": False})
+    print(f"skip {label} {item['symbol']:12s} p{item['page']:<3d} {reason}", flush=True)
+
+
 def _classify_call(route: str, entry: dict[str, Any], png: bytes, ocr_text: str,
                    timeout: float) -> tuple[dict[str, Any], float]:
+    from reality_engine.reader_input_guard import EmptyInputError, NO_TEXT_STATE, check_image_input, check_text_input
+
+    img_ok, _ = check_image_input(png)
+    text_ok, _ = check_text_input(ocr_text)
+    if not img_ok and not text_ok:
+        raise EmptyInputError(NO_TEXT_STATE)
     prompt = CLASSIFY_PROMPT + ((ocr_text or "").strip()[:4000] or "(none)")
     t0 = time.time()
     raw = ask(route, png, timeout, entry, prompt=prompt)
@@ -793,10 +811,25 @@ def _worker(reader: Reader, q: queue.Queue, timeout: float, fh, classify: bool =
                 item.setdefault("failed", set()).add(route)
                 t0 = time.time()
                 try:
+                    from reality_engine.reader_input_guard import (
+                        BLANK_IMAGE_STATE,
+                        NO_TEXT_STATE,
+                        check_image_input,
+                        check_text_input,
+                    )
+
                     png = render_page(item["pdf"], item["page"])
+                    img_ok, _ = check_image_input(png)
                     if classify:
+                        text_ok, _ = check_text_input(item.get("text"))
+                        if not img_ok and not text_ok:
+                            _skip_empty(item, route, model, NO_TEXT_STATE, fh)
+                            continue
                         res, seconds = _classify_call(route, model, png, item.get("text", ""), timeout)
                     else:
+                        if not img_ok:
+                            _skip_empty(item, route, model, BLANK_IMAGE_STATE, fh)
+                            continue
                         text = ask(route, png, timeout, model)
                         if not text.strip():
                             raise RuntimeError("empty transcription")

@@ -271,5 +271,24 @@ class LoadDealsFixtureTests(unittest.TestCase):
         self.assertAlmostEqual(row["net_value"], 20_000_000.0)
 
 
+def test_deal_window_override_keeps_next_session_entry():
+    from types import SimpleNamespace
+    from reality_engine.harness.run_h02 import DealEvaluator
+
+    evaluator = DealEvaluator.__new__(DealEvaluator)
+    days = np.arange("2020-12-28", "2021-01-02", dtype="datetime64[D]")
+    evaluator.panel = SimpleNamespace(days=days, u1=np.ones((5, 1), dtype=bool),
+                                      open=np.ones((5, 1)), close=np.ones((5, 1)))
+    evaluator.t = len(days)
+    evaluator.rates = evaluator.lt_rates = np.zeros(5)
+    evaluator.next_close = np.arange(5).reshape(5, 1)
+    evaluator.b5 = {1: np.zeros(5)}
+    assert evaluator.evaluate_dates([0], days[:1], 1)["ids"].size == 0
+    evaluator.DATE_START = evaluator.DATE_END = "2020-12-28"
+    result = evaluator.evaluate_dates([0, 0], days[:2], 1)
+    assert result["ids"].tolist() == [0]
+    assert result["entries"].tolist() == [1]
+
+
 if __name__ == "__main__":
     unittest.main()

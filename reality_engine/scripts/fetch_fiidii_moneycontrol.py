@@ -1,6 +1,6 @@
 """
 Daily FII / DII cash-market flows from Moneycontrol (third-party archive; approved by
-Shivam 2026-10-08 because NSE publishes only the latest day).
+Owner 2026-10-08 because NSE publishes only the latest day).
 
 API (found in moneycontrol.com's FII/DII page code, 2026-10-08):
   https://api.moneycontrol.com/swiftapi/v1/fii_dii/cash?section=daily&startDate=YYYY-MM-DD&endDate=YYYY-MM-DD
@@ -21,16 +21,26 @@ import argparse
 import csv
 import time
 from datetime import date, timedelta
-from pathlib import Path
-from reality_engine.config import raw_dir
 
 from curl_cffi import requests as cffi_requests
+
+from reality_engine.config import raw_dir
 
 ROOT = raw_dir("raw_market") / "mc_fiidii"
 API = "https://api.moneycontrol.com/swiftapi/v1/fii_dii/cash?section=daily&startDate={a}&endDate={b}"
 # Field numbers of message Cash in FiiDiiPackage.proto
-CASH_FIELDS = {1: "date", 2: "fii_purchase", 3: "fii_sales", 4: "fii_net", 5: "dii_purchase",
-               6: "dii_sale", 7: "dii_net", 8: "nifty_close", 9: "nifty_prev_close", 10: "nifty_change_pct"}
+CASH_FIELDS = {
+    1: "date",
+    2: "fii_purchase",
+    3: "fii_sales",
+    4: "fii_net",
+    5: "dii_purchase",
+    6: "dii_sale",
+    7: "dii_net",
+    8: "nifty_close",
+    9: "nifty_prev_close",
+    10: "nifty_change_pct",
+}
 
 
 def _varint(buf: bytes, i: int):
@@ -54,13 +64,15 @@ def _fields(buf: bytes):
             val, i = _varint(buf, i)
         elif wire == 2:
             n, i = _varint(buf, i)
-            val, i = buf[i:i + n], i + n
+            val, i = buf[i : i + n], i + n
         elif wire == 5:
-            val, i = buf[i:i + 4], i + 4
+            val, i = buf[i : i + 4], i + 4
         elif wire == 1:
-            val, i = buf[i:i + 8], i + 8
+            val, i = buf[i : i + 8], i + 8
         else:
             raise ValueError(f"unsupported wire type {wire}")
+        if i > len(buf):
+            raise ValueError("truncated cash message")
         yield num, val
 
 

@@ -11,7 +11,7 @@ Output is a "Rules:" block with two sections:
 
 Rows with status "merged" or "retired" are never emitted. Rows Neon proposed
 for retirement keep status "live" (retire_proposed: true) and are still
-emitted until Shivam approves a retirement.
+emitted until Owner approves a retirement.
 
 The default store is docs/rulings/rules.jsonl; only while that curated store
 does not exist is docs/rulings/rules_draft.jsonl used, with the first output
@@ -47,7 +47,7 @@ KEYWORDS = {
     "ocr": ["ocr", "scanned", "page image", "text layer"],
     "fetch": ["fetch", "download", "raw file", "drive upload", "raw_to_drive"],
     "security": ["key", "secret", "password", "token", "private", "credential"],
-    "machine": ["laptop", "pc", "ssd", "ram", "machine", "agavaibh", "wear"],
+    "machine": ["laptop", "pc", "ssd", "ram", "machine", "user5", "wear"],
     "git": ["git", "commit", "stash", "worktree", "branch"],
     "research_method": ["factor", "research", "hypothesis", "experiment", "event study", "event-study"],
 }

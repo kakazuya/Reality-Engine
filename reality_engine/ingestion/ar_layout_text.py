@@ -14,7 +14,7 @@ overprinted copies dropped (same word within a small x band on the same
 row). The result reads as ``Label value_current value_previous`` lines,
 which is what the reader prompt and the verbatim-snippet gate expect.
 
-Scripts first (Shivam): this is a deterministic rebuild from the PDF
+Scripts first (Owner): this is a deterministic rebuild from the PDF
 (sha256-matched to the stored text's source). Where the PDF text layer
 itself lacks the labels (PAISALO 2013 balance sheet: 107 words on the
 page), the rebuild stays sparse and the page needs the image path

@@ -1,9 +1,9 @@
-"""Randomised question trials over the Telegram-queue stores (Shivam 16 Nov: build all, then trial 1, 2, ...).
+"""Randomised question trials over the Telegram-queue stores (Owner 16 Nov: build all, then trial 1, 2, ...).
 
 A trial draws questions at random from ``D:/RealityEngine/tg_build/questions.db`` (4,164 investor questions, 91
 companies), K per company, half from the frozen set (scored, never drives a fix) and half from the open set (drives
 the fixes).  Workers answer them through ``p3ask --db <store>`` (the same lookups the reality-data MCP serves), a
-separate grader grades them, and ``answer_run_report`` writes Shivam's Excel + CSV.
+separate grader grades them, and ``answer_run_report`` writes Owner's Excel + CSV.
 
     python -m reality_engine.scripts.tg_trial sample --trial 1 [--per-company 2] [--batches 4] [--seed 1]
     python -m reality_engine.scripts.tg_trial merge  --trial 1        # answers + grades -> graded.jsonl

@@ -19,6 +19,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import test_lookups_pilot3 as fx  # noqa: E402
+from test_lookups_pilot3 import fixture_history  # noqa: E402,F401
 
 import lookups_pilot3 as p3  # noqa: E402
 import lookups_semantic as sem  # noqa: E402

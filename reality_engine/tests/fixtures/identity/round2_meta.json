@@ -1,0 +1,32 @@
+{
+  "restated_seed20270303": {
+    "frozen_at": "2026-12-23T01:08:31",
+    "seed": 20270303,
+    "pool": 343,
+    "entity_pool": 224,
+    "n": 30,
+    "sha256": {
+      "sample_restated_results_seed20270303.csv": "4bcc2766298979709966b5b00b9fe17b6137bdb9406b86877b1718e79b93462f"
+    },
+    "selection": "random.Random(20270303).sample over one like-for-like pair per entity; key=(trading_isin,period_start,period_end,basis)"
+  },
+  "companies_seed20270304": {
+    "frozen_at": "2026-12-23T01:09:08",
+    "seed": 20270304,
+    "counts": {
+      "changed_isin": 20,
+      "reused": 20
+    },
+    "pool": {
+      "changed_isin": 327,
+      "dup_name_companies": 34,
+      "reuse_explicit": 2,
+      "reused_companies": 43
+    },
+    "sha256": {
+      "sample_seed20270304_isin.csv": "605e0be211baf8cdcb06b50b415d22c5b50fa251e468c385336cd7f396cd4888",
+      "sample_seed20270304_reused.csv": "f87b4caf473c679cbcb7dbff2b0e6f05d7aeb8c7d67af7a1a7e4faaf777d85fc"
+    },
+    "selection_reused": "random.Random(20270304).sample over symbol-used-by-two-companies + shared-name companies, excluding old 60 fixture entities and changed-ISIN sample"
+  }
+}

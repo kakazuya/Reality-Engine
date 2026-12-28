@@ -132,8 +132,8 @@ Sr. No.
 Company Name 
 Symbol 
 1 
-Vaibhav Global Ltd. 
-VAIBHAVGBL 
+User6 Global Ltd. 
+USER6GBL 
 2) 
 NIFTY Smallcap 250 
 The following company is being excluded: 
@@ -246,7 +246,7 @@ class IndexNoticeTests(unittest.TestCase):
         for r in rows:
             by_index.setdefault(r["index_name"], []).append((r["symbol"], r["change_type"]))
         self.assertEqual(by_index["NIFTY 500"],
-                         [("JETAIRWAYS", "exclusion"), ("VAIBHAVGBL", "inclusion")])
+                         [("JETAIRWAYS", "exclusion"), ("USER6GBL", "inclusion")])
         self.assertEqual(by_index["NIFTY SMALLCAP 250"], [("JETAIRWAYS", "exclusion")])
         self.assertEqual(by_index["NIFTY SME EMERGE"], [("AKASH", "exclusion")])
         self.assertEqual({r["effective_date"] for r in rows}, {"2019-09-24"})

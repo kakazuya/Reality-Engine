@@ -23,8 +23,8 @@ Run them deliberately, against the populated production DB:
 
     # PowerShell
     $env:REALITY_ENGINE_INTEGRATION_TESTS = "1"
-    $env:REALITY_ENGINE_DB_PATH = "C:\\Users\\warri\\Downloads\\Info_Diffusion_Model\\reality_engine\\data\\equity_intelligence.db"
-    & "C:\\Users\\warri\\AppData\\Local\\Programs\\Python\\Python314\\python.exe" -m unittest reality_engine.tests.test_phase1 -v
+    $env:REALITY_ENGINE_DB_PATH = "C:\\Users\\user1\\Downloads\\Info_Diffusion_Model\\reality_engine\\data\\equity_intelligence.db"
+    & "C:\\Users\\user1\\AppData\\Local\\Programs\\Python\\Python314\\python.exe" -m unittest reality_engine.tests.test_phase1 -v
 
 Note the `os.environ.setdefault` above honours a pre-set REALITY_ENGINE_DB_PATH,
 so setting it explicitly is what actually points the gate-enabled run at the

@@ -31,7 +31,7 @@ from pathlib import Path
 from reality_engine.config import raw_dir
 
 from reality_engine.scripts import ingest_annual_reports as ar
-from reality_engine.scripts.go_session import session_id   # stable x-opencode-session (Shivam's rule 2026-10-20)
+from reality_engine.scripts.go_session import session_id   # stable x-opencode-session (Owner's rule 2026-10-20)
 from reality_engine.toolbelt.cost_ledger import record_usage
 
 QUEUE = raw_dir("ar_queue")
@@ -301,12 +301,12 @@ ASK = ("The attached file contains instructions followed by annual-report text. 
        "Do not use any tools. Reply with the JSON lines only (or the single word NONE).")
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 # opencode.exe is a console program: started from a windowless parent (watchdog, detached drive) it opens a visible
-# terminal window per call (Shivam saw them 2026-10-13). Every opencode call passes this flag.
+# terminal window per call (Owner saw them 2026-10-13). Every opencode call passes this flag.
 NO_WINDOW = 0x08000000   # subprocess.CREATE_NO_WINDOW (Windows)
 
 
 def opencode_exe():
-    """OpenCode CLI, installed with bun (Shivam 2026-10-13: bun only; npm's installs kept breaking). Install/update:
+    """OpenCode CLI, installed with bun (Owner 2026-10-13: bun only; npm's installs kept breaking). Install/update:
     `bun add -g @opencode/cli` (it is in bun's trustedDependencies, so its postinstall runs)."""
     import shutil
     bun = Path.home() / ".bun" / "install" / "global" / "node_modules"
@@ -317,6 +317,10 @@ def opencode_exe():
 
 
 def read_piece(exe, model, prompt_file, timeout=900):
+    from reality_engine.reader_input_guard import check_prompt_input
+    ok, state = check_prompt_input(prompt_file.read_text(encoding="utf-8"))
+    if not ok:
+        return "", 0, state
     import subprocess
     p = subprocess.run([exe, "run", "-m", f"opencode/{model}", "--title", f"ar-queue {prompt_file.parent.name}/{prompt_file.stem}",
                         ASK, "-f", str(prompt_file)], cwd=ar.ROOT, stdin=subprocess.DEVNULL, capture_output=True,
@@ -333,6 +337,11 @@ TOKENHARBOR_URL = "https://tokenharbor.ai/v1/chat/completions"   # third-party r
 
 def read_piece_kilo(model, prompt_file, key_env="KILO_API_KEY", timeout=900, url=KILO_URL):
     """An OpenAI-compatible gateway model over its API (Kilo, Token Harbor); no OpenCode needed."""
+    from reality_engine.reader_input_guard import check_prompt_input
+    prompt_text = prompt_file.read_text(encoding="utf-8")
+    ok, state = check_prompt_input(prompt_text)
+    if not ok:
+        return "", 0, state
     import requests
     from reality_engine.scripts.resource_watchdog import user_env
     from reality_engine.llm_go import go_headers, is_go_url, resolve_key
@@ -346,7 +355,7 @@ def read_piece_kilo(model, prompt_file, key_env="KILO_API_KEY", timeout=900, url
             hdr["x-opencode-session"] = session_id("ar_queue", model, key)
     r = requests.post(url, timeout=timeout, headers=hdr,
                       json={"model": model, "max_tokens": 32000,
-                            "messages": [{"role": "user", "content": prompt_file.read_text(encoding="utf-8")}]})
+                            "messages": [{"role": "user", "content": prompt_text}]})
     if r.status_code != 200 or not r.json().get("choices"):
         return "", r.status_code, r.text[:300]
     payload = r.json()
@@ -360,12 +369,17 @@ _gem_turn = {}
 
 def read_piece_gemini(model, prompt_file, key_envs, timeout=900):
     """Google AI Studio model (Gemma / Gemini) over the native API; keys used in turn (limits are per project+model)."""
+    from reality_engine.reader_input_guard import check_prompt_input
+    prompt_text = prompt_file.read_text(encoding="utf-8")
+    ok, state = check_prompt_input(prompt_text)
+    if not ok:
+        return "", 0, state
     import itertools
     import requests
     from reality_engine.scripts.resource_watchdog import user_env
     cyc = _gem_turn.setdefault((model, key_envs), itertools.cycle(key_envs.split(",")))
     key = user_env().get(next(cyc), "")
-    body = {"contents": [{"parts": [{"text": prompt_file.read_text(encoding="utf-8")}]}],
+    body = {"contents": [{"parts": [{"text": prompt_text}]}],
             "generationConfig": {"maxOutputTokens": 32000, "thinkingConfig": {"thinkingLevel": "minimal"}}}
     r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent", timeout=timeout,
                       headers={"x-goog-api-key": key}, json=body)
@@ -416,6 +430,10 @@ def drive(runs, workers):
             except Exception as e:
                 out, rc, err = "", -1, str(e)[:300]
             ok = bool(ar.parse_lines(out)) or out.strip().upper() == "NONE"
+            if err == "no text on the page":
+                prompt_file.with_name(prompt_file.name.replace(".prompt.txt", ".skip.txt")).write_text(err, encoding="utf-8")
+                note(f"{run_dir.name}/{prompt_file.stem} skipped: {err}")
+                return
             if ok:
                 out_f.write_text(out, encoding="utf-8")
                 note(f"{run_dir.name}/{prompt_file.stem} ok {len(ar.parse_lines(out))} facts {time.time() - t:.0f}s")
@@ -601,6 +619,8 @@ def ocr_text(jpeg):
     """RapidOCR (DirectML) text of a rendered page: the independent text a Haiku image read is checked against."""
     if not _OCR:
         try:
+            from reality_engine.scripts import gpu_route
+            gpu_route.wait_local("annual-report-check-ocr", "no Colab runner; single pages checked inside a reading run")
             from rapidocr import RapidOCR
             _OCR.append(RapidOCR(params={"EngineConfig.onnxruntime.use_dml": True, "Global.log_level": "ERROR",
                                          "Global.max_side_len": IMG_SIDE}))

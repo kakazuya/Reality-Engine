@@ -78,7 +78,7 @@ the repo has moved on, and do not paste its contents into briefs.
   supervisor holds `db:<file>` locks, and a second job naming a held DB is
   refused `resource_busy` before launch. `write_scope="full"` disables the dsh
   file sandbox and needs `confirm_full_access=true` plus `approved_by` after
-  Shivam's approval. dsh 0.2.1 runs data/full the same `danger-full-access` mode
+  Owner's approval. dsh 0.2.1 runs data/full the same `danger-full-access` mode
   (one writable root per session), so data is full access at the OS level: only
   the named DB locks and the brief scope it. `worker_status` reports
   `approved_by`; it prefers `status.json`, so editing `job.json` cannot spoof
@@ -183,14 +183,14 @@ the repo has moved on, and do not paste its contents into briefs.
 - `remove_worktree` — safely remove a finished job's worktree; a dirty
   worktree is refused, not forced. `delete_branch=true` deletes the merged
   branch with `git branch -d` (unmerged branches are reported).
-- `push` — refuses unless `confirm=true`. Only pass `confirm=true` on Shivam's
+- `push` — refuses unless `confirm=true`. Only pass `confirm=true` on Owner's
   explicit go-ahead. Never force-push.
 - `list_jobs` — the jobs.yaml registry with enabled state, latest run and last
   success, never-ran flag, live read-only SQL freshness, staleness vs cadence,
   resource locks, paid/GPU flags. Every job ships disabled.
 - `start_job` — start one registry job through the same supervisor/status/
   lease/steering machinery, with named `db:`/`gpu`/`net:` resource locks. A
-  disabled job needs `confirm=true` (re-enable only on Shivam's word); paid/
+  disabled job needs `confirm=true` (re-enable only on Owner's word); paid/
   off-peak/market-hours rules also need confirmation outside their window.
   `args` are extra argv entries. Returns `run_id`; use `job_log`.
 - `job_log` — bounded stdout/stderr/supervisor tails for a run id, or the
@@ -266,21 +266,21 @@ Declare the job's tests with `start_worker(..., test_cmd=...)`; otherwise a
 compile-only quick suite runs. On failing tests the target is reset to its
 pre-merge HEAD; on conflict the queue reports conflicted files and hunk counts,
 runs `merge --abort`, and leaves the target clean. Mergiraf is used only when
-already on PATH. Never push: `push(target, confirm=true)` only on Shivam's
+already on PATH. Never push: `push(target, confirm=true)` only on Owner's
 explicit go-ahead. After a successful merge, `remove_worktree(job_id,
 delete_branch=true)` cleans up.
 
 ## Data jobs
 
 `jobs.yaml` registers every audited data job (all `enabled: false`; re-enable
-only on Shivam's word). `list_jobs` shows run history plus a live read-only SQL
+only on Owner's word). `list_jobs` shows run history plus a live read-only SQL
 freshness check and cadence staleness, so a job that exits 0 while writing
 nothing still shows stale. `start_job(name, args=None, confirm=True)` runs a
 disabled job only with `confirm=true`, takes its named db:/gpu/net: resource
 locks (refusing `resource_busy`), and uses the same supervisor/status/lease/
 steering machinery (the supervisor renews the lease; the 4-hour hard timeout
 still ends it); `job_log(run_id)` shows the output. Never start a real
-fetch/ingest job without Shivam's direction, and never from a test.
+fetch/ingest job without Owner's direction, and never from a test.
 
 ## Same-conversation follow-ups
 

@@ -1,4 +1,4 @@
-"""T-241 (Shivam 24 Nov: the HDD only stores raw documents; operations run on the C: SSD): move a company's raw
+"""T-241 (Owner 24 Nov: the HDD only stores raw documents; operations run on the C: SSD): move a company's raw
 folders from D: to the SSD just before its store is built, and junction them back, so every stored path
 (``D:/RealityEngine/raw/pilot60_history/<SYM>/<bucket>/<id>.pdf``) still works while the build's many small random
 reads hit the SSD. The HDD then sees one sequential copy per company instead of thousands of seeks.

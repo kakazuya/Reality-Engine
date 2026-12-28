@@ -1,6 +1,6 @@
 # dsh-worker — local Codex plugin
 
-> **Retired as a worker route, 5 Dec 2026 (Shivam).** Workers start through T3 Code `delegate_task`. This server
+> **Retired as a worker route, 5 Dec 2026 (Owner).** Workers start through T3 Code `delegate_task`. This server
 > is no longer in the root `.mcp.json`. The code stays only because these still import it: the feed registry and
 > runner (`jobs.yaml`, `server/jobs.py`, `server/supervisor.py`, `core.Manager.start_job`) used by
 > `plugins/data-gather`, `reality_engine/scripts/hp_worker.py`, `reality_engine/gap_loop/tiers.py`, and the
@@ -14,7 +14,7 @@ provider route, credentials, or Codex's main model.
 ## Runtime dependency
 
 - Python 3.14, pinned in `.mcp.json` to
-  `C:/Users/warri/AppData/Local/Programs/Python/Python314/python.exe`. Do not
+  `C:/Users/user1/AppData/Local/Programs/Python/Python314/python.exe`. Do not
   rely on Codex's `PATH`: a bundled Python may not have the MCP dependency.
 - `mcp` Python SDK `>=2.3,<3` (declared in `plugins/dsh-worker/requirements.txt`; verify with the
   pinned interpreter: `<python.exe> -m pip show mcp`)
@@ -23,7 +23,7 @@ provider route, credentials, or Codex's main model.
   restricted tokens) and DPAPI (`CryptProtectData`, ctypes) for owned-tree
   containment/cancellation and the persisted per-job control token
 - Existing dsh installation and the launcher's inherited OpenCode Go account 2
-  environment (`OPENCODE_GO_API_KEY_2`; T-234, Shivam 4 Dec: key 1's subscription
+  environment (`OPENCODE_GO_API_KEY_2`; T-234, Owner 4 Dec: key 1's subscription
   lapsed). The plugin never reads or writes that key; it only passes `--account 2`
   (MSI and HP alike; `account='1'` = `OPENCODE_GO_API_KEY` is an explicit fallback,
   any other value is refused). The harness patch sends `x-opencode-session` and
@@ -33,7 +33,7 @@ provider route, credentials, or Codex's main model.
 Check with the pinned interpreter:
 
 ```powershell
-C:\Users\warri\AppData\Local\Programs\Python\Python314\python.exe -c "import mcp; print('mcp installed')"
+C:\Users\user1\AppData\Local\Programs\Python\Python314\python.exe -c "import mcp; print('mcp installed')"
 ```
 
 ## Layout
@@ -131,7 +131,7 @@ attribution.
 
 `start_worker` defaults to `deepseek-v4.1-flash`, `max`, account 2 (Go key 2, T-234), and refuses
 DeepSeek starts Monday-Friday 06:30-09:30 / 11:30-15:30 IST. `model` picks one
-of `core.WORKER_MODELS`: `model='beam-contributor'` (`beam-free` until it left Go on 4 Dec, T-249; Shivam, 10 Nov: Beam is the
+of `core.WORKER_MODELS`: `model='beam-contributor'` (`beam-free` until it left Go on 4 Dec, T-249; Owner, 10 Nov: Beam is the
 peak-hours worker, code included) runs Beam on Go through the same harness,
 supervisor, worktree, lease and merge machinery, records `effort: null`, and is
 not refused in peak hours; it is MSI only (`host='hp'` refuses it with
@@ -162,7 +162,7 @@ worktree writers can run in parallel while two writers in one checkout still
 exclude each other (read-only workers do not take the lock).
 
 Separately, `start_worker` refuses a third **code worker** with
-`code_worker_limit` (Shivam's rule: max `MAX_CODE_WORKERS` = 4 code workers at once since 10 Nov, 2 before; `DSH_WORKER_MAX_CODE_WORKERS` overrides; T-127). Before
+`code_worker_limit` (Owner's rule: max `MAX_CODE_WORKERS` = 4 code workers at once since 10 Nov, 2 before; `DSH_WORKER_MAX_CODE_WORKERS` overrides; T-127). Before
 the brief gate it counts running MSI jobs that hold a worktree or a mutating
 permission and refuses when the cap is already running, returning their job ids in
 `running`. `permission="read-only"` starts and `host="hp"` starts are neither
@@ -200,7 +200,7 @@ writable root per session, the `--cwd` workspace, and no extra-roots config).
 |---|---|---|---|
 | `workspace` | `permission` as given | — | workspace + `<workspace>/.tmp` |
 | `data` | forced `danger-full-access` | `confirm_data_write=true`, non-empty `writes=[...]`, `approved_by` text | `REALITY_DATA_ROOT`, `D:\RealityEngine`; holds `db:<file>` locks for `writes=[...]` |
-| `full` | forced `danger-full-access` | `confirm_full_access=true` (Shivam approves first), `approved_by` text | none |
+| `full` | forced `danger-full-access` | `confirm_full_access=true` (Owner approves first), `approved_by` text | none |
 
 A `data` job must name its DBs: `writes=[]` is refused with `writes_required`
 (otherwise it would hold no lock and could write any database). A second `data`
@@ -248,7 +248,7 @@ conventions (AGENTS.md §3.2/§3.13) and recent decisions (`hotline/decisions.md
 + the last two `tasks/STATE.md` sections). Full column lists go to
 `tasks/worker_context/schemas/<db>.md`.
 
-`start_worker(context_pack=true)` is the **default** (Shivam, 2026-10-30); pass
+`start_worker(context_pack=true)` is the **default** (Owner, 2026-10-30); pass
 `context_pack=false` to opt out. It prepends a standing header
 (<= 15 lines: read CONTEXT.md first, budget <= 25 tool calls before the first
 edit, report format) plus the absolute CONTEXT.md path to the brief. If the pack
@@ -357,7 +357,7 @@ its own launcher defaults (`reality_engine/scripts/hp_worker.py`, described in t
 the workspace. `base` defaults to the main checkout's `HEAD`; the resolved base
 commit is recorded. `DSH_WORKTREES_ROOT` defaults to the repository's sibling
 `IDM-worktrees` directory (on this machine
-`C:\Users\warri\Downloads\IDM-worktrees`).
+`C:\Users\user1\Downloads\IDM-worktrees`).
 
 The lock is per workspace path: the main checkout keeps its own lock and each
 worktree has its own, so multiple worktree writers run at once. The worker
@@ -425,7 +425,7 @@ pushed.
 with a safe `git worktree remove` (a dirty worktree is refused, not forced) and
 optionally deletes the branch with `git branch -d` (unmerged branches are
 reported). `push(target="main", confirm=false)` refuses unless `confirm=true`;
-only pass that on Shivam's explicit go-ahead, and it refuses when `origin` is
+only pass that on Owner's explicit go-ahead, and it refuses when `origin` is
 not configured.
 
 ## Data-job runner (Phase 2)
@@ -442,7 +442,7 @@ cwd, env, description, writes, named resource locks (`db:<file>`, `gpu`,
 `mode=ro` with `PRAGMA query_only` and a bounded budget) or a produced file
 (`success_check: {kind: file, path: <repo-relative>, max_age_hours: N}`), e.g.
 the `worker_context` job's `tasks/worker_context/CONTEXT.md` under 26 h.
-Every job ships `enabled: false` because Shivam disabled the scheduled tasks on
+Every job ships `enabled: false` because Owner disabled the scheduled tasks on
 2026-10-21; re-enable only on his word. `start_job` therefore refuses a disabled
 job unless `confirm=true` (an explicit one-off), and also refuses paid/off-peak
 or market-hours jobs in a restricted window unless confirmed.
@@ -662,7 +662,7 @@ whose shell had moved under `plugins/dsh-worker/runtime/jobs/<id>` reported
 "MCP server removed from the configuration" twice (cause plausible, not proven).
 
 ```powershell
-claude mcp add --scope user dsh-worker --env DSH_WORKER_REPO_ROOT=C:/Users/warri/Downloads/Info_Diffusion_Model --env PYTHONUTF8=1 -- C:/Users/warri/AppData/Local/Programs/Python/Python314/python.exe C:/Users/warri/Downloads/Info_Diffusion_Model/plugins/dsh-worker/server/dsh_worker_mcp.py
+claude mcp add --scope user dsh-worker --env DSH_WORKER_REPO_ROOT=C:/Users/user1/Downloads/Info_Diffusion_Model --env PYTHONUTF8=1 -- C:/Users/user1/AppData/Local/Programs/Python/Python314/python.exe C:/Users/user1/Downloads/Info_Diffusion_Model/plugins/dsh-worker/server/dsh_worker_mcp.py
 claude mcp get dsh-worker
 ```
 

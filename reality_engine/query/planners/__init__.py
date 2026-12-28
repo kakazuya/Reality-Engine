@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from typing import Any, Callable, Sequence
 
+from reality_engine.db.dated_identity import filing_history, windows
+
 
 def envelope(hop: str, *, ok: bool | None = None, na: bool = False,
              rows: Sequence[Any] = (), provenance: Sequence[Any] = (),
@@ -55,28 +57,35 @@ def fmt_num(value: Any, unit: str = "") -> str:
     return f"{text} {unit}".strip()
 
 
-def isin_of(slots: dict[str, Any], ctx: Any, as_of: str) -> str | None:
-    """ISIN from the case, else the PIT identity lookup (never today's symbol)."""
-    if slots.get("isin"):
-        return str(slots["isin"])
-    symbol = slots.get("symbol")
-    if not symbol:
-        return None
+def identity_at(slots: dict[str, Any], ctx: Any, as_of: str, *, start: str | None = None) -> list[dict]:
+    """Masters may describe an ISIN, but can never elect one for a symbol."""
+    key = slots.get("symbol") or slots.get("isin")
+    if not key:
+        return []
     try:
-        row = ctx.one(
-            "equity_intelligence",
-            "SELECT isin FROM master_companies WHERE upper(nse_symbol)=upper(?) LIMIT 1",
-            (symbol,))
-        if row:
-            return row["isin"]
-        row = ctx.one(
-            "equity_intelligence",
-            "SELECT isin FROM symbol_isin_history WHERE symbol=? AND first_date<=? "
-            "AND (last_date IS NULL OR last_date>=?) ORDER BY first_date DESC LIMIT 1",
-            (symbol, as_of, as_of))
-        return row["isin"] if row else None
-    except Exception:
-        return None
+        hits = windows(lambda sql, args: ctx.rows("equity_intelligence", sql, args),
+                       str(key), as_of, start=start)
+    except Exception:  # Missing or malformed history is not evidence.
+        return []
+    if hits and slots.get("isin") and hits[0]["isin"] != str(slots["isin"]).upper():
+        return []
+    return hits
+
+
+def filing_keys(ctx: Any, isin: str) -> list[str]:
+    """Only expand issued securities for filing reads, never for prices."""
+    try:
+        archive = filing_history(lambda sql, args: ctx.rows("equity_intelligence", sql, args), isin)
+    except Exception:  # A missing optional mapping cannot authorise another key.
+        return [isin]
+    return list(dict.fromkeys([isin, *archive]))
+
+
+def isin_of(slots: dict[str, Any], ctx: Any, as_of: str, *, start: str | None = None) -> str | None:
+    if not slots.get("symbol") and slots.get("isin"):
+        return str(slots["isin"])  # already keyed, no ticker conversion
+    hits = identity_at(slots, ctx, as_of, start=start)
+    return hits[0]["isin"] if hits else None
 
 
 def terms_clause(terms: Sequence[str], columns: Sequence[str],
@@ -94,19 +103,9 @@ def terms_clause(terms: Sequence[str], columns: Sequence[str],
     return "(" + joiner.join(parts) + ")", params
 
 
-def identity_symbols(ctx: Any, slots: dict[str, Any], isin: str | None) -> list[str]:
-    out = []
-    if slots.get("symbol"):
-        out.append(str(slots["symbol"]).upper())
-    if not out and isin:
-        try:
-            row = ctx.one("equity_intelligence",
-                          "SELECT nse_symbol FROM master_companies WHERE isin=?", (isin,))
-            if row and row.get("nse_symbol"):
-                out.append(str(row["nse_symbol"]).upper())
-        except Exception:
-            pass
-    return out
+def identity_symbols(ctx: Any, slots: dict[str, Any], isin: str | None, as_of: str) -> list[str]:
+    return sorted({r["symbol"] for r in identity_at(slots, ctx, as_of)
+                   if r["exchange"] == "NSE" and r["isin"] == isin})
 
 
 def label_within(got: str | None, want: str | None) -> bool:

@@ -1,6 +1,6 @@
 """T-242: corroborate earnings-call numbers and guidance against filings we hold (deterministic, no model).
 
-Shivam's ruling (24 Nov 2026, in ``docs/DEVELOPER_GUIDE.md``): a call NUMBER or GUIDANCE row never earns
+Owner's ruling (24 Nov 2026, in ``docs/DEVELOPER_GUIDE.md``): a call NUMBER or GUIDANCE row never earns
 ``verified`` from the page check alone; it earns it when a filing we hold states the same thing.
 ``observations.apply_transcript_number_gate`` writes the ``transcript_number:`` reason.  This module is the other
 half: it copies the observation DB (never edits the input), matches each transcript call row against the company's

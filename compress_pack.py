@@ -1,5 +1,5 @@
 import pathlib, zipfile, os, sys, time
-base = pathlib.Path(r"C:\Users\warri\Downloads\Info_Diffusion_Model")
+base = pathlib.Path(r"C:\Users\user1\Downloads\Info_Diffusion_Model")
 pack = base / "data_pack_2026-08-31"
 db_path = base / "reality_engine" / "data" / "equity_intelligence.db"
 db_zip_path = pack / "equity_intelligence.db.zip"

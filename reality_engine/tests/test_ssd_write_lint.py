@@ -141,18 +141,18 @@ class Budget(unittest.TestCase):
             self.assertEqual(self.run_at(now, 500e9, old_boot, d), [])
             self.assertEqual(len(self.run_at(now, 610e9, old_boot, d)), 1)
 
-    def test_laptop_agavaibh_uncapped_while_wear_below_1pct(self):
-        """Shivam 9 Dec: agavaibh (one NVMe, C: and D: on PhysicalDrive0) has no cap while its wear reading is < 1% and
+    def test_laptop_user5_uncapped_while_wear_below_1pct(self):
+        """Owner 9 Dec: user5 (one NVMe, C: and D: on PhysicalDrive0) has no cap while its wear reading is < 1% and
         fresh; at >= 1% or with a stale/missing reading it is told once a day and the 192 GB/day cap applies."""
         live = ops_gate.load_rules()["ssd_budget"]
-        self.assertEqual(live["disk"]["agavaibh"], "PhysicalDrive0")
-        self.assertEqual(live["daily_gb"]["agavaibh"], 192)
-        self.assertEqual(live["uncapped_until_wear_pct"]["agavaibh"], 1)
+        self.assertEqual(live["disk"]["user5"], "PhysicalDrive0")
+        self.assertEqual(live["daily_gb"]["user5"], 192)
+        self.assertEqual(live["uncapped_until_wear_pct"]["user5"], 1)
         now, boot = dt.datetime(2026, 12, 10, 12), dt.datetime(2026, 12, 10, 8).timestamp()
 
         def run(w, wear, d):
             rules = {"ssd_budget": dict(live, state_dir=d)}
-            return ops_gate.ssd_budget_lines(rules, now, host="agavaibh", written=w, boot=boot, state_dir=d, wear=wear)
+            return ops_gate.ssd_budget_lines(rules, now, host="user5", written=w, boot=boot, state_dir=d, wear=wear)
         fresh = {"at": "2026-12-09T22:56:20", "wear_pct": 0}
         with tempfile.TemporaryDirectory() as d:
             self.assertEqual(run(500e9, fresh, d), [])                         # no cap at all
@@ -160,7 +160,7 @@ class Budget(unittest.TestCase):
             worn = dict(fresh, wear_pct=1)
             got = run(100e9, worn, d)
             self.assertEqual(len(got), 1)
-            self.assertIn("ends", got[0])                                      # wear reached: Shivam decides
+            self.assertIn("ends", got[0])                                      # wear reached: Owner decides
             self.assertEqual(run(150e9, worn, d), [])                          # told once a day
             self.assertEqual(len(run(193e9, worn, d)), 1)                      # then the 192 GB cap applies
         with tempfile.TemporaryDirectory() as d:
@@ -175,12 +175,12 @@ class Budget(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             log = Path(d) / "h.jsonl"
             log.write_text("\n".join(json.dumps(r) for r in [
-                {"at": "2026-12-01T09:00:00", "host": "agavaibh", "wear_pct": 0},
-                {"at": "2026-12-09T22:56:20", "host": "agavaibh", "wear_pct": 1},
+                {"at": "2026-12-01T09:00:00", "host": "user5", "wear_pct": 0},
+                {"at": "2026-12-09T22:56:20", "host": "user5", "wear_pct": 1},
                 {"at": "2026-12-10T09:00:00", "host": "other", "wear_pct": 5},
-                {"at": "2026-12-10T09:00:00", "host": "agavaibh", "device": "volumes"}]) + "\nnot json\n", encoding="utf-8")
-            self.assertEqual(ops_gate.latest_wear(log, "agavaibh")["wear_pct"], 1)
-            self.assertIsNone(ops_gate.latest_wear(Path(d) / "missing.jsonl", "agavaibh"))
+                {"at": "2026-12-10T09:00:00", "host": "user5", "device": "volumes"}]) + "\nnot json\n", encoding="utf-8")
+            self.assertEqual(ops_gate.latest_wear(log, "user5")["wear_pct"], 1)
+            self.assertIsNone(ops_gate.latest_wear(Path(d) / "missing.jsonl", "user5"))
 
     def test_unknown_host_skipped(self):
         self.assertEqual(ops_gate.ssd_budget_lines(self.RULES, dt.datetime.now(), host="other", written=1, boot=1), [])

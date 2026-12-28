@@ -19,7 +19,7 @@ PLUGIN_DIR = Path(__file__).resolve().parents[1]
 CATALOG_PATH = PLUGIN_DIR / "catalog_descriptions.yaml"
 
 DEFAULT_DATA_DIR = Path(
-    r"C:\Users\warri\Downloads\Info_Diffusion_Model\reality_engine\data"
+    r"C:\Users\user1\Downloads\Info_Diffusion_Model\reality_engine\data"
 )
 DATA_DIR = Path(os.environ.get("REALITY_DATA_DIR", DEFAULT_DATA_DIR))
 SNAPSHOT = Path(

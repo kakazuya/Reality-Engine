@@ -63,6 +63,7 @@ reality_engine/data/inbox/*
 reality_engine/data/lancedb/*
 reality_engine/data/reports/*
 reality_engine/data/ar_queue/*
+reality_engine/data/research/
 !reality_engine/data/**/.gitkeep
 
 # Continuous loop runtime state (briefs, run log, agent transcripts, sessions)
@@ -229,6 +230,7 @@ tasks/efficiency/rule_events.jsonl
 !.claude/settings.json
 !.claude/skills/
 .codex-remote-attachments/
+.codegraph/
 tmp_*.py
 tasks/backtests/*.gz
 tasks/backtests/H0*_*.csv
@@ -245,3 +247,4 @@ tasks/efficiency/WORKER_REVIEW_LOG.xlsx
 reality_engine/data/pilot3/
 tasks/.doc_sweep_head
 reality_engine/data/tg_company_isins.json
+reality_engine/scripts/policy.lock

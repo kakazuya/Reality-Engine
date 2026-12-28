@@ -111,7 +111,7 @@ def default_snapshot() -> Path:
         Path("D:/RealityEngine/rebuild_2026-12") / DEFAULT_SNAPSHOT_NAME,
         repo_root / "reality_engine" / "data" / "snapshots" / DEFAULT_SNAPSHOT_NAME,
         repo_root / "data" / "snapshots" / DEFAULT_SNAPSHOT_NAME,
-        Path("C:/Users/warri/Downloads/Info_Diffusion_Model/reality_engine/data/snapshots") / DEFAULT_SNAPSHOT_NAME,
+        Path("C:/Users/user1/Downloads/Info_Diffusion_Model/reality_engine/data/snapshots") / DEFAULT_SNAPSHOT_NAME,
         Path("D:/RealityEngine/snapshots") / DEFAULT_SNAPSHOT_NAME,
     ])
     for cand in candidates:

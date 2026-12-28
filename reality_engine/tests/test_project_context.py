@@ -16,7 +16,7 @@ sys.path.insert(0, str(FIXTURES))
 
 from dsh_worker_testenv import make_temp_dir, remove_tree  # noqa: E402
 
-RULINGS = """# Shivam's rulings
+RULINGS = """# Owner's rulings
 ## Scope
 - Golden order: raw data, banks, schema.
   Then the pilot.

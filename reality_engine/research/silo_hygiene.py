@@ -51,7 +51,7 @@ FURNITURE_METRICS = {
 }
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_DATA_CANDIDATES = (
-    Path(r"C:/Users/warri/Downloads/Info_Diffusion_Model/reality_engine/data"),
+    Path(r"C:/Users/user1/Downloads/Info_Diffusion_Model/reality_engine/data"),
     REPO_ROOT / "reality_engine/data",
 )
 

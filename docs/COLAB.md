@@ -1,7 +1,7 @@
 # Colab runs
 
 How-to for the Google Colab compute-unit runs (OBJECTIVE section 9, units
-expire 13 Dec 2026). Shivam presses **Run all** under the Neo account; every
+expire 13 Dec 2026). Owner presses **Run all** under the Neo account; every
 notebook is resumable and holds no secrets (the repo is public).
 
 ## Drive folder: resolved in every notebook (T-312)
@@ -130,7 +130,7 @@ the 300 GB cap.
 
 ## AR vLLM extraction (T-313, W8 item 4)
 
-Shivam approved the remaining Colab units (about 120 of 199, A100, expiring
+Owner approved the remaining Colab units (about 120 of 199, A100, expiring
 13 Dec 2026) for an open-weight model over the 2010-2020 AR texts, as the free
 Muse Ember lanes hit limits. Code (laptop):
 `reality_engine/ingestion/ar_extract_vllm.py` (candidate-page selection,
@@ -280,11 +280,11 @@ not do. Forecasts that use them must carry the unverified label.
 
 ## Colab MCP server (laptop, 10 Dec 2026)
 
-T3 gives agents on the laptop Google's Colab MCP server (`colab-mcp`), registered with `t3_mcp_server_update`: `uvx --from git+https://github.com/googlecolab/colab-mcp@b9ab3899e0f1fa493390b1fd6d54aa2e464ecdf1 colab-mcp` (`uv` 0.13.1 installed with `pip install --user uv`; `uvx.exe` in `C:/Users/agarw/AppData/Roaming/Python/Python314/Scripts/`). It lets an agent add, run and read cells of a Colab notebook that is open in a browser tab (Chrome or Edge) signed in to the Antigravity Neo Google account, so agents can run and resume these notebooks without Shivam pressing Run all. It needs a client that refreshes its tool list while running (Claude Code is named by Google; OpenCode and Antigravity are untested). The first start was blocked by Windows Smart App Control; Shivam turned Smart App Control off on 10 Dec. **Superseded as the preferred path by the Drive job queue below (10 Dec 22:00 IST: colab-mcp browser-driving proved unreliable); colab-mcp is now the fallback only.**
+T3 gives agents on the laptop Google's Colab MCP server (`colab-mcp`), registered with `t3_mcp_server_update`: `uvx --from git+https://github.com/googlecolab/colab-mcp@b9ab3899e0f1fa493390b1fd6d54aa2e464ecdf1 colab-mcp` (`uv` 0.13.1 installed with `pip install --user uv`; `uvx.exe` in `C:/Users/user4/AppData/Roaming/Python/Python314/Scripts/`). It lets an agent add, run and read cells of a Colab notebook that is open in a browser tab (Chrome or Edge) signed in to the Antigravity Neo Google account, so agents can run and resume these notebooks without Owner pressing Run all. It needs a client that refreshes its tool list while running (Claude Code is named by Google; OpenCode and Antigravity are untested). The first start was blocked by Windows Smart App Control; Owner turned Smart App Control off on 10 Dec. **Superseded as the preferred path by the Drive job queue below (10 Dec 22:00 IST: colab-mcp browser-driving proved unreliable); colab-mcp is now the fallback only.**
 
 ## Drive job queue (preferred over colab-mcp) (W8, 10 Dec 2026)
 
-Shivam opens one Colab tab and runs ONE cell once; after that any agent
+Owner opens one Colab tab and runs ONE cell once; after that any agent
 (Claude, OpenCode, Antigravity, laptop or PC) submits and monitors Colab
 jobs with rclone only — no MCP, no browser driving. Code:
 
@@ -309,7 +309,7 @@ jobs with rclone only — no MCP, no browser driving. Code:
 - `reality_engine/tests/test_colab_runner.py` — offline tests (temp
   folder stands in for Drive; `runtime.unassign` mocked).
 
-### One-time setup (Shivam, about 2 minutes)
+### One-time setup (Owner, about 2 minutes)
 
 1. Open `colab/colab_runner.ipynb` in the Neo Google account (the copy
    in `gdrive:InfoDiffusion_archive/colab/`).
@@ -387,7 +387,7 @@ its helpers).
 
 **Re-run needed:** priority ordering and yielding live in the runner
 process already running in Colab, so they take effect only after
-Shivam re-runs the one cell of the updated
+Owner re-runs the one cell of the updated
 `colab/colab_runner.ipynb`. Until then a restarted old runner ignores
 the `priority` field harmlessly and queues by submission time.
 
@@ -414,7 +414,7 @@ wiring to be active on Colab. Tests:
 
 If interactive access is ever needed while units remain: in Colab,
 install `openssh-server` and `cloudflared`, disable password auth
-(key-only, Shivam's public key), start `sshd`, open a cloudflared
+(key-only, Owner's public key), start `sshd`, open a cloudflared
 quick tunnel to `localhost:22`, and publish the tunnel host to
 `jobs/ssh.json`. From Windows, connect with:
 
@@ -422,7 +422,7 @@ quick tunnel to `localhost:22`, and publish the tunnel host to
 ssh -o ProxyCommand="cloudflared access ssh --hostname %h" <user>@<tunnel-host>
 ```
 
-Implemented as a queue job (10 Dec 2026, Shivam: "let's try this"): `colab/ssh_tunnel.py` (submit with `--gpu none --max-hours 60 --env "PUBKEY=<public key>"`; the laptop's key is `~/.ssh/colab_ed25519`). It prints `SSH_HOST=<name>.trycloudflare.com` in the job log (and writes `jobs/ssh.json` when `REALITY_COLAB_DIR` is set). Connect: `ssh -i ~/.ssh/colab_ed25519 -o ProxyCommand="cloudflared access ssh --hostname %h" root@<host>` (cloudflared on the client: `winget install Cloudflare.cloudflared`). Stop it with `colab_jobs stop <job_id>`; never run it after the units expire on 13 Dec 2026.
+Implemented as a queue job (10 Dec 2026, Owner: "let's try this"): `colab/ssh_tunnel.py` (submit with `--gpu none --max-hours 60 --env "PUBKEY=<public key>"`; the laptop's key is `~/.ssh/colab_ed25519`). It prints `SSH_HOST=<name>.trycloudflare.com` in the job log (and writes `jobs/ssh.json` when `REALITY_COLAB_DIR` is set). Connect: `ssh -i ~/.ssh/colab_ed25519 -o ProxyCommand="cloudflared access ssh --hostname %h" root@<host>` (cloudflared on the client: `winget install Cloudflare.cloudflared`). Stop it with `colab_jobs stop <job_id>`; never run it after the units expire on 13 Dec 2026.
 
 Colab's FAQ allows SSH/remote control only while the account has a
 positive compute-unit balance. The Neo account's units expire
@@ -433,7 +433,7 @@ by default — the Drive queue above is the supported path.
 
 Paid Colab compute units live on the Antigravity Neo account (OBJECTIVE §9:
 200 units, expiring 2026-12-13; about 100 for this notebook, about 40 in
-reserve to re-run it on the W1 rebuilt snapshot). Shivam presses Run all;
+reserve to re-run it on the W1 rebuilt snapshot). Owner presses Run all;
 nobody else runs the notebook. Notebooks live in
 `gdrive:InfoDiffusion_archive/colab/` and contain no secrets (repo public).
 
@@ -510,7 +510,7 @@ forecaster ~10–25 min (570 small fits), attribution ~30–90 min (~15 arms ×
 quarterly refits), placebo ~30–90 min wall across cores (6,000
 replications; each is one fast cost-only NAV loop, parallel via joblib).
 Total ≈ 2–4 hours ≈ **24–48 units**. If a stage runs long, the printed
-estimate says so; the reserve stays untouched unless Shivam re-runs.
+estimate says so; the reserve stays untouched unless Owner re-runs.
 
 ## Resume after a disconnect
 
@@ -555,7 +555,7 @@ would load from the snapshot.
 | `frames_truth_2026-12-10/tax_rules.json` (rebuilt) | 1.7 KB |
 
 Rebuilt set total ≈ 186 MB (12-08 set ≈ 184 MB, still on Drive untouched
-for comparison). No keys, no `.env`, nothing from `D:/Shivam_Private`.
+for comparison). No keys, no `.env`, nothing from `D:/Owner_Private`.
 
 The notebook's default input set is `truth_2026-12-10` (T-310, the W1
 rebuilt snapshot inputs); set `FORECASTER_INPUT_TAG=truth_2026-12-08`
@@ -632,20 +632,20 @@ notebook runs it with `--start 2010-01-01` (set `FORECASTER_START`).
   resolver/stage-0 blocks from the notebook JSON against temp folders and
   tiny parquets; offline, no Colab imports).
 
-## Colab is driven from the PC (Shivam, 10 Dec 2026, about 13:00 IST)
+## Colab is driven from the PC (Owner, 10 Dec 2026, about 13:00 IST)
 
-**Switched off on the PC too (Shivam, 10 Dec 22:55 IST): use the Drive job queue; re-enable colab-mcp only as a last resort with his OK.** History: the laptop's lid stays closed, so Colab jobs were driven from the PC (Perfect_Machine): `colab-mcp` was registered there for T3 agents (`C:/Users/warri/AppData/Roaming/Python/Python314/Scripts/uvx.exe`, same pinned commit), and switched off on the laptop. The Colab tab opens in the PC's default browser, which must be signed in to the Neo Google account. Notebooks write their results to the shared Drive folder; the laptop pulls them from Drive and builds its stores. Nothing is stored on the PC's SSD.
+**Switched off on the PC too (Owner, 10 Dec 22:55 IST): use the Drive job queue; re-enable colab-mcp only as a last resort with his OK.** History: the laptop's lid stays closed, so Colab jobs were driven from the PC (Perfect_Machine): `colab-mcp` was registered there for T3 agents (`C:/Users/user1/AppData/Roaming/Python/Python314/Scripts/uvx.exe`, same pinned commit), and switched off on the laptop. The Colab tab opens in the PC's default browser, which must be signed in to the Neo Google account. Notebooks write their results to the shared Drive folder; the laptop pulls them from Drive and builds its stores. Nothing is stored on the PC's SSD.
 
 Every MCP connection opens the same Colab "scratchpad" notebook, so all drivers share one notebook and one runtime: run one Colab job at a time, and change the runtime type only between jobs. On 10 Dec a runtime switch for one job stopped another job running in the same scratchpad.
 
-**One tab only (Shivam, 10 Dec 18:20 IST).** Every `open_colab_browser_connection` call opens a NEW browser tab with its own proxy port, so a driver must not call it when Shivam already has the scratchpad open (authuser=6): reuse the live connection through the run/add/update cell tools. The editing tools (`add_code_cell`, `run_code_cell`, ...) appear only after `open_colab_browser_connection` succeeds in the driver's own MCP process, and a tab opened by an earlier connection cannot be re-attached (its proxy port no longer listens). So per job: Shivam closes old Colab tabs, the driver calls it exactly once, uses the tab it opens for the whole job, and stops on `false` without retrying. **One folder only (Shivam, 10 Dec 23:00 IST):** every Colab input, output and job file lives under the shared `InfoDiffusion_archive` folder (Drive id `17bo9HqA30jsgPkdFkNNU6_X_FAEFmDeB`), the only folder shared between the Neo account (Colab sees it at `/content/drive/.shortcut-targets-by-id/17bo9HqA30jsgPkdFkNNU6_X_FAEFmDeB/`) and the account rclone uses (`gdrive:` writes, `gdrive_ro:` reads, both as `InfoDiffusion_archive/...`). Never write to Neo's own MyDrive (its `InfoDiffusion_archive/colab` there is an empty decoy). `colab_jobs` prints job logs with undecodable characters replaced (Colab progress bars are UTF-8; a Windows console is cp1252), 10 Dec. **Measured queue lag (10 Dec 2026, job `lagprobe-1`, L4):** laptop submit -> job running on Colab 37 s; submit -> result visible on the laptop 65 s (runner polls every 20 s; Drive sync is seconds). Jobs with `--pip` look slower only because the runner writes `running` after the pip install (vLLM ~5-8 min). Poll every 1-2 min; send STOP about 1 min before you need it. **After a disconnect (10 Dec):** open `colab/colab_restart.ipynb` (Drive copy `InfoDiffusion_archive/colab/colab_restart.ipynb`) in the Neo account, reconnect, Runtime > Run all: it mounts Drive, fetches `colab_runner.py` from GitHub main and restarts the runner on `colab/q`. Agents cannot do this themselves: Google blocks sign-in inside T3's built-in browser ("not secure"), and colab-mcp is off. A laptop watcher alerts Shivam when `jobs/runner.json` goes stale. **Git Bash:** set `MSYS_NO_PATHCONV=1` before `colab_jobs submit --arg=/content/...`, or Git Bash rewrites `/content/...` into `C:/Program Files/Git/content/...` (seen 10 Dec). **Queue folder:** use `--base InfoDiffusion_archive/colab/q` (rclone's `gdrive:` remote sees only folders it created, so the laptop pre-creates `q/jobs/{inbox,control,scripts,status,logs,running}`; the runner runs with `--colab-dir <shared colab>/q`). **Sharing one runtime (Shivam 10 Dec ~19:00 IST: no A100 soon, use the T4 High-RAM beyond OCR).** Long jobs run as background processes (`nohup python script.py > <Drive>/outputs/<job>/run_log.txt 2>&1 &`) so the kernel stays free and several jobs share the runtime: at most one GPU-heavy job plus CPU/RAM jobs. The driver unassigns only when `ps aux` shows no job left. Ember remains the main AR reader; a Colab reader only supplements it (ruling d7829d94). Drive mounting cannot be done through colab-mcp (the permission popup needs a click): Shivam mounts Drive once from the Files sidebar.
+**One tab only (Owner, 10 Dec 18:20 IST).** Every `open_colab_browser_connection` call opens a NEW browser tab with its own proxy port, so a driver must not call it when Owner already has the scratchpad open (authuser=6): reuse the live connection through the run/add/update cell tools. The editing tools (`add_code_cell`, `run_code_cell`, ...) appear only after `open_colab_browser_connection` succeeds in the driver's own MCP process, and a tab opened by an earlier connection cannot be re-attached (its proxy port no longer listens). So per job: Owner closes old Colab tabs, the driver calls it exactly once, uses the tab it opens for the whole job, and stops on `false` without retrying. **One folder only (Owner, 10 Dec 23:00 IST):** every Colab input, output and job file lives under the shared `InfoDiffusion_archive` folder (Drive id `17bo9HqA30jsgPkdFkNNU6_X_FAEFmDeB`), the only folder shared between the Neo account (Colab sees it at `/content/drive/.shortcut-targets-by-id/17bo9HqA30jsgPkdFkNNU6_X_FAEFmDeB/`) and the account rclone uses (`gdrive:` writes, `gdrive_ro:` reads, both as `InfoDiffusion_archive/...`). Never write to Neo's own MyDrive (its `InfoDiffusion_archive/colab` there is an empty decoy). `colab_jobs` prints job logs with undecodable characters replaced (Colab progress bars are UTF-8; a Windows console is cp1252), 10 Dec. **Measured queue lag (10 Dec 2026, job `lagprobe-1`, L4):** laptop submit -> job running on Colab 37 s; submit -> result visible on the laptop 65 s (runner polls every 20 s; Drive sync is seconds). Jobs with `--pip` look slower only because the runner writes `running` after the pip install (vLLM ~5-8 min). Poll every 1-2 min; send STOP about 1 min before you need it. **After a disconnect (10 Dec):** open `colab/colab_restart.ipynb` (Drive copy `InfoDiffusion_archive/colab/colab_restart.ipynb`) in the Neo account, reconnect, Runtime > Run all: it mounts Drive, fetches `colab_runner.py` from GitHub main and restarts the runner on `colab/q`. Agents cannot do this themselves: Google blocks sign-in inside T3's built-in browser ("not secure"), and colab-mcp is off. A laptop watcher alerts Owner when `jobs/runner.json` goes stale. **Git Bash:** set `MSYS_NO_PATHCONV=1` before `colab_jobs submit --arg=/content/...`, or Git Bash rewrites `/content/...` into `C:/Program Files/Git/content/...` (seen 10 Dec). **Queue folder:** use `--base InfoDiffusion_archive/colab/q` (rclone's `gdrive:` remote sees only folders it created, so the laptop pre-creates `q/jobs/{inbox,control,scripts,status,logs,running}`; the runner runs with `--colab-dir <shared colab>/q`). **Sharing one runtime (Owner 10 Dec ~19:00 IST: no A100 soon, use the T4 High-RAM beyond OCR).** Long jobs run as background processes (`nohup python script.py > <Drive>/outputs/<job>/run_log.txt 2>&1 &`) so the kernel stays free and several jobs share the runtime: at most one GPU-heavy job plus CPU/RAM jobs. The driver unassigns only when `ps aux` shows no job left. Ember remains the main AR reader; a Colab reader only supplements it (ruling d7829d94). Drive mounting cannot be done through colab-mcp (the permission popup needs a click): Owner mounts Drive once from the Files sidebar.
 
 ### Opening Colab in the Neo account (10 Dec 2026)
 
 `colab-mcp` opens the scratchpad with no account in the URL, so the browser used its first Google account instead of Neo. `reality_engine/scripts/colab_mcp_launcher.py` adds `?authuser=<COLAB_AUTHUSER>` (Neo is account 6 in the PC's browser) and then starts the server unchanged. The PC's T3 config runs the same few lines inline, so it needs no file on the PC: `uv.exe run --no-project --python 3.14 --with git+https://github.com/googlecolab/colab-mcp@b9ab3899e0f1fa493390b1fd6d54aa2e464ecdf1 python -c "<the launcher's main() body>"`, with env `COLAB_AUTHUSER=6`. Keep the inline code and `colab_mcp_launcher.py` identical; change both together. `--python 3.14` is required: colab-mcp needs Python 3.13 or newer, and without it uv picked the PC's Python 3.12. After any change to an MCP server, restart T3 Code on that machine, because OpenCode loads MCP servers only when it starts. Test: `reality_engine/tests/test_colab_mcp_launcher.py`.
 
 
-`growth_forecaster.py --live-eval` (added at merge, 11 Dec): the CLI's outcome-join guard normally refuses any fit whose known outcomes reach 2026; `--live-eval` allows 2026 for Shivam-approved Live-window evaluation only (never tuning) and still refuses 2010-2015 and 2027.
+`growth_forecaster.py --live-eval` (added at merge, 11 Dec): the CLI's outcome-join guard normally refuses any fit whose known outcomes reach 2026; `--live-eval` allows 2026 for Owner-approved Live-window evaluation only (never tuning) and still refuses 2010-2015 and 2027.
 
 ## Colab CLI (12 Dec 2026): direct GPU machines without the notebook runner
 Google's official `google-colab-cli` (`pip install google-colab-cli`, command `colab`) starts Colab machines from the laptop. Tested 12 Dec: `colab run [--gpu T4] x.py` (one-shot), `colab new -s NAME --gpu L4|T4`, `colab exec -s NAME -f x.py --timeout 0`, `colab ls/stop/usage`. The account allows 2 machines at once (a third returns "precondition failed"); A100 gave 503 or hung, H100 is not entitled, G4 hung. Sign-in is a one-time OAuth code paste. Drive on a machine needs `colab drivemount -s NAME` plus one browser consent click per machine; the shared folder then lives at the usual `.shortcut-targets-by-id/...` path.

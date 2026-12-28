@@ -12,7 +12,7 @@ it, and writes a post-mortem skeleton to ``tasks/backtests/postmortems/``.
 
 Deliberate differences from ``forward_backtest.run_portfolio_book`` (the
 10%-allocation FRAMEWORK book): this engine runs the full Rs 1 crore capital
-(Shivam's week universe, OBJECTIVE section 2), caps each position at
+(Owner's week universe, OBJECTIVE section 2), caps each position at
 ``0.10 * ADV20``, requires at least 15 valid ADV sessions for its universe
 test (the shared ``trading_limits.ADV_MIN_SESSIONS`` stays 5 for other
 callers), and records how many sessions a 2%-per-day build would need,
@@ -124,7 +124,7 @@ WINDOWS: Dict[str, Tuple[str, str]] = {
     # Holdout phase (T-304): signals 2016-07-29..2020-12-31.
     "holdout": ("2016-07-29", "2020-12-31"),
 }
-# Blind periods (Shivam ruling 10 Dec 2026, FACTOR_LOOP.md multi-regime
+# Blind periods (Owner ruling 10 Dec 2026, FACTOR_LOOP.md multi-regime
 # rule 7): no outcome window may overlap these without a locked look
 # (see check_blind_guard). Warm-up/lookback reads before a window are fine.
 # Defined once in blind_periods.py and re-exported here (never copied).
@@ -5276,7 +5276,7 @@ def check_live_guard(spec: TrialSpec, locks_dir: Path = DEFAULT_LOCK_DIR,
                      index_history_path: Optional[Path] = None) -> None:
     """Refuse any window touching 2026 unless a matching lock record allows ONE look.
 
-    Rules (Shivam: 2026 is looked at once per locked version): the lock record
+    Rules (Owner: 2026 is looked at once per locked version): the lock record
     must exist; its ``engine_signature`` must equal the live spec's
     :func:`locked_signature` (a record without one never authorises a run);
     and no live look may be logged for that lock id yet (a second look needs

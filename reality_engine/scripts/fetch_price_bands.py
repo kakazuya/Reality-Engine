@@ -1,4 +1,4 @@
-"""Daily NSE price band per security (Shivam decision 5, 2026-10-27). Raw fetch only.
+"""Daily NSE price band per security (Owner decision 5, 2026-10-27). Raw fetch only.
 
 Source: ``https://nsearchives.nseindia.com/content/equities/sec_list_DDMMYYYY.csv``, one file per
 session. Columns: ``Symbol, Series, Security Name, Band, Remarks``; ``Band`` is the circuit limit in

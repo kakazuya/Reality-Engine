@@ -9,7 +9,10 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from . import envelope, fmt_num, in_period
+from reality_engine.db.publication import KNOWN_BY, ownership_rows, published_by
+
+from reality_engine.db.dated_identity import nse_owner
+from . import envelope, filing_keys, fmt_num, in_period, isin_of
 from .facts import _t1_rows
 
 CHECKED = ["equity_intelligence.master_companies", "equity_intelligence.index_membership",
@@ -45,26 +48,6 @@ def _sector(question: str) -> str | None:
     return None
 
 
-def _symbol_isins(ctx: Any, symbol: str | None, isin: str | None) -> list[str]:
-    """Every ISIN the symbol has traded under (a holding row may carry an old one)."""
-    out = [isin] if isin else []
-    if symbol:
-        key = ("holding_isins", symbol.upper())
-        cached = ctx.cache_get(key)
-        if cached is None:
-            try:
-                rows = ctx.rows(
-                    "equity_intelligence",
-                    "SELECT DISTINCT isin FROM symbol_isin_history "
-                    "WHERE upper(symbol) = upper(?)", (symbol,))
-                cached = [r["isin"] for r in rows if r.get("isin")]
-            except Exception:  # noqa: BLE001 - the identity store is optional
-                cached = []
-            ctx.cache_put(key, cached)
-        out += list(cached)
-    return list(dict.fromkeys(value for value in out if value))
-
-
 def _holding_rows(ctx: Any, isins: list[str], symbol: str | None, as_of: str,
                   want_public: bool, want_pledge: bool) -> list[dict[str, Any]]:
     """Promoter / public / pledge levels from the ownership tables, newest PIT first."""
@@ -74,28 +57,33 @@ def _holding_rows(ctx: Any, isins: list[str], symbol: str | None, as_of: str,
         try:
             quarters = _t1_rows(
                 ctx, "market_state",
-                "SELECT isin, quarter_end, known_at, promoter_pct, public_pct, pledge_pct "
-                f"FROM company_ownership_pit WHERE isin IN ({marks}) AND known_at <= ? "
-                "ORDER BY quarter_end DESC LIMIT 8", (*isins, as_of))
+                "SELECT * FROM (SELECT isin, quarter_end, known_at, promoter_pct, public_pct, pledge_pct, "
+                "row_number() OVER (PARTITION BY isin, quarter_end ORDER BY known_at DESC) AS rn "
+                f"FROM company_ownership_pit WHERE isin IN ({marks}) AND quarter_end <= ? "
+                f"AND {published_by('known_at')} AND known_at != quarter_end || 'T23:59:59') "
+                "WHERE rn=1 ORDER BY quarter_end DESC LIMIT 8", (*isins, as_of, as_of))
         except Exception:  # noqa: BLE001 - the T1 build is optional
             quarters = []
-    if not quarters:
-        isin_clause = f"isin IN ({marks}) OR " if marks else ""
+    if not quarters and isins:
+        keys = filing_keys(ctx, isins[0]) if len(isins) == 1 else isins
+        identity = f"isin IN ({','.join('?' * len(keys))})"
         try:
             quarters = ctx.rows(
                 "equity_intelligence",
                 "SELECT isin, quarter_end, broadcast_at AS known_at, promoter_pct, "
-                "public_pct, NULL AS pledge_pct FROM shp_index "
-                f"WHERE ({isin_clause}upper(symbol) = upper(?)) "
-                "AND COALESCE(broadcast_at,'') <> '' AND substr(broadcast_at,1,10) <= ? "
-                "ORDER BY quarter_end DESC LIMIT 8",
-                (*isins, symbol or "", as_of))
+                f"public_pct, NULL AS pledge_pct FROM {ownership_rows(identity)} "
+                "WHERE revision_rank=1 ORDER BY quarter_end DESC LIMIT 8",
+                (*keys, as_of, as_of))
         except Exception:  # noqa: BLE001
             quarters = []
     out: list[dict[str, Any]] = []
     for row in quarters:
+        if len(isins) == 1:
+            row = {**row, "isin": isins[0]}
         day = str(row.get("quarter_end") or "")[:10]
-        known = str(row.get("known_at") or "")[:10] or as_of
+        known = str(row.get("known_at") or "")[:10]
+        if not known:
+            continue
         if want_public:
             if row.get("public_pct") is not None:
                 out.append({"ref": f"shp_index:{row.get('isin')}", "item": "Public holding %",
@@ -164,8 +152,8 @@ def _asked_quarter(question: str) -> str | None:
 def _universe_holding(ctx: Any, question: str, slots: dict[str, Any], as_of: str,
                       want_public: bool) -> list[dict[str, Any]]:
     """Rank the asked universe on its shareholding level for the asked quarter."""
-    where = ["COALESCE(s.broadcast_at,'') <> ''", "substr(s.broadcast_at,1,10) <= ?"]
-    params: list[Any] = [as_of]
+    where = ["s.revision_rank=1", "s.isin = " + nse_owner("s.symbol", "?")]
+    params: list[Any] = [as_of, as_of, as_of]
     low, high = str(slots.get("date_from") or "")[:10], str(slots.get("date_to") or "")[:10]
     quarter = _asked_quarter(question)
     if low and high:
@@ -175,10 +163,7 @@ def _universe_holding(ctx: Any, question: str, slots: dict[str, Any], as_of: str
         where.append("s.quarter_end = ?")
         params.append(quarter)
     else:
-        where.append("s.quarter_end = (SELECT MAX(quarter_end) FROM shp_index "
-                     "WHERE substr(broadcast_at,1,10) <= ? AND quarter_end >= "
-                     "(SELECT date(MAX(broadcast_at), '-400 days') FROM shp_index))")
-        params.append(as_of)
+        where.append("s.quarter_end = (SELECT MAX(quarter_end) FROM eligible)")
     filters: list[tuple[str, Any]] = []
     tier = _tier(question)
     if tier:
@@ -198,9 +183,10 @@ def _universe_holding(ctx: Any, question: str, slots: dict[str, Any], as_of: str
         args: list[Any] = list(params) + [value for _, value in extra]
         return ctx.rows(
             "equity_intelligence",
+            f"WITH eligible AS {ownership_rows('isin IS NOT NULL')} "
             "SELECT s.symbol, s.isin, s.quarter_end, s.promoter_pct, s.public_pct, "
-            "s.broadcast_at FROM shp_index s "
-            "LEFT JOIN master_companies m ON upper(m.nse_symbol) = upper(s.symbol) "
+            "s.broadcast_at FROM eligible s "
+            "LEFT JOIN master_companies m ON m.isin = s.isin "
             f"WHERE {' AND '.join(clauses)} AND s.{column} IS NOT NULL "
             f"ORDER BY s.{column} DESC LIMIT 15", tuple(args))
 
@@ -225,7 +211,11 @@ def _holding_screen(slots: dict[str, Any], as_of: str, ctx: Any,
                     question: str) -> dict[str, Any]:
     """The shareholding index for the asked line and quarter (single name or corpus)."""
     symbol = str(slots.get("symbol") or "") or None
-    isins = _symbol_isins(ctx, symbol, slots.get("isin"))
+    isin = isin_of(slots, ctx, as_of)
+    if symbol and not isin:
+        return envelope("SCREEN", ok=False, why="no_doc", checked=CHECKED,
+                        detail=f"No unique ISIN for {symbol} on {as_of}")
+    isins = [isin] if isin else []
     want_public = bool(re.search(r"\bpublic\b|free float|non-promoter", question, re.I))
     want_pledge = bool(re.search(r"\bpledge", question, re.I))
     rows: list[dict[str, Any]] = []
@@ -344,7 +334,7 @@ def _valuation_screen(slots: dict[str, Any], as_of: str, ctx: Any,
             ctx, "market_state",
             "SELECT isin, date, close, mcap_cr FROM company_state_daily "
             "WHERE date = (SELECT MAX(date) FROM company_state_daily WHERE date <= ?) "
-            f"AND isin IN ({marks})", (anchor, *isins))
+            f"AND {KNOWN_BY} AND isin IN ({marks})", (anchor, as_of, *isins))
     except Exception:  # noqa: BLE001 - the T1 build is optional
         return None
     if not state:
@@ -360,7 +350,7 @@ def _valuation_screen(slots: dict[str, Any], as_of: str, ctx: Any,
                 ctx, "facts_pilot",
                 "SELECT isin, period_end, value FROM company_metric_series "
                 "WHERE metric_key = ? AND unit = ? AND basis = 'consolidated' "
-                f"AND known_at <= ? AND isin IN ({marks}) ORDER BY period_end DESC",
+                f"AND {KNOWN_BY} AND isin IN ({marks}) ORDER BY period_end DESC",
                 (metric_key, unit, as_of, *isins))
         except Exception:  # noqa: BLE001
             facts_rows = []
@@ -553,8 +543,8 @@ def _screen_rows_from_b(ctx: Any, where: str, params: list[Any], pre_from: str,
     The live ``daily_price_delivery`` starts 2021-10-27 and stops 2026-09-24; the
     pilot (b) bhavcopy covers 2019-01-01..2026-10-19 for every NSE series EQ name,
     so a screen the live table cannot serve still runs.  Rows come back in the
-    live query's column shape, joined to ``master_companies`` by symbol (the two
-    stores are separate files, so the join is in Python).
+    live query's column shape. Elect the symbol owner on each session before
+    applying the selected universe, including conflicts outside the universe.
     """
     try:
         universe = ctx.rows(
@@ -563,11 +553,20 @@ def _screen_rows_from_b(ctx: Any, where: str, params: list[Any], pre_from: str,
             params)
     except Exception:  # noqa: BLE001 - no universe: the live answer stands
         return [], None
-    by_symbol = {str(row["nse_symbol"]).upper(): row for row in universe
-                 if row.get("nse_symbol")}
-    if not by_symbol:
+    by_isin = {row["isin"]: row for row in universe}
+    try:
+        history = ctx.rows(
+            "equity_intelligence",
+            "SELECT symbol, isin, first_date, last_date FROM symbol_isin_history "
+            "WHERE exchange='NSE' AND first_date<=? AND last_date>=?", (post_to, pre_from))
+    except Exception:
         return [], None
-    symbols = sorted(by_symbol)
+    mappings: dict[str, list[dict]] = {}
+    for hit in history:
+        mappings.setdefault(hit["symbol"], []).append(hit)
+    symbols = sorted(sym for sym, hits in mappings.items() if any(h["isin"] in by_isin for h in hits))
+    if not symbols:
+        return [], None
     capped = len(symbols) if len(symbols) > B_MAX_UNIVERSE else None
     symbols = symbols[:B_MAX_UNIVERSE]
     out: list[dict[str, Any]] = []
@@ -583,10 +582,12 @@ def _screen_rows_from_b(ctx: Any, where: str, params: list[Any], pre_from: str,
         except Exception:  # noqa: BLE001 - no pilot store: the live answer stands
             return [], None
         for row in found:
-            meta = by_symbol.get(str(row["symbol"]).upper())
+            owners = {h["isin"] for h in mappings.get(row["symbol"], [])
+                      if h["first_date"] <= row["date"] <= h["last_date"]}
+            meta = by_isin.get(owners.pop()) if len(owners) == 1 else None
             if not meta:
                 continue
-            out.append({"isin": meta["isin"], "nse_symbol": meta["nse_symbol"],
+            out.append({"isin": meta["isin"], "nse_symbol": row["symbol"],
                         "company_name": meta["company_name"], "date": row["date"],
                         "close": row["close"], "high": row["high"],
                         "delivery_pct": row["delivery_pct"],

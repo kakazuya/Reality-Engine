@@ -51,7 +51,7 @@ Symbols, BSE codes, ISINs and names all resolve inside each tool. A {"found": fa
 
 READ A TEXT REPLY AS A PAGE, NEVER AS THE WHOLE STORE (T-197). pilot3_topic, pilot3_statements, pilot3_search, pilot3_semantic, pilot3_cells and pilot3_docs return a `coverage` block: searched, not_searched, matched_total, shown, cut, offset, documents (up to max(limit*3,10) by default; documents=all lists every matching document, documents_not_listed counts the rest), hidden_after_as_of, outside_date_filter. (a) A list question is answered only after paging through every item the reply counted: while coverage.cut is not 0, call the same tool again with offset = coverage.offset + coverage.shown and read the documents it lists. (b) "not disclosed" needs coverage.not_searched empty or each source it names actually read. (c) A headline figure is checked against its table page: read_next names the quoted page and its neighbours. (d) Never narrow by date before the period asked: coverage.outside_date_filter lists the matches a date_from/date_to excluded, with their dates. (e) Prefer the company's printed figure and say when the store's preferred figure is derived. pilot3_topic and pilot3_statements also serve page-text matches (match: tag | text) from decks, annual reports, results and filings, so a theme the tagger missed is still there.
 
-Use catalog() when you need the map: one line per database by default, with db= for that database's tables and query= for a word search across them (db='pilot3' lists the pilot3 store). schema(table, db) gives one table's columns, types, row count, indexes and sample keys — use it instead of PRAGMA/sqlite_master probes. For a specific company go straight to the data tools; resolve is optional because price/facts resolve the symbol themselves. resolve(query) turns a symbol, company name or ISIN into the canonical identity (ISIN history included). price(symbol, start, end=None, adjusted=False) returns OHLCV, delivery quantity/percent and traded value; close is raw unless adjusted=True. facts(symbol, kind=None, period=None, include_model_read=False) returns filed XBRL results first; the annual-report, deck and call extractions are model-read by AI and unverified, withheld unless include_model_read=true or kind is ar/deck/concall, and every row says extraction=filed_xbrl|model_read; kind accepts segments, financials, kpis, guidance, results, deck, concall, ar, or free text; period accepts FY25, Q4FY26 or a date. search_docs(query, symbol=None, doc_types=None, date_from=None, date_to=None, top_k=10, as_of=None, include_model_read=False) returns text passages (as_of drops documents published after that date, and undated ones); its annual-report model-read quotes are withheld unless include_model_read=true; sql(query, db) is a bounded read-only escape hatch.
+Use catalog() when you need the map: one line per database by default, with db= for that database's tables and query= for a word search across them (db='pilot3' lists the pilot3 store). schema(table, db) gives one table's columns, types, row count, indexes and sample keys — use it instead of PRAGMA/sqlite_master probes. For a specific company go straight to the data tools; resolve is optional because price/facts resolve the symbol themselves. resolve(query, as_of=None) turns a symbol, company name or ISIN into the canonical identity (ISIN history included). price(symbol, start, end=None, adjusted=False) returns OHLCV, delivery quantity/percent and traded value; close is raw unless adjusted=True. facts(symbol, kind=None, period=None, include_model_read=False) returns filed XBRL results first; the annual-report, deck and call extractions are model-read by AI and unverified, withheld unless include_model_read=true or kind is ar/deck/concall, and every row says extraction=filed_xbrl|model_read; kind accepts segments, financials, kpis, guidance, results, deck, concall, ar, or free text; period accepts FY25, Q4FY26 or a date. search_docs(query, symbol=None, doc_types=None, date_from=None, date_to=None, top_k=10, as_of=None, include_model_read=False) returns text passages (as_of drops documents published after that date, and undated ones); its annual-report model-read quotes are withheld unless include_model_read=true; sql(query, db) is a bounded read-only escape hatch.
 
 Examples: price("PPL", "2026-03-30"); facts("PPL", kind="segments", period="FY25"); facts("PPL") for a broad fundamentals answer. Provenance names the database, table and snapshot; quarantine keys are applied to annual-report facts and demo tables are never presented as data."""
 
@@ -76,6 +76,16 @@ def _safe(call) -> dict[str, Any]:
         return {"ok": False, "error": {"code": "not_implemented", "message": str(exc)}}
     except Exception as exc:  # never turn a data error into an MCP protocol failure
         return {"ok": False, "error": {"code": "internal_error", "message": f"{type(exc).__name__}: {exc}"}}
+
+
+# 2026-12-24: the client may send several calls at once and each runs on its own thread, but a store has one shared
+# SQLite connection. Together they failed (9 of 11 first calls) or hung for 60 s, so calls that use it queue here.
+_ONE_CALL = threading.RLock()
+
+
+def _safe_one(call) -> dict[str, Any]:
+    with _ONE_CALL:
+        return _safe(call)
 
 
 def _load_search() -> Any:
@@ -176,13 +186,13 @@ def schema(table: str, db: str | None = None, store: str | None = None) -> dict[
     name="resolve",
     description=(
         "Resolve a symbol, company name or ISIN to the canonical company identity. "
-        "ISIN-history aware: returns the current ISIN, NSE/BSE symbols/codes, status, "
-        "listing dates and every symbol/ISIN validity window. PPL -> INE050001010."
+        "Pass as_of (YYYY-MM-DD) for a ticker, company name, BSE code or ISIN with one dated owner. "
+        "Without a date this lists discovery candidates and history."
     ),
     annotations=ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hint=False),
 )
-def resolve(query: str) -> dict[str, Any]:
-    return _safe(lambda: core.resolve(query))
+def resolve(query: str, as_of: str | None = None) -> dict[str, Any]:
+    return _safe(lambda: core.resolve(query, as_of))
 
 
 @server.tool(
@@ -262,11 +272,10 @@ def price_extreme(symbol: str, start: str | None = None, end: str | None = None,
 @server.tool(
     name="holding",
     description=(
-        "Promoter %, public %, total shares and every share-count candidate found, for "
-        "the latest shp_index quarter <= as_of (default today). share_count_candidates "
-        "lists ar_facts exact counts and the results_xbrl paid-up/face-value division "
-        "(which is rounded); best_share_count prefers the exact filing figure and "
-        "xbrl_rounded flags when the XBRL-derived figure differs."
+        "Promoter and public percentages for the latest quarter broadcast by as_of (default today). "
+        "Share counts come separately from annual reports or rounded results paid-up capital divided by "
+        "face value. Check best_share_count_source.known_at and notes for the filing date. "
+        "A later share issue may not be reflected. A blocked count has no replacement."
     ),
     annotations=ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hint=False),
 )
@@ -312,9 +321,14 @@ def search_docs(query: str, symbol: str | None = None, doc_types: list[str] | No
         # an explicit uppercase ticker token in the query is a strong scope hint.
         inferred = None
         if not symbol:
+            try:
+                identity_day = (mod._date_bound(as_of or date_to, end=True)
+                                or mod._date_bound(date_from, end=False))
+            except ValueError as exc:
+                raise core.DataError("bad_request", str(exc))
             for token in re.findall(r"\b[A-Z][A-Z0-9&.-]{1,14}\b", query)[:4]:
                 try:
-                    hit = core.resolve(token)["matches"][0]
+                    hit = core.resolve_one(token, identity_day)
                 except (core.DataError, IndexError):
                     continue
                 if hit.get("match_type") in ("symbol", "isin") and hit.get("score", 0) >= 95:
@@ -395,7 +409,7 @@ import universe as _universe  # noqa: E402  (co-located module, same import styl
     annotations=ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hint=False),
 )
 def universe(theme: str, as_of: str | None = None, min_weight: float = 0.01) -> dict[str, Any]:
-    return _safe(lambda: _universe.universe(theme, as_of=as_of, min_weight=min_weight))
+    return _safe_one(lambda: _universe.universe(theme, as_of=as_of, min_weight=min_weight))
 # --- end lookups: universe ---
 
 
@@ -500,7 +514,7 @@ _RO = ToolAnnotations(read_only_hint=True, destructive_hint=False, open_world_hi
 )
 def pilot3_fact(symbol: str, metric: str, period: str | None = None, basis: str | None = None,
                 as_of: str | None = None) -> dict[str, Any]:
-    return _safe(lambda: _p3.fact(symbol, metric, period=period, basis=basis, as_of=as_of))
+    return _safe_one(lambda: _p3.fact(symbol, metric, period=period, basis=basis, as_of=as_of))
 
 
 @server.tool(
@@ -526,7 +540,7 @@ def pilot3_fact(symbol: str, metric: str, period: str | None = None, basis: str 
 def pilot3_kpi(symbol: str, kpi: str, period: str | None = None, as_of: str | None = None,
                dimension: str | None = None, basis: str | None = None, limit: int = 10,
                include_quarantined: bool = False) -> dict[str, Any]:
-    return _safe(lambda: _p3.kpi(symbol, kpi, period=period, as_of=as_of, dimension=dimension, basis=basis,
+    return _safe_one(lambda: _p3.kpi(symbol, kpi, period=period, as_of=as_of, dimension=dimension, basis=basis,
                                  limit=limit, include_quarantined=include_quarantined))
 
 
@@ -547,7 +561,7 @@ def pilot3_kpi(symbol: str, kpi: str, period: str | None = None, as_of: str | No
 def pilot3_cells(symbol: str, terms: str, period: str | None = None, as_of: str | None = None,
                  include_unverified: bool = True, limit: int = 20, offset: int = 0,
                  documents: str | None = None) -> dict[str, Any]:
-    return _safe(lambda: _p3.cells(symbol, terms, period=period, as_of=as_of,
+    return _safe_one(lambda: _p3.cells(symbol, terms, period=period, as_of=as_of,
                                    include_unverified=include_unverified, limit=limit, offset=offset,
                                    documents=documents))
 
@@ -569,7 +583,7 @@ def pilot3_cells(symbol: str, terms: str, period: str | None = None, as_of: str 
 )
 def pilot3_fin(symbol: str, measure: str, period: str | None = None, basis: str | None = None,
                definition: str | None = None, as_of: str | None = None, limit: int = 12) -> dict[str, Any]:
-    return _safe(lambda: _p3.fin(symbol, measure, period=period, basis=basis, definition=definition,
+    return _safe_one(lambda: _p3.fin(symbol, measure, period=period, basis=basis, definition=definition,
                                  as_of=as_of, limit=limit))
 
 
@@ -590,7 +604,7 @@ def pilot3_fin(symbol: str, measure: str, period: str | None = None, basis: str 
 )
 def pilot3_ratio(symbol: str, ratio: str, period: str | None = None, as_of: str | None = None,
                  basis: str | None = None, limit: int = 8) -> dict[str, Any]:
-    return _safe(lambda: _p3.ratio(symbol, ratio, period=period, as_of=as_of, basis=basis, limit=limit))
+    return _safe_one(lambda: _p3.ratio(symbol, ratio, period=period, as_of=as_of, basis=basis, limit=limit))
 
 
 @server.tool(
@@ -601,7 +615,8 @@ def pilot3_ratio(symbol: str, ratio: str, period: str | None = None, as_of: str 
         "central_government_or_president_of_india (GoI) ... -- category total rows first (promoter, public, etc.), "
         "with pct and the pct_basis its percentage is "
         "printed on, one row per category and quarter (the XBRL parse before the shp_index copy); plus shares "
-        "outstanding / paid-up capital / face value on that day. category filters by the words investors use: "
+        "outstanding / paid-up capital / face value from the filing dated share_capital.known_at. "
+        "A later share issue may not be reflected. category filters by the words investors use: "
         "government / GoI / DIPAM -> central_government_or_president_of_india, FPI / FII -> fpi_total and its "
         "lines, MF / mutual fund, promoter, public, retail, DII (a no-match reply lists categories_held). "
         "quarters=N (default 1, max 12) returns the last N quarters so a 'last four quarters' trend is one call; "
@@ -619,7 +634,7 @@ def pilot3_ratio(symbol: str, ratio: str, period: str | None = None, as_of: str 
 def pilot3_holding(symbol: str, as_of: str, quarter_end: str | None = None,
                    all_categories: bool = False, all_holders: bool = False,
                    category: str | None = None, quarters: int = 1) -> dict[str, Any]:
-    return _safe(lambda: _p3.holding(symbol, as_of, quarter_end=quarter_end, all_categories=all_categories,
+    return _safe_one(lambda: _p3.holding(symbol, as_of, quarter_end=quarter_end, all_categories=all_categories,
                                      all_holders=all_holders, category=category, quarters=quarters))
 
 
@@ -663,7 +678,7 @@ def pilot3_statements(symbol: str, topic: str | None = None, terms: str | None =
                       limit: int | None = None, role: str | None = None, period: str | None = None,
                       rank_terms: str | None = None, latest: bool = False, offset: int = 0,
                       documents: str | None = None) -> dict[str, Any]:
-    return _safe(lambda: _p3.statements(symbol, topic=topic, terms=terms, date_from=date_from, date_to=date_to,
+    return _safe_one(lambda: _p3.statements(symbol, topic=topic, terms=terms, date_from=date_from, date_to=date_to,
                                         as_of=as_of, limit=limit, role=role, period=period,
                                         rank_terms=rank_terms, latest=latest, offset=offset,
                                         documents=documents))
@@ -710,7 +725,7 @@ def pilot3_statements(symbol: str, topic: str | None = None, terms: str | None =
 def pilot3_guidance(symbol: str, metric: str | None = None, period: str | None = None,
                     as_of: str | None = None, limit: int = 12, history: bool = False,
                     include_quarantined: bool = False) -> dict[str, Any]:
-    return _safe(lambda: _p3.guidance(symbol, metric=metric, period=period, as_of=as_of, limit=limit,
+    return _safe_one(lambda: _p3.guidance(symbol, metric=metric, period=period, as_of=as_of, limit=limit,
                                       history=history, include_quarantined=include_quarantined))
 
 
@@ -726,7 +741,7 @@ def pilot3_guidance(symbol: str, metric: str | None = None, period: str | None =
 def pilot3_obs(symbol: str, measure: str | None = None, terms: str | None = None, period: str | None = None,
                record_type: str | None = None, status: str | None = None, as_of: str | None = None,
                limit: int = 20) -> dict[str, Any]:
-    return _safe(lambda: _p3.obs(symbol, measure=measure, terms=terms, period=period, record_type=record_type,
+    return _safe_one(lambda: _p3.obs(symbol, measure=measure, terms=terms, period=period, record_type=record_type,
                                 status=status, as_of=as_of, limit=limit))
 
 
@@ -739,7 +754,7 @@ def pilot3_obs(symbol: str, measure: str | None = None, terms: str | None = None
 )
 def pilot3_events(symbol: str, kind: str | None = None, as_of: str | None = None,
                   limit: int = 50) -> dict[str, Any]:
-    return _safe(lambda: _p3.events(symbol, kind=kind, as_of=as_of, limit=limit))
+    return _safe_one(lambda: _p3.events(symbol, kind=kind, as_of=as_of, limit=limit))
 
 
 @server.tool(
@@ -756,7 +771,7 @@ def pilot3_events(symbol: str, kind: str | None = None, as_of: str | None = None
 def pilot3_docs(symbol: str, doc_type: str | None = None, date_from: str | None = None,
                 date_to: str | None = None, as_of: str | None = None, limit: int = 20,
                 offset: int = 0, documents: str | None = None) -> dict[str, Any]:
-    return _safe(lambda: _p3.docs(symbol, doc_type=doc_type, date_from=date_from, date_to=date_to,
+    return _safe_one(lambda: _p3.docs(symbol, doc_type=doc_type, date_from=date_from, date_to=date_to,
                                   as_of=as_of, limit=limit, offset=offset, documents=documents))
 
 
@@ -781,7 +796,7 @@ def pilot3_docs(symbol: str, doc_type: str | None = None, date_from: str | None 
 def pilot3_topic(symbol: str, topic: str, as_of: str | None = None, limit: int = 25,
                  date_from: str | None = None, date_to: str | None = None, offset: int = 0,
                  documents: str | None = None) -> dict[str, Any]:
-    return _safe(lambda: _p3.topic(symbol, topic, as_of=as_of, limit=limit, date_from=date_from, date_to=date_to,
+    return _safe_one(lambda: _p3.topic(symbol, topic, as_of=as_of, limit=limit, date_from=date_from, date_to=date_to,
                                    offset=offset, documents=documents))
 
 
@@ -805,7 +820,7 @@ def pilot3_search(symbol: str, query: str, as_of: str | None = None, limit: int 
                   doc_type: str | None = None, period: str | None = None,
                   date_from: str | None = None, date_to: str | None = None,
                   offset: int = 0, documents: str | None = None) -> dict[str, Any]:
-    return _safe(lambda: _p3.search(symbol, query, as_of=as_of, limit=limit, doc_type=doc_type, period=period,
+    return _safe_one(lambda: _p3.search(symbol, query, as_of=as_of, limit=limit, doc_type=doc_type, period=period,
                                     date_from=date_from, date_to=date_to, offset=offset, documents=documents))
 
 
@@ -826,7 +841,7 @@ def pilot3_semantic(symbol: str, query: str, as_of: str | None = None, limit: in
                     chars: int = 1500, offset: int = 0,
                     documents: str | None = None) -> dict[str, Any]:
     import lookups_semantic as _sem
-    return _safe(lambda: _sem.semantic(symbol, query, as_of=as_of, limit=limit, doc_type=doc_type,
+    return _safe_one(lambda: _sem.semantic(symbol, query, as_of=as_of, limit=limit, doc_type=doc_type,
                                        date_from=date_from, date_to=date_to, chars=chars, offset=offset,
                                        documents=documents))
 
@@ -859,7 +874,7 @@ def pilot3_semantic(symbol: str, query: str, as_of: str | None = None, limit: in
 def pilot3_tech(symbol: str, kind: str, as_of: str | None = None, start: str | None = None,
                 end: str | None = None, sessions: int = 5, threshold: float | None = None,
                 window: int | None = None, doc_type: str = "results", limit: int = 10) -> dict[str, Any]:
-    return _safe(lambda: _tech.tech(symbol, kind, as_of=as_of, start=start, end=end, sessions=sessions,
+    return _safe_one(lambda: _tech.tech(symbol, kind, as_of=as_of, start=start, end=end, sessions=sessions,
                                     threshold=threshold, window=window, doc_type=doc_type, limit=limit))
 
 
@@ -882,7 +897,7 @@ def pilot3_tech(symbol: str, kind: str, as_of: str | None = None, start: str | N
 )
 def pilot3_ratings(symbol: str, as_of: str | None = None, agency: str | None = None,
                    section: str | None = None, limit: int = 20) -> dict[str, Any]:
-    return _safe(lambda: _ratings.ratings(symbol, as_of=as_of, agency=agency, section=section, limit=limit))
+    return _safe_one(lambda: _ratings.ratings(symbol, as_of=as_of, agency=agency, section=section, limit=limit))
 
 
 if not _NO_PILOT3_SQL:
@@ -902,8 +917,8 @@ if not _NO_PILOT3_SQL:
         "'<day>')), or call pilot3_fin -- the same election, so plain SQL gets the same number. The raw quarter "
         "tables hold every filing's printing of a line, so summing them counts a restatement and its original twice. "
         "Every fact table has symbol and known_at: pass as_of='<day>' for any dated question -- every table with "
-        "known_at, and doc_page through its document, then shows only rows known by that day (doc_page_fts hits must "
-        "be joined to doc_page). "
+        "known_at, and doc_page through its document, then shows only rows known by that day. "
+        "Use pilot3_search for dated full-text searches. "
         "Text cells are cut at max_chars (default 400, hard cap 8000): pass max_chars=8000 when the answer needs "
         "long page text, a whole paragraph or a full quote."
     ),
@@ -911,7 +926,7 @@ if not _NO_PILOT3_SQL:
     )
     def pilot3_sql(query: str, limit: int = 100, max_chars: int = 400, as_of: str | None = None,
                    store: str | None = None, symbol: str | None = None) -> dict[str, Any]:
-        return _safe(lambda: _p3.sql(query, limit=limit, max_chars=max_chars, as_of=as_of,
+        return _safe_one(lambda: _p3.sql(query, limit=limit, max_chars=max_chars, as_of=as_of,
                                      store=store, symbol=symbol))
 # --- end lookups: pilot3 ---
 
@@ -963,7 +978,7 @@ import calc_catalog as _catalog  # noqa: E402
     annotations=_RO,
 )
 def pilot3_calc_catalog(name: str, inputs: dict[str, Any] | None = None) -> dict[str, Any]:
-    return _safe(lambda: _catalog.run({"name": name, "inputs": inputs or {}}))
+    return _safe_one(lambda: _catalog.run({"name": name, "inputs": inputs or {}}))
 
 
 # --- project context (T-125: rulings and live state are served on demand, not pasted into prompts) ---
@@ -976,7 +991,7 @@ def _project() -> Any:
 @server.tool(
     name="project_rules",
     description=(
-        "Shivam's binding rulings for this project; call before deciding scope, briefing a worker "
+        "Owner's binding rulings for this project; call before deciding scope, briefing a worker "
         "or reporting. No topic returns the section index (name and the first 120 characters of "
         "every bullet); a topic returns, whole, every bullet that contains all of its words (3+ "
         "characters, case-insensitive) with its section; a miss returns that index and found=false."
@@ -1003,6 +1018,10 @@ def project_state() -> dict[str, Any]:
 def _warm_data() -> None:
     # 2026-10-24: warming before server.run delayed the initialize reply past the client's version probe (6.5 s
     # cold start); warm in the background so the handshake is answered at once. Tools still lazy-open on first use.
+    # 2026-12-24: opening every database at start cost ~500 MB private in each agent session, and 18 of 20 worker
+    # sessions never asked the data tools anything. Opt-in now: REALITY_DATA_WARM=1. Tools open on first use.
+    if os.environ.get("REALITY_DATA_WARM") != "1":
+        return
     def run() -> None:
         try:
             core.warm()

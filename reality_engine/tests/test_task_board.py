@@ -141,11 +141,11 @@ def test_done_moves_the_row_with_head_hash(tmp_path):
     assert task_board.lint_problems(tmp_path) == []
 
 
-def test_accept_shivam_closes_only_with_the_flag(tmp_path):
-    _board(tmp_path, {"Data": [_row(accept="Shivam")]})
-    with pytest.raises(task_board.BoardError, match="--shivam"):
+def test_accept_owner_closes_only_with_the_flag(tmp_path):
+    _board(tmp_path, {"Data": [_row(accept="Owner")]})
+    with pytest.raises(task_board.BoardError, match="--owner"):
         task_board.done("T-001", root=tmp_path)
-    task_board.done("T-001", shivam=True, root=tmp_path)
+    task_board.done("T-001", owner=True, root=tmp_path)
     assert task_board.load_rows(tmp_path)[0] == []
 
 
@@ -184,7 +184,7 @@ def test_add_refuses_an_accept_that_cannot_run(tmp_path):
                        accept="python -m pytest reality_engine/tests/test_missing.py -q",
                        root=tmp_path)
     assert task_board.add(section="Data", title="x", why=WHY, close_when=CLOSE_WHEN,
-                          accept="Shivam: Shivam reads the report", root=tmp_path) == "T-001"
+                          accept="Owner: Owner reads the report", root=tmp_path) == "T-001"
     named = tmp_path / "reality_engine" / "tests" / "test_ok.py"
     named.parent.mkdir(parents=True)
     named.write_text("", encoding="utf-8")
@@ -262,7 +262,7 @@ def test_card_is_at_most_600_characters_with_200_rows(tmp_path):
     rows["Workspace"] = [_row(f"T-{n:03d}", "DOING Wolf", title=titles[n], opened="2026-10-01")
                          for n in range(1, 31)]
     rows["Data"] = [_row(f"T-{n:03d}", title=titles[n - 1], opened="2026-10-01") for n in range(31, 171)]
-    rows["Bank"] = [_row(f"T-{n:03d}", "WAITING Shivam", title=titles[n - 1], opened="2026-10-01")
+    rows["Bank"] = [_row(f"T-{n:03d}", "WAITING Owner", title=titles[n - 1], opened="2026-10-01")
                     for n in range(171, 201)]
     _board(tmp_path, rows)
     text = task_board.card(tmp_path)
@@ -343,8 +343,8 @@ def test_advisory_lint_never_blocks_a_commit():
 def test_closed_rows_cannot_be_changed_and_owner_clears(tmp_path):
     """Review fix: a DONE/DROPPED row is not an open row; leaving DOING clears the owner."""
     from reality_engine.scripts import task_board as tb
-    rows = [tb.parse_row("- T-900 | DROPPED gone | P2 | old | accept: Shivam | from: x | opened 2026-11-01"),
-            tb.parse_row("- T-901 | DOING Eagle | P2 | live | accept: Shivam | from: x | opened 2026-11-01")]
+    rows = [tb.parse_row("- T-900 | DROPPED gone | P2 | old | accept: Owner | from: x | opened 2026-11-01"),
+            tb.parse_row("- T-901 | DOING Eagle | P2 | live | accept: Owner | from: x | opened 2026-11-01")]
     import pytest
     with pytest.raises(tb.BoardError):
         tb._find(rows, "T-900")

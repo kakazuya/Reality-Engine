@@ -68,7 +68,7 @@ def _jsonl_path(root): return _path(root, JSONL_RELATIVE)
 def _looks_like_rule(title): return bool(RULE_TITLE.search(title or ""))
 def _valid_accept(accept, root):
     a=(accept or "").strip(); low=a.lower()
-    if low.startswith("shivam"): return True
+    if low.startswith("owner"): return True
     if not a: return False
     if not any(tok in low for tok in ("python","pytest","npm","cargo","go ","make","sh ","bash")): return False
     for token in a.split():
@@ -256,10 +256,10 @@ def _git(root,*args):
         c=subprocess.run(["git","-C",str(root or ROOT),*args],capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=10)
     except (OSError,subprocess.SubprocessError): return ""
     return c.stdout if c.returncode==0 else ""
-def done(row_id,*,shivam=False,timeout=900.0,root=None):
+def done(row_id,*,owner=False,timeout=900.0,root=None):
     rows=_load_all(root); row=_find(rows,row_id)
-    if row.accept.strip().lower().startswith("shivam"):
-        if not shivam: raise BoardError(f"{row_id} closes only with 'done {row_id} --shivam'")
+    if row.accept.strip().lower().startswith("owner"):
+        if not owner: raise BoardError(f"{row_id} closes only with 'done {row_id} --owner'")
     else:
         try:
             result=subprocess.run(row.accept,shell=True,cwd=str(root or ROOT),capture_output=True,text=True,encoding="utf-8",errors="replace",timeout=timeout)
@@ -271,7 +271,7 @@ def done(row_id,*,shivam=False,timeout=900.0,root=None):
     with file_lock(root):
         rows=_load_all(root); row=_find(rows,row_id); old=row.status
         row.status="DONE"; row.tail=f"done {_head(root)} {_today()}"
-        row.history.append({"when":_today(),"who":"Shivam" if shivam else "accept","from":old,"to":"DONE","reason":"Shivam sign-off" if shivam else "accept passed"})
+        row.history.append({"when":_today(),"who":"Owner" if owner else "accept","from":old,"to":"DONE","reason":"Owner sign-off" if owner else "accept passed"})
         _save_all(root,rows)
     return row_id
 def close(row_id,*,merged=None,root=None):
@@ -303,8 +303,8 @@ def card(root=None):
         lines=[_clip(f"OPEN {len(live)}: {counts}",150)]
         doing=[row for row in live if row.word=="DOING"]
         if doing: lines.append(_clip("DOING: "+", ".join(f"{row.id} {row.title}" for row in doing),90))
-        waiting=[row for row in live if row.word=="WAITING" and row.resolved_owner.lower()=="shivam"]
-        if waiting: lines.append(_clip("WAITING Shivam: "+", ".join(row.id for row in waiting),90))
+        waiting=[row for row in live if row.word=="WAITING" and row.resolved_owner.lower()=="owner"]
+        if waiting: lines.append(_clip("WAITING Owner: "+", ".join(row.id for row in waiting),90))
     except BoardError as exc: return _clip(f"task card unavailable: {exc}",CARD_LIMIT)
     today=datetime.date.today(); stale=[]
     for row in live:
@@ -337,7 +337,7 @@ def _parser():
     addc.add_argument("--status",default="OPEN"); addc.add_argument("--owner",default="")
     addc.add_argument("--links",default="")
     setc=cmds.add_parser("set"); setc.add_argument("id"); setc.add_argument("status"); setc.add_argument("owner",nargs="?"); setc.add_argument("--reason",default=None)
-    donec=cmds.add_parser("done"); donec.add_argument("id"); donec.add_argument("--shivam",action="store_true"); donec.add_argument("--timeout",type=float,default=900.0)
+    donec=cmds.add_parser("done"); donec.add_argument("id"); donec.add_argument("--owner",action="store_true"); donec.add_argument("--timeout",type=float,default=900.0)
     closec=cmds.add_parser("close"); closec.add_argument("id"); closec.add_argument("--merged",required=True)
     dropc=cmds.add_parser("drop"); dropc.add_argument("id"); dropc.add_argument("reason")
     listc=cmds.add_parser("list"); listc.add_argument("--section",choices=SECTIONS); listc.add_argument("--status")
@@ -352,7 +352,7 @@ def main(argv=None):
             links=[x.strip() for x in (args.links or "").split(",") if x.strip()]
             print(add(section=args.section,title=args.title,accept=args.accept,why=args.why,close_when=args.close_when,source=args.source,priority=args.priority,status=args.status,owner=args.owner,links=links))
         elif args.command=="set": set_status(args.id,args.status,args.owner,reason=args.reason)
-        elif args.command=="done": done(args.id,shivam=args.shivam,timeout=args.timeout)
+        elif args.command=="done": done(args.id,owner=args.owner,timeout=args.timeout)
         elif args.command=="close": close(args.id,merged=args.merged)
         elif args.command=="drop": drop(args.id,args.reason)
         elif args.command=="list":

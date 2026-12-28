@@ -233,6 +233,62 @@ class TestSubstrateHygiene(_BaseCase):
             self.assertTrue(conn.execute(
                 "SELECT 1 FROM graph_nodes WHERE node_id = 'NODE_REAL_1'").fetchone())
 
+    def test_quarantines_mev_and_inverted_steel_wagon_ripples(self):
+        with self.mgr.session() as conn:
+            conn.execute(
+                "INSERT INTO macro_events (event_id, event_name, category, event_date, summary) "
+                "VALUES ('MEV_56','PHASE5_DEMO_MILESTONE','Policy','2024-01-01','demo')"
+            )
+            conn.execute(
+                "INSERT INTO macro_events (event_id, event_name, category, event_date, summary) "
+                "VALUES ('MEV_78','PIB Circular (static direct sample)','Policy','2025-02-01','sample')"
+            )
+            conn.execute(
+                "INSERT INTO macro_events (event_id, event_name, category, event_date, summary) "
+                "VALUES ('STEEL_SAFEGUARD_DUTY','12% Steel Safeguard Duty','Trade','2025-04-21','real')"
+            )
+            conn.execute(
+                "INSERT INTO macro_events (event_id, event_name, category, event_date, summary) "
+                "VALUES ('MEVX56','Literal underscore check','Trade','2025-04-21','real')"
+            )
+            conn.execute(
+                "INSERT INTO ripple_effects (ripple_id, event_id, order_level, target_type, "
+                "transmission_channel, raw_magnitude, probability) "
+                "VALUES (366, 'MEV_56', 1, 'Sector', 'target=Sector | policy_transmission', 5.0, 1.0)"
+            )
+            conn.execute(
+                "INSERT INTO ripple_effects (ripple_id, event_id, order_level, target_type, "
+                "transmission_channel, raw_magnitude, probability) "
+                "VALUES (355, 'MEV_78', 1, 'Sector', 'target=Railways | policy_transmission', -4.8, 1.0)"
+            )
+            conn.execute(
+                "INSERT INTO ripple_effects (ripple_id, event_id, order_level, target_type, "
+                "target_company_id, transmission_channel, raw_magnitude, probability) "
+                "VALUES (399, 'MEVX56', 1, 'Company', '1879', 'real_channel', 0.2, 0.8)"
+            )
+            conn.execute(
+                "INSERT INTO ripple_effects (ripple_id, event_id, order_level, target_type, "
+                "target_company_id, transmission_channel, raw_magnitude, probability) "
+                "VALUES (202, 'STEEL_SAFEGUARD_DUTY', 2, 'Company', '1929', "
+                "'target=TITAGARH | company_resolved:WagonMakers | wagon_demand_pull', 0.9, 0.8)"
+            )
+            conn.execute(
+                "INSERT INTO ripple_effects (ripple_id, event_id, order_level, target_type, "
+                "target_company_id, transmission_channel, raw_magnitude, probability) "
+                "VALUES (198, 'STEEL_SAFEGUARD_DUTY', 1, 'Company', '1879', "
+                "'target=TATASTEEL | safeguard_duty_protection', 0.12, 0.85)"
+            )
+            hygiene.apply(conn)
+            q_events = hygiene.quarantined_keys(conn, "macro_events")
+            q_ripples = hygiene.quarantined_keys(conn, "ripple_effects")
+        self.assertIn("MEV_56", q_events)
+        self.assertIn("MEV_78", q_events)
+        self.assertNotIn("STEEL_SAFEGUARD_DUTY", q_events)
+        self.assertNotIn("MEVX56", q_events)
+        self.assertTrue({"366", "355", "202"}.issubset(q_ripples))
+        self.assertNotIn("198", q_ripples)
+        self.assertNotIn("399", q_ripples)
+
     def test_apply_is_idempotent(self):
         with self.mgr.session() as conn:
             hygiene.apply(conn)

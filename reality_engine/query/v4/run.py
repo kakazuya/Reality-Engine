@@ -16,6 +16,7 @@ whose build owns the table.  Entity resolution reads the 60-name identity map
 (``tasks/pilot60/UNIVERSE.csv`` plus the held ``master_companies`` row per pilot ISIN)
 and nothing else.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -29,7 +30,9 @@ import time
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
+from reality_engine.db.dated_identity import windows as identity_windows
 from . import execute, render
+
 #: ``reality_engine.query.v4.decompose`` is shadowed by the function of the same name in
 #: the package ``__init__``, so import the names, never the module attribute.
 from .decompose import decompose_case, load_registry
@@ -39,34 +42,41 @@ DATA = Path(os.environ.get("REALITY_DATA_ROOT") or (REPO / "reality_engine" / "d
 V4_ROOT = Path(os.environ.get("REALITY_V4_PILOT") or (DATA / "pilot" / "v4"))
 #: the chunk store a narrative ask retrieves from (REALITY_CHUNKS_V3, the repo convention);
 #: absent -> a narrative part is a typed refusal, never an invented quote.
-CHUNKS = Path(os.environ.get("REALITY_CHUNKS_V3")
-              or (DATA / "pilot" / "pilot60" / "chunks_v3_pilot.db"))
+CHUNKS = Path(os.environ.get("REALITY_CHUNKS_V3") or (DATA / "pilot" / "pilot60" / "chunks_v3_pilot.db"))
 UNIVERSE_CSV = REPO / "tasks" / "pilot60" / "UNIVERSE.csv"
 
 #: A blank ``as_of`` defaults to this declared snapshot date and the answer says so.
 #: It is the store's latest complete market session: all 60 names carry a close on
-#: 2026-10-19; later dates hold one name only.  Shivam's review changes this line.
+#: 2026-10-19; later dates hold one name only.  Owner's review changes this line.
 DEFAULT_AS_OF = "2026-10-19"
 
 #: tables that live in v4.db (WP2b), not in the WP2a fact store.
-V4_TABLES = ("claim", "own_estimate", "own_estimate_band", "own_estimate_band_prev", "edge",
-             "hypothesis", "attention", "reaction_lag")
+V4_TABLES = (
+    "claim",
+    "own_estimate",
+    "own_estimate_band",
+    "own_estimate_band_prev",
+    "edge",
+    "hypothesis",
+    "attention",
+    "reaction_lag",
+)
 OI_ATOM = "macro.oi"
 _V4_TABLE = re.compile(r"\b(?:from|join)\s+(?:%s)\b" % "|".join(V4_TABLES), re.I)
 #: tables of the printed market panel in ``equity_intelligence.db``: the traded close and
 #: the delivered quantity per exchange.  The fact view's price.close is the build's
 #: adjusted series and its BSE delivery rows cover a handful of names, so a close level and
 #: a per-exchange delivered quantity are read from the panel (read-only) and say so.
-MARKET_TABLES = ("daily_price_delivery", "mkt_bse_eq_daily", "mkt_bse_delivery_daily")
+#: ``mkt_nse_full_daily`` is the table the daily runner feeds (the old ``daily_price_delivery``
+#: stopped on 23 Oct 2026); ``symbol_isin_history`` resolves its NSE symbol to the ISIN.
+MARKET_TABLES = ("mkt_nse_full_daily", "symbol_isin_history", "mkt_bse_eq_daily", "mkt_bse_delivery_daily")
 _MARKET_TABLE = re.compile(r"\b(?:from|join)\s+(?:%s)\b" % "|".join(MARKET_TABLES), re.I)
 #: the narrative side: a passage query reads the chunk store, not the fact store.
 _CHUNK_TABLE = re.compile(r"\b(?:from|join)\s+chunk\b", re.I)
 #: one-value operators read one entity; these read a set.
-CROSS_ENTITY = {"rank", "screen", "compare", "join_entity_set", "count", "exists",
-                "list_distinct", "aggregate", "walk"}
+CROSS_ENTITY = {"rank", "screen", "compare", "join_entity_set", "count", "exists", "list_distinct", "aggregate", "walk"}
 #: legal-form words a question drops from a company name ("Grasim Industries Limited").
-_LEGAL = {"limited", "ltd", "private", "pvt", "company", "co", "corporation", "corp",
-          "the", "and"}
+_LEGAL = {"limited", "ltd", "private", "pvt", "company", "co", "corporation", "corp", "the", "and"}
 _WS = re.compile(r"\s+")
 
 
@@ -77,8 +87,7 @@ def _uri(path: Path) -> str:
 class Stores:
     """The executor's one connection, routed to the read-only build that owns each table."""
 
-    def __init__(self, root: Path | None = None, market: Path | None = None,
-                 chunks: Path | None = None):
+    def __init__(self, root: Path | None = None, market: Path | None = None, chunks: Path | None = None):
         root = Path(root or V4_ROOT)
         self.fact = sqlite3.connect(_uri(root / "fact_v4_pilot.db"), uri=True)
         self.v4 = sqlite3.connect(_uri(root / "v4.db"), uri=True)
@@ -87,8 +96,7 @@ class Stores:
         self.oi = sqlite3.connect(_uri(oi_path), uri=True) if oi_path.is_file() else None
         #: the narrative store: one `chunk` table, read only by a passage part.
         chunks_path = Path(chunks) if chunks is not None else CHUNKS
-        self.chunks = (sqlite3.connect(_uri(chunks_path), uri=True)
-                       if chunks_path.is_file() else None)
+        self.chunks = sqlite3.connect(_uri(chunks_path), uri=True) if chunks_path.is_file() else None
         #: the printed market panel is a live store, so it opens mode=ro through connect_ro
         #: (never immutable: it is not a snapshot).
         self.market = None
@@ -186,8 +194,7 @@ def universe_isins(path: Path | None = None) -> set[str]:
     return out
 
 
-def identities(symbols: Mapping[str, str] | None = None,
-               path: Path | None = None) -> dict[str, str]:
+def identities(symbols: Mapping[str, str] | None = None, path: Path | None = None) -> dict[str, str]:
     """``name -> ISIN`` for the pilot names: the held master row of every pilot ISIN.
 
     ``master_companies`` is the identity map the instance questions were renamed from
@@ -207,7 +214,8 @@ def identities(symbols: Mapping[str, str] | None = None,
         rows = con.execute(
             "SELECT isin, nse_symbol, bse_code, company_name FROM master_companies "
             + (f"WHERE isin IN ({marks})" if marks else ""),
-            tuple(pilot)).fetchall()
+            tuple(pilot),
+        ).fetchall()
         con.close()
     except Exception:  # noqa: BLE001 - a missing master only costs name resolution
         return out
@@ -224,20 +232,21 @@ _LEGAL_WORDS = _LEGAL
 class Resolver:
     """Symbol / name / ISIN -> one pilot ISIN, or ``(None, why)``.
 
-    ponytail: the pilot identity map is a static snapshot (current ``master_companies``
-    names), not ``symbol_isin_history``.  The 60 names do not rename inside the pilot
-    window; add the PIT symbol window when the run leaves the pilot.
+    The pilot list defines coverage. Only exact exchange history can assign a ticker.
     """
 
-    def __init__(self, symbols: Mapping[str, str] | None = None,
-                 names: Mapping[str, str] | None = None,
-                 isins: Iterable[str] | None = None):
+    def __init__(
+        self,
+        symbols: Mapping[str, str] | None = None,
+        names: Mapping[str, str] | None = None,
+        isins: Iterable[str] | None = None,
+    ):
         self.symbols = {str(key).upper(): value for key, value in (symbols or {}).items()}
         self.names: dict[str, str] = {}
         for key, isin in (names or {}).items():
             cleaned = _clean(key)
             if cleaned.isdigit():
-                self.symbols.setdefault(cleaned, isin)      # a BSE code names one ISIN
+                self.symbols.setdefault(cleaned, isin)  # a BSE code names one ISIN
                 continue
             if len(cleaned.split()) >= 2:
                 self.names[cleaned.lower()] = isin
@@ -249,8 +258,8 @@ class Resolver:
         if self.names:
             ordered = sorted(self.names, key=len, reverse=True)
             self._pattern = re.compile(
-                r"(?<![A-Za-z0-9])(?:%s)(?![A-Za-z0-9])"
-                % "|".join(re.escape(name) for name in ordered), re.I)
+                r"(?<![A-Za-z0-9])(?:%s)(?![A-Za-z0-9])" % "|".join(re.escape(name) for name in ordered), re.I
+            )
 
     def by_text(self, text: str) -> list[str]:
         """Every pilot ISIN the text names, longest name first, in text order."""
@@ -266,44 +275,48 @@ class Resolver:
                 found.append(isin)
         return found
 
-    def from_case(self, case: Mapping[str, Any]) -> tuple[str, list[str], str] | None:
-        """The case record's own entity, when it names one of the pilot ISINs.
+    def _ticker(self, key, stores, day, how, expected=None):
+        try:
+            hits = identity_windows(lambda sql, args: execute.db_rows(stores, sql, args) or [],
+                                    key, day)
+        except (TypeError, ValueError):
+            hits = []
+        isin = hits[0]["isin"] if hits else None
+        if isin not in self.isins or (expected and expected != isin):
+            return None, [], f"no unique pilot ISIN for {key} on {day}"
+        return isin, [isin], how
 
-        Every instance row carries ``entities`` — the company the question was
-        instantiated for.  A handful of instance texts still name the pre-substitution
-        company, so the record is the authority and the text is the fallback.
-        """
+    def from_case(self, case: Mapping[str, Any], stores=None, as_of=None) -> tuple[str | None, list[str], str] | None:
         for entity in case.get("entities") or []:
             if not isinstance(entity, dict):
                 continue
             isin = str(entity.get("isin") or "").strip().upper()
+            key = str(entity.get("symbol") or entity.get("nse_symbol") or entity.get("bse_code") or "").strip()
+            if key:
+                return self._ticker(key, stores, as_of or case.get("as_of"), "case-isin" if isin else "case-symbol", isin)
             if isin in self.isins:
                 return isin, [isin], "case-isin"
-            key = re.sub(r"[^A-Z0-9&]", "", str(entity.get("symbol") or "").upper())
-            if key in self.symbols:
-                return self.symbols[key], [self.symbols[key]], "case-symbol"
         return None
 
-    def resolve(self, ask: Any) -> tuple[str | None, list[str], str]:
+    def resolve(self, ask: Any, stores=None) -> tuple[str | None, list[str], str]:
         entity = ask.entities[0] if getattr(ask, "entities", None) else None
-        if entity is not None and entity.isin:
-            return entity.isin, [entity.isin], "isin"
         text = (getattr(entity, "symbol", None) or "").strip() if entity else ""
-        if text:
-            key = re.sub(r"[^A-Z0-9&]", "", text.upper())
-            if key in self.symbols:
-                return self.symbols[key], [self.symbols[key]], "symbol"
-            if len(key) >= 4:
-                stems = [symbol for symbol in self.symbols if symbol.startswith(key)]
-                if len(stems) == 1:
-                    isin = self.symbols[stems[0]]
-                    return isin, [isin], "symbol-prefix"
+        if entity is not None and entity.isin and not text:
+            return entity.isin, [entity.isin], "isin"
+        if text and (text.upper() in self.symbols or text.isdigit()
+                     or getattr(entity, "how", "") in ("symbol", "bse_code")):
+            return self._ticker(text, stores, getattr(ask, "as_of", None), "symbol", entity.isin)
         found = self.by_text(getattr(ask, "question", "") or "")
         if found:
             return found[0], found, "name"
+        if text and " " not in text:
+            return self._ticker(text, stores, getattr(ask, "as_of", None), "symbol")
         if text:
-            return None, [], (f"{text!r} is not one of the {len(self.symbols)} pilot "
-                              f"identities (symbol / BSE code / name)")
+            return (
+                None,
+                [],
+                (f"{text!r} is not one of the {len(self.symbols)} pilot identities (symbol / BSE code / name)"),
+            )
         return None, [], (f"no pilot company named ({getattr(entity, 'how', 'no entity')})")
 
 
@@ -346,17 +359,27 @@ def _unresolved(part: Any, index: int, why: str, as_of: str) -> "execute.Result"
     so instead.
     """
     return execute.Result(
-        part_index=index, atom=part.atom, formula=part.formula, dims=dict(part.dims),
-        operator=part.operator, shape=part.shape, answer_type="not_in_data",
+        part_index=index,
+        atom=part.atom,
+        formula=part.formula,
+        dims=dict(part.dims),
+        operator=part.operator,
+        shape=part.shape,
+        answer_type="not_in_data",
         nid_reason=f"entity not resolved: {why}",
         tried=[{"store": "identity", "query": why, "rows_after_pit": 0, "at": as_of}],
         to_close="resolve the named company against the 60-name pilot identity map "
-                 "(ISIN / symbol / held master name) and re-run")
+        "(ISIN / symbol / held master name) and re-run",
+    )
 
 
-def run_case(case: Mapping[str, Any], stores: Stores | None = None,
-             resolver: Resolver | None = None, registry: Any = None,
-             decon: Any = None) -> dict[str, Any]:
+def run_case(
+    case: Mapping[str, Any],
+    stores: Stores | None = None,
+    resolver: Resolver | None = None,
+    registry: Any = None,
+    decon: Any = None,
+) -> dict[str, Any]:
     """One master-bank case -> the typed Ask, one Result per part, and the answer text."""
     started = time.perf_counter()
     ask = decompose_case(dict(case), decon or load_registry())
@@ -365,35 +388,48 @@ def run_case(case: Mapping[str, Any], stores: Stores | None = None,
         ask.as_of = DEFAULT_AS_OF
         assumed = f"as_of was blank; assumed the declared snapshot date {DEFAULT_AS_OF}"
     resolver = resolver or Resolver(universe(), identities(), universe_isins())
-    by_case = resolver.from_case(case)
-    isin, found, how = by_case if by_case else resolver.resolve(ask)
-    named = bool(ask.entities) and _looks_like_company(ask.entities[0])
+    by_case = resolver.from_case(case, stores, ask.as_of)
+    isin, found, how = by_case if by_case else resolver.resolve(ask, stores)
+    named = (bool(ask.entities) and _looks_like_company(ask.entities[0])) or how.startswith("no unique pilot")
     if isin is None:
         # The case record names the company even when the question text does not
         # ("P/B now vs stored"): when that company is outside the pilot, the parts
         # would otherwise read whichever entity's rows sorted last.
-        stated = next((item for item in (case.get("entities") or [])
-                       if isinstance(item, Mapping)
-                       and (item.get("isin") or item.get("symbol"))), None)
-        if stated is not None:
+        stated = next(
+            (
+                item
+                for item in (case.get("entities") or [])
+                if isinstance(item, Mapping) and (item.get("isin") or item.get("symbol"))
+            ),
+            None,
+        )
+        if stated is not None and not by_case:
             named = True
-            how = (f"the case names {stated.get('symbol') or stated.get('isin')}, "
-                   f"not one of the {len(resolver.isins)} pilot ISINs")
+            how = (
+                f"the case names {stated.get('symbol') or stated.get('isin')}, "
+                f"not one of the {len(resolver.isins)} pilot ISINs"
+            )
     windows = [window.to_dict() for window in ask.windows]
     results = []
     if named and isin is None:
-        results = [_unresolved(part, index, how, ask.as_of)
-                   for index, part in enumerate(ask.parts)]
+        results = [_unresolved(part, index, how, ask.as_of) for index, part in enumerate(ask.parts)]
     else:
         for index, part in enumerate(ask.parts):
             cross = part.operator in CROSS_ENTITY
-            results.append(execute.execute(
-                part, ask.as_of, stores, windows=windows,
-                entity=None if cross else isin, entities=found if cross else None,
-                registry=registry if registry is not None else execute_registry(),
-                part_index=index, question=ask.question))
-    text = render.render_run(results, question=ask.question, as_of=ask.as_of,
-                             assumption=assumed or None)
+            results.append(
+                execute.execute(
+                    part,
+                    ask.as_of,
+                    stores,
+                    windows=windows,
+                    entity=None if cross else isin,
+                    entities=found if cross else None,
+                    registry=registry if registry is not None else execute_registry(),
+                    part_index=index,
+                    question=ask.question,
+                )
+            )
+    text = render.render_run(results, question=ask.question, as_of=ask.as_of, assumption=assumed or None)
     row = {
         "mid": str(case.get("mid") or ""),
         "question": ask.question,
@@ -411,8 +447,18 @@ def run_case(case: Mapping[str, Any], stores: Stores | None = None,
         "residues": ask.residues,
         "nid_reasons": ask.nid_reasons,
     }
-    for key in ("bucket", "sector", "kind", "family", "entity_level", "parent_mid",
-                "source_bank", "regression", "template", "period"):
+    for key in (
+        "bucket",
+        "sector",
+        "kind",
+        "family",
+        "entity_level",
+        "parent_mid",
+        "source_bank",
+        "regression",
+        "template",
+        "period",
+    ):
         if case.get(key) is not None:
             row[key] = case.get(key)
     return row
@@ -428,8 +474,10 @@ def main(argv: list[str] | None = None) -> int:
 
     case: dict[str, Any] = {"question": args.question or "", "as_of": args.as_of}
     if args.mid:
-        for name in (REPO / "tasks" / "master_bank" / "MASTER_BANK.jsonl",
-                     REPO / "tasks" / "pilot60" / "INSTANCES.jsonl"):
+        for name in (
+            REPO / "tasks" / "master_bank" / "MASTER_BANK.jsonl",
+            REPO / "tasks" / "pilot60" / "INSTANCES.jsonl",
+        ):
             if not name.exists():
                 continue
             for line in name.read_text(encoding="utf-8").splitlines():

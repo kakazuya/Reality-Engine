@@ -1,4 +1,4 @@
-"""Validation of concall_facts.db against its sources (2026-10-18, Shivam: test labels / PIT / metadata on a sample
+"""Validation of concall_facts.db against its sources (2026-10-18, Owner: test labels / PIT / metadata on a sample
 before reading all 2026 transcripts). Read-only. Prints each check with counts and failing examples.
 
     python -m reality_engine.scripts.concall_deepseek_check [--since-run 2026-10-18T22:00]

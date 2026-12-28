@@ -433,7 +433,7 @@ def _find_snapshot() -> Path | None:
     env = os.environ.get("T275_SNAPSHOT")
     cands = [Path(env)] if env else []
     cands += [
-        Path("C:/Users/warri/Downloads/Info_Diffusion_Model/reality_engine/data/snapshots/truth_2026-12-08.duckdb"),
+        Path("C:/Users/user1/Downloads/Info_Diffusion_Model/reality_engine/data/snapshots/truth_2026-12-08.duckdb"),
         Path(__file__).resolve().parents[1] / "data" / "snapshots" / "truth_2026-12-08.duckdb",
         Path("D:/RealityEngine/data/snapshots/truth_2026-12-08.duckdb"),
     ]

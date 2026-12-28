@@ -162,7 +162,7 @@ class CoreTests(unittest.TestCase):
         self.assertNotIn("business_model_profiles_demo",
                          {t["name"] for t in dbs["equity_intelligence"]["tables"]})
         indexes = {i["key"]: i for i in out["indexes"]}
-        # The vector indexes moved to Drive on 7 Nov 2026 (Shivam): an absent
+        # The vector indexes moved to Drive on 7 Nov 2026 (Owner): an absent
         # index is a valid state, so check coverage only when the files are here.
         nemotron = indexes["nemotron8b"]
         if nemotron["available"]:

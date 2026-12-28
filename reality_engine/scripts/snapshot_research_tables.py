@@ -39,7 +39,7 @@ from reality_engine.identity import CURRENT_ISIN_SQL, EQUITY_ISIN_RE
 
 DATA = Path(__file__).resolve().parents[1] / "data"
 ROOT = DATA.parents[1]
-# BSE announcements: analysis/ where it exists, else data/ (agavaibh holds only data/bse_announcements.db).
+# BSE announcements: analysis/ where it exists, else data/ (user5 holds only data/bse_announcements.db).
 ANN_DB = ROOT / "analysis" / "bse_announcements.db"
 if not ANN_DB.exists():
     ANN_DB = DATA / "bse_announcements.db"
@@ -51,6 +51,21 @@ SOURCES = {
     "cc": DATA / "concall_facts.db",
     "an": ANN_DB,
 }
+
+
+def sources_for(source_db: Path | None) -> dict:
+    """SOURCES, or the same stores laid out around another checkout's equity_intelligence.db."""
+    if source_db is None:
+        return SOURCES
+    data = Path(source_db).resolve().parent
+    out = {alias: data / path.name for alias, path in SOURCES.items()}
+    out["ei"] = Path(source_db).resolve()
+    analysis = data.parents[1] / "analysis" / SOURCES["an"].name
+    if analysis.is_file() or not out["an"].is_file():
+        out["an"] = analysis
+    return out
+
+
 # Concepts pivoted into results_key (raw XBRL names; the metric ontology is Phase C).
 KEY_CONCEPTS = ["RevenueFromOperations", "Income", "OtherIncome", "Expenses", "CostOfMaterialsConsumed",
                 "EmployeeBenefitExpense", "FinanceCosts", "DepreciationDepletionAndAmortisationExpense",
@@ -262,7 +277,7 @@ def add_ar_item_index(con, log=print):
         ON m.docid = f.fact_id
     (terms are lower-case, no stemming, no stop words; match_bm25 also works but scores every row.)
 
-    A speed index only: where the fts extension cannot load (Smart App Control, agavaibh, 8 Dec 2026) fact_id is
+    A speed index only: where the fts extension cannot load (Smart App Control, user5, 8 Dec 2026) fact_id is
     still added and the index is skipped with a log line; item searches then scan ar_facts. -> True when built."""
     t0 = time.time()
     con.execute("CREATE OR REPLACE TABLE ar_facts AS SELECT row_number() OVER () AS fact_id, * FROM ar_facts")
@@ -401,11 +416,11 @@ def _copy_table(con, sources, name, sql, order, log):
     return mode, before, count()
 
 
-def add_research_tables(con, log=print, only=None, native=None):
+def add_research_tables(con, log=print, only=None, native=None, source_db=None):
     out = con.execute("SELECT path FROM duckdb_databases() WHERE database_name = current_database()").fetchone()
     sources = SqliteSources(con, Path(out[0]).parent / "duckdb_tmp" if out and out[0] else None, log, native)
     try:
-        for alias, path in SOURCES.items():
+        for alias, path in sources_for(source_db).items():
             sources.attach(alias, path)
         return _add_research_tables(con, sources, log, only)
     finally:

@@ -39,7 +39,7 @@ DATA = os.path.join(ROOT, "reality_engine", "data")
 STORE = os.path.join(DATA, "results_notes.db")
 PDF_ROOT = r"D:\RealityEngine\raw\results_pdfs"
 URL = "https://www.bseindia.com/stockinfo/AnnPdfOpen.aspx?Pname={}"
-WINDOW_START = "2024-04-01"  # company data scope: FY2024-25 onward (Shivam, 2026-10-27)
+WINDOW_START = "2024-04-01"  # company data scope: FY2024-25 onward (Owner, 2026-10-27)
 RATE_PER_MIN = 76  # measured sustainable on BSE, 2026-10-27 probe (0 blocks)
 PARSER_VERSION = "notes-v2"  # bump when parsing changes; `reparse` redoes older rows from the stored PDFs
 
@@ -782,7 +782,7 @@ def gate(quarter: str) -> dict:
     return r
 
 
-RCLONE = r"C:\Users\warri\AppData\Local\Microsoft\WinGet\Links\rclone.exe"
+RCLONE = r"C:\Users\user1\AppData\Local\Microsoft\WinGet\Links\rclone.exe"
 DRIVE_ROOT = "gdrive:InfoDiffusion_archive/results_pdfs"
 
 

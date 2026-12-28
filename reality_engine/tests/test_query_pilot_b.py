@@ -76,6 +76,9 @@ def build_root(root: Path) -> None:
          (JOINED, "CCC", "500003", "Gamma Ltd", "Capital Goods", "Industrials", "LARGE", 1, 1)),
     ])
     con = sqlite3.connect(root / "equity_intelligence.db")
+    con.execute("CREATE TABLE symbol_isin_history(exchange, symbol, isin, first_date, last_date)")
+    con.execute("INSERT INTO symbol_isin_history SELECT 'NSE', nse_symbol, isin, '2019-01-01', '2026-12-31' "
+                "FROM master_companies")
     for day, close in (("2026-06-01", 100.0), ("2026-06-02", 101.0), ("2026-06-05", 102.0)):
         for isin, symbol in ((ISIN, "AAA"), (LEFT, "BBB"), (JOINED, "CCC")):
             con.execute("INSERT INTO daily_price_delivery(date,symbol,isin,close,high,"

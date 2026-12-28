@@ -1,6 +1,6 @@
 # T-118: which held facts move forward returns (6m / 12m / 24m)
 
-Study run 8 Nov 2026 by Wolf. Ticket T-118, accept Shivam. Objective (Shivam, 8 Nov): predict
+Study run 8 Nov 2026 by Wolf. Ticket T-118, accept Owner. Objective (Owner, 8 Nov): predict
 6-month to 2-year prices from the least reliable data, so this ranks which extractions are worth
 finishing and which to drop.
 

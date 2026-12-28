@@ -907,7 +907,7 @@ class WidenFilterTests(unittest.TestCase):
 
 
 class WidenTranscriptWordTests(unittest.TestCase):
-    """Shivam 2026-10-28: of the fresh widened rows, only a transcript word is fetched."""
+    """Owner 2026-10-28: of the fresh widened rows, only a transcript word is fetched."""
 
     def test_word_in_headline_or_attachment(self):
         self.assertTrue(cr.has_transcript_word("Transcript of the Earnings Call"))

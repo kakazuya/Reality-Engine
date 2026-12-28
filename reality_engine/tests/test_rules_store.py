@@ -27,7 +27,7 @@ DRAFT = ROOT / "docs/rulings/rules_draft.jsonl"
 CURATED = ROOT / "docs/rulings/rules.jsonl"
 GENERATED = ROOT / "docs/rulings/RULINGS_GENERATED.md"
 PROPOSED_RETIREMENTS = ROOT / "docs/rulings/proposed_retirements.md"
-NEEDS_SHIVAM = ROOT / "docs/rulings/NEEDS_SHIVAM.md"
+NEEDS_OWNER = ROOT / "docs/rulings/NEEDS_OWNER.md"
 
 REQUIRED_FIELDS = {
     "id", "rule", "verbatim", "why_incident", "date", "tags", "role", "scope",
@@ -227,7 +227,7 @@ def test_curated_store_has_128_rows_and_core_rows_are_live():
 def test_curated_no_live_draft_row_became_retired():
     draft_by_id = {r["id"]: r for r in load_draft()}
     for row in load_curated():
-        # Pass 3 (11 Dec): Shivam's own answers may retire a rule; nothing else may.
+        # Pass 3 (11 Dec): Owner's own answers may retire a rule; nothing else may.
         if draft_by_id[row["id"]]["status"] == "live" and row.get("pass3", {}).get("decision") != "retire":
             assert row["status"] != "retired", f"{row['id']} was live in the draft, now retired"
         if row.get("retire_proposed"):
@@ -302,7 +302,7 @@ def test_generated_view_within_8000_chars(tmp_path):
     assert out.read_text(encoding="utf-8") == text
 
 
-def test_proposed_retirements_and_needs_shivam_files_match_store():
+def test_proposed_retirements_and_needs_owner_files_match_store():
     rows = load_curated()
     proposed_ids = sorted(r["id"] for r in rows if r.get("retire_proposed"))
     table_ids = re.findall(
@@ -311,11 +311,11 @@ def test_proposed_retirements_and_needs_shivam_files_match_store():
     assert table_ids == proposed_ids
     for line in PROPOSED_RETIREMENTS.read_text(encoding="utf-8").splitlines():
         if re.match(r"^\| R-\d{4} \|", line):
-            assert line.endswith("|  |"), f"Shivam column must be empty: {line[:80]}"
+            assert line.endswith("|  |"), f"Owner column must be empty: {line[:80]}"
 
-    needs_ids = sorted(r["id"] for r in rows if "NEEDS_SHIVAM" in (r.get("why_incident") or ""))
+    needs_ids = sorted(r["id"] for r in rows if "NEEDS_OWNER" in (r.get("why_incident") or ""))
     found = re.findall(
-        r"^\d+\. \*\*\[(R-\d{4})\]\*\*", NEEDS_SHIVAM.read_text(encoding="utf-8"), flags=re.MULTILINE
+        r"^\d+\. \*\*\[(R-\d{4})\]\*\*", NEEDS_OWNER.read_text(encoding="utf-8"), flags=re.MULTILINE
     )
     assert found == needs_ids
 
@@ -334,7 +334,7 @@ def test_build_rules_store_synthetic_rebuild(tmp_path):
     ]
     batch2 = [
         make_decision("R-0003", "propose_retire",
-                      why_incident="NEEDS_SHIVAM: confirm retiring R-0003?"),
+                      why_incident="NEEDS_OWNER: confirm retiring R-0003?"),
     ]
     draft_path = write_jsonl(tmp_path / "draft.jsonl", draft_rows)
     batch1_path = write_jsonl(tmp_path / "batch1_out.jsonl", batch1)
@@ -359,7 +359,7 @@ def test_build_rules_store_synthetic_rebuild(tmp_path):
     assert by_id["R-0002"]["status"] == "merged" and by_id["R-0002"]["merged_into"] == "R-0001"
     assert by_id["R-0003"]["status"] == "live" and by_id["R-0003"]["retire_proposed"] is True
     assert len((out_dir / "RULINGS_GENERATED.md").read_text(encoding="utf-8")) <= 8000
-    assert "[R-0003]" in (out_dir / "NEEDS_SHIVAM.md").read_text(encoding="utf-8")
+    assert "[R-0003]" in (out_dir / "NEEDS_OWNER.md").read_text(encoding="utf-8")
     assert "Batch 2 notes" in (out_dir / "curation_2026-12-11_notes.md").read_text(encoding="utf-8")
 
     # A draft id missing from both batches fails loudly and writes nothing.

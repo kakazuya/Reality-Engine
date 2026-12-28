@@ -13,8 +13,11 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from reality_engine.db.publication import KNOWN_BY
+
 from reality_engine.query import compute
 
+from reality_engine.db.dated_identity import ISIN
 from . import envelope, fmt_num, in_period, isin_of
 from .facts import _t1_rows
 
@@ -67,23 +70,21 @@ def commodity_in(question: str) -> str | None:
     return None
 
 
-def _stock_duck(ctx: Any, isin: str | None, symbol: str | None, start: str,
+def _stock_duck(ctx: Any, isin: str, start: str,
                 end: str) -> list[dict[str, Any]]:
-    where, params = ("isin = ?", [isin]) if isin else ("upper(symbol) = upper(?)", [symbol])
     return ctx.duck_rows(
         "SELECT date, close, adj_close, high, adj_high, low, adj_low, volume, delivery_pct "
-        f"FROM px_daily WHERE {where} AND date >= ? AND date <= ? ORDER BY date",
-        [*params, start, end])
+        "FROM px_daily WHERE isin = ? AND date >= ? AND date <= ? ORDER BY date",
+        [isin, start, end])
 
 
-def _stock_sqlite(ctx: Any, isin: str | None, symbol: str | None, start: str,
+def _stock_sqlite(ctx: Any, isin: str, start: str,
                   end: str) -> list[dict[str, Any]]:
-    where, params = ("isin = ?", [isin]) if isin else ("upper(symbol) = upper(?)", [symbol])
     return ctx.rows(
         "equity_intelligence",
         "SELECT date, close, close AS adj_close, high, high AS adj_high, low, low AS adj_low, "
         "total_volume AS volume, delivery_pct FROM daily_price_delivery "
-        f"WHERE {where} AND date >= ? AND date <= ? ORDER BY date", [*params, start, end])
+        "WHERE isin = ? AND date >= ? AND date <= ? ORDER BY date", [isin, start, end])
 
 
 def _index_rows(ctx: Any, name: str, start: str, end: str) -> list[dict[str, Any]]:
@@ -123,7 +124,7 @@ def _commodity_pilot(ctx: Any, code: str, start: str, end: str,
             "market_state_b",
             "SELECT period_start AS date, value AS adj_close, value AS close, unit "
             "FROM series_observation WHERE series_code = ? AND kind = 'commodity' "
-            "AND period_start >= ? AND period_start <= ? AND known_at <= ? "
+            f"AND period_start >= ? AND period_start <= ? AND {KNOWN_BY} "
             "ORDER BY period_start",
             (series_code, start, end, as_of))
     except Exception:  # noqa: BLE001 - no pilot store is a degraded commodity path
@@ -349,18 +350,18 @@ def _valuation(ctx: Any, isin: str | None, as_of: str) -> dict[str, Any] | None:
         state = _t1_rows(
             ctx, "market_state",
             "SELECT date, close, mcap_cr, shares_out FROM company_state_daily "
-            "WHERE isin = ? AND date <= ? ORDER BY date DESC LIMIT 1", (isin, as_of))
+            f"WHERE isin = ? AND date <= ? AND {KNOWN_BY} ORDER BY date DESC LIMIT 1", (isin, as_of, as_of))
         eps = _t1_rows(
             ctx, "facts_pilot",
             "SELECT period_end, value FROM company_metric_series "
             "WHERE isin = ? AND metric_key = 'eps' AND unit = 'INR_PER_SHARE' "
-            "AND basis = 'consolidated' AND known_at <= ? "
+            f"AND basis = 'consolidated' AND {KNOWN_BY} "
             "ORDER BY period_end DESC, known_at DESC LIMIT 12", (isin, as_of))
         worth = _t1_rows(
             ctx, "facts_pilot",
             "SELECT period_end, value FROM company_metric_series "
             "WHERE isin = ? AND metric_key = 'net_worth' AND unit = 'INR_CRORE' "
-            "AND basis = 'consolidated' AND known_at <= ? "
+            f"AND basis = 'consolidated' AND {KNOWN_BY} "
             "ORDER BY period_end DESC, known_at DESC LIMIT 4", (isin, as_of))
     except Exception:  # noqa: BLE001 - the T1 build is optional in a plain data root
         return None
@@ -414,7 +415,7 @@ def _valuation_row(ctx: Any, slots: dict[str, Any], as_of: str,
     # so a follow-up "state the book-value date" still reads the valuation block.
     if not VALUATION_ASK.search((question or "").replace("-", " ")):
         return None
-    valuation = _valuation(ctx, slots.get("isin") or isin_of(slots, ctx, as_of), as_of)
+    valuation = _valuation(ctx, isin_of(slots, ctx, as_of), as_of)
     if not valuation:
         return None
     row = {"ref": str(slots.get("symbol") or slots.get("isin") or ""),
@@ -583,11 +584,10 @@ def _listing_study(ctx: Any, slots: dict[str, Any], as_of: str,
     """The listing date / first trade the ask names, from the security master."""
     if not LISTING_ASK.search(question or ""):
         return None
-    isin, symbol = slots.get("isin"), str(slots.get("symbol") or "")
-    if not isin and not symbol:
+    isin = isin_of(slots, ctx, as_of)
+    if not isin:
         return None
-    where, params = ("isin = ?", (isin,)) if isin else ("upper(nse_symbol) = upper(?)",
-                                                       (symbol,))
+    where, params = "isin = ?", (isin,)
     try:
         row = ctx.one(
             "equity_intelligence",
@@ -737,25 +737,26 @@ def plan(slots: dict[str, Any], as_of: str, ctx: Any) -> dict[str, Any]:
     # ("gold", "copper", "Nifty 50") is context, not the subject.  Reading the
     # commodity instead of the stock is the GOLD leak the entity gate caught.
     keys = [str(s) for s in (slots.get("symbols") or [])
-            if not str(s).startswith("IN")][:4]
-    if not keys and slots.get("isin"):
-        keys = [str(slots["isin"])]
-    if not keys and slots.get("symbol"):
-        keys = [str(slots["symbol"])]
+            if not ISIN.fullmatch(str(s))][:4]
+    if not keys and (slots.get("symbol") or slots.get("isin")):
+        keys = [str(slots.get("symbol") or slots["isin"])]
     try:
         if keys:
             for key in keys:
-                isin = key if key.startswith("IN") else (
-                    slots.get("isin") if len(keys) == 1 else isin_of({"symbol": key}, ctx, as_of))
-                symbol = None if key.startswith("IN") else key.upper()
+                symbol = None if ISIN.fullmatch(key) else key.upper()
+                target = {"symbol": symbol, "isin": slots.get("isin") if len(keys) == 1 else None}
+                isin = isin_of(target, ctx, end, start=start) if symbol else key
+                if not isin:
+                    return envelope("SERIES", why="no_doc", checked=CHECKED,
+                                    detail=f"No single proven ISIN for {key} over {start} to {end}")
                 rows: list[dict[str, Any]] = []
                 try:
-                    rows = _stock_duck(ctx, isin, symbol, start, end)
+                    rows = _stock_duck(ctx, isin, start, end)
                 except Exception as exc:  # noqa: BLE001 - missing snapshot is degraded
                     degraded.append(f"duckdb snapshot unavailable ({type(exc).__name__}); raw closes")
                 if not rows:
                     try:
-                        rows = _stock_sqlite(ctx, isin, symbol, start, end)
+                        rows = _stock_sqlite(ctx, isin, start, end)
                     except Exception:
                         rows = []
                 points = _points(rows)

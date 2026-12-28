@@ -1,7 +1,7 @@
 """Submit and monitor Colab jobs through the Drive job queue (W8).
 
 Any agent (Claude, OpenCode, Antigravity, laptop or PC) drives Colab with
-rclone only: after Shivam runs the one cell in colab/colab_runner.ipynb,
+rclone only: after Owner runs the one cell in colab/colab_runner.ipynb,
 ``submit`` drops a spec into jobs/inbox/, the runner in Colab picks it up,
 and ``status`` / ``logs`` read the runner heartbeat and per-job status
 back. No colab-mcp, no browser driving. See docs/COLAB.md

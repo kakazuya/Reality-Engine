@@ -104,7 +104,7 @@ Empty means "not in that source", never invented.
 
 ## Two readers + confidence (Addendum 1, step 8)
 
-Ember (free, OpenCode) is the main reader (Shivam ruling 10 Dec, round 3);
+Ember (free, OpenCode) is the main reader (Owner ruling 10 Dec, round 3);
 the Colab Qwen is only a later second reader on the same selected pages,
 never a gate. The split option stays for those later second reads.
 Both raw reads stay in `extracted_rows` (loader dedupe now keys on reader).
@@ -128,13 +128,13 @@ Loader: `--second-reader-dir DIR` with `--shards-dir` (Ember shards) writes
 
 ## Ember bulk path (T-313 r2, 10 Dec 2026)
 
-Code: `reality_engine/ingestion/ar_extract_ember.py`. Shivam 10 Dec: the
+Code: `reality_engine/ingestion/ar_extract_ember.py`. Owner 10 Dec: the
 Colab unit budget no longer caps page delivery — Colab (Qwen) reads what
 its units cover, free Muse Ember 1.1 reads the rest (free until 15 Dec).
 
 - **Assignment** (`build_assignment`, deterministic): worklist order with
   P0 first (stable sort by priority over `build_worklist` order); the
-  first `colab_docs` go to Colab, the rest to Ember. Shivam ruling
+  first `colab_docs` go to Colab, the rest to Ember. Owner ruling
   10 Dec (round 3): Ember is the main reader and Colab only a later
   second reader, never a gate — the W1 assignment is generated with
   `--colab-docs 0`, so **all 36,365 docs go to Ember** (P0 strategy
@@ -146,7 +146,7 @@ its units cover, free Muse Ember 1.1 reads the rest (free until 15 Dec).
 - **Runner** (`run_ember_extraction`): reads the selected pages of
   Ember-assigned docs through two lanes in rotation order **Go →
   Muse Code** (`LANES`; OpenCode Zen `opencode/...` is never used, not
-  even as a fallback — Shivam ruling 10 Dec 2026, main 9a7c5508; the r2
+  even as a fallback — Owner ruling 10 Dec 2026, main 9a7c5508; the r2
   Zen lane was removed in r3), rotating to the next lane only on a free-limit
   error (`FreeLimitError` / free-limit text detection); exhausting every
   lane on free limits is a retryable `model_error`, never terminal.

@@ -1,4 +1,4 @@
-"""Event study of "decisive information" triggers (Shivam, 9 Dec: the 2%-of-volume rule is a default;
+"""Event study of "decisive information" triggers (Owner, 9 Dec: the 2%-of-volume rule is a default;
 a decisive trigger may justify buying the whole position at once).
 
 For each trigger, each month-end signal date, the forward return of the triggered names from the NEXT

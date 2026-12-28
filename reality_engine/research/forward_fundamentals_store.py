@@ -1714,7 +1714,7 @@ def default_snapshot() -> Path:
         candidates.append(Path(os.environ["REALITY_DATA_ROOT"]) / "snapshots" / SNAPSHOT_NAME)
     candidates.append(Path("D:/RealityEngine/rebuild_2026-12") / SNAPSHOT_NAME)
     candidates.append(
-        Path("C:/Users/warri/Downloads/Info_Diffusion_Model/reality_engine/data/snapshots") / SNAPSHOT_NAME
+        Path("C:/Users/user1/Downloads/Info_Diffusion_Model/reality_engine/data/snapshots") / SNAPSHOT_NAME
     )
     for path in candidates:
         if path.exists():

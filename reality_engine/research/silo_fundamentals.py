@@ -618,7 +618,7 @@ def main() -> None:
     ap.add_argument("--silo", required=True, choices=[SILO_NAME])
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--snapshot", type=Path,
-                    default=Path("C:/Users/warri/Downloads/Info_Diffusion_Model/reality_engine/data/snapshots/truth_2026-12-08.duckdb"))
+                    default=Path("C:/Users/user1/Downloads/Info_Diffusion_Model/reality_engine/data/snapshots/truth_2026-12-08.duckdb"))
     ap.add_argument("--limit-entities", type=int, default=None, help="phase-1 slice: first N entities")
     a = ap.parse_args()
     print(build_silo(a.snapshot, a.out, limit_entities=a.limit_entities))

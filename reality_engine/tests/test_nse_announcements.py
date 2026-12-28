@@ -168,7 +168,7 @@ class NormalizeTests(unittest.TestCase):
 
 
 class BucketTests(unittest.TestCase):
-    """Shivam 2026-10-28: download only transcript/meet and material rows."""
+    """Owner 2026-10-28: download only transcript/meet and material rows."""
 
     @staticmethod
     def rec(desc, text=""):

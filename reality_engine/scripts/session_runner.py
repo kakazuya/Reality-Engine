@@ -16,11 +16,11 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-CLAUDE = r"C:\Users\warri\.local\bin\claude.exe"
-CONFIG_DIR = r"C:\Users\warri\.claude-neo"
+CLAUDE = r"C:\Users\user1\.local\bin\claude.exe"
+CONFIG_DIR = r"C:\Users\user1\.claude-neo"
 MODEL = "claude-haiku-5-5"
 EFFORT = "medium"
-CONTEXT_LIMIT = 95_000  # Shivam's limit is 100k; the process is killed before it.
+CONTEXT_LIMIT = 95_000  # Owner's limit is 100k; the process is killed before it.
 RUN_SECONDS = 30 * 60
 MAX_TURNS = 60
 LIMIT_SLEEP = 15 * 60
@@ -50,9 +50,9 @@ def child_env(extra: dict | None = None) -> dict:
     return env
 
 
-# One small JSON file per live headless session, read by the `claude-headless` mod (Shivam, 2 Nov:
+# One small JSON file per live headless session, read by the `claude-headless` mod (Owner, 2 Nov:
 # show which Claude CLI sub-sessions are running).  Shared by both accounts' config folders.
-HEARTBEAT_DIR = Path(os.environ.get("CLAUDE_HEADLESS_DIR") or r"C:\Users\warri\.claude\headless-sessions")
+HEARTBEAT_DIR = Path(os.environ.get("CLAUDE_HEADLESS_DIR") or r"C:\Users\user1\.claude\headless-sessions")
 
 
 class Heartbeat:
@@ -90,7 +90,7 @@ class Heartbeat:
 
 
 def hidden_console() -> dict:
-    """Popen arguments for a session nobody sees (Shivam, 2 Nov: no console pop-ups on this laptop).
+    """Popen arguments for a session nobody sees (Owner, 2 Nov: no console pop-ups on this laptop).
 
     ``CREATE_NO_WINDOW`` leaves the session with no console at all, so every Bash or Python tool
     call it makes opens a new, visible window.  A new console that starts hidden is inherited by
@@ -150,7 +150,7 @@ def _pages(arg: object) -> int | None:
     return 1 if text.isdigit() else None
 
 
-# Same CSV, row "anthropic/claude-sonnet-5.5" (in 2.0, out 10.0): the gap loop's tier 2 (Shivam, 2 Nov).
+# Same CSV, row "anthropic/claude-sonnet-5.5" (in 2.0, out 10.0): the gap loop's tier 2 (Owner, 2 Nov).
 PRICES_USD_PER_MTOK = {
     "claude-haiku-5-5": (HAIKU_IN_USD_PER_MTOK, HAIKU_OUT_USD_PER_MTOK),
     "claude-sonnet-5-5": (2.0, 10.0),
@@ -229,7 +229,7 @@ def run_session(
     )
     beat = Heartbeat(proc.pid, model, label, cwd, started, description)
     # The full stream-json of the session, every tool call and result, kept so the methods can be
-    # mined later (Shivam, 2 Nov: learn the queries and schema from what the sessions did).
+    # mined later (Owner, 2 Nov: learn the queries and schema from what the sessions did).
     keep = None
     if transcript is not None:
         try:

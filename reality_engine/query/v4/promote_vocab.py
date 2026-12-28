@@ -11,7 +11,7 @@ separate workspace store (``.tmp/v4_label_promotion.db``) and written to
     tasks/arch_v4/label_promotion_review.md      one row per surface, for approval
     tasks/arch_v4/label_promotion_proposal.json  new labels / aliases / buckets
 
-so Opus and Shivam decide.  Unlabelled surfaces stay searchable as ``other:<raw>``;
+so Opus and Owner decide.  Unlabelled surfaces stay searchable as ``other:<raw>``;
 nothing is deleted.
 
     python -m reality_engine.query.v4.promote_vocab --report-only
@@ -930,7 +930,7 @@ def write_reports(rows: list[dict], selected: list[dict], suggestions: dict[int,
         f"`{source_note}`. Model `{MODEL}` (free) on OpenCode Go, "
         f"`reasoning_effort=low`. **This file is a proposal: no label was applied.**",
         "",
-        "**Status:** for Opus and Shivam to approve. The mapper fix in "
+        "**Status:** for Opus and Owner to approve. The mapper fix in "
         "`build_vocab.py` is code (ratio topics + spelling merge); the promotions "
         "below are not. Unlabelled surfaces stay searchable as `other:<raw>`; "
         "nothing was deleted.",
@@ -1339,7 +1339,7 @@ def write_reports(rows: list[dict], selected: list[dict], suggestions: dict[int,
         "",
         f"- `{_rel(PROPOSAL)}` — new labels (with Beam definitions), aliases to "
         "existing labels, buckets, meaningless, unanswered. `applied: false`.",
-        "- Opus/Shivam: approve or reject each new label id and assign its parent "
+        "- Opus/Owner: approve or reject each new label id and assign its parent "
         "family; approve aliases; treat `bucket` as an extractor fix, not a vocabulary "
         "label; leave `meaningless` as `other:<raw>`.",
         "- To apply after approval (controller, outside this sandbox): rebuild the "

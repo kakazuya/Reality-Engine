@@ -194,7 +194,7 @@ class PluginTests(unittest.TestCase):
         self.assertEqual(server["type"], "stdio")
         self.assertEqual(
             server["command"],
-            "C:/Users/warri/AppData/Local/Programs/Python/Python314/python.exe",
+            "C:/Users/user1/AppData/Local/Programs/Python/Python314/python.exe",
         )
         self.assertEqual(server["args"], ["server/dsh_worker_mcp.py"])
         self.assertEqual(server["cwd"], ".")
@@ -332,7 +332,7 @@ class PluginTests(unittest.TestCase):
         self.assertEqual(ctx.exception.details["ticket"], "T-999")
 
     def test_beam_model_starts_in_peak_and_is_recorded(self):
-        # Shivam 10 Nov: Beam is the peak-hours worker, code work included.
+        # Owner 10 Nov: Beam is the peak-hours worker, code work included.
         real = (REPO / "reality_engine" / "scripts" / "go_session.py").read_text(encoding="utf-8")
         (self.root / "reality_engine" / "scripts" / "go_session.py").write_text(real, encoding="utf-8")
         from reality_engine.scripts.go_session import worker_session_id
@@ -415,7 +415,7 @@ class PluginTests(unittest.TestCase):
                 print(f"--- {name} ---")
                 print(path.read_text(encoding="utf-8", errors="replace") if path.exists() else "(missing)")
         record = json.loads(argv_path.read_text(encoding="utf-8"))
-        # The context pack is on by default (Shivam, 2026-10-30), so a default
+        # The context pack is on by default (Owner, 2026-10-30), so a default
         # start carries the pack header plus the standing instructions; none of
         # them is a question.
         self.assertEqual(job["context_pack"]["enabled"], True)
@@ -2096,7 +2096,7 @@ class PluginTests(unittest.TestCase):
         self.env["DSH_WORKER_MERGIRAF"] = "0"
         (self.root / "tasks").mkdir()
         (self.root / "tasks" / "TASKS.md").write_text(
-            "- T-001 | OPEN | P1 | fixture ticket | accept: Shivam | from: test | opened 2026-11-01\n",
+            "- T-001 | OPEN | P1 | fixture ticket | accept: Owner | from: test | opened 2026-11-01\n",
             encoding="utf-8",
         )
         self._commit_main("tasks/TASKS.md", (self.root / "tasks" / "TASKS.md").read_text(encoding="utf-8"),
@@ -2588,7 +2588,7 @@ class PluginTests(unittest.TestCase):
             "created_at": now, "workspace": "C:\\RE\\jobs\\" + job_id + "\\repo",
             "permission": "workspace-write", "model": "deepseek-v4.1-flash",
             "account": "1", "limits": {"hard_timeout_seconds": 1800},
-            "hp": {"host": "zen7s@192.168.1.42"}, "paths": paths,
+            "hp": {"host": "user3@192.0.2.1"}, "paths": paths,
         }
         status = {
             "schema": 1, "job_id": job_id, "host": "hp", "kind": "worker",
@@ -2600,7 +2600,7 @@ class PluginTests(unittest.TestCase):
             # one as owned by the test process so the HP cancel path stays offline.
             "supervisor_pid": os.getpid(),
             "hp": {"reachable": reachable, "last_seen": now, "checked_at": now,
-                   "last_error": None, "host_address": "zen7s@192.168.1.42",
+                   "last_error": None, "host_address": "user3@192.0.2.1",
                    "hard_timeout_seconds": 1800, "pid": 4242},
             "progress": {"summary": summary, "done": final},
             "warnings": [],

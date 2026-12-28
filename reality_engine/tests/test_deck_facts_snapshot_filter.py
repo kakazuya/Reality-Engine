@@ -11,3 +11,17 @@ def test_deck_facts_sql_excludes_failed_readers():
     sql = specs["deck_facts"]
     for prefix in srt.DECK_FACTS_EXCLUDED_MODELS:
         assert f"f.model NOT LIKE '{prefix}%'" in sql, prefix
+
+
+def test_alternate_checkout_announcement_sources(tmp_path):
+    data = tmp_path / "reality_engine" / "data"
+    data.mkdir(parents=True)
+    ei = data / "alternate.db"
+    local = data / "bse_announcements.db"
+    local.touch()
+    assert srt.sources_for(ei)["ei"] == ei.resolve()
+    assert srt.sources_for(ei)["an"] == local.resolve()
+    analysis = tmp_path / "analysis" / local.name
+    analysis.parent.mkdir()
+    analysis.touch()
+    assert srt.sources_for(ei)["an"] == analysis.resolve()

@@ -130,7 +130,7 @@ Meanwhile the *legacy* tables are rich: `daily_price_delivery` 2,712,383 rows, `
    alt-sentiment factor; `PROGRESS_MADE.md` documents 0.45/0.35/0.20 with smart-money; the code uses
    smart-money. `agent/` and `search/` are absent from the `PROGRESS_MADE.md` file tree (`pipeline/` is listed).
 4. **Environment is not reproducible.** No `.venv` and no lockfile. Tests only pass on the system
-   Python 3.14 at `C:\Users\warri\AppData\Local\Programs\Python\Python314\python.exe`; the managed
+   Python 3.14 at `C:\Users\user1\AppData\Local\Programs\Python\Python314\python.exe`; the managed
    3.13.12 interpreter fails all 7 test modules on import (no pandas/PIL/streamlit).
 5. **Uncommitted work.** 10 modified files (`cli.py`, `config.py`, `ui/dashboard.py`,
    `composite_screener.py`, `pruning_engine.py`, ingestion clients, pipeline runners) since `0d80b30`.

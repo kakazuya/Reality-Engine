@@ -1,6 +1,6 @@
-"""How much of each 5-hour window an account should spend to reach its weekly target by a deadline (Shivam 24 Nov).
+"""How much of each 5-hour window an account should spend to reach its weekly target by a deadline (Owner 24 Nov).
 
-Shivam's estimate: one full 5-hour window costs ~8-9% of the weekly quota.  The plan:
+Owner's estimate: one full 5-hour window costs ~8-9% of the weekly quota.  The plan:
 
     weekly_left   = target_pct - weekly_used                       (points of weekly quota still to spend)
     k             = weekly points per full 5-hour window            (measured from samples, else 8.5)
@@ -89,7 +89,7 @@ def learned_k(name: str, path: Path | None = None) -> tuple[float, str]:
             d_week += last["weekly"] - first["weekly"]
     if d_five >= 20 and d_week > 0:
         return 100 * d_week / d_five, f"measured over {d_five:.0f} five-hour points"
-    return DEFAULT_K, "Shivam's estimate (8-9%), not yet measured"
+    return DEFAULT_K, "Owner's estimate (8-9%), not yet measured"
 
 
 def plan(u: dict[str, Any], target_pct: float, deadline: dt.datetime, now: dt.datetime, k: float) -> dict[str, Any]:

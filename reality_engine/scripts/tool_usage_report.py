@@ -65,10 +65,10 @@ READ_ONLY = {LSP_NAV, LSP_DIAG, PY_WHOLE, PY_RANGED, READ_OTHER, SH_READ, SH_SEA
 SHELL_SERVABLE = {SH_READ, SH_SEARCH, SH_LIST}
 
 DEFAULT_ROOTS = {
-    "dsh": r"C:\Users\warri\Downloads\Info_Diffusion_Model\plugins\dsh-worker\runtime\jobs",
-    "claude": r"C:\Users\warri\.claude\projects",
-    "opencode": r"C:\Users\warri\.local\share\opencode",
-    "codex": r"C:\Users\warri\.codex\sessions",
+    "dsh": r"C:\Users\user1\Downloads\Info_Diffusion_Model\plugins\dsh-worker\runtime\jobs",
+    "claude": r"C:\Users\user1\.claude\projects",
+    "opencode": r"C:\Users\user1\.local\share\opencode",
+    "codex": r"C:\Users\user1\.codex\sessions",
 }
 
 # --- classification -------------------------------------------------------------
@@ -1083,7 +1083,7 @@ def detectors(raw_sources: dict) -> dict:
 def _schema_table_names() -> set[str]:
     names = set()
     for root in (os.path.join("tasks", "worker_context", "schemas"),
-                 os.path.join(r"C:\Users\warri\Downloads\Info_Diffusion_Model",
+                 os.path.join(r"C:\Users\user1\Downloads\Info_Diffusion_Model",
                               "tasks", "worker_context", "schemas")):
         if not os.path.isdir(root):
             continue

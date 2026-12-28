@@ -1,4 +1,4 @@
-"""T-218: repair one part of a built store, never the whole store (Shivam, 16 Nov 2026).
+"""T-218: repair one part of a built store, never the whole store (Owner, 16 Nov 2026).
 
 ``python -m reality_engine.scripts.store_repair --stale --root D:/RealityEngine/tg_build``
     every store under the root and the parts built by older code (``pilot3/part_stamp.py``), with the reason.
@@ -49,12 +49,12 @@ STATUSES = ("open", "fix_written", "fixed", "wontfix")
 NOTE_FIELDS = ("question", "store", "part", "symptom", "cause", "missing", "fix", "next", "status", "code", "tables",
                "tags", "scope", "kind", "kind_why", "companies_hit", "companies_of", "hit_basis", "trial_failed",
                "trial_companies")
-# Shivam 16 Nov: every fix is located and written up like a notebook cell: what was wrong in the store and why, the
+# Owner 16 Nov: every fix is located and written up like a notebook cell: what was wrong in the store and why, the
 # fix, the code it lives in (``code``: file::function, comma list), the store tables it touches (``tables``), free
 # ``tags`` to find it by, and whether it is a ``general`` rule or holds for one ``company`` only.
 LIST_FIELDS = ("code", "tables", "tags")
 SCOPES = ("general", "company")
-# Shivam 17 Nov: every defect carries a severity and a criticality score, and fixes go in priority order.
+# Owner 17 Nov: every defect carries a severity and a criticality score, and fixes go in priority order.
 #   severity    = how many companies the defect hits (companies_hit of companies_of; hit_basis says how it was
 #                 counted: 'scan' of every store's tables, 'trial' graded answers, or 'suspect' unconfirmed scan hits);
 #   criticality = what the defect does to the data (kind) and why (kind_why): 'wrong' (a row or reply is served as
@@ -464,7 +464,7 @@ def read_notes(notes_dir: Path = NOTES_DIR) -> list[dict]:
 
 
 def scores(note: dict) -> dict:
-    """severity, criticality and priority of one note (Shivam 17 Nov); empty strings where the note is not scored."""
+    """severity, criticality and priority of one note (Owner 17 Nov); empty strings where the note is not scored."""
     crit = CRITICALITY.get(note.get("kind") or "")
     hit, of = note.get("companies_hit"), note.get("companies_of")
     severity = f"{hit}/{of}" if hit is not None and of else (str(hit) if hit is not None else "")
@@ -488,12 +488,12 @@ def write_notes(notes: list[dict], notes_dir: Path = NOTES_DIR) -> None:
         return ", ".join(value) if isinstance(value, list) else str(value or "")
 
     lines = ["# Store-repair notes (generated from notes.jsonl by `store_repair note`; do not edit by hand)", "",
-             "One entry per store defect or patch, five points each (Shivam 16 Nov): why it had to be done, what the "
+             "One entry per store defect or patch, five points each (Owner 16 Nov): why it had to be done, what the "
              "problem was, what was missing, how it was fixed, what can come next; then the code and store tables it "
              "touches, its tags and scope, the stores repaired. Stores "
              "are named by their build folder, never by company. Grid of stores x parts: "
              "`reports/store_repair_grid.xlsx` (`store_repair note grid`).", "",
-             "Order of work (Shivam 17 Nov): **severity** = companies hit (of the stores counted; basis scan / trial "
+             "Order of work (Owner 17 Nov): **severity** = companies hit (of the stores counted; basis scan / trial "
              "/ suspect), **criticality** = kind of damage: wrong 3 (served as true, answer wrong without warning), "
              "corrupt 2 (source text damaged), missed 1 (absent, answer says not found); **priority** = criticality "
              "x (companies hit + trial questions failed). Live notes are listed highest priority first.", "",
@@ -536,7 +536,7 @@ COMPLETENESS_COLUMNS = ["store", "symbol", "xbrl_quarters", "xbrl_latest", "prin
 def completeness(db: Path | str, since: str = "2024-04-01") -> dict:
     """What one store holds per part, counted from its own tables (no model): the sign-off check for a company.
 
-    Shivam 16 Nov: a company is signed off part by part; an empty count is 'not extracted' or 'not filed' and is
+    Owner 16 Nov: a company is signed off part by part; an empty count is 'not extracted' or 'not filed' and is
     told apart by the repair notes (R-002: no call filed on either exchange), never assumed."""
     conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
 
@@ -717,7 +717,7 @@ def note_main(argv: list[str]) -> int:
     if args.cmd == "add":
         if not (fields["part"] and fields["symptom"] and fields["kind"] and fields["kind_why"]
                 and fields["companies_hit"] is not None and fields["companies_of"] and fields["hit_basis"]):
-            raise SystemExit("note add needs --part, --symptom and the scores (Shivam 17 Nov): --kind, --kind_why, "
+            raise SystemExit("note add needs --part, --symptom and the scores (Owner 17 Nov): --kind, --kind_why, "
                              "--companies_hit, --companies_of, --hit_basis")
         print(json.dumps(note_add(fields), indent=1, ensure_ascii=False))
     elif args.cmd == "set":

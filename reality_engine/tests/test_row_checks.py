@@ -935,7 +935,7 @@ def test_analyst_turn_by_speaker_structure(tmp_path):
     mgmt = "Management:\nMr. Sanjay Mehta - Managing Director\nMr. Rakesh Sharma - Chief Financial Officer\n"
     transcript = (
         "Sanjay Mehta: Good morning. Our net cash balance is INR 200 crore.\n"
-        "Vaibhav Shah: The net cash balance has also come down to INR 200-odd crores.\n"
+        "User6 Shah: The net cash balance has also come down to INR 200-odd crores.\n"
         "Sanjay Mehta: We will explain that.\n"
         "Analyst: What is the order inflow?\n"
         "Vimal Kejriwal: The order inflow was INR 3,000 crore.\n"
@@ -1109,11 +1109,11 @@ def test_period_word_cumulative_phrases_conflict_with_a_quarter(tmp_path):
 
 def test_analyst_question_starting_on_the_previous_page(tmp_path):
     page1 = ("Management:\nMr. Anand Athreya - Chief Executive Officer\n"
-             "Mr. Sumit Dhingra - Chief Financial Officer\n"
+             "Mr. User2 Dhingra - Chief Financial Officer\n"
              "Sangam Iyer: Sorry to harp on the working capital again. Just want to understand that first.\n")
     page2 = ("our cash -- net cash balance has also come down to INR200-odd crores. So that's why I was "
              "just trying to understand how to look at the incremental cash flow\n"
-             "Sumit Dhingra: It is related to the revenue that got shipped during the quarter.\n")
+             "User2 Dhingra: It is related to the revenue that got shipped during the quarter.\n")
     kpi = [dict(id=1, symbol="TEJAS", metric="net_debt", fiscal_period="Q3FY24", value=-200.0, unit="inr_cr",
                 scale=1e7, page=2, known_at="2024-01-25T00:00:00",
                 quote="net cash balance has also come down to INR200-odd crores. So that's why I was just "

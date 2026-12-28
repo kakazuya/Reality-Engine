@@ -1,4 +1,4 @@
-"""Shivam's rulings and the live project state, served on demand (T-125).
+"""Owner's rulings and the live project state, served on demand (T-125).
 
 The session-start hook (``load_context.py``) prints the rulings whole.  These functions let the
 reality-data ``project_rules`` and ``project_state`` tools answer the same questions for any
@@ -92,7 +92,7 @@ def _index(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def rules(topic: str | None = None, root: Path = ROOT) -> dict[str, Any]:
-    """Shivam's binding rulings: the index, or every bullet matching a topic.
+    """Owner's binding rulings: the index, or every bullet matching a topic.
 
     A topic matches a bullet when the bullet contains every word of the topic (words of 3+
     characters, case-insensitive).  A matched bullet is returned whole, never truncated; a miss

@@ -37,6 +37,10 @@ CREATE VIRTUAL TABLE intelligence_fts USING fts5(
 CREATE TABLE master_companies (
     isin TEXT PRIMARY KEY, nse_symbol TEXT, bse_code TEXT, company_name TEXT
 );
+CREATE TABLE isin_rekey_log (
+    db TEXT, table_name TEXT, symbol TEXT, old_isin TEXT, new_isin TEXT,
+    n_rows INTEGER, ts TEXT
+);
 CREATE TABLE substrate_quarantine (
     rule_id TEXT, table_name TEXT, row_key TEXT, severity TEXT
 );
@@ -125,11 +129,34 @@ class SearchDocsTest(unittest.TestCase):
     def _build_fixture(self):
         eq = _connect(self.root / "equity_intelligence.db")
         eq.executescript(EQUITY_SCHEMA)
+        eq.executescript("""
+            CREATE TABLE symbol_isin_history(exchange, symbol, isin, first_date, last_date);
+            INSERT INTO symbol_isin_history VALUES
+                ('NSE','ACME','INE999A01010','2020-01-01','2026-12-31'),
+                ('NSE','CONCOR','INE111A01025','2020-01-01','2026-12-31'),
+                ('NSE','RENEW','INE777R01011','2020-01-01','2023-12-31'),
+                ('NSE','RENEW','INE777R01029','2024-01-01','2026-12-31'),
+                ('NSE','RENEWNEW','INE777R01029','2025-01-01','2026-12-31'),
+                ('NSE','REKEY','INE793K01011','2019-01-01','2020-12-31'),
+                ('NSE','REKEY','INE799X01029','2022-01-01','2026-12-31'),
+                ('NSE','REUSE','INE881A01011','2018-01-01','2020-12-31'),
+                ('NSE','REUSE','INE882B01019','2022-01-01','2026-12-31'),
+                ('NSE','AUGMONT','INE16W401027','2020-01-01','2026-12-31');
+        """)
         docs = [
             (1, "CONCOR Annual Report 2025-26", "ANNUAL_REPORT", "2026-09-23", "https://example.com/concor-ar.pdf"),
             (2, "RBI Monetary Policy Statement", "RBI_Monetary_Policy", "2026-10-07", "https://example.com/rbi.pdf"),
             (3, "ACME Q4 FY25 Earnings Call", "CONCALL_TRANSCRIPT", "2025-05-05", "https://example.com/acme-call.pdf"),
             (4, "ACME Annual Report 2023-24", "ANNUAL_REPORT", "2024-01-01", "https://example.com/acme-ar.pdf"),
+            (5, "RENEW old period fixture", "CONCALL_TRANSCRIPT", "2022-06-15", "https://example.com/renew-old.pdf"),
+            (6, "RENEW new period fixture", "ANNUAL_REPORT", "2025-06-15", "https://example.com/renew-new.pdf"),
+            (7, "REKEY old period fixture", "CONCALL_TRANSCRIPT", "2019-06-15", "https://example.com/rekey-old.pdf"),
+            (8, "REKEY new period fixture", "ANNUAL_REPORT", "2024-06-15", "https://example.com/rekey-new.pdf"),
+            (9, "REUSE legacy fixture", "CONCALL_TRANSCRIPT", "2019-05-05", "https://example.com/reuse-old.pdf"),
+            (10, "REUSE modern fixture", "ANNUAL_REPORT", "2024-05-05", "https://example.com/reuse-new.pdf"),
+            (11, "AUGMONT fixture", "ANNUAL_REPORT", "2026-08-27", "https://example.com/augmont.pdf"),
+            (12, "RENEW late old fixture", "CONCALL_TRANSCRIPT", "2023-12-01", "https://example.com/renew-late.pdf"),
+            (13, "REKEY rejected company fixture", "ANNUAL_REPORT", "2024-06-15", "https://example.com/rekey-other.pdf"),
         ]
         eq.executemany(
             "INSERT INTO raw_documents(doc_id, title, source_type, published_date, source_url) VALUES (?,?,?,?,?)",
@@ -141,6 +168,19 @@ class SearchDocsTest(unittest.TestCase):
                 ("INE111A01025", "CONCOR", "531344", "Container Corporation of India Ltd"),
                 ("INE050001010", "PPL", "542684", "Prakash Pipes Ltd"),
                 ("INE999A01010", "ACME", "500001", "Acme Industries Ltd"),
+                ("INE777R01029", "RENEWNEW", "570001", "Renew Holdings Ltd"),
+                ("INE793K01029", "REKEY", "570002", "Rekey Holdings Ltd"),
+                ("INE882B01019", "REUSE", "570003", "Reuse Modern Ltd"),
+                ("INE16W401027", "AUGMONT", "544888", "Augmont Enterprises Ltd"),
+            ],
+        )
+        eq.executemany(
+            "INSERT INTO isin_rekey_log VALUES (?,?,?,?,?,?,?)",
+            [
+                ("equity_intelligence.db", "corporate_documents", "REKEY",
+                 "INE793K01011", "INE793K01029", 1, "2026-01-01T00:00:00"),
+                ("equity_intelligence.db", "corporate_documents", "REKEY",
+                 "INE793K01011", "INE799X01029", 1, "2026-01-01T00:00:00"),
             ],
         )
         eq.execute(
@@ -168,6 +208,21 @@ class SearchDocsTest(unittest.TestCase):
         _chunk(eq, 301, 4, "ACME annual report segment revenue split by division.", "ACME", "INE999A01010", "2024-01-01")
         _chunk(eq, 302, 3, "Synthetic backfill chunk mentioning segment revenue.", "542684", "INE_AUTO_99999", "2025-05-05")
         _chunk(eq, 400, 4, "Quarantined fixture chunk mentioning segment revenue.", "ACME", "INE999A01010", "2024-01-01")
+        _chunk(eq, 500, 5, "RENEW solar order book grew strongly in the old period.", "RENEW", "INE777R01011", "2022-06-15")
+        _chunk(eq, 501, 6, "RENEW solar order book grew strongly in the new period.", "RENEW", "INE777R01029", "2025-06-15")
+        _chunk(eq, 502, 12, "RENEW solar order book late old period filing.", "RENEW", "INE777R01011", "2023-12-01")
+        _chunk(eq, 503, 5, "RENEW solar order book rekeyed archive old date.", "RENEW", "INE777R01029", "2022-06-16")
+        _chunk(eq, 510, 7, "REKEY turbine order book grew in the old period.", "REKEY", "INE793K01011", "2019-06-15")
+        _chunk(eq, 511, 8, "REKEY turbine order book grew in the new period.", "REKEY", "INE793K01029", "2024-06-15")
+        _chunk(eq, 512, 13, "REKEY turbine order book rejected company.", "REKEY", "INE799X01029", "2024-06-15")
+        _chunk(eq, 520, 9, "REUSE legacy factory output expanded.", "REUSE", "INE881A01011", "2019-05-05")
+        _chunk(eq, 521, 10, "REUSE modern factory output expanded.", "REUSE", "INE882B01019", "2024-05-05")
+        _chunk(eq, 522, 10, "REUSE ambiguous factory output empty isin.", "REUSE", "", "2024-05-05")
+        _chunk(eq, 530, 9, "shared phrase appears once in the old target filing with extra words padding.", "REUSE", "INE881A01011", "2019-05-05")
+        for i in range(45):
+            _chunk(eq, 700 + i, 10, "shared phrase shared phrase shared phrase", "REUSE", "INE882B01019", "2024-05-05")
+        _chunk(eq, 810, 11, "AUGMONT empty isin chunk visible.", "AUGMONT", "", "2026-08-27")
+        _chunk(eq, 811, 11, "AUGMONT filled isin chunk visible.", "AUGMONT", "INE16W401027", "2026-08-27")
         eq.commit()
         eq.close()
 
@@ -360,6 +415,181 @@ class SearchDocsTest(unittest.TestCase):
         self.assertIsInstance(
             search_docs.search_docs("segment revenue", symbol="ACME"), list
         )
+
+    def test_date_from_before_isin_change_searches_all_company_isins(self):
+        rows = search_docs.search_docs(
+            "solar order book", symbol="RENEW", date_from="2021-01-01", top_k=20
+        )
+        texts = " ".join(r["text"] for r in rows)
+        self.assertIn("old period", texts)
+        self.assertIn("new period", texts)
+        self.assertEqual(
+            {r["isin"] for r in rows}, {"INE777R01011", "INE777R01029"}
+        )
+        archived = search_docs.search_docs(
+            "rekeyed archive", symbol="RENEW",
+            date_from="2022-01-01", date_to="2022-12-31", top_k=10,
+        )
+        self.assertTrue(archived)
+        self.assertEqual({r["isin"] for r in archived}, {"INE777R01029"})
+
+    def test_date_to_after_history_last_day_is_not_refused(self):
+        rows = search_docs.search_docs(
+            "solar order book", symbol="RENEW", date_to="2027-01-01", top_k=20
+        )
+        dates = {r["date"] for r in rows}
+        self.assertIn("2022-06-15", dates)
+        self.assertIn("2025-06-15", dates)
+
+    def test_as_of_before_isin_change_hides_later_filings(self):
+        result = search_docs.search_docs(
+            "solar order book", symbol="RENEW", as_of="2023-06-30", top_k=20
+        )
+        self.assertIsInstance(result, dict)
+        self.assertGreaterEqual(result["hidden_after_as_of"], 1)
+        texts = " ".join(r["text"] for r in result["results"])
+        self.assertIn("old period", texts)
+        self.assertIn("rekeyed archive", texts)
+        self.assertNotIn("new period", texts)
+        self.assertTrue(all(r["date"] <= "2023-06-30" for r in result["results"]))
+
+    def test_rekey_log_links_company_isins(self):
+        rows = search_docs.search_docs(
+            "turbine order book", symbol="REKEY", date_from="2019-01-01", top_k=20
+        )
+        texts = " ".join(r["text"] for r in rows)
+        self.assertIn("old period", texts)
+        self.assertIn("new period", texts)
+        self.assertNotIn("rejected company", texts)
+        self.assertEqual(
+            {r["isin"] for r in rows}, {"INE793K01011", "INE793K01029"}
+        )
+
+    def test_rekey_log_rejects_different_issuer(self):
+        rows = search_docs.search_docs(
+            "turbine order book", symbol="REKEY", date_from="2019-01-01", top_k=20
+        )
+        self.assertFalse(any(r["isin"] == "INE799X01029" for r in rows))
+
+    def test_as_of_caps_symbol_not_storage_chain(self):
+        state = search_docs._state()
+        aliases, isins = search_docs._resolve_symbol(
+            state, "RENEW", "2023-06-30", date_from=None, date_to=None
+        )
+        self.assertEqual(isins, {"INE777R01011", "INE777R01029"})
+        self.assertEqual(aliases, {"RENEW"})
+        aliases, isins = search_docs._resolve_symbol(
+            state, "RENEW", "2024-06-30", date_from=None, date_to=None
+        )
+        self.assertEqual(isins, {"INE777R01011", "INE777R01029"})
+        self.assertEqual(aliases, {"RENEW"})
+
+    def test_as_of_window_anchor_not_from_future_company(self):
+        with self.assertRaises(ValueError):
+            search_docs.search_docs(
+                "factory output", symbol="REUSE",
+                date_from="2023-01-01", date_to="2024-12-31",
+                as_of="2020-06-30", top_k=10,
+            )
+
+    def test_symbol_reused_checks_all_aliases_and_isin(self):
+        state = search_docs._state()
+        self.assertTrue(search_docs._symbol_reused(state, {"INE881A01011"}))
+        self.assertTrue(search_docs._symbol_reused(state, {"AUGMONT", "REUSE"}))
+        self.assertFalse(search_docs._symbol_reused(state, {"INE16W401027"}))
+        rows = search_docs.search_docs(
+            "ambiguous factory output empty isin", symbol="INE882B01019", top_k=10
+        )
+        self.assertFalse(any(not r["isin"] for r in rows))
+
+    def test_dated_search_does_not_fall_back_to_master(self):
+        with self.assertRaises(ValueError):
+            search_docs.search_docs(
+                "segment revenue", symbol="PPL", date_from="2020-01-01"
+            )
+
+    def test_undated_keeps_empty_isin_chunks(self):
+        rows = search_docs.search_docs(
+            "empty isin chunk visible", symbol="AUGMONT", top_k=10
+        )
+        self.assertTrue(rows)
+        self.assertTrue(
+            any(r["isin"] == "" and "empty isin" in r["text"] for r in rows)
+        )
+
+    def test_reused_symbol_rows_filtered_before_pool_and_seed(self):
+        rows = search_docs.search_docs(
+            "shared phrase", symbol="REUSE",
+            date_from="2018-01-01", date_to="2020-12-31", top_k=5,
+        )
+        self.assertTrue(rows)
+        self.assertTrue(all(r["isin"] == "INE881A01011" for r in rows))
+        self.assertTrue(any("old target filing" in r["text"] for r in rows))
+        state = search_docs._state()
+        allowed = search_docs._allowed_chunk_ids(
+            state, {"REUSE"}, {"INE881A01011"}
+        )
+        self.assertIn(530, allowed)
+        self.assertNotIn(521, allowed)
+        self.assertNotIn(700, allowed)
+
+    def test_reused_symbol_never_merges_different_companies(self):
+        old = search_docs.search_docs(
+            "factory output", symbol="REUSE", date_from="2018-01-01", top_k=20
+        )
+        old_text = " ".join(r["text"] for r in old)
+        self.assertIn("legacy", old_text)
+        self.assertNotIn("modern", old_text)
+        self.assertEqual({r["isin"] for r in old}, {"INE881A01011"})
+
+        new = search_docs.search_docs(
+            "factory output", symbol="REUSE", date_from="2022-01-01", top_k=20
+        )
+        new_text = " ".join(r["text"] for r in new)
+        self.assertIn("modern", new_text)
+        self.assertNotIn("legacy", new_text)
+        self.assertEqual({r["isin"] for r in new}, {"INE882B01019"})
+
+        broad = search_docs.search_docs(
+            "factory output", symbol="REUSE", date_to="2027-01-01", top_k=20
+        )
+        broad_text = " ".join(r["text"] for r in broad)
+        self.assertNotIn("legacy", broad_text)
+        self.assertIn("modern", broad_text)
+        self.assertEqual({r["isin"] for r in broad}, {"INE882B01019"})
+
+        as_of_old = search_docs.search_docs(
+            "factory output", symbol="REUSE", as_of="2019-12-31", top_k=20
+        )
+        self.assertIsInstance(as_of_old, dict)
+        as_of_text = " ".join(r["text"] for r in as_of_old["results"])
+        self.assertIn("legacy", as_of_text)
+        self.assertNotIn("modern", as_of_text)
+        self.assertEqual(
+            {r["isin"] for r in as_of_old["results"]}, {"INE881A01011"}
+        )
+
+        window_as_of = search_docs.search_docs(
+            "factory output", symbol="REUSE",
+            date_from="2019-01-01", date_to="2020-12-31",
+            as_of="2024-06-30", top_k=20,
+        )
+        self.assertIsInstance(window_as_of, dict)
+        window_text = " ".join(r["text"] for r in window_as_of["results"])
+        self.assertIn("legacy", window_text)
+        self.assertNotIn("modern", window_text)
+        self.assertEqual(
+            {r["isin"] for r in window_as_of["results"]}, {"INE881A01011"}
+        )
+
+        undated = search_docs.search_docs(
+            "factory output", symbol="REUSE", top_k=20
+        )
+        undated_text = " ".join(r["text"] for r in undated)
+        self.assertIn("modern", undated_text)
+        self.assertNotIn("legacy", undated_text)
+        self.assertNotIn("ambiguous", undated_text)
+        self.assertEqual({r["isin"] for r in undated}, {"INE882B01019"})
 
     def test_invalid_date_rejected(self):
         with self.assertRaises(ValueError):

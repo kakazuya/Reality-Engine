@@ -1,4 +1,4 @@
-"""T-102: move every local raw file to the Drive archive, so raw files live only on Drive (Shivam, 7 Nov 2026).
+"""T-102: move every local raw file to the Drive archive, so raw files live only on Drive (Owner, 7 Nov 2026).
 
 Four steps, each resumable, each recorded in the manifest (a small SQLite file, ``--manifest``):
 
@@ -187,7 +187,7 @@ def step_upload(con: sqlite3.Connection, listing_dir: Path, roots: list[str], bw
 def step_delete(con: sqlite3.Connection, really: bool, keep: list[str] | None = None,
                 roots: list[str] | None = None, files: list[str] | None = None) -> None:
     """Delete only files under ``roots`` (the ``--root`` folders of this call; T-215: the manifest keeps every root
-    ever hashed, and a global delete would have removed 603 GB). ``keep``: path prefixes never deleted (Shivam 7 Nov:
+    ever hashed, and a global delete would have removed 603 GB). ``keep``: path prefixes never deleted (Owner 7 Nov:
     the research library ``raw/user_research`` stays local). ``files``: delete only these paths (T-241)."""
     if not roots:
         raise ValueError("step_delete needs the --root folders to delete from")

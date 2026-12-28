@@ -1,4 +1,4 @@
-"""Overnight profile tuner (2026-10-13, Shivam: "do the same for the Zen models when they come back"). Runs detached
+"""Overnight profile tuner (2026-10-13, Owner: "do the same for the Zen models when they come back"). Runs detached
 (run_profile_tuner.cmd) until every pending exhaustive-prompt test is decided, then exits.
 
 For each pending test (TESTS below): keep an `ar_queue drive` running for it (Zen tests start only when Zen answers again);

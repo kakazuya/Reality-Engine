@@ -1,9 +1,9 @@
-"""Run gap-loop answer sessions on the HP laptop (Shivam, 2 Nov: headless claude -p there too).
+"""Run gap-loop answer sessions on the HP laptop (Owner, 2 Nov: headless claude -p there too).
 
 Only answer and re-answer units go to the HP: they read the company database and write nothing back, so a copy
 made before each answer stage is enough.  Fix units write ``doc_text`` and stay on this laptop.
 The HP's Claude CLI signs in through its own ``CLAUDE_CODE_OAUTH_TOKEN`` user variable, set by
-Shivam; nothing here reads or copies a key.  Every call is plain ``ssh``/``scp``: no window opens
+Owner; nothing here reads or copies a key.  Every call is plain ``ssh``/``scp``: no window opens
 on the HP.
 """
 from __future__ import annotations
@@ -17,7 +17,7 @@ from pathlib import Path
 
 from reality_engine.gap_loop.company import current
 
-HOST = "zen7s@100.78.87.112"  # Tailscale; machines/HP_LAPTOP.md
+HOST = "user3@192.0.2.1"  # Tailscale; machines/HP_LAPTOP.md
 
 
 def hp_sandbox() -> str:
@@ -25,7 +25,7 @@ def hp_sandbox() -> str:
     return current().hp_sandbox
 
 
-CLAUDE = r"C:\Users\zen7s\.local\bin\claude.exe"
+CLAUDE = r"C:\Users\user3\.local\bin\claude.exe"
 SSH = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15"]
 SCP = ["scp", "-q", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15"]
 

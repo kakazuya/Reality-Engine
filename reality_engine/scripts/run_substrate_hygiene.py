@@ -2,10 +2,14 @@
 
 Run:
     python -m reality_engine.scripts.run_substrate_hygiene
+
+Without arguments it WRITES the quarantine keys to the live database (source rows are never changed).
+Any argument, `--help` included, writes nothing.
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import logging
 import os
@@ -56,6 +60,7 @@ def main() -> dict:
 
 
 if __name__ == "__main__":
+    argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
     result = main()
     print("=" * 75)
     print("  SUBSTRATE TRUST LAYER - QUARANTINE + DEGRADATION")

@@ -1,11 +1,11 @@
--- Store v2 schema contract (T-131, Wolf, 9 Nov 2026). DRAFT until Shivam's OK.
+-- Store v2 schema contract (T-131, Wolf, 9 Nov 2026). DRAFT until Owner's OK.
 -- One file per company (<catalog root>/company/<ISIN>.db) holds every table below except `catalog_company`
 -- (catalog.db) and the market series (DuckDB over Parquet, see docs/V2_SCHEMA_CONTRACT.md section 6).
 -- Rules every table keeps:
 --   * known_at on every row that a past date may see (ISO, IST, from the filing record; never the crawl date).
 --   * values in base units (rupees, units, tonnes, percent as 12.5 not 0.125); the printed unit text and scale
 --     ride alongside so a reader can show what the page said (T-150). The read side never converts.
---   * no model-inferred value is stored as a fact (Shivam 7 Nov). Model output may only pick a label mapping
+--   * no model-inferred value is stored as a fact (Owner 7 Nov). Model output may only pick a label mapping
 --     that Opus approves (label_map.status) or record a verbatim quote.
 
 PRAGMA foreign_keys = ON;

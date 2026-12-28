@@ -3,7 +3,7 @@
 The candidate is W3-0115: conviction insider buying (`buy_to_prior_holding_3m`, `D:/RealityEngine/w3/features/insider_features_<snapshot>.parquet`), top 20 equal weight at each month-end, daily NIFTY 500 / 200-session gate to cash (confirm 1), staged execution at 2% of the previous session's traded value over at most 10 sessions, ADV20 >= Rs 50 lakh, price >= Rs 10, cost 0.30% round trip, tax by `tax_rules`. Spec file: `D:/RealityEngine/w3/specs/v1_candidate.json`.
 
 ## 0. Preconditions
-1. W1 has announced the rebuilt snapshot in `D:/RealityEngine/objective/W1_log.md` (or 13 Dec 12:00 IST has passed: then lock on `truth_2026-12-08` and say so in the log and to Shivam).
+1. W1 has announced the rebuilt snapshot in `D:/RealityEngine/objective/W1_log.md` (or 13 Dec 12:00 IST has passed: then lock on `truth_2026-12-08` and say so in the log and to Owner).
 2. No file named in the lock changes after step 3: snapshot, panel, insider features. The engine, `strategy_check.py` and `strategy_cleanroom.py` are merged on `main`; note the commit.
 
 ## 1. Rebuild the inputs on the new snapshot (skip when locking on 12-08)
@@ -25,4 +25,4 @@ Acceptance: 5 of 5 indices beaten in learn, check and prove (CAGR, Sharpe, drawd
 `strategy_check check ... --window live --lock-file D:/RealityEngine/w3/locks/v1.json` and `strategy_cleanroom run ... --window live --lock-file ...`. Compare with the engine on the same definition (engine-style CAGR: base = first-session NAV, after-liquidation final, years = first to last session / 365.25). Differences above the documented residual are investigated before the result is reported.
 
 ## 6. After the look
-Write the post-mortem (what worked, what failed, by regime and month). If v1 fails 2026 the next version is justified on 2021-2025 data only. Tell Shivam in the log summary; improvements continue as v2 (sleeves with the W2 forecaster), which must beat locked v1 on the same tests.
+Write the post-mortem (what worked, what failed, by regime and month). If v1 fails 2026 the next version is justified on 2021-2025 data only. Tell Owner in the log summary; improvements continue as v2 (sleeves with the W2 forecaster), which must beat locked v1 on the same tests.

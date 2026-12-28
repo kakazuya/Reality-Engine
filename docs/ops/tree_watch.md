@@ -17,14 +17,14 @@ Run (one pass, then exit):
 
 `--dry-run` is default ON: alerts go to `<data root>/watch/alerts.jsonl` and
 nothing is sent anywhere. Every pass also writes the watchdog's own state:
-`watch/agavaibh_alive.json` (liveness) and `watch/cursor.json` (last-pass time
+`watch/user5_alive.json` (liveness) and `watch/cursor.json` (last-pass time
 + docs cursor sha). Stdout is one JSON line: utc, host, dry_run, alert count
 by kind, notes.
 
 Data root: `D:/RealityEngine` when `D:/` exists, else `C:/RealityEngine_D`
 (the subst is lost on reboot) with a `subst_missing` alert. Override with env
 `TREE_WATCH_DATA_ROOT`. Other env overrides: `TREE_WATCH_STATE_DB`,
-`TREE_WATCH_MAIN_REPO` (default `C:/Users/warri/Downloads/Info_Diffusion_Model`),
+`TREE_WATCH_MAIN_REPO` (default `C:/Users/user1/Downloads/Info_Diffusion_Model`),
 `TREE_WATCH_CACHES`, and the thresholds below prefixed `TREE_WATCH_`.
 
 T3 state is opened read-only (`file:...?mode=ro`, 5 s timeout; never written —

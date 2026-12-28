@@ -83,15 +83,20 @@ def _section(value: str | None) -> str | None:
     raise DataError("bad_section", f"section must be one of {', '.join(SECTIONS)} (got {value!r})")
 
 
-def _resolve(con: sqlite3.Connection, symbol: str) -> str:
+def _resolve(con: sqlite3.Connection, symbol: str, day: str | None = None) -> str:
     """A symbol, BSE code, ISIN or name of a company the store holds; anything else is a DataError."""
     text = (symbol or "").strip()
     if not text:
         raise DataError("bad_symbol", "symbol is required")
     known = {str(row[0]).upper() for row in con.execute("SELECT DISTINCT symbol FROM rating_doc")}
-    if text.upper() in known:
+    if day:
+        identity = core.resolve_one(text, day)
+        candidates = [identity.get("nse_symbol")]
+    elif text.upper() in known:
         return text.upper()
-    for candidate in _candidates(text):
+    else:
+        candidates = _candidates(text)
+    for candidate in candidates:
         if candidate in known:
             return candidate
     raise DataError(
@@ -108,12 +113,12 @@ def _candidates(text: str) -> list[str]:
         for key in ("nse_symbol", "bse_symbol"):
             if ident.get(key):
                 out.append(str(ident[key]).upper())
-    except Exception:
+    except core.DataError:  # not known there; any other fault must show, never read as "not found"
         pass
     try:  # the pilot store's resolver knows names like HAVELLS INDIA
         import lookups_pilot3 as p3
         out.append(p3.resolve_symbol(text))
-    except Exception:
+    except core.DataError:
         pass
     return out
 
@@ -142,7 +147,7 @@ def ratings(symbol: str, as_of: str | None = None, agency: str | None = None, se
     con = _connect()
     try:
         try:
-            sym = _resolve(con, symbol)
+            sym = _resolve(con, symbol, day)
         except DataError as exc:
             if getattr(exc, "code", "") != "not_in_ratings":
                 raise
@@ -153,7 +158,7 @@ def ratings(symbol: str, as_of: str | None = None, agency: str | None = None, se
                "FROM rating_doc d WHERE d.symbol = ?")
         params: list[Any] = [sym]
         if day:
-            sql += " AND d.known_at IS NOT NULL AND substr(d.known_at, 1, 10) <= ?"
+            sql += " AND " + core.published_by("d.known_at", timestamp=False)
             params.append(day)
         if agency:
             sql += " AND upper(d.agency) = ?"
@@ -164,9 +169,11 @@ def ratings(symbol: str, as_of: str | None = None, agency: str | None = None, se
         if not docs:
             reply = {"found": False, "symbol": sym, "as_of": day, "agency": agency, "n": 0, "actions": [],
                      "documents": [], "provenance": _db_prov()}
+            cut = " AND " + core.published_by("known_at", timestamp=False) if day else ""
             held = [dict(row) for row in con.execute(
                 "SELECT agency, MAX(rating_date) AS latest, COUNT(*) AS docs, MIN(known_at) AS first_known "
-                "FROM rating_doc WHERE symbol = ? GROUP BY agency ORDER BY agency", (sym,))]
+                f"FROM rating_doc WHERE symbol = ?{cut} GROUP BY agency ORDER BY agency",
+                (sym, day) if day else (sym,))]
             reply["held"] = held
             reply["hint"] = (f"no {sym} rationale known by {day}" if day else f"no {sym} rationale") + \
                 (f" for agency {agency}" if agency else "") + "; 'held' lists the agency/date coverage"

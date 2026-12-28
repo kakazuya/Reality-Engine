@@ -1,4 +1,4 @@
-# Continuous store architecture (Shivam, 26 Nov 2026)
+# Continuous store architecture (Owner, 26 Nov 2026)
 
 The database is never finished. New models arrive every few weeks on OpenCode Go and other gateways, prompts and
 gates improve, filings keep arriving, and tools and analysis methods change. Every part below can be re-run,

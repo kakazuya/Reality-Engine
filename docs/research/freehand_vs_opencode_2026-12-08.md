@@ -2,7 +2,7 @@
 
 **Result: no advantage for Freehand on this model.** The sample is small and the tasks too easy to separate scores.
 
-**Freehand uninstalled 8 Dec 2026 (Shivam's decision).** The `/opt/fh` install and both source clones are gone. The WSL `Ubuntu-24.04` distro was also removed. Bench scripts and logs are kept; re-running needs a fresh distro and install.
+**Freehand uninstalled 8 Dec 2026 (Owner's decision).** The `/opt/fh` install and both source clones are gone. The WSL `Ubuntu-24.04` distro was also removed. Bench scripts and logs are kept; re-running needs a fresh distro and install.
 
 | 16 runs each (8 tasks x 2) | Freehand 0.1.3 | OpenCode 2.4.5 |
 |---|---|---|
@@ -27,4 +27,4 @@
 - Defaults otherwise: OpenCode sends `max_tokens` 256000, Freehand none. OpenCode's 16 side calls to `gpt-6-luna` are in its cost.
 - Model id `deepseek-v4.1-flash` on Go; the `1017` snapshot was not verified. 2 Freehand calls killed at the limit have no usage, so its cost is slightly understated.
 - Tasks: TTL cache bugs, log analysis, CSV join with FX, expression evaluator, git culprit, file filing by rules, constrained shortest path, SQL streaks.
-- Scripts and logs: `C:/Users/agarw/freehand-test/bench/`.
+- Scripts and logs: `C:/Users/user4/freehand-test/bench/`.

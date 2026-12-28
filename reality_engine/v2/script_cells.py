@@ -1,4 +1,4 @@
-"""Store writer for script-read cells (T-226 reader, Shivam 20 Nov: option 1).
+"""Store writer for script-read cells (T-226 reader, Owner 20 Nov: option 1).
 
 Reads every results page of one company store with ``script_reader`` (no model), runs the witness gate
 (arithmetic identities, exact XBRL, cross-filing agreement, the XBRL date and basis votes) and writes the served

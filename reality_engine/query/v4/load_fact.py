@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from reality_engine.contracts import VOLUME_UNITS, check
+from reality_engine.scripts.audio_colab_check import is_audio_store
 from reality_engine.pilot.extract60 import _page_numbers, row_pk
 
 REPO = Path(__file__).resolve().parents[3]
@@ -144,6 +145,8 @@ def _disputed(src: sqlite3.Connection) -> set[tuple[str, str]]:
 
 def load(extract_db: str | Path, fact_db: str | Path) -> dict[str, Any]:
     """Load every contract-passing mapped row; return the counts the run reports."""
+    if is_audio_store(extract_db):
+        raise ValueError("audio text is search only: it is never a source of facts")
     src = sqlite3.connect("file:" + Path(extract_db).resolve().as_posix() + "?mode=ro", uri=True)
     src.row_factory = sqlite3.Row
     dst = sqlite3.connect(str(fact_db))

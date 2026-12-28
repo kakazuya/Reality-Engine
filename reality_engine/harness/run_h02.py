@@ -29,7 +29,7 @@ from .cards.h02_deals import (
     shuffle_dates_within_stock_year, top_clients,
 )
 from .data import ROOT, Snapshot
-from .ledger import append_run_note, append_variants, previous_tests
+from .ledger import append_run_note, append_legacy_refused as append_variants, previous_tests
 from .run_h01 import clean, summarize_arrays, progress
 from .run_h01_long import LongEvaluator
 from .stats import bh_fdr

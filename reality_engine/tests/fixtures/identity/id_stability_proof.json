@@ -1,0 +1,18 @@
+{
+  "generated_at": "2026-12-23T01:56:03",
+  "main_db": "D:/RealityEngine/research/identity/identity.duckdb",
+  "extra_db": "extra-companies=5 rebuild",
+  "existing_securities": 7939,
+  "extra_companies": 5,
+  "added_ids": [
+    "SEC_ZZX0000",
+    "SEC_ZZX0001",
+    "SEC_ZZX0002",
+    "SEC_ZZX0003",
+    "SEC_ZZX0004"
+  ],
+  "existing_ids_missing_or_changed": 0,
+  "ordinary_id_map_changed": 0,
+  "existing_ids_changed": 0,
+  "result": "all existing security_id values identical after adding 5 companies"
+}

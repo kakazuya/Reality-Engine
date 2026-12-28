@@ -106,11 +106,11 @@ SELECT * FROM raw_documents WHERE expiry_date < date('now'); -- expired ephemera
 
 ## 9. PEAD Top40 Pipeline (Likes → Facts)
 
-**Seats:** `C:\Users\warri\AppData\Local\Temp\kilo\top40_800.json` 40 filings `reality_engine/data/pdfs/*_filing.pdf` 19-77 MB + `intelligence_fts 350->836` + `inbox_manifest 343`
+**Seats:** `C:\Users\user1\AppData\Local\Temp\kilo\top40_800.json` 40 filings `reality_engine/data/pdfs/*_filing.pdf` 19-77 MB + `intelligence_fts 350->836` + `inbox_manifest 343`
 
 **Test Polyplex dossier:**
 ```bash
-python C:\Users\warri\AppData\Local\Temp\kilo\polyplex_quant.py
+python C:\Users\user1\AppData\Local\Temp\kilo\polyplex_quant.py
 # expect master INE633B01018 MCap 3018 PEAD 60.3 Rev 2253.62 vs 1738.67 PAT 171 vs -59.81 EPS 29 vs -6.15 daily_price 6 rows corporate_docs 2 FTS 28 (10+18 PPT)
 python -c "import sqlite3; print(sqlite3.connect('reality_engine/data/equity_intelligence.db').execute('SELECT doc_type,count(*) FROM corporate_documents WHERE symbol=\"POLYPLEX\" GROUP BY doc_type').fetchall())"
 # expect [('FINANCIAL_RESULT',1),('INVESTOR_PRESENTATION',1)]

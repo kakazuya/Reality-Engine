@@ -1,4 +1,4 @@
-"""Embedding-model retrieval test on our own concall chunks (2026-10-18, Shivam: test before switching from bge-small).
+"""Embedding-model retrieval test on our own concall chunks (2026-10-18, Owner: test before switching from bge-small).
 
 Inputs (data/embed_test/): corpus.json (every transcript chunk of 60 random companies, as stored in document_chunks),
 gold_chunks.json + questions.json (51 analyst questions, one target chunk each, paraphrased by a Sonnet helper).
@@ -93,7 +93,7 @@ class Model:
 
 
 class GeminiAPI:
-    """Google AI Studio embedding models over the API (2026-10-19, Shivam: compare against the local GPU EmbeddingGemma).
+    """Google AI Studio embedding models over the API (2026-10-19, Owner: compare against the local GPU EmbeddingGemma).
     batchEmbedContents, 40 texts per request, task type RETRIEVAL_DOCUMENT / RETRIEVAL_QUERY, keys used in turn; a 429
     moves to the next key. Input is truncated by the API at the model's token limit (001: 2,048, 2: 8,192)."""
     API = {"gemini-embedding-001": "gemini-embedding-001", "gemini-embedding-2": "gemini-embedding-2"}
@@ -132,7 +132,7 @@ class GeminiAPI:
 
 class OpenAIEmbed:
     """OpenAI-compatible /embeddings endpoint (2026-10-19: Qwen3-Embedding-8B on Nebius Token Factory, $0.01/M tokens;
-    Shivam's $1 trial). Qwen3 needs the instruction on queries only, as in the local 0.6B test."""
+    Owner's $1 trial). Qwen3 needs the instruction on queries only, as in the local 0.6B test."""
     API = {"qwen3-8b-nebius": ("NEBIUS_API_KEY", "Qwen/Qwen3-Embedding-8B",
                                ["https://api.tokenfactory.nebius.com/v1", "https://api.studio.nebius.com/v1"]),
            # DeepInfra (2026-10-20): the same EmbeddingGemma-300m as the GPU re-embed at $0.002/M, and EmbeddingGemma 2
@@ -146,7 +146,7 @@ class OpenAIEmbed:
                "embeddinggemma-deepinfra": ("title: none | text: ", "task: search result | query: "),
                "embeddinggemma2-deepinfra": ("title: none | text: ", "task: search result | query: ")}
     PRICE = {"qwen3-8b-nebius": 0.01, "embeddinggemma-deepinfra": 0.002, "embeddinggemma2-deepinfra": 0.02}
-    # round 2 on DeepInfra (2026-10-20, Shivam: try the other long-context models at similar cost); 512-token models
+    # round 2 on DeepInfra (2026-10-20, Owner: try the other long-context models at similar cost); 512-token models
     # skipped (our chunks average ~600 tokens). name: (repo, $/M, doc prefix, query prefix)
     _DI = "https://api.deepinfra.com/v1/openai"
     _ICL = ("<instruct>Given an analyst's question about an Indian listed company, retrieve the earnings-call "

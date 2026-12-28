@@ -211,7 +211,7 @@ def test_notes_roundtrip_and_index(tmp_path):
 
 
 def test_note_scores_order_and_tally(tmp_path):
-    # Shivam 17 Nov: severity = companies hit, criticality = kind (wrong 3, corrupt 2, missed 1),
+    # Owner 17 Nov: severity = companies hit, criticality = kind (wrong 3, corrupt 2, missed 1),
     # priority = criticality x (companies hit + trial questions failed); live notes listed by priority
     base = {"part": "kpi", "symptom": "s", "kind_why": "w", "companies_of": 91, "hit_basis": "scan"}
     store_repair.note_add({**base, "kind": "missed", "companies_hit": 20}, tmp_path)          # R-001

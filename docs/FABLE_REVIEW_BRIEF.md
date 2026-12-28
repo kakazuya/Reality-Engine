@@ -1,6 +1,6 @@
 # Review brief for Fable 5.2: why we are not yet at 95% answered
 
-Written by Eagle (Claude Opus 5.5) for Shivam, 10 Nov 2026, to hand to Fable 5.2 together with the repository.
+Written by Eagle (Claude Opus 5.5) for Owner, 10 Nov 2026, to hand to Fable 5.2 together with the repository.
 Living document: section 7 is updated as tickets merge. Every number here has a source path; where a number
 was not measured, this file says so instead of estimating it.
 
@@ -14,7 +14,7 @@ how to make it trustworthy. Be blunt; we want the hardest critique, ranked by ex
 - Product: a searchable store over Indian listed-company disclosures (results, XBRL, decks, call transcripts,
   annual reports, announcements, shareholding, prices) where **every investor question becomes one or two queries**
   through the `reality-data` MCP tools, answered by a cheap model (DeepSeek V4.1 Flash) at Opus quality.
-- Target (Shivam): on **any** company, >= 90-95% of investor questions answered right, in one or two tool calls,
+- Target (Owner): on **any** company, >= 90-95% of investor questions answered right, in one or two tool calls,
   in under about 10 seconds. A number the filings do not print is a formula over extracted inputs, not a gap.
 - Ultimate use: 6-month to 2-year price prediction and fundamental backtests, which start only after this target.
 - Order of work (AGENTS.md "golden rule"): pilot must reach 95% answered plus a checklist before any full-universe
@@ -70,10 +70,10 @@ how to make it trustworthy. Be blunt; we want the hardest critique, ranked by ex
 3. **Run-to-run variance at scale.** One measurement: the 5 Nov re-run moved 58 answers to right and 74 to missed
    (a 16-answer gap within about 1.4 standard errors). Single runs per set since then.
 4. **Grader agreement.** Hand grades by Opus were the reported score until 10 Nov; Opus headless grading is now
-   stopped (Shivam). No inter-grader agreement figure exists for the dsh graders now used.
+   stopped (Owner). No inter-grader agreement figure exists for the dsh graders now used.
 5. **Sparse-disclosure companies** (no calls, no decks). Every set so far is mostly large caps with calls and decks;
    s10 (approved 10 Nov) is the first test of annual report + results + announcements only.
-6. **Fundamental history depth.** Company documents are held from FY24 only (prices from 2019); deferred by Shivam
+6. **Fundamental history depth.** Company documents are held from FY24 only (prices from 2019); deferred by Owner
    until the 95% target is met.
 
 ## 5. Where it fails (bottleneck), ranked by evidence
@@ -115,7 +115,7 @@ Weaknesses we already know:
    column on two-level-header tables; only a diff against the previous store found it.
 4. **Small samples.** Precision gates use 40-60 rows per store; a 90% threshold on 40 rows has a wide interval
    (one grader reported 95% CI 67-87% for a 78% point estimate).
-5. **Adopted 10 Nov (Shivam), not yet run:** half of each new set's questions is frozen and never drives fixes (T-172, s10 first), and a 20-company exam set (T-173: micro caps, BSE-only, new sectors, sparse filers) gives the reported any-company number. We want your view on whether this is enough.
+5. **Adopted 10 Nov (Owner), not yet run:** half of each new set's questions is frozen and never drives fixes (T-172, s10 first), and a 20-company exam set (T-173: micro caps, BSE-only, new sectors, sparse filers) gives the reported any-company number. We want your view on whether this is enough.
 6. **Question sets.** Banks were rewritten per company set; they cover direct, two-step and ripple questions
    (pilot10: direct 85%, two-step 77%, ripple 71%), but not all question shapes appear in every set.
 
@@ -131,7 +131,7 @@ Last update: 10 Nov 2026, 22:10 IST (end of Eagle's session).
 | T-164 | Call statements: entities, topics, whole answer turns | **Merged** after round 8 (7f8497c4) | independent: 0 earlier-right rows lost (130 sampled added rows all management; 481 IR lines removed, 0 of 20 sampled were management); entity 96.9% u8 / 86.3% q12, topic 92.6% / 96.2% |
 | T-163 | Segment / business-line / subsidiary table | Round 7 running (job 20261110T162525Z-3ef5482a) | r6 worker: u8 100% (tuned seeds), q12 87.5% on 3 seeds, DLF note restored, 13/14 audit questions; rows fell 739 -> 313 on q12, coverage check in r7 |
 | T-132 | v2 table cells | **Paused after round 12** for this review | r12 worker: strict 47/60; 9 of 40 sampled earlier-right r10 cells still lost; r11 independent: 41/60, 27 of 100 sampled right cells lost |
-| CHOLAFIN KPI | Sentence extractor: impact ratios, prior-year values, segment figures | Tests pass; 4-store rebuild comparison deferred by Shivam (RAM) | u8 rebuild: 2 wrong removed, 4 corrected, 0 right lost |
+| CHOLAFIN KPI | Sentence extractor: impact ratios, prior-year values, segment figures | Tests pass; 4-store rebuild comparison deferred by Owner (RAM) | u8 rebuild: 2 wrong removed, 4 corrected, 0 right lost |
 | T-167/T-168 | s10 unseen set (5 sparse-disclosure + 5 mid/small deck filers) | List approved; filings fetched (2,719 files, 0 errors); website crawler (T-169) and store build next | none yet |
 | T-172 / T-173 | Frozen half of each set's questions; s20 exam set | Adopted 10 Nov, not yet run | none yet |
 | T-176 | Recurring factor-reward engine (replaces the one-off T-118 study) | Opened 10 Nov | T-118's 8 Nov pooled snapshot only |
@@ -175,8 +175,8 @@ Read: this brief, `tasks/STATE.md`, the held audit, blueprint sections 4-7, `doc
   statement splitting stay as scripts. Hypothesis to test: a model copies tables into rows, a script verifies them.
 - **Answer path.** Raw SQL bypasses the preferred figure; hypothesis to test: remove it from the answering model.
 - **Document-integrity gate before extraction** (link-notice transcripts, duplicates, misdated and mistyped
-  documents). Agreed by Shivam.
-- **Evaluation gaps, agreed by Shivam:** leakage is by company, not by question; run noise is large (132 of 600
+  documents). Agreed by Owner.
+- **Evaluation gaps, agreed by Owner:** leakage is by company, not by question; run noise is large (132 of 600
   answers changed grade between two runs); graders uncalibrated; "not disclosed" counts as right only when a search
   of held pages confirms it, reported as its own line; harvested questions are frozen before the store is built and
   before any reframing; an automatic loss funnel per question; calls and seconds per answer logged; completeness

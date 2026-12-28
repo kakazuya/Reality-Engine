@@ -5,7 +5,7 @@ under new names, so the D raw pile is heading for hundreds of GB. A fetcher that
 through ``store_bytes`` makes the second path a hard link to the first instead of a
 second copy; the sha index lives in ``RAW_ROOT/_dedupe/sha_index.db``.
 
-T-102 (Shivam, 7 Nov): raw files live only on Google Drive, so a reader asks
+T-102 (Owner, 7 Nov): raw files live only on Google Drive, so a reader asks
 ``RawStore`` for a path.  A local file is used as it is; a file the T-102 upload
 manifest (``local_file.drive_path``) maps to Drive is downloaded into a temp folder,
 checked against the manifest md5, and deleted when the reader is done.  ``prefetch``

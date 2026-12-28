@@ -39,7 +39,7 @@ checks/F20_check_1.md item 3) had their live rows marked not-final (facts is_fin
 status='superseded'; nothing deleted) and snapshot_research_tables excludes them from deck_facts.
 Do not bulk-run with the defaults above until a reader passes the same gate; --sha-list restricts a run
 to named documents (the planned T-307 re-read).
-Ember re-read (T-307, 10 Dec 2026): Muse Ember 1.1 free replaces mimo for the week to 15 Dec (Shivam: ALL reading
+Ember re-read (T-307, 10 Dec 2026): Muse Ember 1.1 free replaces mimo for the week to 15 Dec (Owner: ALL reading
 on free Ember, $0; no other model). Entries muse-ember-1.1-free@zen (opencode/muse-ember-1.1-free) and
 muse-ember-1.1-free@go (opencode-go/muse-ember-1.1-free), both api "cli", price (0.0, 0.0), variant max via the
 #max model suffix (opencode run has no --variant flag; --help shows provider/model#variant). Each row keeps
@@ -94,7 +94,7 @@ from pathlib import Path
 import pymupdf
 import requests
 from reality_engine.config import resolve_stored_path
-from reality_engine.scripts.go_session import session_id   # stable x-opencode-session (Shivam's rule 2026-10-20)
+from reality_engine.scripts.go_session import session_id   # stable x-opencode-session (Owner's rule 2026-10-20)
 from reality_engine.llm_go import GO_KEY_ENV, go_headers, go_key, is_go_key_env   # T-234
 from reality_engine.toolbelt.cost_ledger import record_usage
 
@@ -143,7 +143,7 @@ MODELS = {
     "beam-free": {"api": "chat", "price": (0.0, 0.0), "capped": False, "ceiling": 32,
                   "body": {"temperature": 0, "max_tokens": 16000, "reasoning_effort": "low"}},
     # 4 Dec 2026 (T-234): beam-free is gone from Go; Beam Contributor is the same model free in exchange for training
-    # on our prompts (Shivam 4 Dec: "it's fine"). Text only, like beam-free.
+    # on our prompts (Owner 4 Dec: "it's fine"). Text only, like beam-free.
     "beam-contributor": {"api": "chat", "price": (0.0, 0.0), "capped": False, "ceiling": 32,
                          "body": {"temperature": 0, "max_tokens": 16000, "reasoning_effort": "low"}},
     # HungerG is free on Go and takes images.  Its reasoning must be off: with it on, the reader's 16k cap is spent
@@ -152,17 +152,17 @@ MODELS = {
     "hungerg-free": {"api": "chat", "price": (0.0, 0.0), "capped": False, "ceiling": 32,
                      "body": {"temperature": 0, "max_tokens": 16000, "reasoning_effort": "none"}},
     # Tencent HY4 Flash, free on Go (18 Nov 2026: 60 reference pages, layout + image, 0 errors, ~8 s/page, 80% of
-    # cells placed right; T-225). Daily free ceiling not yet measured: run until 429 and log it (Shivam 18 Nov).
+    # cells placed right; T-225). Daily free ceiling not yet measured: run until 429 and log it (Owner 18 Nov).
     # reasoning_effort "none" is required: with "low" or no setting it spends all 8,000 tokens thinking and returns an
     # empty answer (c09 results page: none -> 7.7 s, 122 rows; low / thinking-disabled -> 43 s, 0 rows).
-    # PAID since 3 Dec 2026 (Shivam) despite the "-free" id: "paid" True and price None (Go bills it on the
+    # PAID since 3 Dec 2026 (Owner) despite the "-free" id: "paid" True and price None (Go bills it on the
     # subscription; no per-token price on our sheet), so reference_pages._is_free refuses it (T-253).
     "hy4-flash-free": {"api": "chat", "price": None, "paid": True, "capped": False, "ceiling": 30,
                        "body": {"temperature": 0, "max_tokens": 8000, "reasoning_effort": "none"}},
-    # Same model with low reasoning and room to think (Shivam 18 Nov: test whether reasoning improves its figures).
+    # Same model with low reasoning and room to think (Owner 18 Nov: test whether reasoning improves its figures).
     "hy4-flash-free@low": {"api": "chat", "id": "hy4-flash-free", "price": None, "paid": True, "capped": False, "ceiling": 30,
                            "body": {"temperature": 0, "max_tokens": 32000, "reasoning_effort": "low"}},
-    # T-238 (22 Nov 2026, Shivam): DeepSeek V4.1 Flash as the transcript second reader on the same Go base.
+    # T-238 (22 Nov 2026, Owner): DeepSeek V4.1 Flash as the transcript second reader on the same Go base.
     # Go model id deepseek-v4.1-flash, the Go key in use (llm_go, T-253: whichever answers), paid per Go's
     # sheet ($0.15/$0.60 per M tokens, $80/month cap); read text-only by
     # `v2.observations --reader deepseek-v4.1-flash --text-only`.  effort "none" is required: with thinking on
@@ -177,11 +177,11 @@ MODELS = {
     # adaptive limiter backs off on 429.
     "step-5-preview-free": {"api": "chat", "price": (0.0, 0.0), "capped": False, "ceiling": 60,
                             "body": {"max_tokens": 32000, "reasoning_effort": "low"}},
-    # Local GPU (RX 6700 XT) via llama.cpp: start C:\Users\warri\llama-rocm-gfx103X\llama-server.exe with the Ornith
+    # Local GPU (RX 6700 XT) via llama.cpp: start C:\Users\user1\llama-rocm-gfx103X\llama-server.exe with the Ornith
     # GGUF + mmproj, --port 8091 -np 4 -c 65536 --reasoning off --image-min-tokens 1024. 40-page test 2026-10-09:
     # 85.6% identifiable, units 85.6%, no misreads, 7 junk rows, 23 s per page with 4 in parallel (~0.11 pages/s).
-    # T-249 (4 Dec 2026, Shivam): Bonsai 2.5 27B (dealignai PQ2_0-mtp + mmproj, image + text) on the RX 6700 XT via
-    # PrismML's llama.cpp Vulkan build: C:\Users\warri\models\bonsai-2.5-27b-uncensored\start-server.bat (port 8080,
+    # T-249 (4 Dec 2026, Owner): Bonsai 2.5 27B (dealignai PQ2_0-mtp + mmproj, image + text) on the RX 6700 XT via
+    # PrismML's llama.cpp Vulkan build: C:\Users\user1\models\bonsai-2.5-27b-uncensored\start-server.bat (port 8080,
     # one slot, MTP on). A thinking model: thinking is switched off for page reads.
     "bonsai-2.5-27b": {"api": "chat", "base": "http://127.0.0.1:8080/v1", "price": (0.0, 0.0), "capped": False,
                        "ceiling": 1,
@@ -261,7 +261,7 @@ MODELS = {
     "space-bunny-free": {"api": "chat", "base": "https://opencode.ai/zen/v1", "price": (0.0, 0.0), "capped": False, "ceiling": 80,
                          "body": {"max_tokens": 32000, "reasoning_effort": "low"}},
     # Step 5 Preview on StepFun's own API (STEPFUN_API_KEY, international platform). PAID from the account balance:
-    # 10 test pages cost $0.1337 (~$0.013/page, mostly output tokens) on 2026-10-11, taken from a $5 voucher; Shivam
+    # 10 test pages cost $0.1337 (~$0.013/page, mostly output tokens) on 2026-10-11, taken from a $5 voucher; Owner
     # asked to use it up and will recharge if needed. Account level V0: 5 concurrent, 100 RPM, 500k TPM.
     # An empty balance should come back as an error that benches the model; the free readers carry on.
     "step-5-preview@stepfun": {"api": "chat", "id": "step-5-preview", "base": "https://api.stepfun.ai/v1", "key_env": "STEPFUN_API_KEY",
@@ -280,9 +280,9 @@ MODELS = {
                          "body": {"via": "Claude Code subagent, scripts/claude_page_queue.py"}},
 }
 CLAIM_HOURS = 24   # pages exported to the Claude queue are left to it this long before the extractor takes them back
-PRIMARY, SECOND = "muse-ember-1.1-free@go", "muse-ember-1.1-free@go"   # Ember free week to 15 Dec 2026 (T-307); OpenCode Go only, never Zen (Shivam 10 Dec 22:45 IST); overridable with --primary / --second
+PRIMARY, SECOND = "muse-ember-1.1-free@go", "muse-ember-1.1-free@go"   # Ember free week to 15 Dec 2026 (T-307); OpenCode Go only, never Zen (Owner 10 Dec 22:45 IST); overridable with --primary / --second
 # Paid overflow readers are off by default. The OpenCode Go limits are one budget for the whole account (rolling 5 h,
-# weekly, monthly; console screenshot 2026-10-09), not per model, and the same budget serves Shivam's own coding: the
+# weekly, monthly; console screenshot 2026-10-09), not per model, and the same budget serves Owner's own coding: the
 # first full run used 99% of the weekly and 93% of the monthly allowance. Opt in per run with --also-primary/--also-second.
 # Ornith (local GPU) was dropped 2026-10-09: ~0.11 pages/s for 85.6% identifiable, and the GPU is kept for the RapidOCR
 # page gate. Add mimo-v2.6-flash etc. to spend plan budget.
@@ -310,7 +310,7 @@ for _n, _env in enumerate(GEMINI_KEYS, 1):
     MODELS[f"gemini-3.8-flash@g{_n}"] = {"api": "chat", "id": "gemini-3.8-flash", "base": GEMINI_BASE, "key_env": _env,
                                         "price": (0.0, 0.0), "capped": False, "ceiling": 2, "rpm": 4, "rpd": 20,
                                         "body": {"max_tokens": 32000, "reasoning_effort": "none"}}
-# Ember week to 15 Dec 2026 (T-307, Shivam 10 Dec: ALL reading on free Muse Ember 1.1, $0, no other model):
+# Ember week to 15 Dec 2026 (T-307, Owner 10 Dec: ALL reading on free Muse Ember 1.1, $0, no other model):
 # no also-primary Kilo/Dots lanes by default this week; opt in per run with --also-primary. The pre-Ember
 # default was ["dots-studio/dots-3-note-preview:free"] (+ @kilo2 when KILO_API_KEY_2 is set).
 ALSO_PRIMARY = []
@@ -822,6 +822,11 @@ class Client:
         self.keys = {}   # per gateway; OpenCode Go by default, Kilo for its models
 
     def _post(self, model, jpeg_b64, prompt):
+        from reality_engine.reader_input_guard import EmptyInputError, NO_TEXT_STATE, check_image_input, check_text_input
+        img_ok, _ = check_image_input(base64_str=jpeg_b64)
+        text_ok, _ = check_text_input(prompt)
+        if not img_ok and not text_ok:
+            raise EmptyInputError(NO_TEXT_STATE)
         env = MODELS[model].get("key_env", GO_KEY_ENV)
         if is_go_key_env(env):   # T-253: the Go key in use (fixed for the run); Go session + our User-Agent
             key = self.keys.setdefault(GO_KEY_ENV, go_key())
@@ -1045,6 +1050,8 @@ def ocr_number_count(page):
     None when OCR is unavailable, so the caller reads the page instead of skipping it."""
     if not _OCR:
         try:
+            from reality_engine.scripts import gpu_route
+            gpu_route.wait_local("deck-page-gate-ocr", "no Colab runner; single pages gated inside a reading run")
             from rapidocr import RapidOCR
             _OCR.append(RapidOCR(params={"EngineConfig.onnxruntime.use_dml": True, "Global.log_level": "ERROR",
                                          "Global.max_side_len": MAX_SIDE}))
@@ -1178,6 +1185,11 @@ def process(task, jpeg_b64, client, use_second, primaries=None, seconds=None, de
     first, so every free primary carries part of the load (not only when the first is full). With `defer` (a callable
     saying whether the second queue has room) a needed second reading is not done here: the result comes back with
     second_pending=True and the caller queues the page for the second-reader pool."""
+    from reality_engine.reader_input_guard import NO_TEXT_STATE, check_image_input, check_text_input
+    img_ok, _ = check_image_input(base64_str=jpeg_b64)
+    text_ok, _ = check_text_input(task.get("text") if isinstance(task, dict) else None)
+    if not img_ok and not text_ok:
+        return {"readings": {}, "status": NO_TEXT_STATE, "error": NO_TEXT_STATE, "final_model": None, "n_facts": 0}
     primaries = primaries or [PRIMARY]; seconds = seconds or [SECOND]
     readings = {}
     prompt = build_prompt(task)

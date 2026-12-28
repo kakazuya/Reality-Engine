@@ -88,7 +88,7 @@ class HarnessControlsTests(unittest.TestCase):
         self.assertEqual(session_job('job-1', 'out/a.md'), 'job-1')
 
     def test_account_2_default_and_account_1_fallback(self):
-        # T-234 (Shivam 4 Dec): every Go call uses key 2; key 1 is only an explicit fallback.
+        # T-234 (Owner 4 Dec): every Go call uses key 2; key 1 is only an explicit fallback.
         self.assertEqual(KEY_ENV, {"2": "OPENCODE_GO_API_KEY_2", "1": "OPENCODE_GO_API_KEY"})
         self.assertEqual(ACCOUNT, "2")
         self.assertEqual(validate_account("2"), "2")

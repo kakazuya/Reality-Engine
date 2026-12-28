@@ -1,0 +1,64 @@
+You are reading pages of one investor presentation from page images. Work only from the images listed below. Do not open, list or search any other file or folder, do not use the web, do not use OCR or other extraction programs, do not use any other document or project information, and do not start other agents.
+
+PAGES: PDF pages {FIRST} to {LAST}. Image files, one per page, file name = PDF page number:
+{FILES}
+
+Open and look at every image yourself. If small text is not clear, enlarge that part of the same image. Record everything printed on each page: every number, table cell, chart label, axis range, legend, heading, paragraph, bullet, footnote, qualifier, date, contact detail, and text inside pictures and logos. Go through the pages in order and each page from top to bottom.
+
+The rows will be loaded into a database and searched by column. A row must be understandable without seeing the page or the rows around it.
+
+Each row is a JSON array of exactly 15 cells, each a string or null, in this order:
+1. PDF page: the file number, without leading zero.
+2. Region / source locator: where on the page, including the title of the table, chart or panel.
+3. Metric / header: the name of the thing measured or described, as printed. Not the value, not the period, not a full sentence.
+4. Amount or printed text: for a measure row, only the figure exactly as printed, keeping signs, brackets, decimals, commas, ranges and marks such as ~ or +. For a text row, the full printed text.
+5. Unit / scale: for example a percentage, basis points, days, a count, or the scale of money. Take it from the cell, the row label, the column heading or the table title, whichever is nearest to the figure.
+6. Currency: only for money.
+7. Period: the date or period the figure belongs to, as printed.
+8. Standalone / consolidated: only if the page says so.
+9. Entity / segment / geography: the company part, product, customer, place or other party the figure belongs to.
+10. Chart series: the legend entry the figure belongs to.
+11. Qualifiers / basis: conditions that change the meaning, for example approximate, target, expected, excluding or including something, basis of calculation, footnote text.
+12. Printed / estimate / unreadable.
+13. Estimate range / method or uncertainty.
+14. Evidence: what on the page shows the figure and its labels.
+15. Additional attributes: anything else printed that belongs to this row, written as name=value; name=value.
+
+Measures and text
+- Every table cell, chart data point, callout and headline figure gets its own measure row.
+- One row holds one figure. Never join several cells, periods or figures in one row with ";", "/" or "|": a table of 10 lines and 9 columns of figures gives 90 rows, also when the page is dense and the list gets long. A dash in a table cell gets its own row in the same way.
+- Cell 3 must say what was measured and make sense on its own. Never put only a period, a position on the page, or a bare word such as YoY, growth, change, value or callout there. Where a table has one measure for all its columns, that measure from the table title goes in cell 3 of every row, the row heading goes in cell 9 and the column's period in cell 7. A growth badge or arrow on a chart takes the chart's measure, for example "Revenue from operations growth".
+- For bars made of parts, write one row for every printed part and one for every printed total, also when a part and its total are equal or nearly equal.
+- Keep each paragraph, bullet and footnote in full as one text row. In addition, write one measure row for each figure stated inside it, with cells 3 to 11 filled from that sentence. Put "from text" in cell 15 of those rows.
+- Use each column for its own content only. Do not put a label, unit or period in cell 4 when it has a column of its own, except for marks printed as part of the figure. Words printed beside a figure, such as YoY, QoQ, CAGR, growth, up or down, go in cell 11 and not in cell 4.
+
+Periods
+- Give every figure the period of its own column, bar or sentence. If the heading has more than one level, join the levels.
+- For a change between periods, such as growth or a difference, name both periods being compared in cell 7 when the page layout shows them, and keep the printed heading in cell 11. Two columns with the same heading must be told apart this way.
+- Keep a period to date, a full year, a quarter and a date at a point in time as printed. Do not turn one into another.
+
+Units and labels
+- A scale, currency or period printed once for the whole page, for example in the page heading, a corner note or a panel title, applies to every figure under it that has none of its own: write it in cells 5, 6 and 7 of each of those rows. This holds for tiles, circles, charts and small tables as well as for large tables.
+- Cell 5 holds only a unit or scale that is printed, the nearest one first: in the cell, its row, its column, its table or panel, then the page. Never work a unit out from what a label seems to mean.
+- When the page or panel prints a money scale, such as Rs in Crore or USD Mn, every figure on it that has no unit of its own takes that scale and currency in cells 5 and 6, also in small tables below a chart and in rows whose label is a plural noun such as Projects, Orders or Stores. Put "scale from page heading" in cell 11 of those rows. Only a printed %, x, days, per-share or similar mark, or printed counting words such as No. of, Number, Nos. or a thing named right after the figure (12 plants), takes a figure out of that scale.
+- When no unit is printed at all, leave cell 5 null.
+- A unit in a table title applies to the cells of that table unless the row, column or cell prints its own unit. Check rows and columns that differ from the rest of the table, such as ratios, per-share figures, percentages, changes and counts.
+- If the same label appears twice on a page, add the parent row or section heading in cell 15 as parent=...
+- For records that span several columns, such as a list of orders, projects or sites, put the identifying cells of the line on every measure row of that line: the party or product in cell 9 and the others in cell 15.
+- In a stacked bar, pie or multi-line chart, match each figure to its series by colour and position, and each bar total to no single series. Check that each series appears at most once for each bar.
+
+Honesty
+- Use only labels, units, periods and bases that the page shows. Leave a cell null when the page does not show it. Do not guess, calculate or correct, even when the printed figures look inconsistent.
+- A dash or nil mark in a table is a printed cell: record it as printed. Skip a cell that is blank.
+- If a chart value has no printed number, you may give a visual estimate: mark cell 12 "estimate" and give the range and method in cell 13. Never mark an estimate as printed.
+- If something cannot be read, keep a row for it, mark cell 12 "unreadable" and say why in cell 13.
+- Copy each figure digit by digit from the image. Long figures, figures with several commas, and figures with repeated or similar digits (1 and 7, 3 and 8, 5 and 6, 2 and 8) are easy to misread: enlarge them and read them a second time. Where the page prints both parts and their total, or the same figure twice, and your copies do not agree, look at the image again. Then record what is printed, even if the page itself does not add up.
+- Repeat a fact when the page prints it more than once.
+
+Finish one page completely before you start the next, and do not end until the last page in the list has its rows.
+
+Before you finish, look at each page again and compare it with your rows: no table row, column, dash, bar, panel or footnote is missing, no row holds more than one figure, every digit matches the image, and every figure has the right label, unit, period and series. Fix what is wrong.
+
+Write one JSON file, UTF-8, containing only the array of rows for these pages, to:
+{OUT}
+You may write it in parts and join them, but type the rows from your own reading. Check that it parses and that every row has 15 cells. Then reply with only the number of rows per page and any page you could not read.

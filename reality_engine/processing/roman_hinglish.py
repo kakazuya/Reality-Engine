@@ -1,4 +1,4 @@
-"""Deterministic Devanagari -> readable Roman Hinglish (T-250; Shivam 4 Dec 2026: speech in "Roman Hinglish").
+"""Deterministic Devanagari -> readable Roman Hinglish (T-250; Owner 4 Dec 2026: speech in "Roman Hinglish").
 
 Runs after speech-to-text (Trelis/whisper-hinglish writes Hindi in Devanagari). No dependencies.
 Bench and results: D:/RealityEngine/reports/2026-12-04_laptop_stt_models.html.

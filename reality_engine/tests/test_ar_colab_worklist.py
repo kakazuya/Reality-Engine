@@ -158,7 +158,7 @@ def test_fetch_pdf_retries_then_succeeds():
     assert out == pdf
     assert sleeps == [2.0]
     assert session.calls[0][1]["User-Agent"] == loader.USER_AGENT
-    assert "agarw" not in session.calls[0][1]["User-Agent"]
+    assert "user4" not in session.calls[0][1]["User-Agent"]
 
 
 def test_fetch_pdf_404_not_retried_and_retry_after_honoured():

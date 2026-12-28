@@ -7,6 +7,7 @@ import hashlib
 import logging
 import os
 import sqlite3
+import threading
 import time
 from pathlib import Path
 from typing import Dict, Optional, Generator
@@ -36,13 +37,37 @@ FROM corporate_documents
 class DatabaseManager:
     """Manages high-performance SQLite connections with WAL mode and memory PRAGMAs."""
 
-    def __init__(self, db_path: Optional[Path] = None):
+    def __init__(self, db_path: Optional[Path] = None, *, deferred: bool = False):
+        """``deferred=True`` touches nothing on disk until the first connection is asked for."""
         self.db_path = Path(db_path) if db_path else DB_PATH
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self.init_db()
+        self._ready = False
+        self._preparing = False
+        self._ready_lock = threading.RLock()
+        if not deferred:
+            self._ensure_ready()
+
+    def _ensure_ready(self) -> None:
+        """Schema and migrations, once per manager; a failed attempt is tried again next time."""
+        if self._ready:
+            return
+        with self._ready_lock:
+            if not self._ready and not self._preparing:  # _preparing: init_db's own connection
+                self.init_db()
+
+    def init_db(self) -> None:
+        """Apply schema.sql and migrations now. The first call counts as the preparation; later calls repeat it."""
+        with self._ready_lock:
+            self._preparing = True
+            try:
+                self.db_path.parent.mkdir(parents=True, exist_ok=True)
+                self._apply_schema()
+                self._ready = True
+            finally:
+                self._preparing = False
 
     def get_connection(self) -> sqlite3.Connection:
         """Create an optimized SQLite connection with configured PRAGMAs."""
+        self._ensure_ready()
         conn = sqlite3.connect(
             str(self.db_path),
             timeout=30.0,
@@ -79,7 +104,7 @@ class DatabaseManager:
         finally:
             conn.close()
 
-    def init_db(self) -> None:
+    def _apply_schema(self) -> None:
         """Initializes tables, indices, and views from schema.sql."""
         schema_file = Path(__file__).parent / "schema.sql"
         if not schema_file.exists():
@@ -683,5 +708,5 @@ class DatabaseManager:
             conn.execute("PRAGMA optimize;")
 
 
-# Global singleton instance
-db_manager = DatabaseManager()
+# Global singleton instance. Deferred: importing this module must never open or write the live store.
+db_manager = DatabaseManager(deferred=True)

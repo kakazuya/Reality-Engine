@@ -1,4 +1,4 @@
-"""Backfill read provenance on rows read before 26 Nov 2026 (Shivam: store model, gateway, harness, prompt, time).
+"""Backfill read provenance on rows read before 26 Nov 2026 (Owner: store model, gateway, harness, prompt, time).
 
 For each observation DB: add the columns read_model / read_gateway / read_harness / prompt_fp when missing, then fill
 the rows whose read_model is empty from what is known about them: the reader id they carry (``reader``), the gateway

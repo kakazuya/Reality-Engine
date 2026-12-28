@@ -1,16 +1,16 @@
-# Disk health: keeping the SSDs alive under the store workload (T-248, Shivam 3 Dec 2026)
+# Disk health: keeping the SSDs alive under the store workload (T-248, Owner 3 Dec 2026)
 
 ## The drives (3 Dec 2026)
 | Machine | Drive | Rated writes | Written | Wear | Unsafe shutdowns |
 |---|---|---|---|---|---|
 | Perfect_Machine (main) | Crucial P3 1 TB NVMe (QLC, no DRAM), C: + D: on the same drive | 220 TB | 27.5 TB | 9% | 103 |
 | MSI (helper) | WD PC SN520 512 GB NVMe (C:) + Toshiba 1 TB hard disk (D:) | 300 TB | 50.2 TB | 8% | 59 |
-| agavaibh laptop (main from 5 Dec, T-253) | Samsung PM9C1b 512 GB NVMe (OEM, TLC), one disk: C:, and D: is a mapping to `C:\RealityEngine_D` | 300 TB **assumed** (Shivam 9 Dec) | 1.563 TB (9 Dec, 156 power-on hours) | 0% (health 100%) | 18 |
-| Vaibhav's laptop | not read yet (SSH not reachable) | | | | |
+| user5 laptop (main from 5 Dec, T-253) | Samsung PM9C1b 512 GB NVMe (OEM, TLC), one disk: C:, and D: is a mapping to `C:\RealityEngine_D` | 300 TB **assumed** (Owner 9 Dec) | 1.563 TB (9 Dec, 156 power-on hours) | 0% (health 100%) | 18 |
+| User6's laptop | not read yet (SSH not reachable) | | | | |
 
 **Write budget.** Rated writes spread over 5 years: about **120 GB/day** on the PC and 164 GB/day on the MSI.
-**Laptop `agavaibh` (Shivam, 9 Dec 2026): no daily cap while its wear reading stays below 1%** (CrystalDiskInfo "Health
-100%", NVMe "Percentage Used" 0). Samsung publishes no datasheet for the OEM PM9C1b; Shivam set the retailer figure of
+**Laptop `user5` (Owner, 9 Dec 2026): no daily cap while its wear reading stays below 1%** (CrystalDiskInfo "Health
+100%", NVMe "Percentage Used" 0). Samsung publishes no datasheet for the OEM PM9C1b; Owner set the retailer figure of
 300 TB as the rating (was half, 150 TB = 82 GB/day, since T-253). When the reading reaches 1% (health 99%) he decides the
 next cap. Until then, and whenever the reading is older than 8 days, the stop hook applies 192 GB/day =
 (300 - 1.56 TB written) / (365 x 5 x 0.85 days), his formula: 5 years at 85% of the year powered.
@@ -43,7 +43,7 @@ Data Integrity Errors = 0, Temperature = 43 C, Power On Hours = 3,566, Unsafe Sh
 on the laptop; the Control Room page (`reality_engine/scripts/control_room.py`, `collect()` / `render()`) shows
 83 GB/day cautious / 84 GB/day adopted vs the 20 GB/day W6 gate.
 Still open: the scheduled task `RE-DiskHealth` on the PC failed (-2147024894) because it runs
-`python -m reality_engine.scripts.disk_health` with Start In `C:\Users\warri\Downloads\Info_Diffusion_Model` and
+`python -m reality_engine.scripts.disk_health` with Start In `C:\Users\user1\Downloads\Info_Diffusion_Model` and
 full-path `smartctl` (`/dev/sda -d nvme`), so no PC row lands in `C:/RealityEngine/ledger/disk_health.jsonl` yet; until
 it is re-registered, the Control Room falls back to this 10 Dec reading for the PC.
 
@@ -56,7 +56,7 @@ it is re-registered, the Control Room falls back to this 10 Dec reading for the 
   flags were raised. Review monthly; act on any flag at once.
   - MSI: registered 3 Dec over SSH (SSH sessions there are elevated); runs the copy `D:\RealityEngine\disk_health.py`.
   - PC: needs one elevated PowerShell to register (non-elevated shells cannot read the drive):
-    `Register-ScheduledTask RE-DiskHealth -Action (New-ScheduledTaskAction -Execute python -Argument '-m reality_engine.scripts.disk_health' -WorkingDirectory 'C:\Users\warri\Downloads\Info_Diffusion_Model') -Trigger (New-ScheduledTaskTrigger -Daily -At 9am) -RunLevel Highest -Force`
+    `Register-ScheduledTask RE-DiskHealth -Action (New-ScheduledTaskAction -Execute python -Argument '-m reality_engine.scripts.disk_health' -WorkingDirectory 'C:\Users\user1\Downloads\Info_Diffusion_Model') -Trigger (New-ScheduledTaskTrigger -Daily -At 9am) -RunLevel Highest -Force`
 
 ## How the work keeps the disk healthy
 The binding rules for builds, repairs and computations, with measurements, are in `docs/SSD_WRITE_PROTOCOL.md`; the list below is the short form.
@@ -76,8 +76,8 @@ below are about what we write.
 6. **Threads and workers.** Worktrees share git objects; delete each worktree when its branch merges. One model/cache
    folder per machine (no duplicate HF caches). Keep concurrent workers within RAM (16 GB on the PC): memory pressure
    pushes the page file onto the SSD.
-7. **Free space >= 20% per volume** (the drive also needs free space to spread wear). After the MSI handoff, the PC
-   C: drops below that until the attic (`C:\pc_attic_2026-12-03`) is cleared once the new copy is checked.
+7. **Free space >= 20% per volume** (the drive also needs free space to spread wear). The PC's old
+   files (`C:\pc_attic_2026-12-03`, 164 GB) were deleted on 24 Dec after an md5 check against Drive: C: 30% free.
 8. **Clean shutdowns.** Let a write finish before sleep or shutdown; never hold the power button. Store copies use
    `PRAGMA journal_mode=DELETE` so an abandoned copy is safe. A small UPS is worth it if the PC is a desktop.
 9. **Leave Windows' weekly SSD optimisation (TRIM) on; never defragment an SSD.** Avoid hibernate (it writes all RAM).

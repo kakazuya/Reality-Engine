@@ -1,6 +1,6 @@
 """T-219: one view over every tracked item -- tickets, ideas, rulings and store defects.
 
-Shivam 16 Nov 2026: four trackers in four shapes become patchwork, and Claude must keep a persistent memory of the
+Owner 16 Nov 2026: four trackers in four shapes become patchwork, and Claude must keep a persistent memory of the
 work and its direction; trackers stay local, on Drive or in git/GitHub, never a cloud service.  Each source keeps
 its own writer (``task_board`` for tickets, ``store_repair note`` for defects, the idea box and ``ruling add`` for
 rules); this script reads all four into one item shape and writes the views:

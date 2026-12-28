@@ -1,4 +1,4 @@
-"""SSD write lint (T-248, Shivam 3 Dec 2026): blocks new code that wears the SSD needlessly (docs/SSD_WRITE_PROTOCOL.md).
+"""SSD write lint (T-248, Owner 3 Dec 2026): blocks new code that wears the SSD needlessly (docs/SSD_WRITE_PROTOCOL.md).
 
 Measured 3 Dec: an index kept up to date while unsorted rows arrive in small WAL transactions wrote x42 the DB's
 size; a new-file build with rows sorted and indexes created after the load wrote x1; VACUUM wrote x3; a full store

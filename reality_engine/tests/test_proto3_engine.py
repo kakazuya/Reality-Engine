@@ -10,6 +10,7 @@ The rows check the four measurements the ticket names: the YTD high and its date
 traded close and its basis; the delivered quantity per exchange and combined, never the
 traded volume the question rules out; and a split of the order book, never its total.
 """
+
 from __future__ import annotations
 
 import json
@@ -34,33 +35,141 @@ SYMBOLS = {"BAJFINANCE": BAJ, "HINDALCO": HIND, "KEC": KEC}
 #: are the store's contents, not expectations copied into the test.
 FACT_ROWS = [
     # the YTD high: three NSE sessions, one of which is the maximum
-    (BAJ, "price.high", "exchange=NSE", "2026-01-02", "2026-01-02", 1_020.0, "INR",
-     "2026-01-02", "market_state_b.mkt_nse_full_daily"),
-    (BAJ, "price.high", "exchange=NSE", "2026-08-03", "2026-08-03", 1_176.4, "INR",
-     "2026-08-03", "market_state_b.mkt_nse_full_daily"),
-    (BAJ, "price.high", "exchange=NSE", "2026-09-30", "2026-09-30", 1_100.0, "INR",
-     "2026-09-30", "market_state_b.mkt_nse_full_daily"),
+    (
+        BAJ,
+        "price.high",
+        "exchange=NSE",
+        "2026-01-02",
+        "2026-01-02",
+        1_020.0,
+        "INR",
+        "2026-01-02",
+        "market_state_b.mkt_nse_full_daily",
+    ),
+    (
+        BAJ,
+        "price.high",
+        "exchange=NSE",
+        "2026-08-03",
+        "2026-08-03",
+        1_176.4,
+        "INR",
+        "2026-08-03",
+        "market_state_b.mkt_nse_full_daily",
+    ),
+    (
+        BAJ,
+        "price.high",
+        "exchange=NSE",
+        "2026-09-30",
+        "2026-09-30",
+        1_100.0,
+        "INR",
+        "2026-09-30",
+        "market_state_b.mkt_nse_full_daily",
+    ),
     # the close the fact store holds is the build's adjusted series, not the traded close
-    (BAJ, "price.close", "", "2026-10-16", "2026-10-16", 950.0, "INR",
-     "2026-10-16", "market_state.company_state_daily"),
-    (HIND, "price.close", "", "2026-10-16", "2026-10-16", 895.0, "INR",
-     "2026-10-16", "market_state.company_state_daily"),
+    (
+        BAJ,
+        "price.close",
+        "",
+        "2026-10-16",
+        "2026-10-16",
+        950.0,
+        "INR",
+        "2026-10-16",
+        "market_state.company_state_daily",
+    ),
+    (
+        HIND,
+        "price.close",
+        "",
+        "2026-10-16",
+        "2026-10-16",
+        895.0,
+        "INR",
+        "2026-10-16",
+        "market_state.company_state_daily",
+    ),
     # the excluded reading and the NSE-only delivery the fact view holds for both names
-    (BAJ, "price.volume", "", "2026-09-21", "2026-09-21", 4_170_558.0, "shares",
-     "2026-09-21", "market_state_b.mkt_nse_full_daily"),
-    (BAJ, "price.delivery_qty", "exchange=NSE", "2026-09-21", "2026-09-21",
-     2_905_882.0, "shares", "2026-09-21", "market_state_b.mkt_nse_full_daily"),
-    (BAJ, "price.delivery_qty", "exchange=NSE", "2026-09-22", "2026-09-22",
-     2_905_378.0, "shares", "2026-09-22", "market_state_b.mkt_nse_full_daily"),
-    (HIND, "price.volume", "", "2026-09-21", "2026-09-21", 3_348_127.0, "shares",
-     "2026-09-21", "market_state_b.mkt_nse_full_daily"),
-    (HIND, "price.delivery_qty", "exchange=NSE", "2026-09-21", "2026-09-21",
-     2_246_548.0, "shares", "2026-09-21", "market_state_b.mkt_nse_full_daily"),
-    (HIND, "price.delivery_qty", "exchange=NSE", "2026-09-22", "2026-09-22",
-     2_195_051.0, "shares", "2026-09-22", "market_state_b.mkt_nse_full_daily"),
+    (
+        BAJ,
+        "price.volume",
+        "",
+        "2026-09-21",
+        "2026-09-21",
+        4_170_558.0,
+        "shares",
+        "2026-09-21",
+        "market_state_b.mkt_nse_full_daily",
+    ),
+    (
+        BAJ,
+        "price.delivery_qty",
+        "exchange=NSE",
+        "2026-09-21",
+        "2026-09-21",
+        2_905_882.0,
+        "shares",
+        "2026-09-21",
+        "market_state_b.mkt_nse_full_daily",
+    ),
+    (
+        BAJ,
+        "price.delivery_qty",
+        "exchange=NSE",
+        "2026-09-22",
+        "2026-09-22",
+        2_905_378.0,
+        "shares",
+        "2026-09-22",
+        "market_state_b.mkt_nse_full_daily",
+    ),
+    (
+        HIND,
+        "price.volume",
+        "",
+        "2026-09-21",
+        "2026-09-21",
+        3_348_127.0,
+        "shares",
+        "2026-09-21",
+        "market_state_b.mkt_nse_full_daily",
+    ),
+    (
+        HIND,
+        "price.delivery_qty",
+        "exchange=NSE",
+        "2026-09-21",
+        "2026-09-21",
+        2_246_548.0,
+        "shares",
+        "2026-09-21",
+        "market_state_b.mkt_nse_full_daily",
+    ),
+    (
+        HIND,
+        "price.delivery_qty",
+        "exchange=NSE",
+        "2026-09-22",
+        "2026-09-22",
+        2_195_051.0,
+        "shares",
+        "2026-09-22",
+        "market_state_b.mkt_nse_full_daily",
+    ),
     # a general order-book total for KEC: answering "EPC vs HAM" from this is the defect
-    (KEC, "fin.order_book", "", "2026-06-30", "2026-06-30", 38_000.0, "INR_CRORE",
-     "2026-08-10T18:52:29", "metric_state.order_intake"),
+    (
+        KEC,
+        "fin.order_book",
+        "",
+        "2026-06-30",
+        "2026-06-30",
+        38_000.0,
+        "INR_CRORE",
+        "2026-08-10T18:52:29",
+        "metric_state.order_intake",
+    ),
 ]
 
 #: the NSE printed panel: traded close, delivered quantity and delivery percent per session
@@ -122,9 +231,10 @@ def _build(root: Path) -> None:
     market = _connect(root / "market.db")
     market.executescript(
         """
-        CREATE TABLE daily_price_delivery(date TEXT, symbol TEXT, isin TEXT, series TEXT,
-                                          close REAL, deliverable_volume INTEGER,
-                                          delivery_pct REAL);
+        CREATE TABLE mkt_nse_full_daily(date TEXT, symbol TEXT, series TEXT, close REAL,
+                                        deliverable_qty INTEGER, delivery_pct REAL);
+        CREATE TABLE symbol_isin_history(exchange TEXT, symbol TEXT, isin TEXT,
+                                         first_date TEXT, last_date TEXT, n_days INTEGER);
         CREATE TABLE mkt_bse_eq_daily(date TEXT, sc_code TEXT, isin TEXT, symbol TEXT,
                                       close REAL);
         CREATE TABLE mkt_bse_delivery_daily(date TEXT, sc_code TEXT,
@@ -132,14 +242,22 @@ def _build(root: Path) -> None:
         """
     )
     market.executemany(
-        "INSERT INTO daily_price_delivery(date, isin, symbol, series, close, "
-        "deliverable_volume, delivery_pct) VALUES (?,?,?,'EQ',?,?,?)", NSE_PANEL)
+        "INSERT INTO mkt_nse_full_daily(date, symbol, series, close, deliverable_qty, "
+        "delivery_pct) VALUES (?,?,'EQ',?,?,?)",
+        [(date, symbol, close, qty, pct) for date, _, symbol, close, qty, pct in NSE_PANEL],
+    )
+    market.executemany(
+        "INSERT INTO symbol_isin_history VALUES ('NSE',?,?,'2011-01-01','2026-12-31',1)",
+        sorted({(symbol, isin) for _, isin, symbol, _, _, _ in NSE_PANEL}),
+    )
     market.executemany(
         "INSERT INTO mkt_bse_eq_daily VALUES (?,?,?,NULL,?)",
-        [(date, code, isin, close) for date, code, isin, close, _, _ in BSE_PANEL])
+        [(date, code, isin, close) for date, code, isin, close, _, _ in BSE_PANEL],
+    )
     market.executemany(
         "INSERT INTO mkt_bse_delivery_daily VALUES (?,?,?,?)",
-        [(date, code, qty, pct) for date, code, _, _, qty, pct in BSE_PANEL])
+        [(date, code, qty, pct) for date, code, _, _, qty, pct in BSE_PANEL],
+    )
     market.commit()
     market.close()
 
@@ -151,10 +269,11 @@ def engine() -> Iterator[SimpleNamespace]:
     root = REPO / ".tmp" / f"proto3-{uuid.uuid4().hex[:10]}"
     _build(root)
     stores = run.Stores(root / "v4", market=root / "market.db")
-    resolver = run.Resolver(SYMBOLS, {"Bajaj Finance Limited": BAJ,
-                                      "Hindalco Industries Limited": HIND,
-                                      "KEC International Limited": KEC},
-                            {BAJ, HIND, KEC})
+    resolver = run.Resolver(
+        SYMBOLS,
+        {"Bajaj Finance Limited": BAJ, "Hindalco Industries Limited": HIND, "KEC International Limited": KEC},
+        {BAJ, HIND, KEC},
+    )
     yield SimpleNamespace(stores=stores, resolver=resolver, root=root)
     stores.close()
 
@@ -196,7 +315,9 @@ def test_ytd_high_is_the_stores_extreme(engine, mid):
     expected = con.execute(
         "SELECT value, period_end, dims FROM fact WHERE atom = 'price.high' "
         "AND entity_id = ? AND period_end BETWEEN '2026-01-01' AND '2026-10-19' "
-        "ORDER BY value DESC LIMIT 1", (BAJ,)).fetchone()
+        "ORDER BY value DESC LIMIT 1",
+        (BAJ,),
+    ).fetchone()
     con.close()
     assert expected is not None and expected["value"] == pytest.approx(1_176.4)
     assert result["value"] == pytest.approx(expected["value"])
@@ -215,13 +336,17 @@ def test_close_level_is_the_traded_close_with_its_basis(engine, mid, isin):
     assert result["answer_type"] == "measured", result.get("nid_reason")
     assert result["period"] == "2026-10-16"
     con = _connect(engine.root / "market.db")
-    traded = con.execute("SELECT close FROM daily_price_delivery WHERE isin = ? AND "
-                         "date = '2026-10-16'", (isin,)).fetchone()
+    traded = con.execute(
+        "SELECT f.close FROM mkt_nse_full_daily f JOIN symbol_isin_history s "
+        "ON s.exchange = 'NSE' AND s.symbol = f.symbol "
+        "WHERE s.isin = ? AND f.date = '2026-10-16'",
+        (isin,),
+    ).fetchone()
     con.close()
     fact = _connect(engine.root / "v4" / "fact_v4_pilot.db")
     stored = fact.execute(
-        "SELECT value FROM fact WHERE atom = 'price.close' AND entity_id = ? AND "
-        "period_end = '2026-10-16'", (isin,)).fetchone()
+        "SELECT value FROM fact WHERE atom = 'price.close' AND entity_id = ? AND period_end = '2026-10-16'", (isin,)
+    ).fetchone()
     fact.close()
     assert traded is not None and stored is not None
     assert result["value"] == pytest.approx(traded["close"])
@@ -230,7 +355,7 @@ def test_close_level_is_the_traded_close_with_its_basis(engine, mid, isin):
     # the fact store's level is the adjusted series: reported beside the traded close
     assert result["numbers"]["store_close"] == pytest.approx(stored["value"])
     assert result["numbers"]["store_close_basis"] == "adjusted"
-    assert result["source_ref"].endswith("daily_price_delivery")
+    assert result["source_ref"].endswith("mkt_nse_full_daily")
 
 
 # --- delivered quantity: per exchange and combined, never the traded volume --
@@ -238,13 +363,24 @@ def test_close_level_is_the_traded_close_with_its_basis(engine, mid, isin):
 def test_delivery_reads_both_exchanges_never_the_traded_volume(engine, mid, isin):
     row = run_mid(engine, mid)
     market = _connect(engine.root / "market.db")
-    nse = {r["date"]: r["deliverable_volume"] for r in market.execute(
-        "SELECT date, deliverable_volume FROM daily_price_delivery WHERE isin = ? "
-        "AND date BETWEEN '2026-09-21' AND '2026-09-22'", (isin,))}
-    bse_rows = {r["date"]: r["deliverable_qty"] for r in market.execute(
-        "SELECT e.date AS date, dv.deliverable_qty FROM mkt_bse_eq_daily e JOIN "
-        "mkt_bse_delivery_daily dv ON dv.sc_code = e.sc_code AND dv.date = e.date "
-        "WHERE e.isin = ? AND e.date BETWEEN '2026-09-21' AND '2026-09-22'", (isin,))}
+    nse = {
+        r["date"]: r["deliverable_qty"]
+        for r in market.execute(
+            "SELECT f.date AS date, f.deliverable_qty FROM mkt_nse_full_daily f "
+            "JOIN symbol_isin_history s ON s.exchange = 'NSE' AND s.symbol = f.symbol "
+            "WHERE s.isin = ? AND f.date BETWEEN '2026-09-21' AND '2026-09-22'",
+            (isin,),
+        )
+    }
+    bse_rows = {
+        r["date"]: r["deliverable_qty"]
+        for r in market.execute(
+            "SELECT e.date AS date, dv.deliverable_qty FROM mkt_bse_eq_daily e JOIN "
+            "mkt_bse_delivery_daily dv ON dv.sc_code = e.sc_code AND dv.date = e.date "
+            "WHERE e.isin = ? AND e.date BETWEEN '2026-09-21' AND '2026-09-22'",
+            (isin,),
+        )
+    }
     market.close()
     assert nse and bse_rows
 
@@ -257,11 +393,14 @@ def test_delivery_reads_both_exchanges_never_the_traded_volume(engine, mid, isin
         assert result["shape"] == "series", result["shape"]
     # each reading is read back from the panel, per session
     assert {row["period"]: row["value"] for row in nse_result["values"]} == {
-        day: pytest.approx(value) for day, value in nse.items()}
+        day: pytest.approx(value) for day, value in nse.items()
+    }
     assert {row["period"]: row["value"] for row in bse_result["values"]} == {
-        day: pytest.approx(value) for day, value in bse_rows.items()}
+        day: pytest.approx(value) for day, value in bse_rows.items()
+    }
     assert {row["period"]: row["value"] for row in total_result["values"]} == {
-        day: pytest.approx(nse[day] + bse_rows[day]) for day in nse}
+        day: pytest.approx(nse[day] + bse_rows[day]) for day in nse
+    }
     # the rendered answer names both sessions, not only the last one
     assert "2026-09-21=" in row["answer"] and "2026-09-22=" in row["answer"]
 
@@ -272,8 +411,9 @@ def test_delivery_reads_both_exchanges_never_the_traded_volume(engine, mid, isin
         assert result["answer_type"] == "not_in_data"
         assert "rules" in (result.get("nid_reason") or "")
     # no part of this row answers with a passage about something else
-    assert not [result for result in row["results"]
-                if result.get("shape") == "passage" and result["answer_type"] == "measured"]
+    assert not [
+        result for result in row["results"] if result.get("shape") == "passage" and result["answer_type"] == "measured"
+    ]
 
 
 # --- a split of the order book is not its total ------------------------------

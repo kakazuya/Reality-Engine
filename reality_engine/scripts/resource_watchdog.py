@@ -67,7 +67,7 @@ CHECK_SEC = 120
 READER_REPORT = LOGS / "reader_watch_report.md"
 QUERY_SPEED_REPORT = LOGS / "query_speed_report.md"
 BOOT_STATUS = LOGS / "boot_recover_status.json"   # boot_recover.py (crash recovery), 2026-10-19   # query_speed_check.py (nightly in run_eod_market), 2026-10-19
-AR_REVIEW_EVERY = 200   # ar_review.py after this many newly finished annual reports (Shivam 2026-10-13)
+AR_REVIEW_EVERY = 200   # ar_review.py after this many newly finished annual reports (Owner 2026-10-13)
 STUCK_MIN = 30  # a managed job reading no pages (and no second readings) this long is restarted as hung
 HANDLE_HOG = 200_000   # open handles in one process (explorer ~7k, our main run ~4k; the 10-17 orphan finds held ~3 M each)
 RETIRED_READERS = {"Cat Jam"}   # gone from Zen and Go (2026-10-16); a drop there is no news
@@ -203,7 +203,7 @@ READER_DROP_EVERY_S = 30 * 60
 
 
 def reader_drops():
-    """Per annual-report reader family: pages in the last hour vs its best hour of the last 24 h (2026-10-15, Shivam: the
+    """Per annual-report reader family: pages in the last hour vs its best hour of the last 24 h (2026-10-15, Owner: the
     watchdog must catch a reader slowing down by itself; Gemma 26B ran at ~5% for 13 h unnoticed because only whole jobs
     were watched). Also flags a burst of reports marked unreadable. Returns (kind, where, text) incidents."""
     import sqlite3
@@ -211,8 +211,15 @@ def reader_drops():
     db = ROOT / "reality_engine" / "data" / "ar_facts.db"
     if not db.exists():   # laptop / fresh checkout: no AR database, so no reader rates to judge
         return out
+    # Nothing written for 24 h = no reader to judge. Without this the first check after a restart scanned the 22 GB
+    # file from a cold disk for many minutes and wrote no report (24 Dec 2026).
+    if time.time() - max(f.stat().st_mtime for f in (db, db.with_name(db.name + "-wal")) if f.exists()) > 86400:
+        return out
     try:
         con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=60)
+        # A cold 22 GB scan under load held the whole watchdog for 12 minutes (26 Dec 2026): give up after 30 s.
+        stop_at = time.monotonic() + 30
+        con.set_progress_handler(lambda: time.monotonic() > stop_at, 10000)
         since = (datetime.now() - timedelta(hours=24)).isoformat(timespec="seconds")
         fam = ("CASE WHEN model LIKE 'longcat%' THEN 'LongCat' WHEN model LIKE 'cat-jam%' THEN 'Cat Jam' "
                "WHEN model LIKE 'zen:%' THEN 'Zen' WHEN model LIKE 'gemma-4-26b%' THEN 'Gemma 26B' "
@@ -437,7 +444,7 @@ def io_snapshot():
     return snap
 
 
-# 2026-10-29 (Shivam): watch every device, not just MB/s. The D: HDD sat at 100% busy on ~300 KB/s of random
+# 2026-10-29 (Owner): watch every device, not just MB/s. The D: HDD sat at 100% busy on ~300 KB/s of random
 # reads (a bench reading pilot DBs from the HDD) and the old MB/s-only check never fired.
 DISK_BUSY_PCT = 80       # a physical disk this busy for 3 checks is an incident (busy = read+write time / wall time)
 GPU_BUSY_PCT = 90
@@ -604,7 +611,7 @@ def print_report():
         alive = psutil.pid_exists(pid) and "resource_watchdog" in " ".join(psutil.Process(pid).cmdline())
     except (OSError, ValueError, psutil.Error):
         pass
-    print("[Resource watchdog] Shivam asked that wasted compute (buggy code hogging disk/CPU/RAM, hung or orphaned jobs) "
+    print("[Resource watchdog] Owner asked that wasted compute (buggy code hogging disk/CPU/RAM, hung or orphaned jobs) "
           "is reported to him. Mention any incident below that is new or unexplained.")
     if not alive:
         print("WARNING: the resource watchdog is NOT running. Start it: "

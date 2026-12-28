@@ -840,7 +840,7 @@ def main(argv=None) -> int:
         min_history=args.min_history, core_only=args.core_only)
     if len(fit_log):
         if args.live_eval:
-            # Live-window evaluation (Shivam-approved looks only): walk-forward fits may use
+            # Live-window evaluation (Owner-approved looks only): walk-forward fits may use
             # outcomes that matured in 2026, but never 2010-2015 or 2027 (blind periods).
             bad = [d for d in pd.to_datetime(fit_log["max_known_date"]).dropna()
                    if d.year <= 2015 or d.year >= 2027]

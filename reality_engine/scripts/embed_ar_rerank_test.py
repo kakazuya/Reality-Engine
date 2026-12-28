@@ -1,4 +1,4 @@
-"""Reranker leg of the annual-report embedding pilot (2026-10-24, Shivam: can Nemotron-3-Embed-1B-NVFP4 + a reranker
+"""Reranker leg of the annual-report embedding pilot (2026-10-24, Owner: can Nemotron-3-Embed-1B-NVFP4 + a reranker
 match Nemotron-3-Embed-8B's ranking for less money? Test spend stays inside the same $0.25 ledger).
 
 Takes the cached NVFP4 corpus vectors from embed_ar_test (data/embed_test_ar/emb_<model>.npy), re-embeds the 48

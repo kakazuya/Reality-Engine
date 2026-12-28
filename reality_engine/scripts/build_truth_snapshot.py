@@ -21,9 +21,11 @@ Steps
        bonus  a:b (a new for b held)       f = b / (a + b)
        rights a:b @ premium p, face v      f = TERP / P, TERP = (b*P + a*(v+p)) / (a+b)
        consolidation (BSE gives no ratio)  ratio inferred from the ex-date price jump
-       dividend D                          total-return factor (P - D) / P
+       dividend D                          total-return factor C / (C + D), C = the ex-date close
      where P is the last close before the ex-date. Prices before the ex-date are multiplied
-     by f; volumes are divided by f.
+     by f; volumes are divided by f. With no trade on the ex-date, a dividend or rights issue uses
+     the first trade after it (at most 30 days). D is printed per share held before a split or bonus
+     of the same day, so it enters as D x that day's f.
   4. Unexplained jumps: overnight moves near a clean ratio (1/2, 1/5, 2x, 10x, ...) with no
      recorded action are added as *inferred* events and flagged.
   5. Adjusted series and the primary series (NSE when it traded that day, else BSE).
@@ -43,6 +45,7 @@ import glob
 import json
 import math
 import re
+import sqlite3
 from datetime import date, datetime
 from pathlib import Path
 
@@ -50,6 +53,7 @@ import duckdb
 import pandas as pd
 
 from reality_engine import config as cfg
+from reality_engine.scripts.history_guard import history_losses, isin_losses
 from reality_engine.db.duck_sqlite import SqliteSources
 
 RAW = cfg.raw_dir("raw_market")
@@ -62,6 +66,16 @@ NSE_EQUITY_SERIES = ("EQ", "BE", "BZ", "SM", "ST")
 # shares traded on NSE under INE001A13049, 2021-2023; WF-01). DVR lines are type '01'.
 EQUITY_ISIN_SQL = ("regexp_matches(isin, '^INE[A-Z0-9]{4}01[A-Z0-9]{2}[0-9]$') "
                    "AND isin <> 'INE111111111'")
+ALL_IN_ISIN_SQL = "regexp_matches(isin, '^IN[A-Z0-9]{9}[0-9]$')"
+INSTRUMENT_KIND_SQL = (
+    "CASE "
+    f"WHEN {EQUITY_ISIN_SQL} THEN 'company' "
+    "WHEN regexp_matches(isin, '^INF[A-Z0-9]{9}$') THEN 'fund' "
+    "WHEN regexp_matches(isin, '^INE[A-Z0-9]{4}20[A-Z0-9]{2}[0-9]$') THEN 'rights_entitlement' "
+    "WHEN regexp_matches(isin, '^IN9[A-Z0-9]{9}$') THEN 'partly_paid' "
+    f"WHEN {ALL_IN_ISIN_SQL} THEN 'other' "
+    "ELSE NULL END"
+)
 NSE_OLD_FORMAT_LAST = "2021-10-26"   # mkt_nse_eq_daily up to here, mkt_nse_full_daily after
 # Live-DB tables the price layer reads (copied first when DuckDB's sqlite extension cannot load).
 PRICE_TABLES = ("mkt_nse_eq_daily", "daily_price_delivery", "mkt_bse_eq_daily", "mkt_nse_full_daily",
@@ -118,6 +132,139 @@ def _f(x):
         return None
 
 
+_NUM = r"(\d+(?:\.+\d+)?)"
+_DIV_WORD = re.compile(r"dividend|(?<![a-z])div(?:idned|dend|d)?(?![a-z])")
+# numbers that are not a dividend: percentages, face values ("per Rs 10 share", "Rs 10 each"), split and rights terms
+_NOT_DIVIDEND = re.compile(
+    r"[\d.]+\s*%"
+    r"|includ\w*[^)/]*?(?:rs|re)\.?\s*[\d.]+"   # "8.50 (Including Special Dividend Of Rs 2)" is 8.50
+    r"|(?:rs|re)\.?\s*[\d.]+\s*(?:/-)?\s*to\s*(?:rs|re)\.?\s*[\d.]+"
+    r"|(?:face value|\bfv\b)\s*(?:of\s*)?(?:rs|re)\.?\s*[\d.]+"
+    r"|\bper\s+(?:rs|re)\.?\s*[\d.]+\s*(?:/-)?\s*(?:equity\s+)?(?:shares?|sh\b)"
+    r"|\b(?:rs|re)\.?\s*[\d.]+\s*(?:/-)?\s*each\b"
+    r"|(?:from|frm)\s*(?:rs|re)\.?\s*[\d.]+\s*(?:/-)?\s*(?:per\s+share)?\s*(?:to|-)\s*(?:rs|re)\.?\s*[\d.]+"
+    r"|premium\s*(?:of)?\s*(?:rs|re)?\.?\s*[\d.]+"
+)
+_AMOUNT = re.compile(
+    rf"\b(?:rs|re)\.?\s*per\s+{_NUM}\s*sh"
+    rf"|(?:\brs|\bre|\br\s+e(?![a-z])|₹)\.{{0,2}}\s*[:\-]*\s*{_NUM}"
+    rf"|(?:\bdiv(?:idend)?|\bspl|\bspecial(?:\s+dividend)?)\s*[:\-]*\s*(?:s\s+)?{_NUM}(?![\d.]|\s*(?:st|nd|rd|th)\b)"
+)
+# REIT / InvIT payouts name the total first and then its components; only the total is read
+_UNIT_PAYOUT = re.compile(r"distr|\bper unit|interest\s*(?:amount)?\s*-|return o|repayment")
+
+
+def dividend_parts(low: str) -> list[list]:
+    """[kind word, amount] for each different dividend one (lower-case) subject line names."""
+    t = _NOT_DIVIDEND.sub(" ", low)
+    parts, end = [], 0
+    for m in _AMOUNT.finditer(t):
+        num = next(g for g in m.groups() if g is not None)
+        num = re.sub(r"^0(?=\d{3})", "0.", re.sub(r"\.{2,}", ".", num))   # "Rs.0125" is 0.125
+        amt = _f(num)
+        label = t[end:m.end()]
+        end = m.end()
+        if not amt:
+            continue
+        if re.search(r"spl|special", label):
+            word = "special"
+        elif re.search(r"\bint(?:erim)?\b", label):
+            word = "interim"
+        else:
+            word = "final"   # "Final Dividend", "Fin Div" and the plain annual "Dividend" are one kind
+        if [word, amt] not in parts:
+            parts.append([word, amt])
+        if _UNIT_PAYOUT.search(low):
+            break
+    return parts
+
+
+def _is_part_sum(total: float, parts) -> bool:
+    sums = {0.0}
+    for _, x in parts:
+        sums |= {round(v + x, 6) for v in sums}
+    return round(total, 6) in sums
+
+
+def dividend_days(raw: pd.DataFrame, nse_traded: set) -> tuple[pd.DataFrame, list]:
+    """One dividend row per (entity, ex_date) holding every dividend of the day once.
+
+    raw: corp_action_raw (entity_id, isin, ex_date, text, source); nse_traded: (entity_id, date) pairs whose primary
+    price is NSE's. Also returns the same amount listed twice by ONE exchange within 10 days (both kept).
+    """
+    days: dict = {}   # (entity, date) -> {"parts": {exch: [[word, amt]]}, "rows": [(rank, text, source)]}
+    for r in raw.itertuples(index=False):
+        low = " ".join(str(r.text or "").split()).lower()
+        if not r.entity_id or not _DIV_WORD.search(low):
+            continue
+        kind = parse_action(r.text)[0]
+        if kind not in ("dividend", "split", "bonus", "consolidation", "rights"):
+            continue
+        parts = dividend_parts(low)
+        if kind != "dividend" and not parts:
+            continue
+        exch = "BSE" if r.source == "bse" else "NSE"
+        day = days.setdefault((r.entity_id, pd.Timestamp(r.ex_date).date()), {"parts": {}, "rows": []})
+        day["rows"].append((not parts, exch != "NSE", str(r.text), r.source, exch))
+        have = day["parts"].setdefault(exch, [])
+        have += [x for x in parts if x not in have]
+
+    by_entity: dict = {}
+    for entity, d in days:
+        by_entity.setdefault(entity, []).append(d)
+    same_exchange, moved = [], set()
+    for entity, dates in by_entity.items():
+        dates.sort()
+        pairs = sorted((b - a, a, b) for i, a in enumerate(dates) for b in dates[i + 1:] if (b - a).days <= 10)
+        listed = {d: {e: list(v) for e, v in days[entity, d]["parts"].items()} for d in dates}
+        words = {d: [list(t) for t in dict.fromkeys(tuple(x) for v in listed[d].values() for x in v)] for d in dates}
+        # repeats of one exchange are read from the lists as filed, before any cross-exchange match removes one
+        for _, a, b in pairs:
+            for x in words[a]:
+                both = sorted(e for e, v in listed[a].items() if x in v and x in listed[b].get(e, []))
+                if both:
+                    same_exchange.append((entity, a, b, "+".join(both), x[0], x[1]))
+        used: set = set()   # (date, exchange, word, amount) already matched: one listing pairs with one other
+        for _, a, b in pairs:
+            pa, pb = days[entity, a]["parts"], days[entity, b]["parts"]
+            for x in [list(t) for t in dict.fromkeys(tuple(x) for v in pa.values() for x in v)]:
+                ea = [e for e, v in pa.items() if x in v and (a, e, *x) not in used]
+                eb = [e for e, v in pb.items() if x in v and (b, e, *x) not in used]
+                if set(ea) & set(eb) or len(ea) != 1 or len(eb) != 1:
+                    continue
+                nse_date = a if ea[0] == "NSE" else b
+                drop = "BSE" if (entity, nse_date) in nse_traded else "NSE"
+                day, parts = (a, pa) if ea[0] == drop else (b, pb)
+                parts[drop].remove(x)
+                moved.add((entity, day))
+                used.update({(a, ea[0], *x), (b, eb[0], *x)})
+
+    out = []
+    for (entity, d), day in sorted(days.items()):
+        parts = {e: v for e, v in day["parts"].items() if v}
+        if not parts and (entity, d) in moved:
+            continue
+        params, status, use = {}, None, None
+        if parts:
+            total = {e: round(sum(x for _, x in v), 6) for e, v in parts.items()}
+            use = "NSE" if "NSE" in parts else "BSE"
+            if len(parts) == 2 and abs(total["NSE"] - total["BSE"]) > 1e-6:
+                small, large = sorted(total, key=total.get)
+                if _is_part_sum(total[small], parts[large]):
+                    use = large
+                else:
+                    status = "exchanges_disagree"
+            params = {"amount": total[use], "parts": parts[use]}
+            if len(parts) == 2:
+                params.update(nse=total["NSE"], bse=total["BSE"])
+        # the text filed with the row is one of the exchange whose amounts were taken
+        _, _, text, source, _ = min([r for r in day["rows"] if r[4] == use] or day["rows"])
+        out.append({"entity_id": entity, "ex_date": d, "kind": "dividend", "params": json.dumps(params),
+                    "text": text, "source": source, "status": status})
+    cols = ["entity_id", "ex_date", "kind", "params", "text", "source", "status"]
+    return pd.DataFrame(out, columns=cols), same_exchange
+
+
 def parse_action(text: str, face_value=None):
     """Return (kind, params) for one corporate-action subject line, or (None, None)."""
     t = " ".join(str(text or "").split())
@@ -155,11 +302,14 @@ def parse_action(text: str, face_value=None):
             return "rights", {"a": int(m2.group(1)), "b": int(m2.group(2)),
                               "premium": premium, "face_value": _f(face_value)}
         return "rights", {}
-    if "dividend" in low or "div -" in low:
-        m3 = re.search(r"(?:rs|re)\.?\s*([\d.]+)", low)
-        if m3:
-            return "dividend", {"amount": _f(m3.group(1))}
-        return "dividend", {}
+    if _DIV_WORD.search(low):
+        parts = dividend_parts(low)
+        if not parts:
+            return "dividend", {}
+        params = {"amount": round(sum(x for _, x in parts), 6)}
+        if len(parts) > 1:
+            params["parts"] = parts
+        return "dividend", params
     if (re.search(r"de[\s-]*merg", low) or any(k in low for k in ("spin off", "spin-off", "scheme of arrangement", "amalgamation", "merger"))):
         # Subtype drives the F02 price factor: a demerger/spin-off drops the price by the spun-off
         # value on the ex-date; a generic scheme/amalgamation only gets a factor below the 0.90
@@ -179,13 +329,83 @@ def parse_action(text: str, face_value=None):
     return None, None
 
 
+# Dividend text forms that no row in the held data needs today; counted and printed so the first one is seen.
+_UNHANDLED = re.compile(r"includ|right|\d,\d{3}|share of (?:rs|re)\b")
+
+
+def unhandled_dividend_texts(texts) -> list[str]:
+    out = {" ".join(str(t or "").split()) for t in texts}
+    return sorted(t for t in out if _DIV_WORD.search(t.lower()) and _UNHANDLED.search(t.lower()))
+
+
+def code_isin_on(windows: list, d) -> str | None:
+    """ISIN a BSE scrip code stood for on day d; windows = [(first_date, last_date, isin)] of that code."""
+    if not windows:
+        return None
+    windows = sorted(windows, key=lambda w: (w[0], w[1]))
+    if d is None:
+        return windows[-1][2]
+    holding = [w for w in windows if w[0] <= d <= w[1]]
+    begun = [w for w in windows if w[0] <= d]
+    return (holding or begun or windows[:1])[-1][2]
+
+
+def explained_by_dividend(prev_close, prices, amount) -> bool:
+    """A fall is no split when the price plus the day's dividend is within a 20% band of the previous close."""
+    if not amount or not prev_close or amount >= prev_close:
+        return False
+    return any(px and px > 0 and abs((px + amount) / prev_close - 1) <= 0.2 for px in prices)
+
+
+def dividend_factors(cap: pd.DataFrame, factors: pd.DataFrame, last_date) -> pd.DataFrame:
+    """tr_factor, div_new_basis and the reason a printed dividend is not applied, per corp_action row.
+
+    The factor is C / (C + D): C the close of the first traded day on or after the ex-date, D per share of that day
+    (the printed amount times that day's split / bonus factor). Then the total return of the day is
+    (C + D) / previous close - 1. Several rows resolving to one day telescope to C / (C + sum D).
+    """
+    by_entity: dict = {}
+    for r in factors.itertuples(index=False):
+        by_entity.setdefault(r.entity_id, []).append((pd.Timestamp(r.ex_date), r.price_factor))
+    out = pd.DataFrame({"tr_factor": math.nan, "div_new_basis": math.nan, "not_applied": None}, index=cap.index)
+    taken: dict = {}
+    divs = cap[cap["kind"] == "dividend"].sort_values(["entity_id", "ex_date"])
+    for i, r in divs.iterrows():
+        amount = json.loads(r["params"]).get("amount")
+        if not amount:
+            continue
+        ex = pd.Timestamp(r["ex_date"])
+        if pd.isna(r["trade_date"]):
+            out.at[i, "not_applied"] = "not_yet_traded" if ex > pd.Timestamp(last_date) else "no_trade_within_30_days"
+            continue
+        P, C = r["prev_close"], r["ex_close"]
+        if not (P > 0 and C > 0):
+            out.at[i, "not_applied"] = "no_close_before_or_on_ex_date"
+            continue
+        if amount >= P:
+            out.at[i, "not_applied"] = "dividend_above_prev_close"
+            continue
+        trade, prev = pd.Timestamp(r["trade_date"]), pd.Timestamp(r["prev_date"])
+        f = math.prod(x for d, x in by_entity.get(r["entity_id"], []) if prev < d <= trade)
+        low = min(x for x in (C, r["ex_open"]) if x > 0)
+        if amount > 0.2 * P and P - low / f < 0.5 * amount:   # a fifth of the price, and the price never fell
+            out.at[i, "not_applied"] = "dividend_not_in_price"
+            continue
+        key = (r["entity_id"], trade)
+        before = taken.get(key, 0.0)
+        out.at[i, "div_new_basis"] = amount * f
+        out.at[i, "tr_factor"] = (C + before) / (C + before + amount * f)
+        taken[key] = before + amount * f
+    return out
+
+
 def nearest_clean_ratio(r: float, tol: float = 0.06):
     best = min(CLEAN_RATIOS, key=lambda c: abs(math.log(r / c)))
     return best if abs(math.log(r / best)) < tol else None
 
 
 # Raw inputs read by glob: an empty folder would build an empty bse_master or, worse, unadjusted SME/BSE-only
-# prices without any error. Raw lives on Drive (Shivam 7 Nov), so a machine without a restore must stop here
+# prices without any error. Raw lives on Drive (Owner 7 Nov), so a machine without a restore must stop here
 # (T-211, 5 Dec 2026: Perfect_Machine's raw tree was empty and the build died one step later on an empty frame).
 RAW_REQUIRED = {"masters": ("bse_scrips_*.json", "nse_EQUITY_L.csv", "nse_SME_EQUITY_L.csv"),
                 "nse_corpact_sme": ("*.json",), "bse_corpact": ("*.json",)}
@@ -383,7 +603,7 @@ def load_missing_nse_bhavcopy(con, raw: Path | None = None) -> list[str]:
 
 
 # ----------------------------------------------------------------------------
-def build(out_path: Path, native: bool | None = None, symbols=None, date_from=None, date_to=None):
+def build_price_silo(out_path: Path, native=None, symbols=None, date_from=None, date_to=None, source_db=None):
     """Full price build into ``out_path``. ``symbols``/``date_from``/``date_to`` slice the build
     (W1 silo dry runs; the full build passes none). With a slice and no DuckDB sqlite extension,
     only filtered source rows are copied (checker defect 7: the copy took 633s of a 713s dry run);
@@ -399,7 +619,7 @@ def build(out_path: Path, native: bool | None = None, symbols=None, date_from=No
     con.execute("SET memory_limit='4GB'")
     con.execute(f"SET temp_directory='{(out_path.parent / 'duckdb_tmp').as_posix()}'")
     sources = SqliteSources(con, out_path.parent / "duckdb_tmp", native=native)
-    sources.attach("re", cfg.DB_PATH)
+    sources.attach("re", source_db or cfg.DB_PATH)
     if symbols or date_from or date_to:
         def _slice_where(table):
             parts, params = [], []
@@ -625,7 +845,7 @@ def build(out_path: Path, native: bool | None = None, symbols=None, date_from=No
     ca = ca[ca["ex_date"].notna()]
     sq("CREATE OR REPLACE TABLE corp_action_raw AS SELECT * FROM ca")
 
-    rep = derive_prices(con, sources)
+    rep = derive_prices(con, sources, source_db)
     rep["nse_sessions_backfilled_from_raw"] = backfilled_sessions
     return rep
 
@@ -853,7 +1073,7 @@ def _apply_f40_segmentation(con):
             "dvr_secondary": sorted({"prefix": p, "isin": s} for p, v in secondary.items() for s in v)}
 
 
-def derive_prices(con, sources=None):
+def derive_prices(con, sources=None, source_db=None):
     """Steps after px_nse, px_bse and corp_action_raw: primary series, action factors, adjusted prices, report.
     Also re-run alone on a built snapshot when only these rules change (it rewrites a fraction of a full build)."""
     from reality_engine.research.build_run import BuildRun
@@ -1149,6 +1369,7 @@ def derive_prices(con, sources=None):
         SELECT *, open * cum_price_factor adj_open, high * cum_price_factor adj_high,
                low * cum_price_factor adj_low, close * cum_price_factor adj_close,
                volume / cum_price_factor adj_volume,
+               open * cum_price_factor * cum_div_factor tr_open,
                close * cum_price_factor * cum_div_factor tr_close
           FROM {t}_adj
         """)
@@ -1163,7 +1384,7 @@ def derive_prices(con, sources=None):
          b AS ({ranked['px_bse']})
     SELECT 'NSE' exch, entity_id, date, isin, symbol, series AS segment, open, high, low, close, volume,
            value_inr, deliverable_qty, delivery_pct, cum_price_factor, cum_div_factor,
-           adj_open, adj_high, adj_low, adj_close, adj_volume, tr_close,
+           adj_open, adj_high, adj_low, adj_close, adj_volume, tr_open, tr_close,
            concat_ws(';', CASE WHEN close > high + 1e-6 THEN 'close_gt_high' END,
                      CASE WHEN close < low - 1e-6 THEN 'close_lt_low' END,
                      CASE WHEN open > high + 1e-6 THEN 'open_gt_high' END,
@@ -1175,7 +1396,7 @@ def derive_prices(con, sources=None):
     UNION ALL
     SELECT 'BSE', b.entity_id, b.date, b.isin, b.symbol, b.sc_group, b.open, b.high, b.low, b.close, b.volume,
            b.value_inr, b.deliverable_qty, b.delivery_pct, b.cum_price_factor, b.cum_div_factor,
-           b.adj_open, b.adj_high, b.adj_low, b.adj_close, b.adj_volume, b.tr_close,
+           b.adj_open, b.adj_high, b.adj_low, b.adj_close, b.adj_volume, b.tr_open, b.tr_close,
            concat_ws(';', CASE WHEN b.close > b.high + 1e-6 THEN 'close_gt_high' END,
                      CASE WHEN b.close < b.low - 1e-6 THEN 'close_lt_low' END,
                      CASE WHEN b.open > b.high + 1e-6 THEN 'open_gt_high' END,
@@ -1291,7 +1512,7 @@ def derive_prices(con, sources=None):
     # ---------------- step 6: report ----------------
     rep = {}
     rep["built_at"] = datetime.now().isoformat(timespec="seconds")
-    rep["source_db"] = str(cfg.DB_PATH)
+    rep["source_db"] = str(source_db or cfg.DB_PATH)
     for t in ("px_nse", "px_bse", "px_daily", "entity", "corp_action", "adj_factor", "div_factor", "unexplained_jumps"):
         rep[f"rows_{t}"] = sq(f"SELECT count(*) FROM {t}").fetchone()[0]
     rep["nse_rows_unmapped"] = sq("SELECT count(*) FROM px_nse WHERE entity_id IS NULL").fetchone()[0]
@@ -1334,13 +1555,682 @@ def derive_prices(con, sources=None):
     return rep
 
 
+def build_nse_symbol_isin(sq, eq_series=NSE_EQUITY_SERIES):
+    """Build ``nse_symbol_isin`` from ``re.symbol_isin_history`` first, then legacy tables and ``nse_master``.
+
+    Reads all valid 12-char ``IN*`` exchange ISINs (companies, funds, rights entitlements, partly-paid)
+    and labels each row with ``instrument_kind`` from the ISIN code itself. ``re.symbol_isin_history``
+    carries daily CM bhavcopy ISINs written by ``daily_store.extend_history`` and ``build_security_master``
+    so new listings and renamed symbols resolve on listing day without waiting for ``nse_master``.
+    """
+    eq = ",".join(f"'{s}'" for s in eq_series)
+    sq(f"""
+    CREATE OR REPLACE TABLE nse_symbol_isin AS
+    WITH sih AS (
+        SELECT symbol, isin, CAST(first_date AS DATE) first_date, CAST(last_date AS DATE) last_date,
+               'symbol_isin_history' src
+          FROM re.symbol_isin_history
+         WHERE exchange = 'NSE' AND {ALL_IN_ISIN_SQL}
+    ), obs_eq AS (
+        SELECT symbol, isin, CAST(date AS DATE) d
+          FROM re.mkt_nse_eq_daily
+         WHERE series IN ({eq}) AND {ALL_IN_ISIN_SQL}
+    ), obs_dpd AS (
+        SELECT symbol, isin, CAST(date AS DATE) d
+          FROM re.daily_price_delivery
+         WHERE series IN ('EQ','BE') AND {EQUITY_ISIN_SQL}
+           AND NOT EXISTS (SELECT 1 FROM sih s WHERE s.symbol = daily_price_delivery.symbol AND s.isin = daily_price_delivery.isin)
+           AND NOT EXISTS (SELECT 1 FROM obs_eq o WHERE o.symbol = daily_price_delivery.symbol AND o.isin = daily_price_delivery.isin)
+    ), combined AS (
+        SELECT symbol, isin, first_date, last_date, src FROM sih
+        UNION ALL
+        SELECT symbol, isin, min(d), max(d), 'observed' FROM obs_eq GROUP BY 1, 2
+        UNION ALL
+        SELECT symbol, isin, min(d), max(d), 'observed_dpd' FROM obs_dpd GROUP BY 1, 2
+        UNION ALL
+        SELECT m.symbol, m.isin, DATE '2019-01-01', current_date, 'nse_listing'
+          FROM nse_master m
+         WHERE regexp_matches(m.isin, '^INE[A-Z0-9]{{4}}01[A-Z0-9]{{2}}[0-9]$')
+           AND NOT EXISTS (SELECT 1 FROM sih s WHERE s.symbol = m.symbol)
+           AND NOT EXISTS (SELECT 1 FROM obs_eq o WHERE o.symbol = m.symbol AND o.isin = m.isin)
+           AND NOT EXISTS (SELECT 1 FROM obs_dpd o WHERE o.symbol = m.symbol AND o.isin = m.isin)
+    )
+    SELECT symbol, isin, first_date, last_date, src, {INSTRUMENT_KIND_SQL} AS instrument_kind
+      FROM combined
+    """)
+
+
+def build_px_nse(sq, eq_series=NSE_EQUITY_SERIES, since: str = "1900-01-01"):
+    """Build ``px_nse`` from old CM format and post-2021-10-26 full report mapped through ``nse_symbol_isin``.
+
+    Exact dated window hits win over ``ASOF`` and ``earliest`` fallbacks, preferring
+    ``symbol_isin_history`` and company ISINs deterministically with no row duplication.
+    """
+    eq = ",".join(f"'{s}'" for s in eq_series)
+    sq(f"""
+    CREATE OR REPLACE TABLE px_nse AS
+    WITH old AS (
+        SELECT CAST(date AS DATE) date, symbol, series, isin, open, high, low, close, prev_close,
+               volume, turnover_inr AS value_inr, num_trades, deliverable_qty, delivery_pct, 'nse_cm' src
+          FROM re.mkt_nse_eq_daily
+         WHERE series IN ({eq}) AND date <= '{NSE_OLD_FORMAT_LAST}' AND date >= '{since}'
+    ), full_rows AS (
+        SELECT row_number() OVER () AS rid,
+               CAST(date AS DATE) date, symbol, series, open, high, low, close, prev_close,
+               volume, turnover_lacs * 1e5 AS value_inr, num_trades, deliverable_qty, delivery_pct
+          FROM re.mkt_nse_full_daily
+         WHERE series IN ({eq}) AND date > '{NSE_OLD_FORMAT_LAST}' AND date >= '{since}'
+    ), w AS (
+        SELECT *, CASE src WHEN 'symbol_isin_history' THEN 0 WHEN 'observed' THEN 1
+                           WHEN 'observed_dpd' THEN 2 ELSE 3 END AS src_rank,
+               CASE WHEN instrument_kind = 'company' THEN 0 ELSE 1 END AS kind_rank
+          FROM nse_symbol_isin
+    ), exact_hit AS (
+        SELECT f.rid, w.isin AS exact_isin
+          FROM full_rows f
+          JOIN w ON f.symbol = w.symbol AND f.date BETWEEN w.first_date AND w.last_date
+        QUALIFY row_number() OVER (
+            PARTITION BY f.rid
+            ORDER BY w.src_rank, w.kind_rank, w.last_date DESC, w.first_date DESC, w.isin
+        ) = 1
+    ), w_asof AS (
+        SELECT symbol, first_date, isin
+          FROM w
+        QUALIFY row_number() OVER (
+            PARTITION BY symbol, first_date
+            ORDER BY src_rank, kind_rank, last_date DESC, isin
+        ) = 1
+    ), asof_hit AS (
+        SELECT f.*, wa.isin AS asof_isin
+          FROM full_rows f
+          ASOF LEFT JOIN w_asof wa ON f.symbol = wa.symbol AND f.date >= wa.first_date
+    ), earliest AS (
+        SELECT symbol, arg_min(isin, (first_date, src_rank, kind_rank, isin)) AS earliest_isin
+          FROM w GROUP BY 1
+    ), mapped AS (
+        SELECT a.date, a.symbol, a.series,
+               coalesce(x.exact_isin, a.asof_isin, e.earliest_isin) AS isin,
+               a.open, a.high, a.low, a.close, a.prev_close, a.volume, a.value_inr,
+               a.num_trades, a.deliverable_qty, a.delivery_pct, 'nse_full' AS src
+          FROM asof_hit a
+          LEFT JOIN exact_hit x ON a.rid = x.rid
+          LEFT JOIN earliest e ON a.symbol = e.symbol
+    ), combined AS (
+        SELECT * FROM old
+        UNION ALL
+        SELECT * FROM mapped
+    )
+    SELECT *, {INSTRUMENT_KIND_SQL} AS instrument_kind FROM combined
+    """)
+
+
+# Manual data-gap breaks copied from experiments/price_breaks_20261225/build.py.
+# INE869A 2022-12-19 ("Special Dividend - Rs. - 100.0000") is now parsed as a dividend instead of a break.
+MANUAL_BREAKS = (
+    ("CCAVENUE", "2026-10-19", "price x9.8 after 7 days, no action on file"),
+    ("3IINFOLTD", "2021-10-22", "capital reduction, 56 days suspended"),
+    ("HEXT", "2025-02-19", "delisted 2020, listed again 2025"),
+    ("PIRAMALFIN", "2025-11-07", "listed again after 1,610 days without trade, 16.70 -> 1260"),
+)
+# A price that moves more than GAP_RATIO times across more than GAP_DAYS without a trade is a break, not a return,
+# when the share is liquid on the day it trades again (no later data used).
+GAP_DAYS, GAP_RATIO, GAP_VALUE_INR = 30, 5, 1e7
+
+
+def build_adjusted_series(sq) -> None:
+    """Build cumulative factors, ``px_nse_adj``, ``px_bse_adj``, and primary ``px_daily`` (including ``tr_open``)."""
+    # Cumulative factor for date d = product of factors with ex_date > d
+    #   = exp(total_ln - running_ln up to the last ex_date <= d), via an ASOF join.
+    for src, col in (("adj_factor", "price_factor"), ("div_factor", "tr_factor")):
+        sq(f"""
+        CREATE OR REPLACE TABLE {src}_cum AS
+        WITH g AS (SELECT entity_id, CAST(ex_date AS DATE) ex_date, sum(ln({col})) l
+                     FROM {src} WHERE {col} > 0 GROUP BY 1, 2)
+        SELECT entity_id, ex_date,
+               sum(l) OVER (PARTITION BY entity_id ORDER BY ex_date) run_l,
+               sum(l) OVER (PARTITION BY entity_id) tot_l
+          FROM g
+        """)
+    for t in ("px_nse", "px_bse"):
+        sq(f"""
+        CREATE OR REPLACE TABLE {t}_adj AS
+        WITH a AS (
+            SELECT x.*, f.run_l f_run FROM {t} x
+            ASOF LEFT JOIN adj_factor_cum f ON x.entity_id = f.entity_id AND x.date >= f.ex_date
+        ), b AS (
+            SELECT a.*, d.run_l d_run FROM a
+            ASOF LEFT JOIN div_factor_cum d ON a.entity_id = d.entity_id AND a.date >= d.ex_date
+        )
+        SELECT b.* EXCLUDE (f_run, d_run),
+               exp(coalesce(ft.tot_l, 0) - coalesce(b.f_run, 0)) cum_price_factor,
+               exp(coalesce(dt.tot_l, 0) - coalesce(b.d_run, 0)) cum_div_factor
+          FROM b
+          LEFT JOIN (SELECT DISTINCT entity_id, tot_l FROM adj_factor_cum) ft ON ft.entity_id = b.entity_id
+          LEFT JOIN (SELECT DISTINCT entity_id, tot_l FROM div_factor_cum) dt ON dt.entity_id = b.entity_id
+        """)
+        sq(f"""
+        CREATE OR REPLACE TABLE {t}_adj AS
+        SELECT *, open * cum_price_factor adj_open, high * cum_price_factor adj_high,
+               low * cum_price_factor adj_low, close * cum_price_factor adj_close,
+               volume / cum_price_factor adj_volume,
+               open * cum_price_factor * cum_div_factor tr_open,
+               close * cum_price_factor * cum_div_factor tr_close
+          FROM {t}_adj
+        """)
+
+    # primary series: NSE row when the entity traded on NSE that day, else BSE
+    sq("""
+    CREATE OR REPLACE TABLE px_daily AS
+    WITH n AS (SELECT *, row_number() OVER (PARTITION BY entity_id, date ORDER BY value_inr DESC NULLS LAST) rn
+                 FROM px_nse_adj WHERE entity_id IS NOT NULL),
+         b AS (SELECT *, row_number() OVER (PARTITION BY entity_id, date ORDER BY value_inr DESC NULLS LAST) rn
+                 FROM px_bse_adj WHERE entity_id IS NOT NULL)
+    SELECT 'NSE' exch, entity_id, date, isin, symbol, series AS segment, open, high, low, close, volume,
+           value_inr, deliverable_qty, delivery_pct, cum_price_factor, cum_div_factor,
+           adj_open, adj_high, adj_low, adj_close, adj_volume, tr_open, tr_close
+      FROM n WHERE rn = 1
+    UNION ALL
+    SELECT 'BSE', b.entity_id, b.date, b.isin, b.symbol, b.sc_group, b.open, b.high, b.low, b.close, b.volume,
+           b.value_inr, b.deliverable_qty, b.delivery_pct, b.cum_price_factor, b.cum_div_factor,
+           b.adj_open, b.adj_high, b.adj_low, b.adj_close, b.adj_volume, b.tr_open, b.tr_close
+      FROM b WHERE rn = 1
+       AND NOT EXISTS (SELECT 1 FROM n WHERE n.entity_id = b.entity_id AND n.date = b.date AND n.rn = 1)
+    """)
+
+
+def apply_price_breaks(sq, manual_breaks=MANUAL_BREAKS) -> tuple[int, int]:
+    """Fold restructure/unratioed-rights overnight moves into ``adj_factor`` and record ``break`` rows.
+
+    Always creates table ``price_break`` (even when empty) so readers can detect built-in handling
+    and refuse to apply an external ``price_breaks.csv`` a second time.
+    """
+    rows = sq("""
+        WITH p AS (
+            SELECT entity_id e, symbol, isin, date, adj_open o, cum_price_factor c,
+                   lag(adj_close) OVER w pc, lag(date) OVER w pd
+              FROM px_daily
+            WINDOW w AS (PARTITION BY entity_id ORDER BY date)
+        ),
+        a AS (
+            SELECT entity_id e, CAST(ex_date AS DATE) d,
+                   string_agg(DISTINCT text, ' / ') t,
+                   max(kind) k,
+                   bool_or(kind = 'restructure') restructured,
+                   bool_or(factor IS NOT NULL OR price_factor IS NOT NULL) has
+              FROM corp_action
+             WHERE kind = 'restructure' OR kind = 'rights'
+             GROUP BY 1, 2
+        ),
+        dv AS (
+            SELECT entity_id e, CAST(trade_date AS DATE) date, sum(div_new_basis) dv
+              FROM corp_action WHERE div_new_basis IS NOT NULL GROUP BY 1, 2
+        ),
+        m AS (
+            SELECT a.*, p.symbol, p.isin, p.date, p.o, p.c, p.pc, p.pd,
+                   row_number() OVER (PARTITION BY a.e, a.d ORDER BY p.date) n
+              FROM a
+              JOIN p ON p.e = a.e AND p.date BETWEEN a.d AND a.d + 10
+        )
+        SELECT m.e, symbol, isin, d, m.date, pd, pc, o, (o + coalesce(dv.dv, 0) * c) / pc f, k, restructured, has, t
+          FROM m LEFT JOIN dv ON dv.e = m.e AND dv.date = m.date
+         WHERE n = 1 AND pc > 0 AND o > 0 AND pd < d
+         ORDER BY m.date, symbol
+    """).fetchall()
+    factor_rows, break_rows, seen = [], [], set()
+    for e, sym, isin, d, dt, pd_, pc, o, f, k, restructured, has, t in rows:
+        if (e, dt) in seen:
+            continue
+        # a rights issue alone is left to its ratio; one with a restructure the same day keeps the rest of the fall
+        if not restructured and (has or f >= 0.9):
+            continue
+        seen.add((e, dt))
+        if f > 1.1:
+            break_rows.append((e, sym, isin, d, dt, pd_, pc, o, f, "break", "rise across a scheme date, not explained: " + str(t or "")[:80]))
+        else:
+            factor_rows.append((e, dt, "restructure" if restructured else k, f))
+    broken = {(r[0], str(r[4])[:10]) for r in break_rows}
+    for sym, dt_str, why in manual_breaks:
+        hit = sq(
+            "SELECT entity_id, isin FROM px_daily WHERE symbol=? AND date=CAST(? AS DATE) LIMIT 1",
+            [sym, dt_str],
+        ).fetchone()
+        if hit is not None and (hit[0], dt_str) not in broken:
+            broken.add((hit[0], dt_str))
+            break_rows.append((hit[0], sym, hit[1], dt_str, dt_str, None, None, None, None, "break", why))
+    # the move is measured after recorded actions; a ratio only inferred from this very jump does not explain it
+    gaps = sq(f"""
+        WITH p AS (
+            SELECT entity_id e, symbol, isin, date, adj_open o, value_inr,
+                   lag(adj_close) OVER w pc, lag(date) OVER w pd
+              FROM px_daily
+            WINDOW w AS (PARTITION BY entity_id ORDER BY date)
+        ),
+        i AS (
+            SELECT entity_id e, CAST(ex_date AS DATE) date, product(price_factor) f
+              FROM adj_factor WHERE kind = 'inferred' GROUP BY 1, 2
+        ),
+        g AS (SELECT p.*, p.o / p.pc * coalesce(i.f, 1) r FROM p LEFT JOIN i ON i.e = p.e AND i.date = p.date
+               WHERE p.pc > 0 AND p.o > 0)
+        SELECT e, symbol, isin, date, pd, pc, o, r FROM g
+         WHERE date - pd > {GAP_DAYS} AND value_inr >= {GAP_VALUE_INR}
+           AND (r > {GAP_RATIO} OR r < 1.0 / {GAP_RATIO})
+         ORDER BY date, symbol
+    """).fetchall()
+    for e, sym, isin, dt, pd_, pc, o, f in gaps:
+        if (e, dt) in seen or (e, str(dt)[:10]) in broken:
+            continue
+        why = f"price x{f:.3g} after {(dt - pd_).days} days without trade"
+        break_rows.append((e, sym, isin, dt, dt, pd_, pc, o, f, "break", why))
+    sq("""
+        CREATE OR REPLACE TABLE price_break (
+            entity_id VARCHAR, symbol VARCHAR, isin VARCHAR,
+            ex_date DATE, trade_date DATE, prev_date DATE,
+            prev_adj_close DOUBLE, adj_open DOUBLE, factor DOUBLE,
+            kind VARCHAR, text VARCHAR
+        )
+    """)
+    if break_rows:
+        for r in break_rows:
+            sq(
+                "INSERT INTO price_break VALUES (?,?,?,CAST(? AS DATE),CAST(? AS DATE),CAST(? AS DATE),?,?,?,?,?)",
+                list(r),
+            )
+    if factor_rows:
+        for e, dt, k, f in factor_rows:
+            sq(
+                "INSERT INTO adj_factor VALUES (?, CAST(? AS DATE), ?, ?)",
+                [e, dt, k, f],
+            )
+        build_adjusted_series(sq)
+    return len(factor_rows), len(break_rows)
+
+
+# ----------------------------------------------------------------------------
+def build_factors(sq) -> dict:
+    """Steps 3b-5: from px_nse, px_bse and corp_action_raw to corp_action, the factor tables and the adjusted series."""
+    # primary daily close per entity (NSE first), used for factor computation and jump checks
+    sq("""
+    CREATE OR REPLACE TABLE px_primary_raw AS
+    WITH n AS (SELECT entity_id, date, arg_max(close, coalesce(value_inr, 0)) AS close,
+                      arg_max(open, coalesce(value_inr, 0)) AS open, sum(value_inr) value_inr FROM px_nse
+                WHERE entity_id IS NOT NULL GROUP BY 1, 2),
+         b AS (SELECT entity_id, date, arg_max(close, coalesce(value_inr, 0)) AS close,
+                      arg_max(open, coalesce(value_inr, 0)) AS open, sum(value_inr) value_inr FROM px_bse
+                WHERE entity_id IS NOT NULL GROUP BY 1, 2)
+    SELECT coalesce(n.entity_id, b.entity_id) entity_id, coalesce(n.date, b.date) date,
+           coalesce(n.close, b.close) AS "close", coalesce(n.open, b.open) AS "open",
+           CASE WHEN n.close IS NOT NULL THEN 'NSE' ELSE 'BSE' END exch
+      FROM n FULL OUTER JOIN b ON n.entity_id = b.entity_id AND n.date = b.date
+    """)
+    sq("""
+    CREATE OR REPLACE TABLE px_primary_raw AS
+    SELECT *, lag(close) OVER (PARTITION BY entity_id ORDER BY date) prev_close,
+              lag(date) OVER (PARTITION BY entity_id ORDER BY date) prev_date
+      FROM px_primary_raw
+    """)
+
+    # one row per (entity, ex_date, kind): prefer a parsed factor; NSE text over BSE text.
+    # Dividends are not picked but added up: dividend_days (every different one of the day, once).
+    nse_traded = {(e, d) for e, d in sq("SELECT entity_id, date FROM px_primary_raw WHERE exch = 'NSE'").fetchall()}
+    div_day, div_same_exchange = dividend_days(sq("SELECT * FROM corp_action_raw").df(), nse_traded)
+    sq("CREATE OR REPLACE TEMP TABLE div_day AS SELECT entity_id, CAST(ex_date AS DATE) ex_date, kind, params, text, "
+       "source, CAST(status AS VARCHAR) status FROM div_day")
+    cap = sq("""
+    WITH c AS (
+        SELECT a.*, json_extract(params, '$.factor')::DOUBLE factor,
+               row_number() OVER (PARTITION BY entity_id, ex_date, kind
+                                  ORDER BY (json_extract(params, '$.factor') IS NULL), (source <> 'nse')) rn
+          FROM corp_action_raw a
+         WHERE kind IN ('split', 'bonus', 'consolidation', 'rights', 'restructure') AND entity_id <> ''
+    ), u AS (
+        SELECT entity_id, CAST(ex_date AS DATE) ex_date, kind, params, text, source, factor,
+               CAST(NULL AS VARCHAR) status FROM c WHERE rn = 1
+        UNION ALL
+        SELECT entity_id, ex_date, kind, params, text, source, NULL, status FROM div_day
+    )
+    SELECT u.*, p.date AS trade_date, p.prev_date, p.prev_close, p.close AS ex_close, p.open AS ex_open
+      FROM u
+      ASOF LEFT JOIN px_primary_raw p ON p.entity_id = u.entity_id AND u.ex_date <= p.date
+    """).df()
+    # no trade on the ex-date: a dividend or rights issue takes the first trade within 30 days, others stay unmatched
+    late = (cap["trade_date"] - cap["ex_date"]).dt.days
+    unmatched = ~((late == 0) | (cap["kind"].isin(["dividend", "rights"]) & (late <= 30)))
+    cap.loc[unmatched, ["trade_date", "prev_date"]] = pd.NaT
+    cap.loc[unmatched, ["prev_close", "ex_close", "ex_open"]] = math.nan
+
+    def price_factor(r):
+        k, p = r["kind"], json.loads(r["params"])
+        P = r["prev_close"]
+        obs = (r["ex_open"] or r["ex_close"]) / P if P and (r["ex_open"] or r["ex_close"]) else None
+        if k in ("split", "bonus"):
+            return r["factor"], obs, "parsed" if r["factor"] else "missing_ratio"
+        if k == "consolidation":
+            if r["factor"]:
+                return r["factor"], obs, "parsed"
+            c = nearest_clean_ratio(obs, 0.15) if obs else None
+            return (c, obs, "inferred_from_price") if c and c > 1 else (None, obs, "missing_ratio")
+        if k == "rights" and pd.isna(P):   # no close before the ex-date: no factor, never a silent 1.0
+            return None, obs, "no_trade_within_30_days"
+        if k == "rights" and P and p.get("a") and p.get("b") and p.get("face_value") is not None:
+            R = (p["face_value"] or 0) + (p.get("premium") or 0)
+            terp = (p["b"] * P + p["a"] * R) / (p["a"] + p["b"])
+            return (terp / P if R < P else 1.0), obs, "parsed"
+        status = r["status"] if isinstance(r["status"], str) else "n/a"
+        return None, obs, status
+
+    out = cap.apply(lambda r: pd.Series(price_factor(r), index=["price_factor", "observed_ratio", "factor_status"]),
+                    axis=1)
+    cap = pd.concat([cap.drop(columns="status"), out], axis=1)
+    # Validate against the observed ex-date move using the COMBINED factor of all capital actions
+    # on that entity and day (a split and a bonus on the same ex-date is common: 10->5 plus 1:1 = 1/4).
+    capk = cap["kind"].isin(["split", "bonus", "consolidation", "rights"]) & cap["price_factor"].notna()
+    combined = (cap[capk].groupby(["entity_id", "ex_date"])["price_factor"]
+                .apply(lambda s: float(pd.Series(s).prod())).rename("combined_factor").reset_index())
+    cap = cap.merge(combined, on=["entity_id", "ex_date"], how="left")
+    cap["residual"] = cap.apply(
+        lambda r: math.log(r["observed_ratio"] / r["combined_factor"])
+        if r["kind"] in ("split", "bonus", "consolidation") and r["combined_factor"] and r["observed_ratio"] else None,
+        axis=1)
+    sq("CREATE OR REPLACE TABLE corp_action AS SELECT * FROM cap")
+
+    # ---------------- step 4: unexplained jumps -> inferred events ----------------
+    jumps = sq("""
+    SELECT p.entity_id, p.date, p.prev_date, p.prev_close, p.open, p.close, p.exch,
+           coalesce(p.open, p.close) / p.prev_close r
+      FROM px_primary_raw p
+     WHERE p.prev_close > 0 AND coalesce(p.open, p.close) > 0
+       AND (coalesce(p.open, p.close) / p.prev_close < 0.6 OR coalesce(p.open, p.close) / p.prev_close > 1.7)
+       AND NOT EXISTS (SELECT 1 FROM corp_action c
+                        WHERE c.entity_id = p.entity_id AND c.kind IN ('split','bonus','consolidation','rights','restructure')
+                          AND c.ex_date BETWEEN p.prev_date AND p.date + INTERVAL 3 DAY)
+    """).df()
+    # A corporate action shows as a clean ratio at the open or the close; the other can be noisy.
+    jumps["clean_ratio"] = jumps.apply(
+        lambda r: nearest_clean_ratio(r["r"])
+        or (nearest_clean_ratio(r["close"] / r["prev_close"]) if r["close"] and r["prev_close"] else None),
+        axis=1) if len(jumps) else None
+    paid: dict = {}
+    for r in cap[(cap["kind"] == "dividend") & cap["trade_date"].notna()].itertuples(index=False):
+        key = (r.entity_id, pd.Timestamp(r.trade_date))
+        paid[key] = paid.get(key, 0.0) + (json.loads(r.params).get("amount") or 0.0)
+    jumps["explained_by_dividend"] = [
+        explained_by_dividend(r.prev_close, (r.open, r.close), paid.get((r.entity_id, pd.Timestamp(r.date))))
+        for r in jumps.itertuples(index=False)]
+    sq("CREATE OR REPLACE TABLE unexplained_jumps AS SELECT * FROM jumps")
+    inferred = jumps[jumps["clean_ratio"].notna() & ~jumps["explained_by_dividend"].astype(bool)].copy()
+    inferred = pd.DataFrame({"entity_id": inferred["entity_id"], "ex_date": inferred["date"],
+                             "kind": "inferred", "price_factor": inferred["clean_ratio"]})
+
+    # ---------------- step 5: adjustment factors and adjusted series ----------------
+    good = cap[cap["kind"].isin(["split", "bonus", "consolidation", "rights"]) & cap["price_factor"].notna()]
+    good = good[(good["residual"].isna()) | (good["residual"].astype(float).abs() < 0.35)]
+    factors = pd.concat([good[["entity_id", "ex_date", "kind", "price_factor"]], inferred], ignore_index=True)
+    last_date = sq("SELECT max(date) FROM px_primary_raw").fetchone()[0]
+    paid_out = dividend_factors(cap, factors, last_date)
+    cap["tr_factor"], cap["div_new_basis"] = paid_out["tr_factor"], paid_out["div_new_basis"]
+    refused = paid_out["not_applied"].notna()
+    cap.loc[refused, "factor_status"] = paid_out.loc[refused, "not_applied"]
+    sq("CREATE OR REPLACE TABLE corp_action AS SELECT * FROM cap")
+    divs = cap[cap["tr_factor"].notna()][["entity_id", "ex_date", "tr_factor"]]
+    sq("CREATE OR REPLACE TABLE adj_factor AS SELECT CAST(entity_id AS VARCHAR) entity_id, CAST(ex_date AS TIMESTAMP) ex_date, "
+       "CAST(kind AS VARCHAR) kind, CAST(price_factor AS DOUBLE) price_factor FROM factors")
+    sq("CREATE OR REPLACE TABLE div_factor AS SELECT CAST(entity_id AS VARCHAR) entity_id, CAST(ex_date AS TIMESTAMP) ex_date, "
+       "CAST(tr_factor AS DOUBLE) tr_factor FROM divs")
+    build_adjusted_series(sq)
+    n_pb_factors, n_pb_breaks = apply_price_breaks(sq)
+    priced = {r[0] for r in sq("SELECT DISTINCT entity_id FROM px_primary_raw").fetchall()}
+    not_applied = [
+        (r.entity_id, str(r.ex_date)[:10], json.loads(r.params).get("amount"), r.factor_status, r.text)
+        for r in cap[refused].itertuples(index=False)
+        if r.entity_id in priced and r.factor_status != "not_yet_traded"]
+    return {
+        "div_same_exchange": div_same_exchange, "not_applied": not_applied, "inferred": int(len(inferred)),
+        "jumps_no_clean_ratio": int(jumps["clean_ratio"].isna().sum()),
+        "jumps_explained_by_dividend": int(jumps["explained_by_dividend"].sum()),
+        "price_break_factors": n_pb_factors, "price_breaks": n_pb_breaks,
+    }
+
+
+def build(out_path: Path, source_db: Path | None = None, since: str | None = None, export=None,
+          *, native=None, symbols=None, date_from=None, date_to=None):
+    """`since` (price_tail.py): only price rows and corporate actions from that day, worked out in memory;
+    `export(con)` takes what it needs before the connection closes and nothing is written at `out_path`."""
+    # The research silo has its own audited segment and factor rules. Daily tails must
+    # use the same price series as their dated baseline, even in an alternate checkout.
+    if isinstance(source_db, bool):  # positional native argument of the silo API
+        native, source_db = source_db, None
+    if any(arg is not None for arg in (native, symbols, date_from, date_to)):
+        if since is not None or export is not None:
+            raise ValueError("a price silo cannot export a daily tail")
+        return build_price_silo(out_path, native, symbols, date_from, date_to, source_db)
+    return build_daily(out_path, source_db, since, export)
+
+
+def build_daily(out_path, source_db=None, since=None, export=None, *, copy_sources=False):
+    """The dated PC series and its tail use identical rules with either SQLite reader."""
+    source_db = source_db or cfg.DB_PATH
+    with duckdb.connect(":memory:" if since else str(out_path)) as con:
+        sources = SqliteSources(con, out_path.parent / "duckdb_tmp", native=False if copy_sources else None)
+        try:
+            sources.attach("re", source_db)
+            if since and not sources.native:
+                raise RuntimeError("daily tail requires the SQLite extension to avoid copying the full price history")
+            sources.load("re", *PRICE_TABLES)
+            return _daily_prices(con, out_path, source_db, since, export)
+        finally:
+            sources.close()
+
+
+def _daily_prices(con, out_path, source_db, since, export):
+    first_day = date.fromisoformat(since or "1900-01-01")
+    con.execute("SET preserve_insertion_order=false")
+    # DuckDB defaults to 80% of RAM; the 2026-10-19 build took ~11 GB and left the machine at 0 GB free while other
+    # jobs ran (watchdog low_ram). Capped: it spills to a temp dir beside the snapshot instead.
+    con.execute(f"SET memory_limit='{'2GB' if since else '4GB'}'")
+    con.execute(f"SET temp_directory='{(out_path.parent / 'duckdb_tmp').as_posix()}'")
+    sq = con.execute
+
+    # ---------------- masters ----------------
+    rows = []
+    for f in glob.glob(str(RAW / "masters" / "bse_scrips_*.json")):
+        for x in json.load(open(f, encoding="utf-8")):
+            rows.append({"sc_code": str(x.get("SCRIP_CD", "")).strip(), "isin": (x.get("ISIN_NUMBER") or "").strip(),
+                         "bse_symbol": (x.get("scrip_id") or "").strip(), "name": (x.get("Scrip_Name") or "").strip(),
+                         "status": x.get("Status"), "bse_group": (x.get("GROUP") or "").strip(),
+                         "face_value": _f(x.get("FACE_VALUE"))})
+    bse_master = pd.DataFrame(rows).drop_duplicates(["sc_code", "isin"])
+    sq("CREATE OR REPLACE TABLE bse_master AS SELECT * FROM bse_master")
+    nse_l = pd.read_csv(RAW / "masters" / "nse_EQUITY_L.csv", dtype=str)
+    nse_l.columns = [c.strip() for c in nse_l.columns]
+    sme_l = pd.read_csv(RAW / "masters" / "nse_SME_EQUITY_L.csv", dtype=str)
+    sme_l.columns = [c.strip() for c in sme_l.columns]
+    nse_master = pd.concat([
+        pd.DataFrame({"symbol": nse_l["SYMBOL"].str.strip(), "isin": nse_l["ISIN NUMBER"].str.strip(),
+                      "name": nse_l["NAME OF COMPANY"].str.strip(), "segment": "MAIN"}),
+        pd.DataFrame({"symbol": sme_l["SYMBOL"].str.strip(), "isin": sme_l["ISIN_NUMBER"].str.strip(),
+                      "name": sme_l["NAME_OF_COMPANY"].str.strip(), "segment": "SME"})])
+    sq("CREATE OR REPLACE TABLE nse_master AS SELECT * FROM nse_master")
+
+    # ---------------- step 1: identity windows ----------------
+    build_nse_symbol_isin(sq, NSE_EQUITY_SERIES)
+    sq("""
+    CREATE OR REPLACE TABLE bse_code_isin AS
+    SELECT sc_code, isin, min(CAST(date AS DATE)) first_date, max(CAST(date AS DATE)) last_date, 'observed' src
+      FROM re.mkt_bse_eq_daily WHERE file_format = 'udiff' AND isin LIKE 'IN%' GROUP BY 1, 2
+    UNION ALL
+    SELECT m.sc_code, m.isin, DATE '2019-01-01', current_date, 'bse_listing'
+      FROM bse_master m
+     WHERE m.isin LIKE 'IN%' AND m.sc_code IN (SELECT DISTINCT sc_code FROM re.mkt_bse_eq_daily)
+       AND NOT EXISTS (SELECT 1 FROM re.mkt_bse_eq_daily u
+                        WHERE u.file_format = 'udiff' AND u.sc_code = m.sc_code AND u.isin = m.isin)
+    """)
+
+    # ---------------- step 2: unified exchange rows ----------------
+    # NSE: old format carries ISIN; full file is mapped symbol -> ISIN as of the date
+    # via symbol_isin_history first (exact window), then ASOF / earliest fallback.
+    build_px_nse(sq, NSE_EQUITY_SERIES, str(first_day))
+    sq(f"""
+    CREATE OR REPLACE TABLE px_bse AS
+    WITH raw AS (
+        SELECT CAST(date AS DATE) date, sc_code, isin, coalesce(symbol, '') symbol, name, sc_group, open, high, low,
+               close, prev_close, volume, turnover_inr AS value_inr, num_trades, file_format
+          FROM re.mkt_bse_eq_daily
+         WHERE date >= '{first_day}' AND ((file_format = 'legacy' AND sc_type = 'Q')
+            OR (file_format = 'udiff' AND substr(isin, 8, 2) = '01' AND isin LIKE 'INE%'))
+    ), w AS (SELECT * FROM bse_code_isin),
+    asof_hit AS (
+        SELECT r.*, w.isin AS map_isin FROM raw r ASOF LEFT JOIN w ON r.sc_code = w.sc_code AND r.date >= w.first_date
+    ), earliest AS (SELECT sc_code, arg_min(isin, first_date) isin FROM w GROUP BY 1)
+    SELECT a.date, a.sc_code, coalesce(a.isin, a.map_isin, e.isin) isin, a.symbol, a.name, a.sc_group,
+           a.open, a.high, a.low, a.close, a.prev_close, a.volume, a.value_inr, a.num_trades,
+           d.deliverable_qty, d.delivery_pct, 'bse_' || a.file_format src
+      FROM asof_hit a
+      LEFT JOIN earliest e ON a.sc_code = e.sc_code
+      LEFT JOIN re.mkt_bse_delivery_daily d ON CAST(d.date AS DATE) = a.date AND d.sc_code = a.sc_code
+    """)
+    for t in ("px_nse", "px_bse"):
+        sq(f"ALTER TABLE {t} ADD COLUMN entity_id VARCHAR")
+        # Company equity only: INE + 4-char issuer + 2-digit type + 2-char serial + check digit.
+        # Excludes ETFs / MF units (INF..., whose issuer code is the fund house, shared by many
+        # schemes), partly-paid / DVR lines (IN9...), and synthetic INE_AUTO* placeholders.
+        sq(f"UPDATE {t} SET entity_id = substr(isin, 1, 7) WHERE {EQUITY_ISIN_SQL}")
+
+    # ---------------- step 3: corporate actions ----------------
+    ev = []
+    for r in sq("SELECT isin, symbol, subject, action_type, CAST(ex_date AS DATE), face_value "
+                "FROM re.corporate_actions WHERE ex_date IS NOT NULL").fetchall():
+        kind, p = parse_action(r[2], r[5])
+        ev.append({"entity_id": (r[0] or "")[:7], "isin": r[0], "ex_date": r[4], "kind": kind, "params": json.dumps(p or {}),
+                   "text": r[2], "source": "nse"})
+    # NSE SME feed: its "isin" field is an internal number, so map symbol -> ISIN as of the ex-date.
+    sym_windows = sq(
+        "SELECT symbol, isin, first_date, last_date FROM nse_symbol_isin WHERE instrument_kind = 'company'"
+    ).df()
+
+    def sym_to_isin(sym, d):
+        w = sym_windows[sym_windows["symbol"] == sym]
+        if w.empty:
+            return None
+        hit = w[(w["first_date"] <= pd.Timestamp(d)) & (w["last_date"] >= pd.Timestamp(d))]
+        return (hit if not hit.empty else w).iloc[0]["isin"]
+
+    for f in glob.glob(str(RAW / "nse_corpact_sme" / "*.json")):
+        for x in json.load(open(f, encoding="utf-8")):
+            try:
+                exd = datetime.strptime(x["exDate"], "%d-%b-%Y").date()
+            except (KeyError, TypeError, ValueError):
+                continue
+            isin = sym_to_isin((x.get("symbol") or "").strip(), exd)
+            kind, p = parse_action(x.get("subject"), x.get("faceVal"))
+            ev.append({"entity_id": (isin or "")[:7], "isin": isin, "ex_date": exd, "kind": kind,
+                       "params": json.dumps(p or {}), "text": x.get("subject"), "source": "nse_sme"})
+    code_windows: dict = {}
+    for code, isin, first, last in sq("SELECT sc_code, isin, first_date, last_date FROM bse_code_isin").fetchall():
+        code_windows.setdefault(code, []).append((first, last, isin))
+    for f in glob.glob(str(RAW / "bse_corpact" / "*.json")):
+        for x in json.load(open(f, encoding="utf-8")):
+            exd = datetime.strptime(x["exdate"], "%Y%m%d").date() if x.get("exdate") else None
+            isin = code_isin_on(code_windows.get(str(x.get("scrip_code"))), exd)
+            kind, p = parse_action(x.get("Purpose"))
+            ev.append({"entity_id": (isin or "")[:7], "isin": isin, "ex_date": exd, "kind": kind,
+                       "params": json.dumps(p or {}), "text": x.get("Purpose"), "source": "bse"})
+    ca = pd.DataFrame(ev)
+    ca = ca[ca["ex_date"].notna()]
+    ca = ca[ca["ex_date"].map(lambda d: pd.Timestamp(d).date() >= first_day)]
+    sq("CREATE OR REPLACE TABLE corp_action_raw AS SELECT * FROM ca")
+
+    made = build_factors(sq)
+    if export is not None:
+        export(con)
+        return made
+    sq("""
+    CREATE OR REPLACE TABLE entity AS
+    SELECT entity_id, min(date) first_date, max(date) last_date, count(*) n_days,
+           arg_max(isin, date) latest_isin, arg_max(symbol, date) latest_symbol,
+           bool_or(exch = 'NSE') on_nse, bool_or(exch = 'BSE') bse_only_days
+      FROM px_daily GROUP BY 1
+    """)
+
+    # ---------------- step 6: report ----------------
+    rep = {}
+    rep["built_at"] = datetime.now().isoformat(timespec="seconds")
+    rep["source_db"] = str(source_db)
+    rep["price_breaks_builtin"] = True
+    rep["price_break_factors_applied"] = made["price_break_factors"]
+    rep["rows_price_break"] = made["price_breaks"]
+    rep["price_breaks"] = sq("SELECT symbol, entity_id, CAST(trade_date AS VARCHAR), factor, text "
+                             "FROM price_break ORDER BY trade_date, symbol").fetchall()
+    rep["dividends_not_applied"] = made["not_applied"]
+    odd = unhandled_dividend_texts(r[0] for r in sq("SELECT DISTINCT text FROM corp_action_raw").fetchall())
+    rep["dividend_texts_unhandled_forms"] = {"count": len(odd), "texts": odd[:50]}
+    for t in ("px_nse", "px_bse", "px_daily", "entity", "corp_action", "adj_factor", "div_factor", "unexplained_jumps", "price_break"):
+        rep[f"rows_{t}"] = sq(f"SELECT count(*) FROM {t}").fetchone()[0]
+    rep["nse_rows_unmapped"] = sq("SELECT count(*) FROM px_nse WHERE entity_id IS NULL").fetchone()[0]
+    rep["bse_rows_unmapped"] = sq("SELECT count(*) FROM px_bse WHERE entity_id IS NULL").fetchone()[0]
+    rep["actions_by_kind_status"] = sq("SELECT kind, factor_status, count(*) FROM corp_action GROUP BY 1, 2 ORDER BY 1, 2").fetchall()
+    rep["dividend_days_without_amount"] = sq(
+        "SELECT count(*) FROM corp_action WHERE kind = 'dividend' AND json_extract(params, '$.amount') IS NULL"
+    ).fetchone()[0]
+    rep["dividend_same_exchange_within_10_days"] = made["div_same_exchange"]
+    rep["cap_actions_bad_residual"] = sq("""SELECT count(*) FROM corp_action WHERE kind IN ('split','bonus','consolidation')
+                                             AND abs(residual) >= 0.35""").fetchone()[0]
+    rep["jumps_inferred"] = made["inferred"]
+    rep["jumps_unexplained_no_clean_ratio"] = made["jumps_no_clean_ratio"]
+    rep["jumps_explained_by_dividend"] = made["jumps_explained_by_dividend"]
+    rep["residual_big_moves_after_adjustment"] = sq("""
+        WITH d AS (SELECT entity_id, date, adj_close / lag(adj_close) OVER (PARTITION BY entity_id ORDER BY date) r
+                     FROM px_daily)
+        SELECT count(*) FROM d WHERE r < 0.6 OR r > 1.7""").fetchone()[0]
+    rep["entities"] = sq("SELECT count(*), sum(CASE WHEN on_nse THEN 1 ELSE 0 END) FROM entity").fetchone()
+    sq("CREATE OR REPLACE TABLE truth_report AS SELECT * FROM (SELECT ?::VARCHAR AS report_json)", [json.dumps(rep, default=str)])
+    return rep
+
+
 KEEP = 7   # dated snapshots kept (PIPELINE_TODO Q2)
+
+
+def check_history(new_path: Path, previous: Path | None, live_db: Path) -> list[str]:
+    """Reasons not to publish `new_path`: its ISIN tables lose data against the newest older snapshot that holds them,
+    or against the live table (history_guard, 1% per exchange and year)."""
+    cols = "exchange, symbol, isin, first_date, last_date, n_days"
+
+    def read(con, table_prefix=""):
+        if not con.execute("SELECT 1 FROM duckdb_tables() WHERE table_name='symbol_isin_history' "
+                           "AND database_name=current_database()").fetchone() and not table_prefix:
+            return None
+        return (con.execute(f"SELECT {cols} FROM {table_prefix}symbol_isin_history").fetchall(),
+                [r[0] for r in con.execute(f"SELECT isin FROM {table_prefix}security_master").fetchall()])
+
+    def read_file(path):
+        con = duckdb.connect(str(path), read_only=True, config={"memory_limit": "1500MB"})
+        try:
+            return read(con)
+        finally:
+            con.close()
+
+    new = read_file(new_path)
+    if new is None:
+        return ["new snapshot has no symbol_isin_history"]
+    references = []
+    if previous is not None and (old := read_file(previous)) is not None:
+        references.append((previous.name, old))
+    live = sqlite3.connect(f"file:{live_db.as_posix()}?mode=ro", uri=True, timeout=60)
+    try:
+        if live.execute("SELECT 1 FROM sqlite_master WHERE name='symbol_isin_history'").fetchone():
+            references.append(("live table", (live.execute(f"SELECT {cols} FROM symbol_isin_history").fetchall(),
+                                              [r[0] for r in live.execute("SELECT isin FROM security_master")])))
+    finally:
+        live.close()
+    return [f"against {name}: {reason}" for name, (history, isins) in references
+            for reason in history_losses(history, new[0]) + isin_losses(isins, new[1])]
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--date", default=date.today().isoformat(), help="snapshot label")
     ap.add_argument("--prices-only", action="store_true", help="skip the research tables (snapshot_research_tables)")
+    ap.add_argument("--source-db", type=Path, help="read this equity_intelligence.db (and the stores beside it) "
+                    "instead of this checkout's, e.g. the live one from a worktree; always read-only")
     # W1 silo mode (9 Dec 2026): build only the price tables into a caller-named DuckDB file.
     # The assembly swaps these tables into the dated snapshot; names/columns are unchanged
     # (run_id/src_row/quality_flag added) so no reader changes.
@@ -1353,29 +2243,36 @@ def main():
                     help="copy SQLite sources through Python sqlite3 (native=False) instead of DuckDB's sqlite extension; "
                          "needed when the extension loads but breaks on a source view (EI shareholding LIKE -> ~~ pushdown, T-307)")
     args = ap.parse_args()
+    source_db = args.source_db.resolve() if args.source_db else None
+    if source_db and not source_db.is_file():
+        raise SystemExit(f"no database at {source_db}")
+    native = False if args.copy_sources else None
     if args.silo:
         if not args.out:
             ap.error("--silo needs --out <path>")
         out = Path(args.out)
+        if out.exists():
+            ap.error("choose a new --out path for the price silo")
         out.parent.mkdir(parents=True, exist_ok=True)
-        out.unlink(missing_ok=True)
-        rep = build(out, symbols=[s.strip() for s in args.symbols.split(",") if s.strip()] if args.symbols else None,
-                    date_from=args.date_from, date_to=args.date_to)
+        rep = build_price_silo(out, native, [s.strip() for s in args.symbols.split(",") if s.strip()]
+                               if args.symbols else None, args.date_from, args.date_to, source_db)
         print(json.dumps(rep, indent=1, default=str))
         print(f"silo prices: {out}")
         return
+    if args.out or args.symbols or args.date_from or args.date_to:
+        ap.error("output and slice options require --silo prices")
     SNAP_DIR.mkdir(parents=True, exist_ok=True)
     out = SNAP_DIR / f"truth_{args.date}.duckdb"
     tmp = SNAP_DIR / f"truth_{args.date}.duckdb.building"   # renamed only when complete: readers never see a half file
     tmp.unlink(missing_ok=True)
     t0 = datetime.now()
-    rep = build(tmp, native=False if args.copy_sources else None)
+    rep = build_daily(tmp, source_db, copy_sources=args.copy_sources)
     if not args.prices_only:
         from reality_engine.scripts.snapshot_research_tables import add_research_tables
         con = duckdb.connect(str(tmp))
         con.execute("SET memory_limit='4GB'")
         con.execute(f"SET temp_directory='{(SNAP_DIR / 'duckdb_tmp').as_posix()}'")
-        research = add_research_tables(con, native=False if args.copy_sources else None)
+        research = add_research_tables(con, source_db=source_db, native=native)
         rep["research_tables"] = len(research)
         rep["research_count_fail"] = [r[0] for r in research if r[4] is False]
         rep["research_time_unparsed"] = [r[0] for r in research if r[7]]
@@ -1383,6 +2280,10 @@ def main():
                     "now()::TIMESTAMP built_to, ?::VARCHAR report_json",
                     [args.date, t0, json.dumps(rep, default=str)])
         con.close()
+        older = [f for f in sorted(SNAP_DIR.glob("truth_????-??-??.duckdb")) if f.name < out.name]
+        losses = check_history(tmp, older[-1] if older else None, source_db or cfg.DB_PATH)
+        if losses:   # not renamed, nothing pruned: readers keep the last good snapshot
+            raise SystemExit(f"snapshot REFUSED, left as {tmp.name}:\n  " + "\n  ".join(losses))
     out.unlink(missing_ok=True)
     tmp.rename(out)
     old = sorted(SNAP_DIR.glob("truth_????-??-??.duckdb"))[:-KEEP]

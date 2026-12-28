@@ -33,7 +33,7 @@ Env: ``HP_RUN_HOST`` / ``HP_RUN_ROOT`` / ``HP_RUN_SSH`` / ``HP_RUN_SCP`` as in
 ``hp_run``; ``HP_WORKER_PY`` (remote interpreter; default the ARM64 Python 3.14
 already carrying ``mcp`` + ``cryptography``); ``REALITY_DATA_ROOT`` (source of
 ``--dbs``); ``HP_WORKER_ACCOUNT`` (default 2: every paid call uses Go key 2,
-``OPENCODE_GO_API_KEY_2``, T-234 / Shivam 4 Dec; 1 = ``OPENCODE_GO_API_KEY`` fallback); ``DSH_WORKER_RUNTIME_DIR`` (where the dsh-worker MCP
+``OPENCODE_GO_API_KEY_2``, T-234 / Owner 4 Dec; 1 = ``OPENCODE_GO_API_KEY`` fallback); ``DSH_WORKER_RUNTIME_DIR`` (where the dsh-worker MCP
 keeps its jobs; default the main checkout's ``plugins/dsh-worker/runtime``).
 
 ``--pilot-db`` copies one profile database from anywhere on this laptop (for
@@ -396,7 +396,20 @@ def compose_brief(text: str, *, job_id: str, paths: dict[str, str],
         f"{paths['repo']}\\{PROGRESS_RELATIVE} (the job reads it from there).\n"
         f"- Model/effort: {MODEL} at {EFFORT}; report tool calls before your first edit and the total.\n"
     )
-    return f"{header}{facts}\n{text.rstrip()}\n\n{_standing_instructions()}"
+    policy_text = ""
+    try:
+        from reality_engine.scripts import policy  # noqa: PLC0415
+        policy_path = REPO / "reality_engine" / "scripts" / "policy.json"
+        if policy_path.is_file():
+            shown = policy.show_or_broken(policy_path, role="worker", machine="HP", provider="opencode")
+            if shown.startswith("POLICY REGISTER BROKEN"):
+                policy_text = f"\n{shown}\n"
+            else:
+                policy_text = ("\n## Policy in force (python -I -B reality_engine/scripts/policy.py "
+                               f"show --role worker --machine HP --provider opencode)\n{shown}\n")
+    except Exception as exc:
+        policy_text = "\nPOLICY REGISTER BROKEN: " + " ".join(str(exc).split())[:400] + "\n"
+    return f"{header}{policy_text}{facts}\n{text.rstrip()}\n\n{_standing_instructions()}"
 
 
 def _resolve_account(account: str | None) -> str:
@@ -584,7 +597,7 @@ def start(brief: Path, dbs: list[str], test_cmd: str | None, commit: str,
         now = datetime.now(IST)
         raise SystemExit(
             f"{now:%H:%M} IST is in DeepSeek peak hours (Mon-Fri 06:30-09:30, 11:30-15:30 IST); "
-            "the MSI dsh-worker refuses the same window. Pass --peak-ok only if Shivam confirms.")
+            "the MSI dsh-worker refuses the same window. Pass --peak-ok only if Owner confirms.")
     text = Path(brief).read_text(encoding="utf-8")
     if not text.strip():
         raise SystemExit(f"brief is empty: {brief}")
@@ -1014,7 +1027,7 @@ def cmd_result(job_id: str) -> int:
 def latest_patch(paths: dict[str, str], base: str) -> bytes:
     # One quoted command line: the remote shell is cmd.exe, and the git path
     # contains a space.  safe.directory: the HP tree can be owned by
-    # Administrators while the ssh user is zen7s, which makes git refuse it.
+    # Administrators while the ssh user is user3, which makes git refuse it.
     git = f'"{GIT}" -c "safe.directory=*" -C "{paths["repo"]}"'
     hp_run._ssh([f"{git} reset -q"])  # drop earlier staging so .git/info/exclude applies
     hp_run._ssh([f"{git} add -A"])
@@ -1107,7 +1120,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--account", default=None,
                    help="OpenCode Go key: 2 = OPENCODE_GO_API_KEY_2 (default, T-234); 1 = OPENCODE_GO_API_KEY fallback")
     p.add_argument("--peak-ok", action="store_true",
-                   help="allow a DeepSeek start in the MSI's peak window (needs Shivam's go-ahead)")
+                   help="allow a DeepSeek start in the MSI's peak window (needs Owner's go-ahead)")
     p = sub.add_parser("status", help="job states, exit codes, result size, last progress")
     p.add_argument("job_id", nargs="?")
     p = sub.add_parser("result", help="fetch and print the final answer")

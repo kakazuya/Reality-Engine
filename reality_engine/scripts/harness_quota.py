@@ -1,9 +1,9 @@
-"""Pick the harness and model for a heartbeat verifier or ticket worker (Shivam 8-9 Dec 2026).
+"""Pick the harness and model for a heartbeat verifier or ticket worker (Owner 8-9 Dec 2026).
 
 Reads the usage windows T3 caches in ``~/.t3/caches``. Quota left is the smallest remainder over an account's
 windows.
 
-Until ``CLAUDE_FIRST_UNTIL`` (Shivam 9 Dec: until Claude's weekly window resets) a fixed order applies: Claude
+Until ``CLAUDE_FIRST_UNTIL`` (Owner 9 Dec: until Claude's weekly window resets) a fixed order applies: Claude
 (Sonnet 5.5 high), Antigravity SV, Antigravity Neo (both Gemini 4 Hydrogen high), then OpenCode Go (DeepSeek
 V4.1 Flash max). The first enabled account whose windows all have quota is picked; an old reading is still used,
 so an account that has sat idle is not skipped. Claude's weekly window gone with a free reset still unused: no
@@ -12,20 +12,20 @@ pick, ask for it to be redeemed.
 After that: most quota left among Claude and the two Antigravity accounts, skipping readings older than 3 hours
 and anything under 15%. OpenCode Go is not used.
 
-Makers (ticket workers), Shivam 9 Dec: until ``MUSE_FREE_UNTIL`` (end of 15 Dec IST) a worker runs on free Muse Ember 1.1
+Makers (ticket workers), Owner 9 Dec: until ``MUSE_FREE_UNTIL`` (end of 15 Dec IST) a worker runs on free Muse Ember 1.1
 through OpenCode (``MUSE_FREE``) whenever OpenCode is enabled and installed; verifiers keep ``pick``. The JSON key
 ``task_chain`` orders the Ember lanes for workers (Meta through Muse Code, then OpenCode Go, then OpenCode Zen) and
 ``ember_chain`` for every other Ember use (Go, Zen, Meta); ``maker`` and ``maker_alt`` are the first two task lanes.
 The constants ``TASK_CHAIN`` / ``EMBER_CHAIN`` below are the one home for lane order (T-316): docs link here.
 Muse Ember always runs at max effort; no Kilo, no DeepSeek that week.
 
-Orchestrators (Shivam 10 Dec): ``orchestrator`` picks among the paid lanes only (Claude Sonnet high, Antigravity SV
+Orchestrators (Owner 10 Dec): ``orchestrator`` picks among the paid lanes only (Claude Sonnet high, Antigravity SV
 Hydrogen high, Antigravity Neo Hydrogen high, Antigravity Neo Claude Sonnet high) the one with the most budget left in
 its current 5-hour window, where the budget spreads the weekly remainder evenly to the weekly reset. ``lanes`` lists
 every lane with ``handover`` true below 15% of its 5-hour window. Each run logs the readings to ``QUOTA_LOG`` so the
 weekly cost of a 5-hour window is measured per lane. No Muse Ember orchestrators.
 
-Lane reservation (T-317, Shivam 11 Dec 2026): ``RESERVED_LANES`` below keeps ``neo_hydrogen`` out of every pick
+Lane reservation (T-317, Owner 11 Dec 2026): ``RESERVED_LANES`` below keeps ``neo_hydrogen`` out of every pick
 (``orchestrator``, and the worker/verifier ``pick``/``maker`` chain in ``choose``) until its ``reserved_until``
 time, while its quota readings are still read and logged; ``lanes[...]["reserved_until"]`` reports the reservation.
 After that time the lane is pickable again with no further change.
@@ -52,24 +52,24 @@ FLOOR_PCT = 15.0
 STALE_MINUTES = 180
 GONE_PCT = 2.0
 CLAUDE_FIRST_UNTIL = dt.datetime(2026, 12, 11, 18, 0, tzinfo=dt.timezone.utc)  # 11 Dec 23:30 IST, weekly reset
-# Muse Ember lanes (Shivam 9 Dec), always max effort. Kilo is never used.
+# Muse Ember lanes (Owner 9 Dec), always max effort. Kilo is never used.
 EMBER_ZEN = ("opencode", {"model": "opencode/muse-ember-1.1-free", "options": {"variant": "max"}})
 EMBER_GO = ("opencode", {"model": "opencode-go/muse-ember-1.1-free", "options": {"variant": "max"}})
 EMBER_META = ("muse", {"model": "muse-ember-1.1", "options": {"reasoningEffort": "max"}})
-# Shivam 10 Dec: OpenCode Go before Zen everywhere (Zen's free tier hit its cap twice on 10 Dec; Go never has).
-# Shivam 10 Dec ~22:45 IST: never OpenCode Zen; the same Ember is on OpenCode Go. EMBER_ZEN stays defined
+# Owner 10 Dec: OpenCode Go before Zen everywhere (Zen's free tier hit its cap twice on 10 Dec; Go never has).
+# Owner 10 Dec ~22:45 IST: never OpenCode Zen; the same Ember is on OpenCode Go. EMBER_ZEN stays defined
 # only so old rows/threads can be recognised; it is in no chain.
 # Running tasks (workers): Meta first, then OpenCode Go.
 TASK_CHAIN = [EMBER_META, EMBER_GO]
 # Everything else on Ember (the heartbeat thread, short calls): Go, then Meta.
 EMBER_CHAIN = [EMBER_GO, EMBER_META]
 MUSE_FREE_UNTIL = dt.datetime(2026, 12, 15, 18, 30, tzinfo=dt.timezone.utc)  # 16 Dec 00:00 IST
-# Shivam 9 Dec evening: new threads on Claude until the weekly reset. Superseded 10 Dec 03:30 IST: Claude quota is
+# Owner 9 Dec evening: new threads on Claude until the weekly reset. Superseded 10 Dec 03:30 IST: Claude quota is
 # kept for orchestrators (``orchestrator_budget``); workers stay on Ember. Kept off (CLAUDE_NEW_THREADS_ON False).
 CLAUDE_NEW_THREADS = ("claudeAgent", {"model": "claude-sonnet-5-5", "options": {"effort": "high"}})
 CLAUDE_FIVE_HOUR_FLOOR = 10.0
 CLAUDE_NEW_THREADS_ON = False
-# T-317 (Shivam 11 Dec 2026): Gemini 4 Neon has no quota window of its own; it shares gemini-weekly with
+# T-317 (Owner 11 Dec 2026): Gemini 4 Neon has no quota window of its own; it shares gemini-weekly with
 # neo_hydrogen, which was ~90.5% used, so the remaining ~9.5% is reserved for stateless Neon architect consults
 # (~0.5% each) until the gemini-weekly reset (13 Dec 03:22 IST). A reserved lane is never picked (orchestrator,
 # worker or verifier) before its time; readings/logging continue and picks resume automatically afterwards.
@@ -212,7 +212,7 @@ def _choose(caches: Path, now: dt.datetime, claude_first_until: dt.datetime | No
     return out
 
 
-# ---- Orchestrator budget (Shivam 10 Dec 03:30 IST) --------------------------------------------------------------
+# ---- Orchestrator budget (Owner 10 Dec 03:30 IST) --------------------------------------------------------------
 # Orchestrators run only on paid lanes with quota headroom (no Muse Ember orchestration until he decides). Each lane
 # may spend, per 5-hour window, the share of its weekly remainder that spreads it evenly to the weekly reset, so no
 # weekly quota is wasted and no orchestrator is started where it would die mid-session.

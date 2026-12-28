@@ -1,4 +1,4 @@
-"""Zero-token tree watchdog: one pass, alerts only (T-318, Shivam 11 Dec 2026).
+"""Zero-token tree watchdog: one pass, alerts only (T-318, Owner 11 Dec 2026).
 
 Replaces the 55-minute model heartbeat for *detection*: the old heartbeat ran
 as a model in its own thread every 55 min (cold cache, wasted tokens) and sat
@@ -79,7 +79,7 @@ D_DATA_ROOT = Path("D:/RealityEngine")
 C_DATA_ROOT = Path("C:/RealityEngine_D")
 DATA_ROOT_ENV = "TREE_WATCH_DATA_ROOT"
 STATE_DB = _env_path("TREE_WATCH_STATE_DB", Path.home() / ".t3" / "userdata" / "statev2.sqlite")
-MAIN_REPO = _env_path("TREE_WATCH_MAIN_REPO", Path("C:/Users/warri/Downloads/Info_Diffusion_Model"))
+MAIN_REPO = _env_path("TREE_WATCH_MAIN_REPO", Path("C:/Users/user1/Downloads/Info_Diffusion_Model"))
 CACHES = _env_path("TREE_WATCH_CACHES", Path.home() / ".t3" / "caches")
 
 STALL_MINUTES = _env_float("TREE_WATCH_STALL_MINUTES", 20.0)
@@ -553,7 +553,7 @@ def run_pass(*, now: dt.datetime | None = None, data_root: Path | None = None,
     with alerts_path.open("a", encoding="utf-8") as fh:
         for row in alerts.rows:
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
-    alive_path = watch_dir / "agavaibh_alive.json"
+    alive_path = watch_dir / "user5_alive.json"
     alive_path.write_text(json.dumps({"utc": iso_z(now), "host": socket.gethostname()}),
                           encoding="utf-8")
     new_cursor = {"last_pass_utc": iso_z(now),

@@ -80,11 +80,39 @@ QUARANTINE_RULES: Tuple[Dict[str, str], ...] = (
         "reason": "demo-seeded macro event",
     },
     {
+        "rule_id": "synthetic_mev_macro_events",
+        "table_name": "macro_events",
+        "key_expr": "event_id",
+        "where": (
+            "event_id LIKE 'MEV\\_%' ESCAPE '\\' OR (event_id NOT LIKE 'PHASE5%' "
+            "AND (event_name LIKE 'PHASE5%' OR event_name LIKE '%static direct sample%'))"
+        ),
+        "reason": "synthetic MEV_* / static-sample / demo-named macro event (placeholder dates/filenames or mis-mapped state budget)",
+    },
+    {
         "rule_id": "demo_ripples",
         "table_name": "ripple_effects",
         "key_expr": "CAST(ripple_id AS TEXT)",
         "where": "event_id LIKE 'PHASE5%'",
         "reason": "demo-seeded ripple transmission row",
+    },
+    {
+        "rule_id": "synthetic_mev_ripples",
+        "table_name": "ripple_effects",
+        "key_expr": "CAST(ripple_id AS TEXT)",
+        "where": "event_id LIKE 'MEV\\_%' ESCAPE '\\'",
+        "reason": "synthetic MEV_* ripple with null target IDs and probability=1.0 (21/23 placeholder +/-5.0, MEV_78 static sample -4.8, MEV_71 Telangana Budget mis-mapped to Railways -3.2)",
+    },
+    {
+        "rule_id": "inverted_steel_wagon_ripples",
+        "table_name": "ripple_effects",
+        "key_expr": "CAST(ripple_id AS TEXT)",
+        "where": (
+            "event_id = 'STEEL_SAFEGUARD_DUTY' "
+            "AND transmission_channel LIKE '%wagon_demand_pull%' "
+            "AND raw_magnitude > 0"
+        ),
+        "reason": "inverted 2nd-order sign: 12% flat-steel safeguard duty raises steel input cost for rail wagon makers",
     },
     {
         "rule_id": "unresolvable_ripples",

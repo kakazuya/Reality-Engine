@@ -1,4 +1,4 @@
-"""Start Google's colab-mcp server so its Colab tab opens in one chosen Google account (Shivam, 10 Dec 2026).
+"""Start Google's colab-mcp server so its Colab tab opens in one chosen Google account (Owner, 10 Dec 2026).
 
 colab-mcp always opens ``https://colab.research.google.com/notebooks/empty.ipynb#mcpProxyToken=...``, which the
 browser serves with its first signed-in Google account. Colab compute units live on the Neo account, which is

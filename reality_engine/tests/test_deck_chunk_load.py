@@ -44,10 +44,21 @@ class ChunkDeckTest(unittest.TestCase):
         self.assertEqual(len(chunks), 3)              # 512 / (512-64) windows
         self.assertTrue(all(c["page_from"] == 1 and c["page_to"] == 1 for c in chunks))
         self.assertEqual([c["chunk_index"] for c in chunks], [0, 1, 2])
-        # 64-word overlap between consecutive windows.
+        # 64-word overlap between consecutive windows. The window is 512 tokens
+        # including the embedder's specials: 512 words by word count, 510 with
+        # the real BGE tokenizer (2 specials budgeted, never over the limit).
         first, second = chunks[0]["body"].split(), chunks[1]["body"].split()
-        self.assertEqual(len(first), 512)
+        self.assertIn(len(first), (510, 512))
         self.assertEqual(first[-64:], second[:64])
+
+    def test_repeated_pages_map_by_offset_not_by_searching(self):
+        # Identical text on every page: searching for a chunk body finds page 1
+        # every time; the offsets must carry windows to pages 2 and 3.
+        pages = [("Revenue " * 600).strip()] * 3
+        chunks = loader.chunk_deck(pages, HEADER)
+        self.assertGreaterEqual(chunks[-1]["page_from"], 3)
+        starts = [c["page_from"] for c in chunks]
+        self.assertEqual(starts, sorted(starts))
 
     def test_deck_is_not_pruned_like_a_concall(self):
         deck = ["Business overview and guidance for the year ahead with numbers 1 2 3",

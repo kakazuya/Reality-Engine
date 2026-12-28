@@ -519,14 +519,17 @@ def deepseek_points(sentences_in: list[str], key: str, timeout: int = 90) -> lis
     Best effort by design: any transport or shape error returns ``[]`` and the
     deterministic rows stay. The prompt carries the sentences, never the article.
     """
-    if not sentences_in:
+    from reality_engine.reader_input_guard import check_text_input
+
+    kept = [s for s in (sentences_in or ()) if check_text_input(s)[0]]
+    if not kept:
         return []
     prompt = (
         "Extract price levels from these news sentences. Reply with a JSON array only, "
         'each {"series": "hrc_india"|"baltic_dry_index", "value": number, '
         '"unit": "inr_per_tonne"|"index_points", "date": "YYYY-MM-DD"|null, '
         '"quote": "<=15 words"}. No prose. Sentences:\n'
-        + "\n".join(f"- {s}" for s in sentences_in[:40])
+        + "\n".join(f"- {s}" for s in kept[:40])
     )
     try:
         import requests                                        # noqa: PLC0415
@@ -737,15 +740,21 @@ def harvest(candidates: list[dict], stats: dict, max_articles: int,
         got, residue = extract_points(text, cand["url"], cand["outlet"], known_at, default_day)
         rows += got
         if not got and residue and deepseek_key:
-            for item in deepseek_points(residue, deepseek_key):
-                rows.append({
-                    "series_code": item["series_code"],
-                    "price_date": item["date"] or default_day,
-                    "value": item["value"], "unit": item["unit"],
-                    "known_at": known_at, "quote": item["quote"],
-                    "source_url": cand["url"], "outlet": cand["outlet"],
-                    "price_date_basis": "stated" if item["date"] else "pubdate",
-                    "pit_conf": 0.6, "extractor": "deepseek_residue"})
+            from reality_engine.reader_input_guard import check_text_input
+
+            kept = [s for s in residue if check_text_input(s)[0]]
+            stats.setdefault("deepseek_skipped", 0)
+            stats["deepseek_skipped"] += len(residue) - len(kept)
+            if kept:
+                for item in deepseek_points(kept, deepseek_key):
+                    rows.append({
+                        "series_code": item["series_code"],
+                        "price_date": item["date"] or default_day,
+                        "value": item["value"], "unit": item["unit"],
+                        "known_at": known_at, "quote": item["quote"],
+                        "source_url": cand["url"], "outlet": cand["outlet"],
+                        "price_date_basis": "stated" if item["date"] else "pubdate",
+                        "pit_conf": 0.6, "extractor": "deepseek_residue"})
         stats["articles_parsed"] += 1
     return rows, stats
 
@@ -808,7 +817,7 @@ def main(argv=None):
     if args.deepseek and not key:
         print("deepseek: skipped (OPENCODE_GO_API_KEY_2 / OPENCODE_GO_API_KEY not set) -- deterministic rows only")
     stats = {"requests": 0, "feeds": [], "sitemaps": [], "articles_failed": [],
-             "articles_no_known_at": [], "articles_parsed": 0}
+             "articles_no_known_at": [], "articles_parsed": 0, "deepseek_skipped": 0}
     candidates = rss_articles(FEEDS, stats, args.max_articles)
     if not args.rss_only:
         candidates += sitemap_articles(OUTLET_BASES, start, end, stats)

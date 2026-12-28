@@ -242,7 +242,7 @@ def _renew_lease(
 ) -> dict[str, Any]:
     """Renew the job's own lease from the supervisor while the worker lives.
 
-    The controller no longer has to remember a renewal (Shivam, 2026-11-01);
+    The controller no longer has to remember a renewal (Owner, 2026-11-01);
     ``hard_timeout_seconds`` is the real limit.  The write happens under the
     job lock and only against the same job/owner the supervisor started with,
     so a copied or wrong-owner lease is never extended.

@@ -31,7 +31,7 @@ the only source that carries a page number and the Prakash Pipes annual-report
 passages.
 
 Set ``REALITY_DATA_ROOT`` to point at another data directory (default:
-``C:\\Users\\warri\\Downloads\\Info_Diffusion_Model\\reality_engine\\data``).
+``C:\\Users\\user1\\Downloads\\Info_Diffusion_Model\\reality_engine\\data``).
 Every database is opened read-only.  ``warm()`` loads connections, the FTS
 indexes and the dense index once; later calls reuse them.  If the dense index
 or its query embedder is unavailable, search degrades to lexical only and each
@@ -41,6 +41,7 @@ result reports ``source='fts'``.
 from __future__ import annotations
 
 import calendar
+from datetime import date as calendar_date
 import json
 import logging
 import os
@@ -65,10 +66,12 @@ except ModuleNotFoundError:  # script launch: the server dir may not be on sys.p
     sys.path.append(str(Path(__file__).resolve().parent))
     import dense_free
 
+from reality_engine.db.dated_identity import windows
+
 logger = logging.getLogger("reality_engine.plugins.search_docs")
 
 DEFAULT_DATA_ROOT = Path(
-    r"C:\Users\warri\Downloads\Info_Diffusion_Model\reality_engine\data"
+    r"C:\Users\user1\Downloads\Info_Diffusion_Model\reality_engine\data"
 )
 DB_NAME = "equity_intelligence.db"
 AR_DB_NAME = "ar_facts.db"
@@ -525,6 +528,15 @@ def _fts_exprs(
     return [f"({core}) AND ({col_expr})" for core in cores]
 
 
+def _isin_scope_ok(isin: Any, isins: Optional[Set[str]], allow_empty_isin: bool) -> bool:
+    if not isins:
+        return True
+    text = str(isin or "").strip().upper()
+    if text:
+        return text in isins
+    return allow_empty_isin
+
+
 def _passes(
     doc_type: str,
     date: str,
@@ -532,10 +544,14 @@ def _passes(
     types: Optional[Set[str]],
     date_from: Optional[str],
     date_to: Optional[str],
+    isins: Optional[Set[str]] = None,
+    allow_empty_isin: bool = False,
 ) -> bool:
     if types is not None and doc_type not in types:
         return False
     if isin and str(isin).upper().startswith("INE_AUTO"):
+        return False
+    if not _isin_scope_ok(isin, isins, allow_empty_isin):
         return False
     if date_from or date_to:
         d = (date or "")[:10]
@@ -554,10 +570,15 @@ def _equity_row_ok(
     types: Optional[Set[str]],
     date_lo: Optional[str],
     date_hi: Optional[str],
+    isins: Optional[Set[str]] = None,
+    allow_empty_isin: bool = False,
 ) -> bool:
     """Filters + quarantine for an equity/vector row (AR fact rows differ)."""
     return (
-        _passes(row["doc_type"], row["date"], row["isin"], types, date_lo, date_hi)
+        _passes(
+            row["doc_type"], row["date"], row["isin"], types, date_lo, date_hi,
+            isins=isins, allow_empty_isin=allow_empty_isin,
+        )
         and str(row["_isin"]).upper() not in state.quarantined["master_companies"]
         and str(row["_cid"]) not in state.quarantined["document_chunks"]
         and str(row["_doc_id"]) not in state.quarantined["raw_documents"]
@@ -572,12 +593,354 @@ def _tie_cid(row: Dict[str, Any]) -> int:
         return 1 << 62
 
 
-def _resolve_symbol(state: _State, symbol: Optional[str]) -> Tuple[Set[str], Set[str]]:
+_UNSET = object()
+
+
+def _valid_isin(value: Any) -> Optional[str]:
+    text = str(value or "").strip().upper()
+    if len(text) == 12 and text.startswith(("INE", "INF")) and not text.startswith("INE_AUTO"):
+        return text
+    return None
+
+
+def _history_rows(
+    state: _State, column: str, values: Iterable[str]
+) -> List[Tuple[str, str, str, str, str]]:
+    """Valid ``symbol_isin_history`` rows matching a symbol or ISIN column."""
+    vals = sorted({str(v).strip().upper() for v in values if str(v or "").strip()})
+    if state.db is None or not vals or not _has_table(state.db, "symbol_isin_history"):
+        return []
+    if column not in ("symbol", "isin"):
+        return []
+    marks = ",".join("?" * len(vals))
+    try:
+        rows = state.db.execute(
+            "SELECT exchange, symbol, isin, first_date, last_date FROM symbol_isin_history "
+            f"WHERE upper({column}) IN ({marks})",
+            vals,
+        ).fetchall()
+    except sqlite3.Error:
+        return []
+    out: List[Tuple[str, str, str, str, str]] = []
+    for exchange, sym, isin, first, last in rows:
+        code = _valid_isin(isin)
+        fday = str(first or "").strip()[:10]
+        lday = str(last or "").strip()[:10]
+        if code is None or not fday or not lday or fday > lday:
+            continue
+        out.append((str(exchange or "").upper(), str(sym or "").strip(), code, fday, lday))
+    return out
+
+
+def _master_row(
+    state: _State, raw: str
+) -> Optional[Tuple[Optional[str], str, str]]:
+    if state.db is None or not _has_table(state.db, "master_companies"):
+        return None
+    try:
+        row = state.db.execute(
+            "SELECT isin, nse_symbol, bse_code FROM master_companies "
+            "WHERE upper(nse_symbol) = ? OR upper(isin) = ? OR bse_code = ? LIMIT 1",
+            (raw.upper(), raw.upper(), raw),
+        ).fetchone()
+    except sqlite3.Error:
+        return None
+    if not row:
+        return None
+    return (
+        str(row[0]).strip() if row[0] else None,
+        str(row[1]).strip().upper() if row[1] else "",
+        str(row[2]).strip().upper() if row[2] else "",
+    )
+
+
+def _master_aliases_for_isins(state: _State, isins: Iterable[str]) -> Set[str]:
+    vals = sorted({_valid_isin(v) for v in isins if _valid_isin(v)})
+    if state.db is None or not vals or not _has_table(state.db, "master_companies"):
+        return set()
+    marks = ",".join("?" * len(vals))
+    try:
+        rows = state.db.execute(
+            f"SELECT nse_symbol, bse_code FROM master_companies WHERE upper(isin) IN ({marks})",
+            vals,
+        ).fetchall()
+    except sqlite3.Error:
+        return set()
+    out: Set[str] = set()
+    for nse, bse in rows:
+        for value in (nse, bse):
+            text = str(value or "").strip().upper()
+            if text and _valid_isin(text) is None:
+                out.add(text)
+    return out
+
+
+def _rekey_linked_isins(state: _State, isins: Set[str]) -> Set[str]:
+    """Transitive old/new ISIN closure from ``isin_rekey_log`` for one issuer's equity only."""
+    if state.db is None or not isins or not _has_table(state.db, "isin_rekey_log"):
+        return set(isins)
+    seen = set(isins)
+    queue = list(isins)
+    try:
+        while queue:
+            cur = queue.pop()
+            rows = state.db.execute(
+                "SELECT old_isin, new_isin FROM isin_rekey_log "
+                "WHERE old_isin = ? OR new_isin = ?",
+                (cur, cur),
+            ).fetchall()
+            for old, new in rows:
+                old_code = _valid_isin(old)
+                new_code = _valid_isin(new)
+                if not old_code or not new_code:
+                    continue
+                if (old_code[:9] != new_code[:9]
+                        or old_code[7:9] != "01" or new_code[7:9] != "01"):
+                    continue
+                for code in (old_code, new_code):
+                    if code not in seen:
+                        seen.add(code)
+                        queue.append(code)
+    except sqlite3.Error:
+        return set(isins)
+    return seen
+
+
+def _company_isins(state: _State, anchor: str) -> Set[str]:
+    """Anchor ISIN plus same-issuer equity ISINs and recorded rekeys; never another company."""
+    out = {anchor}
+    if state.db is None:
+        return out
+    while True:
+        before = set(out)
+        out |= _rekey_linked_isins(state, out)
+        prefixes = sorted({code[:9] for code in out if code[7:9] == "01"})
+        for prefix in prefixes:
+            try:
+                rows = state.db.execute(
+                    "SELECT DISTINCT isin FROM symbol_isin_history WHERE substr(isin, 1, 9) = ?",
+                    (prefix,),
+                ).fetchall()
+            except sqlite3.Error:
+                break
+            for (raw_isin,) in rows:
+                code = _valid_isin(raw_isin)
+                if code and code[7:9] == "01":
+                    out.add(code)
+        if out == before:
+            break
+    return out
+
+
+def _symbol_reused(state: _State, symbols: Any) -> bool:
+    """True when any resolved alias or ISIN's ticker belonged to more than one issuer."""
+    if isinstance(symbols, str):
+        values = [symbols]
+    else:
+        try:
+            values = list(symbols or [])
+        except TypeError:
+            values = [symbols]
+    for value in values:
+        raw = str(value or "").strip().upper()
+        if not raw:
+            continue
+        if _valid_isin(raw):
+            tickers = {
+                row[1].upper() for row in _history_rows(state, "isin", [raw]) if row[1]
+            }
+        else:
+            tickers = {raw}
+        for ticker in tickers:
+            rows = _history_rows(state, "symbol", [ticker])
+            if len({row[2][:7] for row in rows}) > 1:
+                return True
+    return False
+
+
+def _window_overlaps(
+    first: str, last: str, date_from: Optional[str], date_to: Optional[str]
+) -> bool:
+    if date_from and last < date_from:
+        return False
+    if date_to and first > date_to:
+        return False
+    return True
+
+
+def _pick_anchor(
+    rows: Sequence[Tuple[str, str, str, str, str]],
+    date_from: Optional[str],
+    date_to: Optional[str],
+) -> Optional[str]:
+    """One company's ISIN for the requested window; a covering day must be unique."""
+    overlapping = [r for r in rows if _window_overlaps(r[3], r[4], date_from, date_to)]
+    if not overlapping:
+        return None
+    pool = overlapping
+    if date_to:
+        covering = {r[2] for r in pool if r[3] <= date_to <= r[4]}
+        if covering:
+            return next(iter(covering)) if len(covering) == 1 else None
+        return max(pool, key=lambda r: (r[4], r[3]))[2]
+    if date_from:
+        covering = {r[2] for r in pool if r[3] <= date_from <= r[4]}
+        if covering:
+            return next(iter(covering)) if len(covering) == 1 else None
+        return min(pool, key=lambda r: (r[3], r[4]))[2]
+    return max(rows, key=lambda r: (r[4], r[3]))[2]
+
+
+def _resolve_symbol_window(
+    state: _State,
+    symbol: Optional[str],
+    as_of: Optional[str],
+    date_from: Optional[str],
+    date_to: Optional[str],
+) -> Tuple[Set[str], Set[str]]:
     aliases: Set[str] = set()
     isins: Set[str] = set()
     if not symbol or not str(symbol).strip():
         return aliases, isins
     raw = str(symbol).strip()
+    key = raw.upper()
+    dated = bool(as_of or date_from or date_to)
+    if state.db is not None and dated and not _has_table(state.db, "symbol_isin_history"):
+        raise ValueError("symbol_isin_history unavailable for dated search")
+
+    anchor: Optional[str] = None
+    extra_aliases: Set[str] = set()
+    direct = _history_rows(state, "symbol", [raw])
+    master = _master_row(state, raw)
+    has_window = bool(date_from or date_to)
+
+    if _valid_isin(key) and not as_of:
+        anchor = _valid_isin(key)
+    elif as_of:
+        try:
+            hits = windows(state.db.execute, raw, as_of) if state.db is not None else []
+        except sqlite3.Error as exc:
+            raise ValueError("symbol_isin_history unavailable for dated search") from exc
+        asof_anchor = None
+        if hits:
+            asof_anchor = (
+                _valid_isin(hits[0].get("isin"))
+                or str(hits[0].get("isin") or "").strip().upper()
+            )
+        window_anchor = None
+        if direct and has_window:
+            window_rows = [r for r in direct if r[3] <= as_of]
+            window_anchor = _pick_anchor(window_rows, date_from, date_to)
+        if asof_anchor:
+            anchor = asof_anchor
+            if has_window:
+                chain_at_asof = _company_isins(state, asof_anchor)
+                overlap = any(
+                    _window_overlaps(row[3], row[4], date_from, date_to)
+                    for row in _history_rows(state, "isin", chain_at_asof)
+                )
+                if not overlap:
+                    if window_anchor:
+                        anchor = window_anchor
+                    else:
+                        day = date_to or date_from or as_of
+                        raise ValueError(f"No unique ISIN proven for {raw!r} on {day}")
+                else:
+                    for hit in hits:
+                        sym = str(hit.get("symbol") or "").strip().upper()
+                        if sym:
+                            extra_aliases.add(sym)
+            else:
+                for hit in hits:
+                    sym = str(hit.get("symbol") or "").strip().upper()
+                    if sym:
+                        extra_aliases.add(sym)
+        elif has_window and window_anchor:
+            anchor = window_anchor
+        else:
+            day = (date_to or date_from or as_of) if has_window else as_of
+            raise ValueError(f"No unique ISIN proven for {raw!r} on {day}")
+    elif not has_window:
+        if master and _valid_isin(master[0]):
+            anchor = _valid_isin(master[0])
+        elif direct:
+            anchor = _pick_anchor(direct, None, None)
+        else:
+            return {key}, isins
+    else:
+        if direct:
+            anchor = _pick_anchor(direct, date_from, date_to)
+            if anchor is None:
+                day = date_to or date_from or ""
+                raise ValueError(f"No unique ISIN proven for {raw!r} on {day}")
+        else:
+            day = date_to or date_from or ""
+            try:
+                hits = windows(state.db.execute, raw, day) if state.db is not None else []
+            except sqlite3.Error as exc:
+                raise ValueError("symbol_isin_history unavailable for dated search") from exc
+            if not hits:
+                raise ValueError(f"No unique ISIN proven for {raw!r} on {day}")
+            anchor = _valid_isin(hits[0].get("isin")) or str(hits[0].get("isin") or "").strip().upper()
+            for hit in hits:
+                sym = str(hit.get("symbol") or "").strip().upper()
+                if sym:
+                    extra_aliases.add(sym)
+
+    anchor = _valid_isin(anchor) or str(anchor or "").strip().upper()
+    if not anchor:
+        return {key}, isins
+
+    isins = _company_isins(state, anchor)
+    history_by_isin: Dict[str, List[Tuple[str, str, str, str, str]]] = {}
+    for row in _history_rows(state, "isin", isins):
+        history_by_isin.setdefault(row[2], []).append(row)
+
+    aliases.add(key)
+    aliases |= extra_aliases
+    for code in isins:
+        for _, sym, _, first, _ in history_by_isin.get(code, []):
+            if as_of and first > as_of:
+                continue
+            if sym:
+                aliases.add(sym.upper())
+    if not dated:
+        aliases |= _master_aliases_for_isins(state, isins)
+        if master and _valid_isin(master[0]) in isins:
+            for value in (master[1], master[2]):
+                if value and _valid_isin(value) is None:
+                    aliases.add(value)
+    return aliases, isins
+
+
+def _resolve_symbol(
+    state: _State,
+    symbol: Optional[str],
+    as_of: Optional[str] = None,
+    date_from: Any = _UNSET,
+    date_to: Any = _UNSET,
+) -> Tuple[Set[str], Set[str]]:
+    if date_from is not _UNSET or date_to is not _UNSET:
+        return _resolve_symbol_window(
+            state,
+            symbol,
+            as_of,
+            None if date_from is _UNSET else date_from,
+            None if date_to is _UNSET else date_to,
+        )
+    aliases: Set[str] = set()
+    isins: Set[str] = set()
+    if not symbol or not str(symbol).strip():
+        return aliases, isins
+    raw = str(symbol).strip()
+    if as_of:
+        try:
+            hits = windows(state.db.execute, raw, as_of) if state.db is not None else []
+        except sqlite3.Error as exc:
+            raise ValueError("symbol_isin_history unavailable for dated search") from exc
+        if not hits:
+            raise ValueError(f"No unique ISIN proven for {raw!r} on {as_of}")
+        return set(), {hits[0]["isin"]}
     aliases.add(raw.upper())
     if len(raw) == 12 and raw.upper().startswith(("INE", "INF")):
         isins.add(raw.upper())
@@ -621,11 +984,35 @@ LIMIT ?
 """
 
 
-def _run_fts(con: sqlite3.Connection, exprs: Sequence[str], limit: int) -> List[Sequence[Any]]:
+def _run_fts_scoped(
+    con: sqlite3.Connection,
+    exprs: Sequence[str],
+    limit: int,
+    isins: Optional[Set[str]] = None,
+    allow_empty_isin: bool = False,
+) -> List[Sequence[Any]]:
     best: List[Sequence[Any]] = []
+    scope_sql = ""
+    scope_params: List[str] = []
+    if isins:
+        vals = sorted(isins)
+        marks = ",".join("?" * len(vals))
+        if allow_empty_isin:
+            scope_sql = (
+                f" AND (intelligence_fts.isin IN ({marks})"
+                " OR intelligence_fts.isin IS NULL OR intelligence_fts.isin = '')"
+            )
+        else:
+            scope_sql = f" AND intelligence_fts.isin IN ({marks})"
+        scope_params = vals
+    sql = (
+        _FTS_SQL.replace("ORDER BY bm25(intelligence_fts)",
+                         scope_sql + "\nORDER BY bm25(intelligence_fts)")
+        if scope_sql else _FTS_SQL
+    )
     for expr in exprs:
         try:
-            rows = con.execute(_FTS_SQL, (expr, int(limit))).fetchall()
+            rows = con.execute(sql, (expr, *scope_params, int(limit))).fetchall()
         except sqlite3.Error as exc:
             logger.debug("search_docs: FTS expression failed (%s): %s", expr, exc)
             continue
@@ -636,12 +1023,33 @@ def _run_fts(con: sqlite3.Connection, exprs: Sequence[str], limit: int) -> List[
     return best
 
 
+def _run_fts(
+    con: sqlite3.Connection,
+    exprs: Sequence[str],
+    limit: int,
+) -> List[Sequence[Any]]:
+    return _run_fts_scoped(con, exprs, limit)
+
+
+def _published_day(*stamps: Any) -> str:
+    """A search index's document_date is not evidence. Respect both publication records."""
+    days = []
+    for stamp in stamps:
+        if stamp:
+            try:
+                days.append(calendar_date.fromisoformat(str(stamp)[:10]).isoformat())
+            except ValueError:
+                return ""
+    return max(days, default="")
+
+
 def _equity_fts_rows(
     state: _State,
     query: str,
     aliases: Set[str],
     isins: Set[str],
     limit: int,
+    allow_empty_isin: bool = False,
 ) -> List[Dict[str, Any]]:
     if state.db is None or not _has_table(state.db, "intelligence_fts"):
         return []
@@ -649,13 +1057,19 @@ def _equity_fts_rows(
     if not exprs:
         return []
     out: List[Dict[str, Any]] = []
-    for row in _run_fts(state.db, exprs, limit):
+    raw_rows = (
+        _run_fts_scoped(state.db, exprs, limit, isins, allow_empty_isin)
+        if isins else _run_fts(state.db, exprs, limit)
+    )
+    for row in raw_rows:
         cid, sym, isin, source_type, f_date, text, dc_id, chunk_date, raw_id, url, raw_date, raw_type = row
+        if not _isin_scope_ok(isin, isins, allow_empty_isin):
+            continue
         text = text or ""
         if not text.strip():
             continue
         doc_id = raw_id if raw_id is not None else cid
-        date = (f_date or chunk_date or raw_date or "")[:10]
+        date = _published_day(chunk_date, raw_date)
         doc_type = _canonical_type(source_type or raw_type)
         out.append(
             {
@@ -676,19 +1090,30 @@ def _equity_fts_rows(
     return out
 
 
-def _allowed_chunk_ids(state: _State, aliases: Set[str], isins: Set[str]) -> Optional[Set[int]]:
+def _allowed_chunk_ids(
+    state: _State,
+    aliases: Set[str],
+    isins: Set[str],
+    allow_empty_isin: bool = False,
+) -> Optional[Set[int]]:
     """Chunk ids for a symbol/ISIN-scoped request; None means no scope."""
     if not (aliases or isins):
         return None
     if state.db is None or not _has_table(state.db, "document_chunks"):
         return set()
     clauses, params = [], []
-    if aliases:
-        clauses.append(f"symbol IN ({','.join('?' * len(aliases))})")
-        params.extend(sorted(aliases))
     if isins:
         clauses.append(f"isin IN ({','.join('?' * len(isins))})")
         params.extend(sorted(isins))
+        if allow_empty_isin and aliases:
+            clauses.append(
+                f"((isin IS NULL OR isin = '') AND symbol IN "
+                f"({','.join('?' * len(aliases))}))"
+            )
+            params.extend(sorted(aliases))
+    elif aliases:
+        clauses.append(f"symbol IN ({','.join('?' * len(aliases))})")
+        params.extend(sorted(aliases))
     try:
         return {
             int(r[0])
@@ -701,8 +1126,13 @@ def _allowed_chunk_ids(state: _State, aliases: Set[str], isins: Set[str]) -> Opt
         return set()
 
 
-def _rows_from_hits(state: _State, hits: Sequence[Dict[str, Any]],
-                    limit: int) -> List[Dict[str, Any]]:
+def _rows_from_hits(
+    state: _State,
+    hits: Sequence[Dict[str, Any]],
+    limit: int,
+    isins: Optional[Set[str]] = None,
+    allow_empty_isin: bool = False,
+) -> List[Dict[str, Any]]:
     if not hits or state.db is None:
         return []
     hits = dense_free.order_hits(hits)   # score desc, chunk id asc (reproducible)
@@ -726,6 +1156,8 @@ def _rows_from_hits(state: _State, hits: Sequence[Dict[str, Any]],
         if row is None:
             continue
         cid, doc_id, sym, isin, text, chunk_date, source_type, url, raw_date = row
+        if not _isin_scope_ok(isin, isins, allow_empty_isin):
+            continue
         text = text or ""
         if not text.strip():
             continue
@@ -736,7 +1168,7 @@ def _rows_from_hits(state: _State, hits: Sequence[Dict[str, Any]],
                 "doc_type": _canonical_type(source_type),
                 "symbol": sym or "",
                 "isin": isin or "",
-                "date": (chunk_date or raw_date or "")[:10],
+                "date": _published_day(chunk_date, raw_date),
                 "page": None,
                 "url": url or None,
                 "key": f"chunk:{cid}",
@@ -756,10 +1188,11 @@ def _vector_rows(
     aliases: Set[str],
     isins: Set[str],
     limit: int,
+    allow_empty_isin: bool = False,
 ) -> List[Dict[str, Any]]:
     if state.vector is None or state.db is None:
         return []
-    allowed = _allowed_chunk_ids(state, aliases, isins)
+    allowed = _allowed_chunk_ids(state, aliases, isins, allow_empty_isin=allow_empty_isin)
     if allowed is not None and not allowed:
         return []
     try:
@@ -767,7 +1200,9 @@ def _vector_rows(
     except Exception as exc:  # index/embedder mismatch, corrupt rows
         logger.debug("search_docs: vector search miss: %s", exc)
         return []
-    return _rows_from_hits(state, hits, limit)
+    return _rows_from_hits(
+        state, hits, limit, isins=isins, allow_empty_isin=allow_empty_isin
+    )
 
 
 def _seed_rows(
@@ -778,6 +1213,7 @@ def _seed_rows(
     aliases: Set[str],
     isins: Set[str],
     limit: int,
+    allow_empty_isin: bool = False,
 ) -> List[Dict[str, Any]]:
     """Free dense leg: average the stored vectors of the top FTS chunks.
 
@@ -789,7 +1225,7 @@ def _seed_rows(
     seed_ids = [
         int(row["_cid"]) for row in fts_rows if row.get("_cid") is not None
     ][: dense_free.SEED_K * 4]
-    allowed = _allowed_chunk_ids(state, aliases, isins)
+    allowed = _allowed_chunk_ids(state, aliases, isins, allow_empty_isin=allow_empty_isin)
     if allowed is not None and not allowed:
         return []
     try:
@@ -799,7 +1235,9 @@ def _seed_rows(
     except Exception as exc:  # corrupt/missing index: honest FTS-only fallback
         logger.debug("search_docs: seed dense %s miss: %s", index_name, exc)
         return []
-    return _rows_from_hits(state, hits, limit)
+    return _rows_from_hits(
+        state, hits, limit, isins=isins, allow_empty_isin=allow_empty_isin
+    )
 
 
 def _dense_rows(
@@ -809,6 +1247,7 @@ def _dense_rows(
     aliases: Set[str],
     isins: Set[str],
     limit: int,
+    allow_empty_isin: bool = False,
 ) -> List[Dict[str, Any]]:
     """Paid 4096-d dense leg; returns [] on any key/provider failure."""
     if state.db is None:
@@ -818,7 +1257,7 @@ def _dense_rows(
     except Exception as exc:  # pragma: no cover - import error
         logger.debug("search_docs: query_embed unavailable: %s", exc)
         return []
-    allowed = _allowed_chunk_ids(state, aliases, isins)
+    allowed = _allowed_chunk_ids(state, aliases, isins, allow_empty_isin=allow_empty_isin)
     if allowed is not None and not allowed:
         return []
     try:
@@ -835,7 +1274,9 @@ def _dense_rows(
     except Exception as exc:
         logger.debug("search_docs: dense %s miss: %s", index_name, exc)
         return []
-    return _rows_from_hits(state, hits, limit)
+    return _rows_from_hits(
+        state, hits, limit, isins=isins, allow_empty_isin=allow_empty_isin
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -864,7 +1305,7 @@ def _ar_dict(state: _State, row: Sequence[Any]) -> Optional[Dict[str, Any]]:
         "doc_type": "annual_report",
         "symbol": symbol or "",
         "isin": isin or "",
-        "date": (filed_at or doc_filed or "")[:10],
+        "date": _published_day(filed_at, doc_filed),
         "page": int(page) if page is not None else None,
         "url": state.corporate_url(int(doc_id)) if doc_id is not None else None,
         "key": f"ar:{rowid}",
@@ -881,6 +1322,7 @@ def _ar_rows_scoped(
     aliases: Set[str],
     isins: Set[str],
     limit: int,
+    allow_empty_isin: bool = False,
 ) -> List[Dict[str, Any]]:
     """Company-scoped annual-report scan.
 
@@ -892,16 +1334,22 @@ def _ar_rows_scoped(
     tokens = _query_tokens(query)
     if not tokens:
         return []
-    cache_key = (tuple(sorted(aliases)), tuple(sorted(isins)))
+    cache_key = (tuple(sorted(aliases)), tuple(sorted(isins)), allow_empty_isin)
     doc_ids = state._ar_docs_cache.get(cache_key)
     if doc_ids is None:
         clauses, params = [], []
-        if aliases:
-            clauses.append(f"symbol IN ({','.join('?' * len(aliases))})")
-            params.extend(sorted(aliases))
         if isins:
             clauses.append(f"isin IN ({','.join('?' * len(isins))})")
             params.extend(sorted(isins))
+            if allow_empty_isin and aliases:
+                clauses.append(
+                    f"((isin IS NULL OR isin = '') AND symbol IN "
+                    f"({','.join('?' * len(aliases))}))"
+                )
+                params.extend(sorted(aliases))
+        elif aliases:
+            clauses.append(f"symbol IN ({','.join('?' * len(aliases))})")
+            params.extend(sorted(aliases))
         try:
             doc_ids = [
                 int(r[0])
@@ -969,6 +1417,7 @@ def _ar_rows(
     aliases: Set[str],
     isins: Set[str],
     limit: int,
+    allow_empty_isin: bool = False,
 ) -> List[Dict[str, Any]]:
     """AR fact quotes, only when the caller names a company.
 
@@ -979,7 +1428,9 @@ def _ar_rows(
     """
     if state.ar is None or not (aliases or isins):
         return []
-    return _ar_rows_scoped(state, query, aliases, isins, limit)
+    return _ar_rows_scoped(
+        state, query, aliases, isins, limit, allow_empty_isin=allow_empty_isin
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1033,20 +1484,34 @@ def search_docs(
         return []
 
     with state.lock:
-        aliases, isins = _resolve_symbol(state, symbol)
+        aliases, isins = _resolve_symbol(
+            state, symbol, as_of_day, date_from=date_lo, date_to=date_hi
+        )
+        undated = not (as_of_day or date_lo or date_hi)
+        allow_empty_isin = undated and not _symbol_reused(state, aliases)
         pool = min(max(top_k * 6, 40), 240)
 
         fts_rows = [
             row
-            for row in _equity_fts_rows(state, query, aliases, isins, pool)
-            if _equity_row_ok(state, row, types, date_lo, date_hi)
+            for row in _equity_fts_rows(
+                state, query, aliases, isins, pool, allow_empty_isin=allow_empty_isin
+            )
+            if _equity_row_ok(
+                state, row, types, date_lo, date_hi,
+                isins=isins, allow_empty_isin=allow_empty_isin,
+            )
         ]
         ar_rows: List[Dict[str, Any]] = []
         if include_model_read:
             ar_rows = [
                 row
-                for row in _ar_rows(state, query, aliases, isins, pool)
-                if _passes(row["doc_type"], row["date"], row["isin"], types, date_lo, date_hi)
+                for row in _ar_rows(
+                    state, query, aliases, isins, pool, allow_empty_isin=allow_empty_isin
+                )
+                if _passes(
+                    row["doc_type"], row["date"], row["isin"], types, date_lo, date_hi,
+                    isins=isins, allow_empty_isin=allow_empty_isin,
+                )
             ]
         ar_keys = {row["key"] for row in ar_rows}
 
@@ -1067,8 +1532,14 @@ def search_docs(
             if query_vec is not None:
                 local_rows = [
                     row
-                    for row in _vector_rows(state, query_vec, aliases, isins, pool)
-                    if _equity_row_ok(state, row, types, date_lo, date_hi)
+                    for row in _vector_rows(
+                        state, query_vec, aliases, isins, pool,
+                        allow_empty_isin=allow_empty_isin,
+                    )
+                    if _equity_row_ok(
+                        state, row, types, date_lo, date_hi,
+                        isins=isins, allow_empty_isin=allow_empty_isin,
+                    )
                 ]
         dense_legs.append((local_rows, "local_dense"))
 
@@ -1084,9 +1555,13 @@ def search_docs(
                 rows = [
                     row
                     for row in _seed_rows(
-                        state, fts_rows, query, index_name, aliases, isins, pool
+                        state, fts_rows, query, index_name, aliases, isins, pool,
+                        allow_empty_isin=allow_empty_isin,
                     )
-                    if _equity_row_ok(state, row, types, date_lo, date_hi)
+                    if _equity_row_ok(
+                        state, row, types, date_lo, date_hi,
+                        isins=isins, allow_empty_isin=allow_empty_isin,
+                    )
                 ]
                 if rows:
                     seeded.add(index_name)
@@ -1098,8 +1573,14 @@ def search_docs(
                     continue
                 paid_rows = [
                     row
-                    for row in _dense_rows(state, query, index_name, aliases, isins, pool)
-                    if _equity_row_ok(state, row, types, date_lo, date_hi)
+                    for row in _dense_rows(
+                        state, query, index_name, aliases, isins, pool,
+                        allow_empty_isin=allow_empty_isin,
+                    )
+                    if _equity_row_ok(
+                        state, row, types, date_lo, date_hi,
+                        isins=isins, allow_empty_isin=allow_empty_isin,
+                    )
                 ]
                 dense_legs.append((paid_rows, "paid_dense"))
 
@@ -1151,6 +1632,8 @@ def search_docs(
         hidden = 0
         for score, entry in ranked:
             row = entry["row"]
+            if not _isin_scope_ok(row.get("isin"), isins, allow_empty_isin):
+                continue
             day = (row.get("date") or "")[:10]
             if as_of_day and (not day or day > as_of_day):
                 hidden += 1

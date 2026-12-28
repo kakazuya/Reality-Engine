@@ -18,7 +18,7 @@ from pathlib import Path
 OBS_SOURCES = [
     ("deck_fy27", "D:/RealityEngine/hy4_out/obs_decks_fy27.db", "deck"),
     ("deck", "D:/RealityEngine/t230/obs_91_j.db", "deck"),
-    # Shivam 26 Nov 2026: load every read; an output whose latest graded sample is >10% W+J loads unverified
+    # Owner 26 Nov 2026: load every read; an output whose latest graded sample is >10% W+J loads unverified
     ("annual_report_fy27", "D:/RealityEngine/hy4_out/obs_ar_fy27.db", "annual_report"),
     ("annual_report", "D:/RealityEngine/t230/obs_ar_91_m.db", "annual_report"),
     ("results_fy27", "D:/RealityEngine/hy4_out/obs_results_fy27.db", "results"),
@@ -72,7 +72,7 @@ CHECKS: dict[str, list[str]] = {
     "D:/RealityEngine/hy4_out/pilot_decks_entity.db": ["D:/RealityEngine/t242/sonnet_settle/pilot_decks/verdicts.jsonl"],
     "D:/RealityEngine/hy4_out/obs_decks_fy27.db": ["D:/RealityEngine/t242/sonnet_settle/decks_fy27/verdicts.jsonl"],
 }
-# T-242 26 Nov (Shivam: review and improve, never block): every hy4 output DB also takes the filed-XBRL verdicts.
+# T-242 26 Nov (Owner: review and improve, never block): every hy4 output DB also takes the filed-XBRL verdicts.
 XBRL_CHECKS_DIR = Path("D:/RealityEngine/checks/xbrl")
 ARITH_CHECKS_DIR = Path("D:/RealityEngine/checks/arith")
 for _key, _db, _src in OBS_SOURCES:
@@ -180,7 +180,7 @@ def _create_tables(con, obs_cols):
 
 
 def _cap_unverified(rows: list, cols: list[str], db_path: str) -> tuple[list, int]:
-    """Shivam 26 Nov 2026: every read is loaded; when the source output's latest graded audit sample is more than
+    """Owner 26 Nov 2026: every read is loaded; when the source output's latest graded audit sample is more than
     10% wrong+junk (read_gate.verified_allowed), its `verified` rows load as `unverified` (served labelled)."""
     from reality_engine.v2 import read_gate  # noqa: PLC0415
     if "status" not in cols or read_gate.verified_allowed(db_path):

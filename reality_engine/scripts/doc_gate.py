@@ -1,4 +1,4 @@
-"""Gates for the documentation and ticket rules (Shivam, 2026-10-31 and 2026-11-01).
+"""Gates for the documentation and ticket rules (Owner, 2026-10-31 and 2026-11-01).
 
 A merge on ``main`` must stage ``tasks/STATE.md``.  A code commit on ``main`` must stage a doc
 naming it.  A commit that stages a tracker file is linted like ``task_board lint``.  A commit
@@ -23,7 +23,7 @@ from pathlib import Path
 
 STATE = "tasks/STATE.md"
 TRACKERS = ("tasks/TASKS.md", "tasks/TASKS_DONE.md")
-# Start files stay short so every session begins small (Shivam, 2026-11-01).
+# Start files stay short so every session begins small (Owner, 2026-11-01).
 LINE_LIMITS = {STATE: 40, "AGENTS.md": 150, "tasks/RULINGS.md": 40, "tasks/TASKS.md": 150}
 # The two files the session-start hook prints also have a character budget (T-125): a 40-line
 # STATE.md is still 33k characters when each line is a paragraph.
@@ -34,7 +34,7 @@ REVIEWS = "tasks/efficiency/worker_reviews.jsonl"
 DSH_BRANCH = "dsh/"
 #: briefs say what to do, not what is true, so they do not count as documentation
 NOT_DOCS = ("tasks/dsh_tasks/", "tasks/archive/")
-#: Retired-rule list (T-316, Shivam 10 Dec): a live doc must not state retired wording as current.
+#: Retired-rule list (T-316, Owner 10 Dec): a live doc must not state retired wording as current.
 RETIRED_MD = "docs/rulings/RETIRED.md"
 RETIRED_HISTORY_PREFIXES = ("tasks/archive/", "docs/ledgers/", "docs/state_history/", ".tmp/")
 RETIRED_HISTORY_EXACT = {RETIRED_MD, "docs/rulings/RULINGS_VERBATIM.md", "docs/rulings/RULINGS_FULL.md"}
@@ -49,7 +49,7 @@ HOOK = """#!/bin/sh
 [ "$(git rev-parse --abbrev-ref HEAD)" = main ] || exit 0
 exec python "$(git rev-parse --show-toplevel)/reality_engine/scripts/doc_gate.py"
 """
-#: Shivam, 8 Nov: his Excel ticket board and standing-rules sheet follow every main commit that changes their source
+#: Owner, 8 Nov: his Excel ticket board and standing-rules sheet follow every main commit that changes their source
 HOOK_POST = """#!/bin/sh
 [ "$(git rev-parse --abbrev-ref HEAD)" = main ] || exit 0
 changed=$(git diff-tree --no-commit-id --name-only -r HEAD)
@@ -216,7 +216,7 @@ def check(staged: list[str], *, branch: str, merging: bool, read=lambda name: ""
           added: str | None = None) -> str | None:
     """The refusal message for this commit, or None when it may go ahead.
 
-    Shivam, 2026-11-01: no merge without docs. Every changed code file must be named in a doc
+    Owner, 2026-11-01: no merge without docs. Every changed code file must be named in a doc
     changed by the same commit, and tasks/STATE.md alone does not count on a merge.
     T-127: a merge of a ``dsh/<job_id>`` branch needs that job's worker review row, and a merge
     that adds code with a new top-level ``def`` needs a staged test.

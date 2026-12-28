@@ -147,7 +147,7 @@ WINDOWS: Dict[str, Tuple[str, str]] = {
     "prove": ("2021-01-01", "2025-12-31"),
 }
 LIVE_START = "2026-01-01"
-# Blind periods (Shivam ruling 10 Dec 2026, FACTOR_LOOP.md rule 7): a
+# Blind periods (Owner ruling 10 Dec 2026, FACTOR_LOOP.md rule 7): a
 # windowed recomputation overlapping one runs only after the engine's one
 # logged look for the lock in that period (check_blind_lock). Defined once
 # in blind_periods.py and re-exported here (never copied).

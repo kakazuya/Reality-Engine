@@ -1,6 +1,6 @@
 # T-231: filing-level events from exchange announcements
 
-Built 21 Nov 2026 by a dsh worker for ticket T-231 (Wolf 21 Nov, from Shivam's plan step 2; reviewer Wolf).
+Built 21 Nov 2026 by a dsh worker for ticket T-231 (Wolf 21 Nov, from Owner's plan step 2; reviewer Wolf).
 Stage A built the table; **Stage B** (after Wolf's read A: 37 right / 9 minor / 4 wrong of 50 verified) fixed the
 nine named defect classes; **Stage C** (read B) adds the fund-raise stage/`raise_id`, the 120-day press-release
 recap fold, the buyer/exploring/completion/borrowing vetoes, restatement dating, field hygiene and the multi-order

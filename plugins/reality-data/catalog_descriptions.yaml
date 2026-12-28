@@ -1,3 +1,7 @@
+# Local raw storage under D:/RealityEngine/raw, checked 20 December 2026.
+# linked_docs holds the sha_index.db lookup. nse_shp_xbrl_universe and the
+# raw_market subfolders nsdl_limits, nsdl_reports, nse_mto, nse_results_equities
+# and nse_results_sme were empty locally. Check the archive before inferring gaps.
 truth_duckdb:
   description: 'Dated, read-only research snapshot (2026-10-19) built from the live SQLite DBs: clean entity-level prices with split/bonus/dividend
     adjustment and point-in-time known_at timestamps (date-only sources stamped 23:59:59 IST), plus consolidated results/AR/deck/concall/ownership/policy

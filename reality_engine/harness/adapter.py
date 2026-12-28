@@ -10,10 +10,20 @@ import math
 import numpy as np
 import pandas as pd
 
-from .data import Calendar, as_date
+from .data import (
+    Calendar,
+    apply_price_breaks_frame,
+    as_date,
+    as_ist,
+    find_trading_pauses,
+    has_trading_pause,
+)
 from .costs_tax import TaxRules
 from .cards.h01_pead import parse_period_end, pit_trigger, quarter_back, select_basis
 from .benchmark import INDEX_NAMES
+
+U2_NSE = ('EQ', 'SM', 'ST')
+U2_BSE = ('A', 'B', 'X', 'M')
 
 
 REQUIRED = {
@@ -54,7 +64,14 @@ def load_tax(connection):
     return TaxRules(intervals)
 
 
-def load_indexes(connection, end='2025-12-31'):
+def _end_date(end, end_date):
+    if end is not None and end_date is not None and as_date(end) != as_date(end_date):
+        raise ValueError("inconsistent end and end_date")
+    return as_date(end_date if end_date is not None else end if end is not None else "2025-12-31")
+
+
+def load_indexes(connection, end=None, *, end_date=None):
+    end = _end_date(end, end_date).isoformat()
     aliases = {n.upper(): n for n in INDEX_NAMES}
     series = {name: {} for name in INDEX_NAMES}
     for name, day, tri, method in connection.execute(
@@ -70,20 +87,31 @@ class Panel:
     As in the diffusion study, liquidity is lagged and missing cells remain
     NaN. The universe and holding history are never today's survivor list.
     """
-    def __init__(self, connection, threshold=5_000_000., end='2025-12-31'):
+    def __init__(self, connection, threshold=5_000_000., end=None, *,
+                 price_breaks=None, end_date=None, max_pause_days=30):
         self.threshold = threshold
-        dates = [r[0] for r in connection.execute("""
+        self.price_breaks = price_breaks
+        self.end_date = _end_date(end, end_date)
+        self.max_pause_days = int(max_pause_days)
+        end = self.end_date.isoformat()
+        dates = [r[0] for r in connection.execute(f"""
             SELECT DISTINCT cast(date AS DATE) FROM index_tri
             WHERE index_name='NIFTY 50' AND date BETWEEN '2019-01-01' AND ?
             ORDER BY 1""", [end]).fetchall()]
         self.calendar = Calendar.normal_sessions(dates)
         excluded_sessions = sorted(set(map(as_date, dates)) - set(self.calendar.days))
         self.days = np.array(self.calendar.days, dtype='datetime64[D]')
-        self.entities = [r[0] for r in connection.execute("""
+        self.entities = [r[0] for r in connection.execute(f"""
             SELECT DISTINCT p.entity_id FROM px_daily p JOIN security_master s ON p.isin=s.isin
             WHERE p.date BETWEEN '2019-01-01' AND ? ORDER BY 1""", [end]).fetchall()]
         self.col = {e: j for j, e in enumerate(self.entities)}
-        frame = connection.execute("""
+        px_cols = {r[0] for r in connection.execute('DESCRIBE "px_daily"').fetchall()}
+        def opt_num(name):
+            return f"p.{name}" if name in px_cols else f"CAST(NULL AS DOUBLE) AS {name}"
+        def opt_str(name):
+            return f"p.{name}" if name in px_cols else f"CAST(NULL AS VARCHAR) AS {name}"
+        close_expr = "p.close" if "close" in px_cols else "r.raw_close"
+        frame = connection.execute(f"""
             WITH raw AS (
               SELECT 'NSE' AS exch,entity_id,isin,date,close FROM px_nse
               WHERE date BETWEEN '2019-01-01' AND ?
@@ -95,10 +123,19 @@ class Panel:
                      CASE WHEN count(*)=1 THEN min(close) END AS raw_close
               FROM raw GROUP BY ALL
             )
-            SELECT p.entity_id,p.date,p.isin,p.value_inr,
+            SELECT p.entity_id,p.date,p.isin,p.exch,p.value_inr,
                    p.adj_open*p.cum_div_factor AS tr_open,p.tr_close,r.raw_close,
                    p.adj_open AS adj_open,
-                   p.adj_close/NULLIF(p.close,0) AS price_factor
+                   {opt_num('adj_high')},
+                   {opt_num('adj_low')},
+                   p.adj_close,
+                   {opt_num('adj_volume')},
+                   {opt_num('deliverable_qty')},
+                   {opt_num('delivery_pct')},
+                   {opt_num('cum_price_factor')},
+                   {opt_str('segment')},
+                   p.adj_close/NULLIF({close_expr},0) AS price_factor,
+                   {close_expr} AS _px_close
             FROM px_daily p JOIN security_master s ON p.isin=s.isin
             LEFT JOIN unique_raw r ON p.exch=r.exch AND p.entity_id=r.entity_id
               AND p.isin=r.isin AND p.date=r.date
@@ -107,6 +144,10 @@ class Panel:
         """, [end, end, end]).df()
         if frame.duplicated(['entity_id', 'date']).any():
             raise ValueError('Ambiguous primary issuer/session price')
+        if price_breaks is not None:
+            frame = apply_price_breaks_frame(frame, price_breaks)
+            denom = frame['_px_close'].replace(0, np.nan)
+            frame['price_factor'] = frame['adj_close'] / denom
         ti = pd.Index(self.days).get_indexer(frame.date.to_numpy(dtype='datetime64[D]'))
         sj = frame.entity_id.map(self.col).to_numpy()
         keep = ti >= 0
@@ -120,14 +161,41 @@ class Panel:
         self.close = matrix('tr_close')
         self.raw = matrix('raw_close')
         self.adj_open = matrix('adj_open')
+        self.adj_high = matrix('adj_high')
+        self.adj_low = matrix('adj_low')
+        self.adj_close = matrix('adj_close')
+        self.adj_volume = matrix('adj_volume')
+        self.deliverable_qty = matrix('deliverable_qty')
+        self.delivery_pct = matrix('delivery_pct')
+        self.cum_price_factor = matrix('cum_price_factor')
         self.price_factor = matrix('price_factor')
         values = matrix('value_inr')
+        self.value_inr = values
+        values = np.where(np.isfinite(values) & (values >= 0), values, np.nan)
         self.median20 = pd.DataFrame(values).rolling(20, min_periods=20).median().shift(1).to_numpy()
         self.adtv20 = pd.DataFrame(values).rolling(20, min_periods=20).mean().shift(1).to_numpy()
+        self.weekly_avg5 = pd.DataFrame(values).rolling(5, min_periods=5).mean().shift(1).to_numpy()
+        self.breaks = dict(price_breaks.breaks) if price_breaks is not None else {}
+        self.pauses = {}
+        if not frame.empty:
+            for entity_id, grp_dates in frame.groupby('entity_id', sort=False)['date']:
+                found = find_trading_pauses(grp_dates.tolist(), max_gap_days=self.max_pause_days)
+                if found:
+                    self.pauses[entity_id] = found
         self.isins = sorted(frame['isin'].unique())
         codes = {s: i for i, s in enumerate(self.isins)}
         self.isin_code = np.full(shape, -1, dtype=np.int16)
         self.isin_code[ti, sj] = frame['isin'].map(codes).to_numpy(dtype=np.int16)
+        # U2: a variable-delivery segment with a usable delivery figure that day.
+        delivery = (((frame['exch'] == 'NSE') & frame['segment'].isin(U2_NSE))
+                    | ((frame['exch'] == 'BSE') & frame['segment'].isin(U2_BSE)))
+        delivery &= (np.isfinite(frame['deliverable_qty'].astype(float))
+                     & (frame['deliverable_qty'].astype(float) >= 0)
+                     & np.isfinite(frame['delivery_pct'].astype(float)))
+        self.u2 = np.zeros(shape, dtype=bool)
+        self.u2[ti, sj] = delivery.to_numpy(dtype=bool)
+        self.nse_eq = np.zeros(shape, dtype=bool)
+        self.nse_eq[ti, sj] = ((frame['exch'] == 'NSE') & frame['segment'].isin(('EQ', 'SM'))).to_numpy(dtype=bool)
         tables = {r[0] for r in connection.execute('SHOW TABLES').fetchall()}
         self.quarantine = set()
         if 'substrate_quarantine' in tables:
@@ -141,7 +209,7 @@ class Panel:
             self.u1 &= ~bad[np.maximum(self.isin_code, 0)]
         self.jump = np.zeros(shape, dtype=np.int16)
         for e, day in connection.execute(
-                "SELECT entity_id,cast(date AS DATE) FROM unexplained_jumps WHERE date<'2026-01-01'").fetchall():
+                "SELECT entity_id,cast(date AS DATE) FROM unexplained_jumps WHERE date<=?", [end]).fetchall():
             i = np.searchsorted(self.days, np.datetime64(day))
             if e in self.col and i < len(self.days) and self.days[i] == np.datetime64(day):
                 self.jump[i, self.col[e]] = 1
@@ -152,10 +220,55 @@ class Panel:
                       'quarantine_table_present': 'substrate_quarantine' in tables,
                       'quarantine_keys': len(self.quarantine), 'has_open': True,
                       'calendar_method': 'Nifty 50 dates, weekdays only; special weekend sessions omitted',
-                      'excluded_special_sessions': excluded_sessions}
+                      'excluded_special_sessions': excluded_sessions,
+                      'price_breaks_sha256': price_breaks.sha256 if price_breaks is not None else None,
+                      'price_breaks_rows': price_breaks.row_count if price_breaks is not None else 0,
+                      'max_pause_days': self.max_pause_days,
+                      'end_date': end}
 
-    def signal_indices(self, triggers):
-        stamps = np.array(triggers, dtype='datetime64[us]')
+    def lookback_exclusion(self, entity_id, start_date, signal_date, *, include_start=False):
+        """Why the look-back ``[start, signal]`` cannot be used: break or >30d pause."""
+        if self.price_breaks is not None and self.price_breaks.has_break(
+                entity_id, start_date, signal_date, include_start=include_start):
+            return 'price_break'
+        if has_trading_pause(self.pauses.get(entity_id, ()), start_date, signal_date):
+            return 'trading_pause_gt30d'
+        return None
+
+    def window_exclusion(self, entity_id, signal_index, sessions, *, u2=False):
+        """Why the features of one signal cannot be used, over their FULL window.
+
+        ``sessions`` sessions ending at ``signal_index``. ``u2``: every traded
+        session in the window must be in the delivery universe.
+        """
+        first = signal_index - sessions + 1
+        if first < 0:
+            return 'short_history'
+        reason = self.lookback_exclusion(entity_id, self.calendar.days[first],
+                                         self.calendar.days[signal_index])
+        if reason:
+            return reason
+        if u2:
+            j = self.col[entity_id]
+            window = slice(first, signal_index + 1)
+            if np.any((self.isin_code[window, j] >= 0) & ~self.u2[window, j]):
+                return 'u2_segment'
+        return None
+
+    def traded_closes(self, entity_id):
+        """Actual positive closes as ``[(date, tr_close)]``; no forward fill."""
+        column = self.close[:, self.col[entity_id]]
+        return [(self.calendar.days[i], float(column[i]))
+                for i in np.flatnonzero(np.isfinite(column) & (column > 0))]
+
+    def _ist_stamps(self, triggers, naive_is_ist):
+        """``naive_is_ist``: only the retired H01 runners, whose times are naive IST."""
+        if not naive_is_ist:
+            triggers = [as_ist(t).replace(tzinfo=None) for t in triggers]
+        return np.array(triggers, dtype='datetime64[us]')
+
+    def signal_indices(self, triggers, *, naive_is_ist=False):
+        stamps = self._ist_stamps(triggers, naive_is_ist)
         day = stamps.astype('datetime64[D]')
         # Raw same-day close is not yet public before 15:30 IST.
         before_close = (stamps - day).astype('timedelta64[s]').astype(np.int64) < 15*3600+30*60
@@ -163,8 +276,9 @@ class Panel:
         exact = self.days[np.clip(i, 0, len(self.days)-1)] == day
         return i - (before_close & exact)
 
-    def entry_indices(self, triggers):
-        return np.searchsorted(self.days, np.array(triggers, dtype='datetime64[D]'), side='right')
+    def entry_indices(self, triggers, *, naive_is_ist=False):
+        days = self._ist_stamps(triggers, naive_is_ist).astype('datetime64[D]')
+        return np.searchsorted(self.days, days, side='right')
 
     def actual_isin(self, i, j):
         code = self.isin_code[i, j]
@@ -203,7 +317,7 @@ class ADTV:
         return float(v) if np.isfinite(v) else default
 
 
-def load_filings(connection, cutoff='2026-01-01'):
+def load_filings(connection, cutoff=None, *, end_date=None):
     """First XBRL per issuer/period/basis, never a later revised file.
 
     Nothing disseminated on or after ``cutoff`` is read (default: no 2026).
@@ -213,6 +327,8 @@ def load_filings(connection, cutoff='2026-01-01'):
     availability is the later of its BSE trigger and its actual XBRL time.
     """
     audit = Counter()
+    last = as_date(cutoff) - timedelta(days=1) if cutoff is not None else None
+    cutoff = (_end_date(last, end_date) + timedelta(days=1)).isoformat()
     master = connection.execute('SELECT isin,issuer,bse_code FROM security_master').fetchall()
     isin_issuer = {i: e for i,e,_ in master}
     codes = defaultdict(set)
@@ -220,7 +336,7 @@ def load_filings(connection, cutoff='2026-01-01'):
         if code:
             codes[str(code)].add(e)
     ann = defaultdict(list)
-    for code, subject, stamp in connection.execute("""
+    for code, subject, stamp in connection.execute(f"""
             SELECT SCRIP_CD,NEWSSUB,DissemDT FROM bse_ann
             WHERE SUBCATNAME='Financial Results' AND DissemDT IS NOT NULL
             AND DissemDT<?""", [cutoff]).fetchall():
@@ -236,7 +352,7 @@ def load_filings(connection, cutoff='2026-01-01'):
         ann[next(iter(mapped))].append({'subcategory': 'Financial Results',
                                        'subject': subject, 'disseminated_at': stamp})
     # DESCRIBE was completed before these joins were authored/executed.
-    frame = connection.execute("""
+    frame = connection.execute(f"""
         WITH facts AS (
           SELECT file,
             max(CASE WHEN concept='ProfitLossForPeriod' THEN value END) AS pat_fact,

@@ -149,7 +149,7 @@ def chunk_store_path() -> Path:
     given = os.environ.get("REALITY_CHUNKS_V3")
     for path in ([Path(given)] if given else []) + [
             # SSD copy; the D: (HDD) copy thrashes on random reads (29 Oct).
-            Path("C:/Users/warri/Downloads/Info_Diffusion_Model/reality_engine/data/pilot/pilot60/chunks_v3_pilot.db"),
+            Path("C:/Users/user1/Downloads/Info_Diffusion_Model/reality_engine/data/pilot/pilot60/chunks_v3_pilot.db"),
             OUT_DIR / "chunks_v3_pilot.db"]:
         if path.is_file():
             return path
@@ -1775,7 +1775,7 @@ class Reader:
             from reality_engine.scripts.resource_watchdog import user_env
             env = user_env()
             from reality_engine.llm_go import go_key
-            # T-253 (Shivam 5 Dec): whichever Go key answers now (llm_go remembers it per process).
+            # T-253 (Owner 5 Dec): whichever Go key answers now (llm_go remembers it per process).
             self._keys = [k for k in (go_key(env),) if k]
         except Exception:  # noqa: BLE001 - a missing key is "no free model path", not a crash
             self._keys = []

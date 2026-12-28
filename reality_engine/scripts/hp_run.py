@@ -14,8 +14,8 @@ that is the only launch that was measured to survive the ssh session closing (se
 ``machines/HP_ACCEL_BENCH_2026-10-31.md``); ``--method wmi`` and ``--method start``
 are kept for the comparison.
 
-Env: ``HP_RUN_HOST`` (default ``zen7s@192.168.1.42``, the LAN address; it falls
-back to Tailscale ``zen7s@100.78.87.112`` when the LAN ssh is refused),
+Env: ``HP_RUN_HOST`` (default ``user3@192.0.2.1``, the LAN address; it falls
+back to Tailscale ``user3@192.0.2.1`` when the LAN ssh is refused),
 ``HP_RUN_ROOT`` (default C:\\RE), ``HP_RUN_SSH`` / ``HP_RUN_SCP`` (defaults
 ``ssh`` / ``scp``).
 """
@@ -29,8 +29,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-HOST = os.environ.get("HP_RUN_HOST", "zen7s@192.168.1.42")
-FALLBACK_HOST = os.environ.get("HP_RUN_HOST_FALLBACK", "zen7s@100.78.87.112")
+HOST = os.environ.get("HP_RUN_HOST", "user3@192.0.2.1")
+FALLBACK_HOST = os.environ.get("HP_RUN_HOST_FALLBACK", "user3@192.0.2.1")
 ROOT = os.environ.get("HP_RUN_ROOT", r"C:\RE")
 SSH = os.environ.get("HP_RUN_SSH", "ssh")
 SCP = os.environ.get("HP_RUN_SCP", "scp")

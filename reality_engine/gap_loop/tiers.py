@@ -30,7 +30,7 @@ TIER1_MAX_ATTEMPTS = 2
 SONNET = "claude-sonnet-5-5"
 DEEPSEEK_TIMEOUT = 3600
 DEEPSEEK_POLL = 30
-APPROVED_BY = "Shivam, 2 Nov: full permissions inside the T-048 sandbox"
+APPROVED_BY = "Owner, 2 Nov: full permissions inside the T-048 sandbox"
 
 
 def _iso(moment: datetime | None = None) -> str:
@@ -78,7 +78,7 @@ Rules:
 - Nothing known after a question's as-of date may be used: filter on `known_at` or the row's date.
 - Scripted work belongs in a Python file under `{unit.sandbox}\\state\\` and runs with Bash.
 - Never edit `questions\\`, never write outside the sandbox, no network, never read
-  D:\\Shivam_Private or any key file.
+  D:\\Owner_Private or any key file.
 - A gap is one of: text_missing (the document is not readable as text), not_extracted (text is
   there, the number is in no store), needs_formula (computable from stored numbers), wrong_store
   (the data is held but not reached), absent (not in any {symbol} document held).
@@ -145,7 +145,7 @@ Evidence and stores:
 - The loop, not you, checks and stores those rows.
 
 Every script you write starts with a docstring of three lines, `SOURCE: <kind of raw record, e.g. investor deck PDF page text>`, `METHOD: <how, e.g. FTS search then regex on 'Rs. N crores'>`, `FIELDS: <what it pulls, e.g. order value, date, business>`: these scripts are the record of which extraction methods work, to be run later over every raw record.
-Scripted work is Python you write under `{unit.sandbox}\\state\\` and run with Bash (fitz for text; OCR only where a page has no text layer). Do not read a whole PDF into your own context when code can extract it. Never edit `questions\\`, never write outside the sandbox, no network fetches, never read D:\\Shivam_Private or any key file.
+Scripted work is Python you write under `{unit.sandbox}\\state\\` and run with Bash (fitz for text; OCR only where a page has no text layer). Do not read a whole PDF into your own context when code can extract it. Never edit `questions\\`, never write outside the sandbox, no network fetches, never read D:\\Owner_Private or any key file.
 
 Output: end with one fenced json block and nothing after it:
 ```json
@@ -180,7 +180,7 @@ def run_tier1(unit, logfile: Path | None) -> dict:
 
 
 def run_tier2_sonnet(unit, logfile: Path | None) -> dict:
-    """Tier 2 since Shivam's 2 Nov ruling: one fresh Sonnet 5.5 session at medium effort, same tools,
+    """Tier 2 since Owner's 2 Nov ruling: one fresh Sonnet 5.5 session at medium effort, same tools,
     same 95k context kill.  ``run_tier2`` (DeepSeek) is kept but no longer the default."""
     return _run_claude(unit, SONNET, 2)
 

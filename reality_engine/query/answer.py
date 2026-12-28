@@ -174,7 +174,7 @@ def _cache_key(plan: dict[str, Any], name: str) -> tuple:
     if name == "resolve":
         return (name, slots.get("isin"), slots.get("symbol"),
                 tuple(slots.get("symbols") or ()), plan["as_of"])
-    return (name, slots.get("isin") or slots.get("symbol") or "",
+    return (name, slots.get("isin"), slots.get("symbol"), tuple(slots.get("symbols") or ()),
             plan["as_of"], slots.get("date_from"), slots.get("date_to"),
             slots.get("metric"), slots.get("doc_type"), slots.get("page"),
             tuple(slots.get("terms") or ()))

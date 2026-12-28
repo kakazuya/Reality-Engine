@@ -48,12 +48,12 @@ SET_NAMES = ("pilot10", "unseen6", "hold6", "fresh6")
 SETS: dict[str, dict[str, str]] = {
     "pilot10": {"db": r"D:\RealityEngine\pilot10\pilot10.db",
                 "profile": "tasks/night_loop/pilot10_profile.json"},
-    "unseen6": {"db": r"C:\Users\warri\AppData\Local\Temp\claude\12b5f02fd3b7ce95\fa93aa0b-0c04-408d-a8f4-f7630af29fed\scratchpad\ho\u6_eval.db",
-                "profile": r"C:\Users\warri\AppData\Local\Temp\claude\12b5f02fd3b7ce95\fa93aa0b-0c04-408d-a8f4-f7630af29fed\scratchpad\ho\unseen6_profile.json"},
-    "hold6": {"db": r"C:\Users\warri\AppData\Local\Temp\claude\12b5f02fd3b7ce95\fa93aa0b-0c04-408d-a8f4-f7630af29fed\scratchpad\ho\h6_eval.db",
-              "profile": r"C:\Users\warri\AppData\Local\Temp\claude\12b5f02fd3b7ce95\fa93aa0b-0c04-408d-a8f4-f7630af29fed\scratchpad\ho\hold6_profile.json"},
-    "fresh6": {"db": r"C:\Users\warri\AppData\Local\Temp\claude\12b5f02fd3b7ce95\fa93aa0b-0c04-408d-a8f4-f7630af29fed\scratchpad\fresh6\fresh6.db",
-               "profile": r"C:\Users\warri\AppData\Local\Temp\claude\12b5f02fd3b7ce95\fa93aa0b-0c04-408d-a8f4-f7630af29fed\scratchpad\fresh6\fresh6_profile.json"},
+    "unseen6": {"db": r"C:\Users\user1\AppData\Local\Temp\claude\12b5f02fd3b7ce95\fa93aa0b-0c04-408d-a8f4-f7630af29fed\scratchpad\ho\u6_eval.db",
+                "profile": r"C:\Users\user1\AppData\Local\Temp\claude\12b5f02fd3b7ce95\fa93aa0b-0c04-408d-a8f4-f7630af29fed\scratchpad\ho\unseen6_profile.json"},
+    "hold6": {"db": r"C:\Users\user1\AppData\Local\Temp\claude\12b5f02fd3b7ce95\fa93aa0b-0c04-408d-a8f4-f7630af29fed\scratchpad\ho\h6_eval.db",
+              "profile": r"C:\Users\user1\AppData\Local\Temp\claude\12b5f02fd3b7ce95\fa93aa0b-0c04-408d-a8f4-f7630af29fed\scratchpad\ho\hold6_profile.json"},
+    "fresh6": {"db": r"C:\Users\user1\AppData\Local\Temp\claude\12b5f02fd3b7ce95\fa93aa0b-0c04-408d-a8f4-f7630af29fed\scratchpad\fresh6\fresh6.db",
+               "profile": r"C:\Users\user1\AppData\Local\Temp\claude\12b5f02fd3b7ce95\fa93aa0b-0c04-408d-a8f4-f7630af29fed\scratchpad\fresh6\fresh6_profile.json"},
 }
 
 

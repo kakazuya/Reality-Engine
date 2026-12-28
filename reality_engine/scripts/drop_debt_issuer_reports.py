@@ -1,5 +1,5 @@
 """Drop annual reports filed under BSE debt-instrument scrips (scrip codes 9xxxxx: NCDs/bonds), keeping rating reports
-(Shivam, 2026-10-16: "if any of them contains ratings report then only keep those, rest can be dropped").
+(Owner, 2026-10-16: "if any of them contains ratings report then only keep those, rest can be dropped").
 
 These are issuers' annual reports (mostly unlisted NBFCs and state corporations) filed under bond symbols such as
 9TCAP28; they are not equities. A report is kept when its first 3 pages read as a credit-rating document (rating

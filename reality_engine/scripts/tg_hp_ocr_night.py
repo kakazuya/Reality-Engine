@@ -1,6 +1,6 @@
 """T-214: OCR the Telegram build's needs_ocr pages on the HP (Microsoft TextRecognizer), store by store.
 
-Shivam 16 Nov night: the HP is lent until 06:00 IST.  For every built store ``<root>/cNN`` (one that has
+Owner 16 Nov night: the HP is lent until 06:00 IST.  For every built store ``<root>/cNN`` (one that has
 ``routes.csv``) and no ``ocr/ocr_textrec.db`` yet, in queue order:
 
 1. seed ``cNN/ocr/ocr_<SYM>.db`` with an empty ``ocr_page`` row for each page ``routes.csv`` sent to

@@ -1,4 +1,4 @@
-"""Nothing may reach the HP screen (Shivam's ruling, 1 Nov 2026).
+"""Nothing may reach the HP screen (Owner's ruling, 1 Nov 2026).
 
 No HP, no build and no database are needed: these checks read the source in this
 checkout, so they run anywhere.

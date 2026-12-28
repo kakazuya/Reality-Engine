@@ -9,7 +9,7 @@ cd /d "%~dp0\..\.."
 set /a tries=0
 :loop
 set /a tries+=1
-"C:\Users\warri\AppData\Local\Programs\Python\Python314\python.exe" -u -m reality_engine.scripts.extract_deck_figures %*
+"C:\Users\user1\AppData\Local\Programs\Python\Python314\python.exe" -u -m reality_engine.scripts.extract_deck_figures %*
 set rc=%errorlevel%
 echo [%date% %time%] pass %tries% exit %rc% >> reality_engine\data\logs\extract_deck_figures.passes.log
 if %rc%==0 goto done

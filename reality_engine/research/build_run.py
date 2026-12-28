@@ -1,4 +1,4 @@
-"""Audit trail for rebuilt stores (T-274, Shivam R9, 9 Dec 2026).
+"""Audit trail for rebuilt stores (T-274, Owner R9, 9 Dec 2026).
 
 Every rebuilt store carries a ``build_run`` table: one row per batch. Every data row carries ``run_id``
 (the batch that wrote it) and its source (``src_doc`` plus ``src_page``, or ``src_row`` for a row of another

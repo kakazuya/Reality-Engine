@@ -61,7 +61,7 @@ def render(rows: list[dict]) -> str:
         groups[tags[0] if tags else "untagged"].append(row)
 
     header = [
-        "# Shivam's rulings (rendered from the rules store; max 8,000 chars)",
+        "# Owner's rulings (rendered from the rules store; max 8,000 chars)",
         f"Live rules shown under their first tag ({len(live)} live rows in store).",
         "",
     ]

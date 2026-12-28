@@ -89,7 +89,7 @@ def retrieve(conn: Any, isin: str, terms_: Sequence[str], as_of: str,
     if not isin or not terms_:
         return []
     sql = ("SELECT chunk_id, doc_id, doc_type, page_from, page_to, body, known_at "
-           "FROM chunk WHERE isin = ? AND substr(known_at, 1, 10) <= ?")
+           "FROM chunk WHERE isin = ? AND length(known_at) >= 10 AND substr(known_at, 1, 10) <= ?")
     try:
         cursor = conn.execute(sql, (isin, as_of))
         names = [item[0] for item in (cursor.description or [])]

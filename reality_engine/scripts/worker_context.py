@@ -1,4 +1,4 @@
-"""Live-state context file for worker models (Shivam, 2026-10-20: a worker cannot answer from information it never got;
+"""Live-state context file for worker models (Owner, 2026-10-20: a worker cannot answer from information it never got;
 the orchestrator must hand over what it knows). Writes data/hotline/generated/context_now.md, read by DeepSeek / Go
 workers (see data/hotline/README.md).
 

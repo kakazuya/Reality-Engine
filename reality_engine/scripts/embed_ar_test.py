@@ -1,4 +1,4 @@
-"""Annual-report embedding pilot on DeepInfra (2026-10-24, Shivam: pick the AR embedder on cost-to-value, as the
+"""Annual-report embedding pilot on DeepInfra (2026-10-24, Owner: pick the AR embedder on cost-to-value, as the
 51-question transcript test picked Nemotron-3-Embed-8B; total test spend under $0.25).
 
 Inputs (data/embed_test_ar/): corpus.json (every chunk of 6 annual reports already embedded by Qwen3-8B on Nebius:

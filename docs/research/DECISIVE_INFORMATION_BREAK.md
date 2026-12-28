@@ -1,4 +1,4 @@
-# Decisive information and the 2%-of-volume rule (Shivam's ruling of 9 Dec 2026, OBJECTIVE section 7 item 2)
+# Decisive information and the 2%-of-volume rule (Owner's ruling of 9 Dec 2026, OBJECTIVE section 7 item 2)
 
 **Ruling.** A position is built at most 2% of a day's traded value per session by default. When the information is decisive (a policy change, a company pivot, a large new order; his example: API makers such as Divi's and Laurus in COVID) the engine may buy the whole position at once. The engine sets the criterion itself, statistically; every break is logged with its reason.
 

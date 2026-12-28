@@ -673,7 +673,7 @@ def target_path(symbol, bucket, newsid):
     return ROOT / symbol / bucket / f"{safe}.pdf"
 
 
-# T-241 (Shivam 24 Nov: "move the downloads to C"): with ``--stage-root`` a <SYM>/<bucket> folder that does not exist
+# T-241 (Owner 24 Nov: "move the downloads to C"): with ``--stage-root`` a <SYM>/<bucket> folder that does not exist
 # yet under ROOT is created on the SSD and junctioned in, so every stored path stays ROOT/<SYM>/<bucket>/<id>.pdf
 # (raw_store, raw_to_drive and the Drive layout unchanged) while the bytes are written to and read from C:.
 STAGE_ROOT: Path | None = None

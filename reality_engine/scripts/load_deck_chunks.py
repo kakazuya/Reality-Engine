@@ -41,7 +41,7 @@ from pathlib import Path
 from reality_engine.db.readonly import connect_ro
 
 DATA_ROOT = Path(os.environ.get("REALITY_DATA_ROOT")
-                 or r"C:\Users\warri\Downloads\Info_Diffusion_Model\reality_engine\data")
+                 or r"C:\Users\user1\Downloads\Info_Diffusion_Model\reality_engine\data")
 DECK_DB = DATA_ROOT / "deck_figures.db"
 OUT_DB = DATA_ROOT / "chunks_v2.db"
 
@@ -509,14 +509,20 @@ def chunk_deck(pages: list[str], header: str) -> list[dict]:
     cursor = 0
     for index, chunk in enumerate(parser.chunk_text(text, {"doc_type": "INVESTOR_PRESENTATION"})):
         body = chunk.embed_text
-        pos = text.find(body, cursor)
-        if pos < 0:
-            pos = text.find(body)
-        if pos < 0:                                    # tokenizer rewrote the slice
-            pos, end = cursor, min(len(text), cursor + len(body))
-        else:
-            end = pos + len(body)
+        if 0 <= chunk.char_start and text[chunk.char_start:chunk.char_end] == body:
+            # Page mapping from the chunk's own source offsets. Searching for the
+            # body instead maps every window of repeated page text to page 1.
+            pos, end = chunk.char_start, chunk.char_end
             cursor = pos
+        else:
+            pos = text.find(body, cursor)
+            if pos < 0:
+                pos = text.find(body)
+            if pos < 0:                                # tokenizer rewrote the slice
+                pos, end = cursor, min(len(text), cursor + len(body))
+            else:
+                end = pos + len(body)
+                cursor = pos
         first = bisect.bisect_right(ends, pos)
         last = bisect.bisect_left(ends, end - 1) if end > pos else first
         chunks.append({

@@ -28,55 +28,15 @@ except ImportError:  # pragma: no cover
     _HAS_CURL_CFFI = False
 
 from reality_engine.config import NSE_HEADERS
+from reality_engine.corporate_actions import action_type as _normalize_action_type  # noqa: F401 - used by tests
+from reality_engine.corporate_actions import normalize
+from reality_engine.corporate_actions import parse_date as _parse_date  # noqa: F401 - used by tests
 
 logger = logging.getLogger("reality_engine.corporate_actions_client")
 
 NSE_CORP_ACTIONS_URL = (
     "https://www.nseindia.com/api/corporates-corporateActions?index=equities"
 )
-
-SOURCE_NSE_OFFICIAL = "nse_official"
-
-# Normalization map: keyword (lower) -> action_type. Order matters (first match wins).
-_ACTION_RULES: List[tuple] = [
-    ("bonus", "BONUS"),
-    ("split", "SPLIT"),
-    ("right", "RIGHTS"),
-    ("buy back", "BUYBACK"),
-    ("buyback", "BUYBACK"),
-    ("merger", "MERGER"),
-    ("amalgamation", "MERGER"),
-    ("demerger", "DEMERGER"),
-    ("spin off", "DEMERGER"),
-    ("interest", "INTEREST"),
-    ("agm", "AGM"),
-    ("dividend", "DIVIDEND"),
-    ("distribution", "DIVIDEND"),
-    ("payout", "DIVIDEND"),
-]
-
-
-def _normalize_action_type(subject: str) -> str:
-    if not subject:
-        return "OTHER"
-    low = subject.lower()
-    for kw, atype in _ACTION_RULES:
-        if kw in low:
-            return atype
-    return "OTHER"
-
-
-def _parse_date(value: Any) -> Optional[str]:
-    """NSE dates look like '30-Apr-2026' or '-' / null. Return ISO or None."""
-    if not value or value in ("-", "00-00-0000", "0000-00-00"):
-        return None
-    for fmt in ("%d-%b-%Y", "%d-%m-%Y", "%Y-%m-%d"):
-        try:
-            return datetime.strptime(value.strip(), fmt).strftime("%Y-%m-%d")
-        except Exception:
-            continue
-    return None
-
 
 class CorporateActionsClient:
     """Ingests NSE corporate actions for the full equity universe."""
@@ -137,30 +97,7 @@ class CorporateActionsClient:
         logger.warning("NSE corp-actions slice failed (%s->%s): %s", from_d, to_d, last_err)
         return []
 
-    # ------------------------------------------------------------------
-    # Normalize one raw record
-    # ------------------------------------------------------------------
-    @staticmethod
-    def _normalize(rec: Dict[str, Any]) -> Dict[str, Any]:
-        subject = (rec.get("subject") or "").strip()
-        return {
-            "isin": rec.get("isin"),
-            "symbol": rec.get("symbol"),
-            "company_name": rec.get("comp"),
-            "subject": subject,
-            "action_type": _normalize_action_type(subject),
-            "ex_date": _parse_date(rec.get("exDate")),
-            "rec_date": _parse_date(rec.get("recDate")),
-            "bc_start_date": _parse_date(rec.get("bcStartDate")),
-            "bc_end_date": _parse_date(rec.get("bcEndDate")),
-            "nd_start_date": _parse_date(rec.get("ndStartDate")),
-            "nd_end_date": _parse_date(rec.get("ndEndDate")),
-            "broadcast_date": _parse_date(rec.get("caBroadcastDate")),
-            "face_value": _to_float(rec.get("faceVal")),
-            "series": rec.get("series"),
-            "industry": rec.get("ind"),
-            "source": SOURCE_NSE_OFFICIAL,
-        }
+    _normalize = staticmethod(normalize)
 
     # ------------------------------------------------------------------
     # Public API — fetch a date range, auto-sliced
@@ -212,15 +149,6 @@ class CorporateActionsClient:
         """Fetch from a start date to today (default since 2023-01-01)."""
         to_date = datetime.now().strftime("%Y-%m-%d")
         return self.fetch_range(from_date, to_date)
-
-
-def _to_float(value: Any) -> Optional[float]:
-    if value is None or value == "-":
-        return None
-    try:
-        return float(str(value).replace(",", ""))
-    except Exception:
-        return None
 
 
 # Singleton

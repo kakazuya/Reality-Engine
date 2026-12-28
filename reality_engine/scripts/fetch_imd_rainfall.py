@@ -3,7 +3,7 @@
 Why: rainfall drives rural demand and 4 master-bank cases name it directly.
 IMD publishes a weekly bulletin every Thursday during the monsoon with a
 state/region table: actual, normal and the departure % from normal. The weekly
-cadence is exactly what Shivam ruled sufficient (2026-10-29), and it is the
+cadence is exactly what Owner ruled sufficient (2026-10-29), and it is the
 only free point-in-time rainfall series that is not a model reanalysis.
 
 Source

@@ -107,7 +107,7 @@ r2 (`D:/RealityEngine/ontology/economy_graph.duckdb`, run
 snapshot `truth_2026-12-08.duckdb`, panel `t260_v5/forward_panel.parquet`,
 the live equity store, default W4 dir — because the code defaults rolled to
 the 2026-12-11 snapshot/panel after the old graph was built (T-307). The
-equity path is explicit (`C:/Users/warri/Downloads/Info_Diffusion_Model/reality_engine/data/equity_intelligence.db`)
+equity path is explicit (`C:/Users/user1/Downloads/Info_Diffusion_Model/reality_engine/data/equity_intelligence.db`)
 because this worktree holds no data files. Edge counts:
 
 | edge_type | old graph | r2 |

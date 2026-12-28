@@ -171,7 +171,7 @@ def test_zen_used_alerts_but_opencode_go_does_not(tmp_path):
 def _job(root, job_id, **over):
     body = {"job_id": job_id, "cmd": "python -m x", "cwd": str(root), "pid": 424242,
             "state": "running", "started_utc": _ago(60), "ended_utc": None,
-            "exit_code": None, "log": "x.log", "host": "agavaibh"}
+            "exit_code": None, "log": "x.log", "host": "user5"}
     body.update(over)
     d = root / "jobs" / job_id
     d.mkdir(parents=True, exist_ok=True)
@@ -265,7 +265,7 @@ def test_subst_missing_falls_back_to_c_root(tmp_path, monkeypatch):
                           fallback_root=fallback)
     assert summary["data_root"] == str(fallback)
     assert _kinds(fallback) == ["subst_missing"]
-    assert (fallback / "watch" / "agavaibh_alive.json").exists()
+    assert (fallback / "watch" / "user5_alive.json").exists()
 
 
 def test_dry_run_writes_only_watch_state_and_never_touches_db(tmp_path):
@@ -278,8 +278,8 @@ def test_dry_run_writes_only_watch_state_and_never_touches_db(tmp_path):
     summary = _pass(tmp_path, root, db, alive=lambda pid: False)
     assert summary["dry_run"] is True
     written = sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file())
-    assert written == ["jobs/lost-job/status.json", "watch/agavaibh_alive.json",
+    assert written == ["jobs/lost-job/status.json", "watch/user5_alive.json",
                        "watch/alerts.jsonl", "watch/cursor.json"]
     assert hashlib.sha256(db.read_bytes()).hexdigest() == before
-    alive = json.loads((root / "watch" / "agavaibh_alive.json").read_text(encoding="utf-8"))
+    alive = json.loads((root / "watch" / "user5_alive.json").read_text(encoding="utf-8"))
     assert alive["utc"] and alive["host"]

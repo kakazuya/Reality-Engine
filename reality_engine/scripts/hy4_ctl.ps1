@@ -65,7 +65,7 @@ foreach ($n in $names) {
     }
     'start' {
       if ($procs.loops.Count -gt 0 -or $procs.wrappers.Count -gt 0) { "$n already running (pids $(($procs.roots | ForEach-Object ProcessId) -join ',')); stop it first"; continue }
-      $p = Start-Process -WindowStyle Hidden -PassThru -FilePath $Bash -ArgumentList '-lc', "'cd /c/Users/warri/Downloads/Info_Diffusion_Model && exec bash $($cfg.script)'"
+      $p = Start-Process -WindowStyle Hidden -PassThru -FilePath $Bash -ArgumentList '-lc', "'cd /c/Users/user1/Downloads/Info_Diffusion_Model && exec bash $($cfg.script)'"
       Set-Content "$Out\$n.pid" $p.Id
       "$n started (pid $($p.Id))"
     }

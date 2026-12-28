@@ -113,7 +113,7 @@ statistics are computed by this builder.
 
 | Build | Snapshot | Panel | Features parquet | Coverage JSON |
 |---|---|---|---|---|
-| Holdout | `C:/Users/warri/Downloads/Info_Diffusion_Model/reality_engine/data/snapshots/truth_2026-12-08.duckdb` | `D:/RealityEngine/w3/features/minimal_panel_2015_2020.parquet` | `D:/RealityEngine/w3/features/plan12_features_holdout_2015_2020.parquet` | `..._coverage.json` beside it |
+| Holdout | `C:/Users/user1/Downloads/Info_Diffusion_Model/reality_engine/data/snapshots/truth_2026-12-08.duckdb` | `D:/RealityEngine/w3/features/minimal_panel_2015_2020.parquet` | `D:/RealityEngine/w3/features/plan12_features_holdout_2015_2020.parquet` | `..._coverage.json` beside it |
 | Recent | `D:/RealityEngine/rebuild_2026-12/truth_2026-12-11.duckdb` | `D:/RealityEngine/rebuild_2026-12/panel_2026-12-11/forward_panel.parquet` | `D:/RealityEngine/w3/features/plan12_features_truth_2026-12-11.parquet` | `..._coverage.json` beside it |
 
 Coverage JSON per build: load stats (history start, corp-action counts,

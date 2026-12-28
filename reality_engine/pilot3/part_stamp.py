@@ -1,6 +1,6 @@
 """T-218: every build part stamps the store with the code that built it, what it wrote and what it read.
 
-A store is repaired one part at a time (Shivam, 16 Nov 2026: modular, never a whole-store rebuild).  To know which
+A store is repaired one part at a time (Owner, 16 Nov 2026: modular, never a whole-store rebuild).  To know which
 part of which store is behind, ``build`` writes one ``part_stamp`` row per part it finishes:
 
     part | code_hash | out_hash | inputs | built_at (UTC) | seconds | git_head

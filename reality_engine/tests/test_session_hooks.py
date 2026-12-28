@@ -123,3 +123,46 @@ def test_stop_blocks_on_a_worker_waiting_for_a_reply_but_not_on_an_acked_one():
 def test_stop_main_never_raises_on_broken_input(monkeypatch):
     monkeypatch.setattr(sys, "stdin", io.StringIO("{"))
     assert session_hooks.main(["stop"]) == 0
+
+
+# Owner's first rule, 22 Dec 2026: no agent sits idle.
+def test_idle_blocks_a_closing_message_without_next_work():
+    reason = _reason(session_hooks.idle_output("All four jobs are done. Tests pass.", ["T-1 (P1, OPEN): x"]))
+    assert "no agent sits idle" in reason and "T-1" in reason
+
+
+@pytest.mark.parametrize("message", [
+    "Done.\n\nNext: re-check the kept replies; the script is running.",
+    "Done.\n**Next work:** build the trial database from valid batches.",
+    "Blocked: the Go account needs a new key from Owner.",
+    "",
+])
+def test_idle_passes_named_work_a_real_block_or_an_unknown_message(message):
+    assert session_hooks.idle_output(message, []) == ""
+
+
+@pytest.mark.parametrize("message", ["Nothing is next for me.", "Next:", "Next: none", "Next: nothing is needed from you now.", "The next step is yours."])
+def test_idle_is_not_satisfied_by_an_empty_next_line(message):
+    assert session_hooks.idle_output(message, [])
+
+
+def test_last_message_reads_the_transcript_tail(root: Path):
+    rows = [
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": "old"}]}},
+        {"type": "assistant", "message": {"content": [{"type": "text", "text": "closing"}]}},
+        {"type": "assistant", "isSidechain": True, "message": {"content": [{"type": "text", "text": "child"}]}},
+        {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash"}]}},
+    ]
+    path = root / "t.jsonl"
+    path.write_text("\n".join(json.dumps(r) for r in rows) + "\n{torn", encoding="utf-8")
+    assert session_hooks.last_message({"transcript_path": str(path)}) == "closing"
+    assert session_hooks.last_message({"last_assistant_message": "given"}) == "given"
+    assert session_hooks.last_message({}) == ""
+
+
+def test_open_work_lists_urgent_tickets_first(root: Path):
+    (root / "tasks").mkdir()
+    (root / "tasks" / "TASKS.md").write_text(
+        "- T-3 | OPEN | P2 | low | accept: x\n- T-5 | DOING Wolf | P1 | newer | accept: x\n"
+        "- T-4 | OPEN | P1 | older | accept: x\n- T-9 | DROPPED y | P1 | gone | accept: x\n", encoding="utf-8")
+    assert [w.split()[0] for w in session_hooks.open_work(root)] == ["T-5", "T-4", "T-3"]

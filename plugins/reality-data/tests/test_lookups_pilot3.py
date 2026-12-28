@@ -14,6 +14,8 @@ import os
 import sqlite3
 import sys
 import unittest
+
+import pytest
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +33,20 @@ from reality_engine.pilot3 import kpi as kpi_mod, schema, transcripts  # noqa: E
 DB = TMP / "pilot3_fixture.db"
 TOOLS = {"pilot3_fact", "pilot3_kpi", "pilot3_fin", "pilot3_ratio", "pilot3_holding", "pilot3_statements",
          "pilot3_docs", "pilot3_search", "pilot3_topic", "pilot3_guidance", "pilot3_sql", "pilot3_cells"}
+
+
+@pytest.fixture(autouse=True)
+def fixture_history(monkeypatch):
+    """The pilot fixtures are isolated from the live exchange snapshot."""
+    original = core.resolve_one
+
+    def resolve(key, as_of=None, **kw):
+        owners = {"KEC": "INE389H01022", "R19": "INE999R01019"}
+        if as_of and key in owners:
+            return {"isin": owners[key], "nse_symbol": key}
+        return original(key, as_of, **kw)
+
+    monkeypatch.setattr(core, "resolve_one", resolve)
 
 
 def build_fixture() -> None:
@@ -1025,6 +1041,9 @@ class FactTests(unittest.TestCase):
         self.assertEqual(answer["value"], 2.6e8)
         self.assertEqual((answer["unit"], answer["period"]), ("shares", "2025-12-31"))
         self.assertEqual(answer["source"]["table"], "share_capital")
+        self.assertEqual(answer["source"]["known_at_source"], "x")
+        self.assertIn("2026-01-30", answer["warning"])
+        self.assertIn("later share issue", answer["warning"])
 
     def test_an_annual_line_prefers_the_xbrl_filing_over_a_later_report_page(self):
         out = p3.fact("KEC", "revenue", period="FY25")

@@ -25,7 +25,7 @@ from typing import Any, Callable, Iterable, Sequence
 import core
 from core import (
     DataError,
-    _identity_isins,
+    _filing_isins,
     _identity_symbols,
     _in_clause,
     _parse_date,
@@ -189,7 +189,7 @@ def _entry(doc_type: str, date: str | None, known_at: str | None, title: str | N
     return {
         "doc_type": doc_type,
         "date": date,
-        "known_at": known_at or (f"{date}T00:00:00" if date else None),
+        "known_at": known_at,
         "title": title,
         "pages": pages,
         "keys": dict(keys),
@@ -250,7 +250,7 @@ def _merge(entries: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------------------
 def _deck_docs(identity: dict[str, Any], lo: str, hi: str, limit: int,
                checked: list[str], warnings: list[str]) -> list[dict[str, Any]]:
-    isins = _identity_isins(identity)
+    isins = _filing_isins(identity)
     symbols = _identity_symbols(identity)
     where, params = _owner_clause(isins, symbols, "isin", "symbol")
     rows = _query(
@@ -299,7 +299,7 @@ def _cc_docs(identity: dict[str, Any], lo: str, hi: str, limit: int,
              checked: list[str], warnings: list[str]) -> list[dict[str, Any]]:
     # cc_docs has no index on isin/filed_at in SQLite: list from the DuckDB
     # snapshot instead, and touch SQLite only for cc_items (indexed by isin).
-    isins = _identity_isins(identity)
+    isins = _filing_isins(identity)
     symbols = _identity_symbols(identity)
     where, params = _owner_clause(isins, symbols, "isin", "symbol")
     rows = _duck(
@@ -330,14 +330,11 @@ def _cc_docs(identity: dict[str, Any], lo: str, hi: str, limit: int,
 
 def _chunk_docs(identity: dict[str, Any], lo: str, hi: str, limit: int,
                 checked: list[str], warnings: list[str]) -> list[dict[str, Any]]:
-    symbols = _identity_symbols(identity)
-    if not symbols:
-        return []
-    clause, values = _in_clause(symbols)
+    owner, values = _owner_clause(_filing_isins(identity), _identity_symbols(identity), "isin", "symbol")
     rows = _query(
         "equity_intelligence",
         "SELECT doc_id, published_date, count(*) AS n, min(substr(content, 1, 140)) AS meta "
-        f"FROM document_chunks WHERE symbol IN {clause} "
+        f"FROM document_chunks WHERE {owner} "
         "AND published_date >= ? AND published_date <= ? "
         "GROUP BY doc_id, published_date ORDER BY published_date DESC LIMIT ?",
         [*values, lo, hi, limit], checked, "equity_intelligence.document_chunks",
@@ -351,7 +348,7 @@ def _chunk_docs(identity: dict[str, Any], lo: str, hi: str, limit: int,
             continue
         date = _iso(row["published_date"])
         out.append(_entry(
-            doc_type, date, f"{date}T00:00:00", f"{row['doc_id']} ({doc_type})", None,
+            doc_type, date, row["published_date"], f"{row['doc_id']} ({doc_type})", None,
             "document_chunks", {"chunks_doc_id": row["doc_id"], "chunks": int(row["n"] or 0)},
             has_text=True, has_facts=False,
         ))
@@ -361,7 +358,7 @@ def _chunk_docs(identity: dict[str, Any], lo: str, hi: str, limit: int,
 def _ar_docs(identity: dict[str, Any], lo: str, hi: str, limit: int,
              checked: list[str], quarantine: set[int],
              warnings: list[str]) -> list[dict[str, Any]]:
-    isins = _identity_isins(identity)
+    isins = _filing_isins(identity)
     symbols = _identity_symbols(identity)
     where, params = _owner_clause(isins, symbols, "isin", "symbol")
     rows = _duck(
@@ -404,18 +401,18 @@ def _ar_docs(identity: dict[str, Any], lo: str, hi: str, limit: int,
 
 def _corporate_docs(identity: dict[str, Any], lo: str, hi: str, limit: int,
                     checked: list[str], warnings: list[str]) -> list[dict[str, Any]]:
-    # Filter on the real indexed column (idx_docs_sym_date); the COALESCE stamp
-    # is only applied to rows the symbol index already reduced.
-    symbols = _identity_symbols(identity)
-    if not symbols:
-        return []
-    clause, values = _in_clause(symbols)
-    date_expr = "COALESCE(bse_dissem_ts, publication_date, call_date, doc_date)"
+    # Keep the indexed ticker predicate and check the recorded ISIN as well.
+    clause, values = _in_clause(_identity_symbols(identity))
+    owner = f"symbol IN {clause}"
+    if identity.get("as_of"):
+        owner += " AND isin = ?"
+        values.append(identity["isin"])
+    date_expr = "COALESCE(NULLIF(bse_dissem_ts, ''), publication_date)"
     rows = _query(
         "equity_intelligence",
         "SELECT id, symbol, isin, doc_type, title, doc_date, bse_dissem_ts, publication_date, "
         "call_date, source_url, local_file_path, sha256_hash, bse_newsid FROM corporate_documents "
-        f"WHERE symbol IN {clause} AND {date_expr} >= ? AND {date_expr} <= ? "
+        f"WHERE {owner} AND {date_expr} >= ? AND {date_expr} <= ? "
         f"ORDER BY {date_expr} DESC LIMIT ?",
         [*values, lo, hi, limit], checked, "equity_intelligence.corporate_documents",
         warnings=warnings,
@@ -427,7 +424,9 @@ def _corporate_docs(identity: dict[str, Any], lo: str, hi: str, limit: int,
         if row["id"] is None:
             continue
         doc_type = _CD_TYPE.get(str(row["doc_type"] or "").upper(), "announcement")
-        stamp = row["bse_dissem_ts"] or row["publication_date"] or row["call_date"] or row["doc_date"]
+        stamp = row["bse_dissem_ts"] or row["publication_date"]
+        if not stamp:
+            continue
         path = row["local_file_path"]
         out.append(_entry(
             doc_type, _iso(stamp), stamp, row["title"], None, "corporate_documents",
@@ -751,14 +750,12 @@ def _page_text(entry: dict[str, Any], page: int) -> dict[str, Any]:
 def _identity_head(identity: dict[str, Any]) -> dict[str, Any]:
     name = identity.get("name") or ""
     if not name:
-        # resolve_one can pick an old, nameless ISIN row for a renamed/re-keyed
-        # company; the master table still has the current name.
+        # A ticker can have a different owner today.
         try:
             rows = _run_sqlite(
                 "equity_intelligence",
-                "SELECT company_name FROM master_companies WHERE upper(nse_symbol)=? "
-                "OR upper(isin)=? LIMIT 1",
-                (str(identity.get("nse_symbol") or "").upper(), identity.get("isin") or ""),
+                "SELECT company_name FROM master_companies WHERE isin=? LIMIT 1",
+                (identity.get("isin") or "",),
                 timeout=5.0,
             )
             name = rows[0]["company_name"] if rows else name
@@ -778,11 +775,19 @@ def _distance(entry: dict[str, Any], requested: dt.date) -> int:
     return abs((day - requested).days) if day else 10 ** 6
 
 
+def _visible(entries: list[dict[str, Any]], cutoff: str | None) -> list[dict[str, Any]]:
+    if not cutoff:
+        return entries
+    return [e for e in entries if _day(e.get("known_at")) and _day(e.get("date"))
+            and max(_iso(e["known_at"]), _iso(e["date"])) <= cutoff]
+
+
 def _not_found(kind: str, identity: dict[str, Any], doc_type: str | None,
                checked: list[str], now: dt.date | None, hint: str,
                extra: dict[str, Any] | None = None,
-               warnings: Sequence[str] | None = None) -> dict[str, Any]:
-    recent, extra_checked, extra_warnings = _collect(identity, doc_type, None, None, limit=60)
+               warnings: Sequence[str] | None = None, as_of: str | None = None) -> dict[str, Any]:
+    recent, extra_checked, extra_warnings = _collect(identity, doc_type, None, as_of, limit=60)
+    recent = _visible(recent, as_of)
     checked = checked + [c for c in extra_checked if c not in checked]
     warnings = list(warnings or [])
     warnings += [w for w in extra_warnings if w not in warnings]
@@ -820,7 +825,7 @@ def docs(symbol: str, doc_type: str | None = None, date_from: str | None = None,
     ``as_of`` (``YYYY-MM-DD``) caps the collection window and every returned
     entry at that day: a document first known after it is never listed.
     """
-    identity = core.resolve_one(symbol)
+    identity = core.resolve_one(symbol, as_of or date_to or date_from)
     canonical = _norm_type(doc_type)
     if doc_type and canonical is None:
         raise DataError("bad_doc_type",
@@ -837,16 +842,13 @@ def docs(symbol: str, doc_type: str | None = None, date_from: str | None = None,
     except (TypeError, ValueError):
         raise DataError("bad_limit", f"limit must be an integer between 1 and {MAX_LIMIT}")
     entries, checked, warnings = _collect(identity, canonical, start, end, limit)
-    if as_of_day:
-        entries = [entry for entry in entries
-                   if (entry.get("date") or "")[:10] not in ("",)
-                   and (entry.get("date") or "")[:10] <= as_of_day]
+    entries = _visible(entries, as_of_day)
     entries = entries[:limit]
     if not entries:
         return _not_found("documents", identity, canonical, checked,
                           _day(end or start), "no document of that type in the requested window; "
                           "nearest is listed above (dates are the filing/known_at date)",
-                          warnings=warnings)
+                          warnings=warnings, as_of=as_of_day)
     return {
         "found": True,
         "count": len(entries),
@@ -870,7 +872,7 @@ def doc_page(symbol: str, date: str, page: int, doc_type: str | None = None,
     With ``as_of``, a document first known after that day is never chosen: the
     ±3-day window is clamped to it and every candidate is PIT-checked.
     """
-    identity = core.resolve_one(symbol)
+    identity = core.resolve_one(symbol, as_of or date)
     requested = _parse_date(date, "date")
     if requested is None:
         raise DataError("bad_date", "date is required, YYYY-MM-DD")
@@ -890,10 +892,7 @@ def doc_page(symbol: str, date: str, page: int, doc_type: str | None = None,
     if as_of_day:
         lo, hi = (as_of_day, as_of_day) if pit_after else (lo, min(hi, as_of_day))
     entries, checked, warnings = _collect(identity, canonical, lo, hi, limit=60)
-    if as_of_day:
-        entries = [entry for entry in entries
-                   if (entry.get("date") or "")[:10] not in ("",)
-                   and (entry.get("date") or "")[:10] <= as_of_day]
+    entries = _visible(entries, as_of_day)
     if not entries:
         reason = (
             f"{requested.isoformat()} is after as_of {as_of_day}; a document first known "
@@ -903,7 +902,7 @@ def doc_page(symbol: str, date: str, page: int, doc_type: str | None = None,
             f"{requested.isoformat()}; nearest is listed above")
         return _not_found(
             "document", identity, canonical, checked, requested, reason, {"page": page_no},
-            warnings=warnings,
+            warnings=warnings, as_of=as_of_day,
         )
     ordered = sorted(entries, key=lambda e: (
         _distance(e, requested),
@@ -1002,12 +1001,9 @@ def _quote(text: str, tokens: Sequence[str], width: int = 420) -> str:
 def _chunk_passages(identity: dict[str, Any], tokens: Sequence[str], doc_type: str | None,
                     lo: str | None, hi: str | None, limit: int,
                     checked: list[str], warnings: list[str]) -> list[dict[str, Any]]:
-    symbols = _identity_symbols(identity)
-    if not symbols:
-        return []
-    clause, values = _in_clause(symbols)
+    owner, values = _owner_clause(_filing_isins(identity), _identity_symbols(identity), "isin", "symbol")
     sql = ("SELECT chunk_id, doc_id, chunk_index, published_date, content FROM document_chunks "
-           f"WHERE symbol IN {clause}")
+           f"WHERE {owner}")
     params: list[Any] = list(values)
     if lo and hi:
         sql += " AND published_date >= ? AND published_date <= ?"
@@ -1046,7 +1042,7 @@ def _chunk_passages(identity: dict[str, Any], tokens: Sequence[str], doc_type: s
 def _ar_passages(identity: dict[str, Any], tokens: Sequence[str], lo: str | None,
                  hi: str | None, limit: int, checked: list[str],
                  quarantine: set[int], warnings: list[str]) -> list[dict[str, Any]]:
-    isins = _identity_isins(identity)
+    isins = _filing_isins(identity)
     where, params = _owner_clause(isins, _identity_symbols(identity), "isin", "symbol")
     sql = ("SELECT doc_id, page, filed_at, symbol, category, item, quote FROM ar_facts "
            f"WHERE {where}")
@@ -1080,7 +1076,7 @@ def _ar_passages(identity: dict[str, Any], tokens: Sequence[str], lo: str | None
 def _deck_passages(identity: dict[str, Any], tokens: Sequence[str], lo: str | None,
                    hi: str | None, limit: int, checked: list[str],
                    warnings: list[str]) -> list[dict[str, Any]]:
-    isins = _identity_isins(identity)
+    isins = _filing_isins(identity)
     where, params = _owner_clause(isins, _identity_symbols(identity), "isin", "symbol")
     sql = ("SELECT sha256, symbol, known_at, title, local_path FROM deck_sources "
            f"WHERE {where}")
@@ -1178,7 +1174,7 @@ def doc_find(symbol: str, terms: str, doc_type: str | None = None, date: str | N
     bound on its own filing/known_at column; a passage dated after it is never
     returned.
     """
-    identity = core.resolve_one(symbol)
+    identity = core.resolve_one(symbol, as_of or date)
     text = " ".join(str(terms or "").split())
     tokens = _tokens(text)
     if not tokens:
@@ -1234,7 +1230,7 @@ def doc_find(symbol: str, terms: str, doc_type: str | None = None, date: str | N
     ranked = list(dedup.values())[:top_k]
     if as_of_day:
         ranked = [p for p in ranked
-                  if (p.get("date") or "")[:10] not in ("",)
+                  if _day(p.get("date"))
                   and (p.get("date") or "")[:10] <= as_of_day]
     if not ranked:
         reason = (f"no passage matching {text!r} in the {canonical or 'available'} documents "
@@ -1244,7 +1240,7 @@ def doc_find(symbol: str, terms: str, doc_type: str | None = None, date: str | N
                   "try fewer or more general words, or drop the date filter")
         return _not_found(
             "passages", identity, canonical, checked, requested, reason, {"terms": text},
-            warnings=warnings,
+            warnings=warnings, as_of=as_of_day,
         )
     return {
         "found": True,

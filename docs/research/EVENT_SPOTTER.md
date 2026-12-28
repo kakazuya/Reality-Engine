@@ -46,7 +46,7 @@ Note on code vs run: this commit's `event_spotter.py` already contains two post-
 
 ## Purpose
 
-When a policy change, world event or black swan arrives, the economy graph should quickly name which stocks gain or lose, size the effect, and the gain over 6 months to 2 years. (A) `spot()` returns that ranked, sized list for one new event with the graph path and source documents per company. (B) The event study below tests whether that ranking predicted forward excess returns on dated 2021-2025 events. T-298 found no monthly edge from ontology features over the W2 forecaster; this ticket tests the event-time use instead, per Shivam's 10 Dec framing (`tasks/OBJECTIVE.md` §8).
+When a policy change, world event or black swan arrives, the economy graph should quickly name which stocks gain or lose, size the effect, and the gain over 6 months to 2 years. (A) `spot()` returns that ranked, sized list for one new event with the graph path and source documents per company. (B) The event study below tests whether that ranking predicted forward excess returns on dated 2021-2025 events. T-298 found no monthly edge from ontology features over the W2 forecaster; this ticket tests the event-time use instead, per Owner's 10 Dec framing (`tasks/OBJECTIVE.md` §8).
 
 ## Spotter (`spot(event, as_of)`)
 

@@ -1,6 +1,6 @@
 """Colab text/OCR shards for the 2010-2020 BSE annual reports (T-307, W8 item 2).
 
-Shivam approved about 60 Google Colab compute units (before 13 Dec 2026) to
+Owner approved about 60 Google Colab compute units (before 13 Dec 2026) to
 read the BSE annual reports 2010-2020 that ``ar_2010_fetcher.py`` (T-303)
 indexed but did not extract: 39,105 pointers in ``ar_index``, 2,740 already
 read (``ar_texts.status='ok'``), leaving 36,365 pending here.

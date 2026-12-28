@@ -1,4 +1,4 @@
-"""Which local PDFs / decks are safe to delete? (Shivam 2026-10-20: free the PC disk; the laptop is the workstation.)
+"""Which local PDFs / decks are safe to delete? (Owner 2026-10-20: free the PC disk; the laptop is the workstation.)
 
 Lists every file in both Drive archive folders through the read-only remote 'gdrive_ro' (sees browser uploads and both
 rclone clients' uploads) with Drive's MD5, then MD5-hashes each local candidate and matches it by file name + size + MD5

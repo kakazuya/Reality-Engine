@@ -45,7 +45,7 @@ LATE = "2026-10-24"
 
 
 def _entry(date: str, title: str = "deck") -> dict:
-    return {"doc_type": "deck", "date": date, "title": title, "stores": [],
+    return {"doc_type": "deck", "date": date, "known_at": date, "title": title, "stores": [],
             "has_text": True, "has_facts": False, "pages": 10}
 
 
@@ -53,12 +53,15 @@ class ToolPitTest(unittest.TestCase):
     def setUp(self):
         self._resolve = lookups_docs.core.resolve_one
         self._collect = lookups_docs._collect
-        lookups_docs.core.resolve_one = lambda symbol: {"isin": "INE000A01001",
+        self._provenance = lookups_docs.provenance
+        lookups_docs.provenance = lambda *args, **kwargs: {}
+        lookups_docs.core.resolve_one = lambda symbol, as_of=None: {"isin": "INE000A01001",
                                                         "nse_symbol": "AAA"}
 
     def tearDown(self):
         lookups_docs.core.resolve_one = self._resolve
         lookups_docs._collect = self._collect
+        lookups_docs.provenance = self._provenance
 
     def test_docs_never_lists_a_later_document(self):
         lookups_docs._collect = lambda *a, **k: (
@@ -102,7 +105,7 @@ class ToolPitTest(unittest.TestCase):
                  core._facts_concall, core.resolve_one, core.provenance,
                  core.quarantined_doc_ids)
         try:
-            core.resolve_one = lambda symbol: {"isin": "INE000A01001", "nse_symbol": "AAA",
+            core.resolve_one = lambda symbol, as_of=None: {"isin": "INE000A01001", "nse_symbol": "AAA",
                                                "name": "Alpha Ltd", "bse_code": "500001"}
             core._facts_ar = lambda *a, **k: [dict(late_row)]
             core._facts_results = lambda *a, **k: []
@@ -110,7 +113,7 @@ class ToolPitTest(unittest.TestCase):
             core._facts_concall = lambda *a, **k: []
             core.provenance = lambda *a, **k: {}
             core.quarantined_doc_ids = lambda: set()
-            result = core.facts("AAA", kind="financials", as_of=AS_OF)
+            result = core.facts("AAA", kind="financials", as_of=AS_OF, include_model_read=True)
         finally:
             (core._facts_ar, core._facts_results, core._facts_deck,
              core._facts_concall, core.resolve_one, core.provenance,
@@ -129,7 +132,7 @@ class ToolPitTest(unittest.TestCase):
                  core._facts_concall, core.resolve_one, core.provenance,
                  core.quarantined_doc_ids)
         try:
-            core.resolve_one = lambda symbol: {"isin": "INE000A01001", "nse_symbol": "AAA",
+            core.resolve_one = lambda symbol, as_of=None: {"isin": "INE000A01001", "nse_symbol": "AAA",
                                                "name": "Alpha Ltd", "bse_code": "500001"}
             core._facts_ar = lambda *a, **k: [dict(row)]
             core._facts_results = lambda *a, **k: []
@@ -137,7 +140,7 @@ class ToolPitTest(unittest.TestCase):
             core._facts_concall = lambda *a, **k: []
             core.provenance = lambda *a, **k: {}
             core.quarantined_doc_ids = lambda: set()
-            result = core.facts("AAA", kind="financials", as_of=AS_OF)
+            result = core.facts("AAA", kind="financials", as_of=AS_OF, include_model_read=True)
         finally:
             (core._facts_ar, core._facts_results, core._facts_deck,
              core._facts_concall, core.resolve_one, core.provenance,

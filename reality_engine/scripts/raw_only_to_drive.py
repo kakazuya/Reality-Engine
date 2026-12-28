@@ -1,8 +1,8 @@
-"""T-241: move fetched raw files to Drive without building stores first (Shivam, 24 Nov 2026 13:35).
+"""T-241: move fetched raw files to Drive without building stores first (Owner, 24 Nov 2026 13:35).
 
     python -m reality_engine.scripts.raw_only_to_drive --delete --poll 600
 
-Shivam: "Don't worry about the store build ... Just download their files and send them up onto Google Drive." The
+Owner: "Don't worry about the store build ... Just download their files and send them up onto Google Drive." The
 store build is paused; hy4 keeps reading the stores already built. This loop takes every company (ISIN) of the history
 fetch manifest (``pilot/pilot60_history_manifest.db``, table ``docs``) that has no ``pending`` document left, and moves
 its ``status='ok'`` files that still exist locally through ``universe_to_drive.move_raws`` (raw_to_drive's md5 hash,

@@ -19,7 +19,7 @@ store confirms.  Point in time: a premise dated after the row's ``as_of`` is not
 judged, and a blank ``as_of`` is judged at the declared :data:`AUDIT_DATE`.
 
     python -m reality_engine.pilot.premise_audit            # writes the JSONL + prints counts
-    python -m reality_engine.pilot.premise_audit --sheet-a tasks/arch_v4/SHIVAM_SHEET_PREMISES.md
+    python -m reality_engine.pilot.premise_audit --sheet-a tasks/arch_v4/OWNER_SHEET_PREMISES.md
 """
 from __future__ import annotations
 
@@ -641,7 +641,7 @@ def select_sheet_a(records: list[dict], count: int = 30, seed: int = SEED) -> li
 
     ``no_substitution`` (an as_is row, nothing was substituted),
     ``premise_not_checkable`` (no specific flag) and ``price_move_confirmed`` (the
-    control that passes) are not shown to Shivam as flags.
+    control that passes) are not shown to Owner as flags.
     """
     skip = ("no_substitution", "premise_not_checkable", "price_move_confirmed")
     shown = [record for record in records if record["reason"] not in skip]
@@ -675,7 +675,7 @@ def sheet_a_markdown(records: list[dict], summary: dict | None = None,
     counts = summary.get("verdicts") or {}
     price = summary.get("price_premises") or {}
     lines = [
-        "# Sheet A - 30 flagged instance premises for Shivam",
+        "# Sheet A - 30 flagged instance premises for Owner",
         "",
         "Built from `tasks/pilot60/PREMISE_AUDIT_2026-10-31.jsonl` on 31 Oct 2026, "
         "seed `%d`. Each row below is one the audit flagged with a store-backed reason; "

@@ -41,11 +41,11 @@ def test_job_parts_are_all_under_the_job_dir():
 
 
 def test_mcp_patch_points_both_servers_at_the_job():
-    home = r"C:\Users\zen7s"
+    home = r"C:\Users\user3"
     paths = hp_worker.job_parts("hp-1")
     patch = hp_worker.mcp_patch(home, paths)
     assert "mcp-reality-data" in patch and "mcp-code-tools" in patch
-    assert "C:/Users/zen7s/AppData/Local/Programs/Python/Python314-arm64/python.exe" in patch
+    assert "C:/Users/user3/AppData/Local/Programs/Python/Python314-arm64/python.exe" in patch
     assert "C:/RE/jobs/hp-1/repo/plugins/code-tools/server.py" in patch
     assert 'REALITY_DATA_ROOT: "C:/RE/data"' in patch
     # every server needs the reconnect stanza or dsh gives up after one crash
@@ -55,7 +55,7 @@ def test_mcp_patch_points_both_servers_at_the_job():
 def test_mcp_patch_without_a_pilot_db_leaves_the_env_unchanged():
     """Byte-for-byte the block that existed before --pilot-db (T-070)."""
     paths = hp_worker.job_parts("hp-1")
-    patch = hp_worker.mcp_patch(r"C:\Users\zen7s", paths)
+    patch = hp_worker.mcp_patch(r"C:\Users\user3", paths)
     assert "REALITY_PILOT3_DB" not in patch
     assert ("        env:\n"
             '          REALITY_DATA_ROOT: "C:/RE/data"\n'
@@ -65,7 +65,7 @@ def test_mcp_patch_without_a_pilot_db_leaves_the_env_unchanged():
 
 def test_mcp_patch_serves_the_pilot_db_from_the_copied_file():
     paths = hp_worker.job_parts("hp-1")
-    patch = hp_worker.mcp_patch(r"C:\Users\zen7s", paths, pilot_db="pilot10.db")
+    patch = hp_worker.mcp_patch(r"C:\Users\user3", paths, pilot_db="pilot10.db")
     assert 'REALITY_PILOT3_DB: "C:/RE/data/pilot10.db"' in patch
     assert patch.count("REALITY_PILOT3_DB") == 1  # reality-data only, never code-tools
     assert 'REALITY_DATA_ROOT: "C:/RE/data"' in patch
@@ -73,10 +73,10 @@ def test_mcp_patch_serves_the_pilot_db_from_the_copied_file():
 
 def test_worker_command_carries_the_msi_model_and_launch_flags():
     paths = hp_worker.job_parts("hp-1")
-    command = hp_worker.worker_command(paths, r"C:\Users\zen7s", permission="workspace-write",
+    command = hp_worker.worker_command(paths, r"C:\Users\user3", permission="workspace-write",
                                        timeout=None, max_output_tokens=None)
     assert "--model deepseek-v4.1-flash" in command
-    assert "--account 2" in command  # default: Go key 2 (OPENCODE_GO_API_KEY_2), T-234 / Shivam 4 Dec
+    assert "--account 2" in command  # default: Go key 2 (OPENCODE_GO_API_KEY_2), T-234 / Owner 4 Dec
     assert "--allow-paid" in command
     assert "--no-refresh" in command
     assert "--extra-patch" in command and "hp_mcp.yml" in command
@@ -87,16 +87,16 @@ def test_worker_command_carries_the_msi_model_and_launch_flags():
 
 def test_worker_command_account_override():
     paths = hp_worker.job_parts("hp-1")
-    command = hp_worker.worker_command(paths, r"C:\Users\zen7s", permission="read-only",
+    command = hp_worker.worker_command(paths, r"C:\Users\user3", permission="read-only",
                                        timeout=None, max_output_tokens=None, account="1")
     assert "--account 1" in command   # key 1 stays an explicit fallback
     with pytest.raises(SystemExit):
-        hp_worker.worker_command(paths, r"C:\Users\zen7s", permission="read-only",
+        hp_worker.worker_command(paths, r"C:\Users\user3", permission="read-only",
                                  timeout=None, max_output_tokens=None, account="9")
 
 
 def test_worker_command_adds_the_optional_caps():
-    command = hp_worker.worker_command(hp_worker.job_parts("hp-1"), r"C:\Users\zen7s",
+    command = hp_worker.worker_command(hp_worker.job_parts("hp-1"), r"C:\Users\user3",
                                        permission="read-only", timeout=600,
                                        max_output_tokens=4000)
     assert "--timeout 600" in command and "--max-output-tokens 4000" in command
@@ -105,7 +105,7 @@ def test_worker_command_adds_the_optional_caps():
 
 def test_run_cmd_sets_the_hp_environment_and_runs_the_tests():
     paths = hp_worker.job_parts("hp-1")
-    body = hp_worker.run_cmd("hp-1", paths, r"C:\Users\zen7s", permission="workspace-write",
+    body = hp_worker.run_cmd("hp-1", paths, r"C:\Users\user3", permission="workspace-write",
                              timeout=None, max_output_tokens=None,
                              test_cmd="python -m pytest reality_engine/tests/test_hp_run.py -q")
     assert r'set "PATH=C:\Program Files\Git\cmd;C:\RE\node24\node-v24.22.2-win-arm64;%PATH%"' in body
@@ -247,7 +247,7 @@ def make_record(monkeypatch, tmp_path, *, phase="starting", status_extra=None,
                 hp_extra=None, title="Bench: one-line repo fact"):
     monkeypatch.setattr(hp_worker, "runtime_dir", lambda: tmp_path)
     status = hp_worker.initial_status(JOB_ID, "2026-10-31T10:00:00+05:30",
-                                      "zen7s@192.168.1.42", 1800, title=title)
+                                      "user3@192.0.2.1", 1800, title=title)
     status["phase"] = phase
     if status_extra:
         status.update(status_extra)
@@ -259,7 +259,7 @@ def make_record(monkeypatch, tmp_path, *, phase="starting", status_extra=None,
         "created_at": "2026-10-31T10:00:00+05:30", "workspace": r"C:\RE\jobs\\" + JOB_ID + r"\repo",
         "permission": "workspace-write", "model": "deepseek-v4.1-flash",
         "account": "1", "limits": {"hard_timeout_seconds": 1800},
-        "hp": {"host": "zen7s@192.168.1.42", "remote": r"C:\RE\jobs\\" + JOB_ID},
+        "hp": {"host": "user3@192.0.2.1", "remote": r"C:\RE\jobs\\" + JOB_ID},
         "paths": paths,
     }
     hp_worker.create_record(JOB_ID, meta=job, brief="# Task\n", status=status)
@@ -369,7 +369,7 @@ def test_start_writes_the_runtime_record(monkeypatch, tmp_path):
     runtime = tmp_path / "runtime"
     monkeypatch.setattr(hp_worker, "runtime_dir", lambda: runtime)
     monkeypatch.setattr(hp_worker, "archive", lambda commit: (b"tar", "a" * 40))
-    monkeypatch.setattr(hp_worker, "remote_home", lambda: r"C:\Users\zen7s")
+    monkeypatch.setattr(hp_worker, "remote_home", lambda: r"C:\Users\user3")
     monkeypatch.setattr(hp_worker, "init_remote_repo", lambda paths, tar: "a" * 40)
     monkeypatch.setattr(hp_worker, "sync_dbs", lambda dbs, extra=(): [])
     monkeypatch.setattr(hp_worker, "context_pack_paths", lambda: [])
@@ -417,7 +417,7 @@ def test_start_copies_the_pilot_db_and_points_the_patch_at_it(monkeypatch, tmp_p
     monkeypatch.setattr(hp_worker, "runtime_dir", lambda: runtime)
     monkeypatch.setattr(hp_worker, "off_peak", lambda: True)
     monkeypatch.setattr(hp_worker, "archive", lambda commit: (b"tar", "a" * 40))
-    monkeypatch.setattr(hp_worker, "remote_home", lambda: r"C:\Users\zen7s")
+    monkeypatch.setattr(hp_worker, "remote_home", lambda: r"C:\Users\user3")
     monkeypatch.setattr(hp_worker, "init_remote_repo", lambda paths, tar: "a" * 40)
     synced = []
     monkeypatch.setattr(hp_worker, "sync_dbs",
@@ -452,13 +452,13 @@ def test_ssh_retries_the_tailscale_address_when_the_lan_is_refused(monkeypatch):
         return subprocess.CompletedProcess(argv, 255 if len(calls) == 1 else 0, b"ok", b"")
 
     monkeypatch.setattr(hp_run, "_run_ssh", run)
-    monkeypatch.setattr(hp_run, "HOST", "zen7s@192.168.1.42")
-    monkeypatch.setattr(hp_run, "FALLBACK_HOST", "zen7s@100.78.87.112")
+    monkeypatch.setattr(hp_run, "HOST", "user3@192.0.2.1")
+    monkeypatch.setattr(hp_run, "FALLBACK_HOST", "user3@192.0.2.1")
 
     result = hp_run._ssh(["status"])
 
     assert result.returncode == 0
     assert result.stdout == b"ok"
-    assert calls == ["zen7s@192.168.1.42", "zen7s@100.78.87.112"]
-    assert hp_run.HOST == "zen7s@100.78.87.112"
+    assert calls == ["user3@192.0.2.1", "user3@192.0.2.1"]
+    assert hp_run.HOST == "user3@192.0.2.1"
 

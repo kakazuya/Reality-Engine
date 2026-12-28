@@ -44,7 +44,7 @@ from reality_engine.pilot3 import schema as p3_schema
 from reality_engine.pilot3.guidance import current_rows as _guidance_current_rows
 from reality_engine.pilot3.lender import filed_lender
 
-_MAIN = Path(r"C:\Users\warri\Downloads\Info_Diffusion_Model\reality_engine\data\pilot3\pilot3.db")
+_MAIN = Path(r"C:\Users\user1\Downloads\Info_Diffusion_Model\reality_engine\data\pilot3\pilot3.db")
 MAX_LIMIT = 50
 QUOTE_CHARS = 600
 _lock = threading.Lock()
@@ -218,7 +218,60 @@ def _spellings(text: str) -> list[str]:
     return [str(cand).upper() for cand in (ident.get("nse_symbol"), ident.get("bse_symbol")) if cand]
 
 
-def resolve_symbol(symbol: str) -> str:
+def _filing_symbol(text: str, day: str | None) -> str:
+    """A pilot archive may span a re-key or a day without a trade.
+
+    Permit only the exact stored ticker in a history gap. Never convert a name,
+    code or ISIN without dated proof, or overrule a competing ticker owner.
+    """
+    try:
+        return resolve_symbol(text, day)
+    except DataError as exc:
+        if not day or exc.code not in {"unproven_identity", "not_pilot3"}:
+            raise
+        ticker = text.strip().upper()
+        if ticker.isdigit() or core.ISIN.fullmatch(ticker):
+            raise
+        pin = _pinned()
+        paths = [pin] if pin else [r["path"] for r in stores() if ticker in r["symbols"]]
+        for path in paths:
+            rows = _open(path).execute(
+                "SELECT DISTINCT isin, bse_code FROM company WHERE symbol=? "
+                "AND isin NOT GLOB 'INE_AUTO_*' LIMIT 101", (ticker,)).fetchall()
+            if not rows or len(rows) > 100:
+                continue
+            stored = rows[0][0]
+            codes = {r[1] for r in rows if r[1]}
+            if not stored or any(r[0][:9] != stored[:9] for r in rows) or len(codes) > 1:
+                continue
+            if exc.code == "not_pilot3":
+                owner = core.resolve_one(ticker, day)
+                if stored not in core._filing_isins(owner):
+                    continue
+            else:
+                _, hits = core._run_duck(
+                    "SELECT DISTINCT isin FROM symbol_isin_history WHERE upper(symbol)=? "
+                    "AND first_date<=? AND last_date>=? LIMIT 2", [ticker, day, day])
+                if hits:
+                    continue
+                _, masters = core._run_duck(
+                    "SELECT DISTINCT isin FROM security_master WHERE upper(bse_symbol)=? "
+                    "OR upper(nse_symbol)=? LIMIT 101", [ticker, ticker])
+                if any(not k or k[:9] != stored[:9] for k, in masters):
+                    continue
+                if codes:
+                    _, owners = core._run_duck(
+                        "SELECT DISTINCT isin FROM symbol_isin_history WHERE exchange='BSE' AND symbol=? "
+                        "AND first_date<=? AND last_date>=? LIMIT 2", [next(iter(codes)), day, day])
+                    if len(owners) > 1 or any(k not in {r[0] for r in rows} for k, in owners):
+                        continue
+            _STORE.set(path)
+            _SYMBOL.set(ticker)
+            return ticker
+        raise
+
+
+def resolve_symbol(symbol: str, as_of: str | None = None) -> str:
     """A symbol / BSE code / ISIN / name of a company one registered store holds; the store that holds it is
     selected for the rest of this call.  A pinned ``REALITY_PILOT3_DB`` searches that store only."""
     text = (symbol or "").strip()
@@ -234,12 +287,27 @@ def resolve_symbol(symbol: str) -> str:
         candidates = [(db_path(), None)]
     chosen: Path | None = None
     key: str | None = None
-    for path, held in candidates:
-        found = _match_in(path, text, held)
-        if found:
-            key, chosen = found, path
-            break
-    if key is None:  # a name only the shared resolver spells (BAJAJ FINANCE -> BAJFINANCE)
+    if as_of is not None:
+        # A registered or pinned store can still carry another owner's ticker.
+        identity = core.resolve_one(text, as_of)
+        for path, held in candidates:
+            if held is not None and identity.get("nse_symbol") and identity["nse_symbol"] not in held:
+                continue
+            rows = _open(path).execute("SELECT DISTINCT symbol FROM company WHERE isin=? LIMIT 2",
+                                       (identity["isin"],)).fetchall()
+            if len(rows) == 1 and rows[0][0]:
+                found = str(rows[0][0]).upper()
+                if identity.get("nse_symbol") and found != identity["nse_symbol"]:
+                    continue
+                key, chosen = found, path
+                break
+    else:
+        for path, held in candidates:
+            found = _match_in(path, text, held)
+            if found:
+                key, chosen = found, path
+                break
+    if key is None and as_of is None:  # a name only the shared resolver spells (BAJAJ FINANCE -> BAJFINANCE)
         for spelling in _spellings(text):
             for path, held in candidates:
                 if spelling in (held if held is not None else _symbols_in(path)):
@@ -494,9 +562,13 @@ def norm_period(period: str | None) -> tuple[str | None, str | None]:
     return None, text
 
 
+# Require the later publication record when a page and its parent disagree.
+PAGE_KNOWN = "max(coalesce(p.known_at,''), coalesce(d.known_at,''))"
+
+
 def _asof(as_of: str | None, col: str = "known_at") -> tuple[str, tuple]:
     day = _day(as_of, "as_of")
-    return (f" AND {col} IS NOT NULL AND substr({col},1,10) <= ?", (day,)) if day else ("", ())
+    return (f" AND {core.published_by(col, timestamp=False)}", (day,)) if day else ("", ())
 
 
 def _cap(limit: Any, default: int = 10) -> int:
@@ -979,7 +1051,7 @@ def _nearest(symbol: str, words: str | None, as_of: str | None = None, cap: int 
     expansions, matched = _expansion(text)
     out: list[dict[str, Any]] = []
     day = _day(as_of, "as_of")
-    asql, aargs = _asof(day, "COALESCE(p.known_at, d.known_at)")
+    asql, aargs = _asof(day, PAGE_KNOWN)
     question = [w for w in re.findall(r"[\w₹%]+", text) if len(w) > 1 or w.isdigit()][:8]
     pages: list[sqlite3.Row] = []
     if _has_table("doc_page_fts"):
@@ -987,7 +1059,7 @@ def _nearest(symbol: str, words: str | None, as_of: str | None = None, cap: int 
         for match in (_fts_groups(question, "and"), _fts_any(question + expansions)):
             if not match:
                 continue
-            pages = _q(f"SELECT d.doc_key, d.doc_type, d.title, d.filing_date, p.page, p.known_at, "
+            pages = _q(f"SELECT d.doc_key, d.doc_type, d.title, d.filing_date, p.page, {PAGE_KNOWN} AS known_at, "
                        f"snippet(doc_page_fts, 0, '[', ']', ' … ', 24) snip FROM doc_page_fts f "
                        f"JOIN doc_page p ON p.rowid=f.rowid JOIN doc d ON d.doc_key=p.doc_key "
                        f"WHERE doc_page_fts MATCH ? AND p.symbol=?{asql} ORDER BY rank LIMIT ?",
@@ -1331,7 +1403,7 @@ def kpi(symbol: str, kpi: str, period: str | None = None, as_of: str | None = No
         dimension: str | None = None, basis: str | None = None, limit: int = 10,
         include_quarantined: bool = False) -> dict[str, Any]:
     """A company-stated KPI (order book, AUM, EBITDA/tonne, NIM ...) from decks, results, releases, transcripts."""
-    sym = resolve_symbol(symbol)
+    sym = _filing_symbol(symbol, as_of)
     metric_asked = kpi
     kpi = _KPI_WORDS.get(re.sub(r"[\s\-]+", "_", str(kpi).strip().lower()), kpi)
     bas_flt = basis.strip().lower() if basis else None
@@ -1484,7 +1556,7 @@ def _cells_from_atoms(sym: str, terms: str | None, period: str | None, day: str 
         args.append(label)
     extra, eargs = "", []
     if day:
-        extra = " AND substr(COALESCE(a.known_at,''),1,10) <= ?"
+        extra = " AND " + core.published_by("a.known_at", timestamp=False)
         eargs.append(day)
     cap, start = _window(limit, offset, 20)
     rows = _q(
@@ -1558,10 +1630,10 @@ def cells(symbol: str, terms: str, period: str | None = None, as_of: str | None 
           documents: str | None = None) -> dict[str, Any]:
     """Figures read from table pages, plus (T-227) ``script_rows``: the model-free script reader's cells of the
     store's results pages, each with its resolved period, basis, unit and the witness that verified it.  The two
-    sources are served side by side and labelled; neither replaces the other (Shivam 20 Nov, option 1)."""
+    sources are served side by side and labelled; neither replaces the other (Owner 20 Nov, option 1)."""
     reply = _cells_core(symbol, terms, period, as_of, include_unverified, limit, offset, documents)
     try:
-        sym, day = resolve_symbol(symbol), _day(as_of, "as_of")
+        sym, day = _filing_symbol(symbol, as_of), _day(as_of, "as_of")
         script = _script_cells(sym, terms, period, day, include_unverified, min(max(int(limit or 20), 1), 20))
     except DataError:
         script = None
@@ -1591,7 +1663,7 @@ def _script_cells(sym: str, terms: str | None, period: str | None, day: str | No
     if not include_unverified:
         where.append("status='verified'")
     if day:
-        where.append("substr(known_at,1,10) <= ?")
+        where.append(core.published_by("known_at", timestamp=False))
         args.append(day)
     _, label = norm_period(period)
     m = re.fullmatch(r"(Q[1-4]|H[12]|FY)FY(\d{2})", label or "")
@@ -1626,7 +1698,7 @@ def _cells_core(symbol: str, terms: str, period: str | None = None, as_of: str |
     T-199: when the store has ``page_atom`` rows for the company, they answer instead: each row carries the
     resolved ``period`` / ``basis`` / ``unit`` / ``scale`` / numeric ``value`` beside the printed text, and the
     ``period`` argument filters the resolved column."""
-    sym = resolve_symbol(symbol)
+    sym = _filing_symbol(symbol, as_of)
     day = _day(as_of, "as_of")
     if _atoms_here(sym):
         return _cells_from_atoms(sym, terms, period, day, include_unverified, limit, offset, documents)
@@ -1644,7 +1716,8 @@ def _cells_core(symbol: str, terms: str, period: str | None = None, as_of: str |
         where.append("c.status='verified'")
     extra, eargs = "", []
     if day:
-        extra = " AND substr(COALESCE(d.known_at, c.known_at),1,10) <= ?"
+        extra = " AND " + core.published_by("max(coalesce(c.known_at,''), coalesce(d.known_at,''))",
+                                              timestamp=False)
         eargs.append(day)
     kind, label = norm_period(period)
     cap, start = _window(limit, offset, 20)
@@ -1736,7 +1809,7 @@ def fin(symbol: str, measure: str, period: str | None = None, basis: str | None 
     """Reported / derived / company-stated financial lines: annual (FY26, H1FY26) and quarterly (Q2FY26), one
     preferred figure per measure, period and basis (the newest filing's restatement wins, alternatives listed);
     the same election the ``preferred_from`` / ``preferred_to`` columns and ``fin_quarter_current`` hold."""
-    sym = resolve_symbol(symbol)
+    sym = _filing_symbol(symbol, as_of)
     kind, label = norm_period(period)
     use_q = kind in (None, "Q")
     use_a = kind in (None, "FY", "H1", "H2")
@@ -1774,6 +1847,8 @@ def fin(symbol: str, measure: str, period: str | None = None, basis: str | None 
                     where += f" AND {col}=?"
                     args.append(val)
             extra, eargs = _asof(as_of)
+            if eargs:
+                extra = _filing_cut()
             for r in _q(f"SELECT rowid, * FROM fin_quarter_xbrl WHERE {where}"
                         f"{_visible('fin_quarter_xbrl', 'rowid')}{extra} "
                         f"ORDER BY period_end DESC, known_at DESC LIMIT ?", (*args, *eargs, cap * 2)):
@@ -1818,12 +1893,14 @@ def fin(symbol: str, measure: str, period: str | None = None, basis: str | None 
     out = out[:cap]
     return _reply(sym, out, "pilot3_fin", available=sorted(set(avail))[:50] if not out else None, measure_asked=measure,
                   basis_assumed=assumed, as_of=_day(as_of, "as_of"),
+                  publication_note=("Availability uses stored known_at. The source label may list "
+                                    "several fallback timestamps." if use_q and as_of else None),
                   nearest=f"{measure} {period or ''}".strip(), nearest_as_of=as_of)
 
 
 def _script_precedence() -> bool:
     """T-227 option 2, arm B of the frozen-set answer test: verified script cells take precedence over printed
-    comparative rows.  Off unless ``REALITY_SCRIPT_PRECEDENCE=1``; Shivam's go is needed before it is on by default."""
+    comparative rows.  Off unless ``REALITY_SCRIPT_PRECEDENCE=1``; Owner's go is needed before it is on by default."""
     return os.environ.get("REALITY_SCRIPT_PRECEDENCE") == "1"
 
 
@@ -1844,7 +1921,7 @@ def _script_quarters(sym: str, measure: str, label: str | None, bas: str | None,
             args.append(val)
     day = _day(as_of, "as_of")
     if day:
-        where += " AND substr(known_at,1,10) <= ?"
+        where += " AND " + core.published_by("known_at", timestamp=False)
         args.append(day)
     rows = _q(f"SELECT rowid, * FROM script_cell WHERE {where} ORDER BY period_end DESC, known_at DESC LIMIT ?",
               (*args, cap * 4))
@@ -1870,7 +1947,8 @@ def _script_quarters(sym: str, measure: str, label: str | None, bas: str | None,
                           "definition": "script_verified", "value": r["value"], "unit": "inr", "scale": 1.0,
                           "witness": r["witness"], "printed": r["value_text"],
                           "provenance": _prov("script_cell", f"{r['doc_key']} p{r['page']}", r["known_at"],
-                                              row_id=r["rowid"], period_end=r["period_end"])},
+                                              row_id=r["rowid"], period_end=r["period_end"],
+                             known_at_source=_stamp_source(r))},
                          r["value"], "inr", 1.0)
         if old is not None:
             row["replaced_printed"] = {"value": old.get("value"), "source": old["provenance"].get("source")}
@@ -2092,7 +2170,8 @@ def _fin_row(r: sqlite3.Row, table: str, period: str, definition: str, source: s
     row = _add_money(
         {"measure": r["line_item"], "period": period, "basis": r["basis"] or "not_stated", "definition": definition,
          "value": value, "unit": unit, "scale": scale,
-         "provenance": _prov(table, source, r["known_at"], row_id=r["rowid"], period_end=r["period_end"])},
+         "provenance": _prov(table, source, r["known_at"], row_id=r["rowid"], period_end=r["period_end"],
+                             known_at_source=_stamp_source(r))},
         value, unit, scale)
     keys = r.keys()
     if "column_role" in keys and r["column_role"]:
@@ -2132,7 +2211,8 @@ def _ev_all_investments(sym: str, rows: list, reply: dict) -> None:
         if not v or not v[0]["trailing_ebitda"] or v[0]["market_cap"] is None:
             continue
         alt = _q("SELECT value*scale AS v, period_end, known_at FROM fin_annual_line WHERE symbol=? AND basis=? "
-                 "AND line_item='net_debt_all_investments' AND definition='xbrl_derived' AND substr(known_at,1,10)<=? "
+                 "AND line_item='net_debt_all_investments' AND definition='xbrl_derived' AND "
+                 f"{core.published_by('known_at', timestamp=False)} "
                  "ORDER BY known_at DESC LIMIT 1", (sym, r["basis"], r["date"]))
         if not alt:
             continue
@@ -2154,11 +2234,12 @@ def _latest_book(sym: str, basis: str | None, day: str | None, on_day: str | Non
     for sql, source in (
             ("SELECT line_item, value*COALESCE(scale,1) AS nw, fiscal_year AS fiscal_period, period_end, doc_key, "
              "page, known_at FROM fin_annual_line WHERE symbol=? AND basis=? AND line_item IN "
-             "('net_worth','total_equity') AND period_end<=? AND substr(known_at,1,10)<=? "
+             "('net_worth','total_equity') AND period_end<=? AND "
+             f"{core.published_by('known_at', timestamp=False)} "
              "ORDER BY period_end DESC, (line_item='net_worth') DESC, known_at DESC LIMIT 1", "fin_annual_line"),
             ("SELECT line_item, value*COALESCE(scale,1) AS nw, fiscal_period, period_end, source_file AS doc_key, "
              "NULL AS page, known_at FROM fin_quarter_xbrl WHERE symbol=? AND basis=? AND line_item IN "
-             "('net_worth','total_equity') AND period_end<=? AND substr(known_at,1,10)<=? "
+             f"('net_worth','total_equity') AND period_end<=?{_filing_cut()} "
              "ORDER BY period_end DESC, (line_item='net_worth') DESC, known_at DESC LIMIT 1", "fin_quarter_xbrl")):
         rows = _q(sql, (sym, basis, on_day or cutoff, cutoff))
         if rows:
@@ -2224,7 +2305,7 @@ def ratio(symbol: str, ratio: str, period: str | None = None, as_of: str | None 
     from valuation_daily (``period`` or ``as_of`` as a YYYY-MM-DD day; latest on or before it).  Every derived row
     names its ``definition_text``, ``numerator``/``denominator`` and ``inputs`` (each input's value, period and
     filing); P/B and book value per share use the latest balance sheet known at ``as_of`` and name it (T-239)."""
-    sym = resolve_symbol(symbol)
+    sym = _filing_symbol(symbol, as_of)
     key = re.sub(r"[\s\-/]+", "_", ratio.strip().lower())
     cap = _cap(limit)
     bas = (basis or "").strip().lower() or None
@@ -2456,7 +2537,7 @@ def _pledge_block(r: sqlite3.Row) -> dict[str, Any]:
             "pledged_pct_of_promoter_holding": pct, "other_encumbered_shares": r["other_shares"],
             "encumbered_shares": r["encumbered_shares"],
             "answer": (f"nil: {_pledge_text(r, pct)} (filing for {r['quarter_end']})" if nil else _pledge_text(r, pct)),
-            "provenance": _prov("shp_pledge", r["source_file"], r["known_at"])}
+            "provenance": _prov("shp_pledge", r["source_file"], r["known_at"], known_at_source=_stamp_source(r))}
 
 
 _HOLDING_TOP_CATEGORIES = frozenset({
@@ -2517,6 +2598,16 @@ def _holding_part_of(hcat: str | None, cat_by_name: dict[str, dict[str, Any]]) -
     return out
 
 
+def _filing_cut() -> str:
+    # A source label may describe the entire ingestion fallback chain.
+    # The stored known_at is the availability date, as for share capital.
+    return " AND " + core.published_by("known_at", timestamp=False)
+
+
+def _stamp_source(row: sqlite3.Row) -> str | None:
+    return row["known_at_source"] if "known_at_source" in row.keys() else None
+
+
 def holding(symbol: str, as_of: str, quarter_end: str | None = None, all_categories: bool = False,
             all_holders: bool = False, category: str | None = None, quarters: int = 1) -> dict[str, Any]:
     """Shareholding pattern in force on ``as_of`` (the latest quarter whose filing was out by then) + shares
@@ -2532,12 +2623,18 @@ def holding(symbol: str, as_of: str, quarter_end: str | None = None, all_categor
     holder including them, with ``pac_name``.  ``promoter_pledge`` is the filing's own encumbrance block,
     ``pct_basis`` the share count its percentages are on, ``quarters_held``/``categories_held`` what the table
     covers.  ``all_categories`` is kept for older briefs: every filed category is returned anyway (T-165)."""
-    sym = resolve_symbol(symbol)
+    sym = _filing_symbol(symbol, as_of)
     day = _day(as_of, "as_of")
     if not day:
         raise DataError("bad_date", "as_of (YYYY-MM-DD) is required")
+    return _holding_rows(sym, day, quarter_end, all_holders, category, quarters)
+
+
+def _holding_rows(sym: str, day: str, quarter_end: str | None = None, all_holders: bool = False,
+                  category: str | None = None, quarters: int = 1) -> dict[str, Any]:
+    """Use the caller's resolved store. An undated fact has no historical identity cutoff."""
     qe = _day(quarter_end, "quarter_end")
-    extra, eargs = _asof(day)
+    extra, eargs = _filing_cut(), (day,)
     # The latest quarter with an XBRL filing, not merely any row: a build can carry the newest quarter's
     # shp_index promoter/public row (known at the reload) before its XBRL categories, and answering from that
     # lone row hid the complete previous quarter (T-165: Vodafone Idea's GoI 49% at 30-Jun-26).
@@ -2584,7 +2681,7 @@ def holding(symbol: str, as_of: str, quarter_end: str | None = None, all_categor
             pct_label = r["pct_basis"] if "pct_basis" in keys else None
             if pct_base is not None:
                 basis = basis or {"shares": pct_base, "label": pct_label,
-                                  "provenance": _prov("shp_category", r["source_file"], r["known_at"])}
+                                  "provenance": _prov("shp_category", r["source_file"], r["known_at"], known_at_source=_stamp_source(r))}
             sig = (r["quarter_end"], r["category"])   # one value per category and quarter, XBRL first
             if sig in seen:
                 continue
@@ -2593,7 +2690,7 @@ def holding(symbol: str, as_of: str, quarter_end: str | None = None, all_categor
                          "quarter_end": r["quarter_end"], "source_kind": r["source_kind"],
                          "pct_basis": pct_label, "pct_base_shares": pct_base,
                          "provenance": _prov("shp_category", f"{r['source_file'] or ''} [{r['source_db']}.{r['source_table']} "
-                                             f"row {r['source_rowid']}]".strip(), r["known_at"],
+                                             f"row {r['source_rowid']}]".strip(), r["known_at"], known_at_source=_stamp_source(r),
                                              category_raw=r["category_raw"])})
         q_order = {q: idx for idx, q in enumerate(qlist)}
 
@@ -2625,7 +2722,7 @@ def holding(symbol: str, as_of: str, quarter_end: str | None = None, all_categor
                     "holders": r["holders"], "pac_name": r["pac_name"], "pac_pct": r["pac_pct"],
                     "pledged_shares": r["pledged_shares"],
                     "provenance": _prov("shp_holder", f"{r['source_file'] or ''} [{r['source_db']}.{r['source_table']}]",
-                                        r["known_at"])}
+                                        r["known_at"], known_at_source=_stamp_source(r))}
             part_of = _holding_part_of(r["category"], cat_by_name)
             if part_of is not None:
                 hrow["part_of"] = part_of
@@ -2649,17 +2746,22 @@ def holding(symbol: str, as_of: str, quarter_end: str | None = None, all_categor
     sc_have = _has_column("share_capital", "count_basis")
     sc_cb = "count_basis" if sc_have else "CASE WHEN source_table='shp_category' THEN 'filed_exact' END"
     sc_sel = "rowid, *" if sc_have else "rowid, *, NULL AS count_basis"
-    sc = _q(f"SELECT {sc_sel} FROM share_capital WHERE symbol=? AND event IS NULL AND as_of_date<=?{extra} "
+    # Share capital already has its own recorded filing day. Preserve the
+    # original election even when the store labels multiple timestamp sources.
+    extra_sc = " AND known_at IS NOT NULL AND substr(known_at,1,10) <= ?"
+    sc = _q(f"SELECT {sc_sel} FROM share_capital WHERE symbol=? AND event IS NULL AND as_of_date<=?{extra_sc} "
             f"AND shares_outstanding IS NOT NULL ORDER BY as_of_date DESC, ({sc_cb}='filed_exact') DESC, "
             "known_at DESC LIMIT 1", (sym, day, *eargs))
     shares = None
-    if sc:
+    if sc and _pit_ok(sc[0]["known_at"], day):
         r = sc[0]
-        shares = {"shares_outstanding": r["shares_outstanding"], "paid_up_capital": r["paid_up_capital"],
+        shares = {"known_at": r["known_at"],
+                  "warning": f"Filing dated {r['known_at'][:10]}. A later share issue may not be reflected.",
+                  "shares_outstanding": r["shares_outstanding"], "paid_up_capital": r["paid_up_capital"],
                   "face_value": r["face_value"], "as_of_date": r["as_of_date"], "basis": r["basis"],
                   "count_basis": r["count_basis"] or ("filed_exact" if r["source_table"] == "shp_category" else None),
                   "provenance": _prov("share_capital", f"{r['source_db']}.{r['source_table']} row {r['source_rowid']}",
-                                      r["known_at"])}
+                                      r["known_at"], known_at_source=_stamp_source(r))}
     categories = [r[0] for r in _q(f"SELECT DISTINCT category FROM shp_category WHERE symbol=?{extra} "
                                    "ORDER BY category LIMIT 60", (sym, *eargs))]
     hint = None
@@ -2938,7 +3040,7 @@ def statements(symbol: str, topic: str | None = None, terms: str | None = None, 
     keeps only the newest call's statements.  The tagged statements are joined by the same phrase-first page-text
     matcher ``pilot3_search`` uses, over every held document type, so a sentence the tagger missed still answers
     (``match: tag | text``); ``offset`` pages a cut reply and ``coverage`` says what the reply did not show."""
-    sym = resolve_symbol(symbol)
+    sym = _filing_symbol(symbol, as_of)
     where, args = ["t.symbol=?"], [sym]
     if latest:
         extra_latest, latest_args = _asof(as_of, "t2.known_at")
@@ -3405,7 +3507,7 @@ def statements(symbol: str, topic: str | None = None, terms: str | None = None, 
 
 
 def analyst_questions(symbol: str, n_calls: int = 4, as_of: str | None = None) -> dict[str, Any]:
-    sym = resolve_symbol(symbol)
+    sym = _filing_symbol(symbol, as_of)
     extra, eargs = _asof(as_of, "known_at")
     calls = [r[0] for r in _q("SELECT DISTINCT call_date FROM transcript_question WHERE symbol=?" + extra +
                                 " ORDER BY call_date DESC LIMIT ?", (sym, *eargs, max(1, min(int(n_calls or 4), 20))))]
@@ -3437,7 +3539,7 @@ def _call_page_hits(sym: str, topic: str | None, terms: str | None, rank_terms: 
     match = _fts_groups(words, "and") or _fts_groups(words, "or")   # T-239: a synonym is OR-ed, never required
     if not match:
         return []
-    extra, eargs = _asof(as_of, "COALESCE(p.known_at, d.known_at)")
+    extra, eargs = _asof(as_of, PAGE_KNOWN)
     date_sql, date_args = "", []
     for col, val, op in (("d.filing_date", _day(date_from, "date_from"), ">="),
                          ("d.filing_date", _day(date_to, "date_to"), "<=")):
@@ -3449,10 +3551,11 @@ def _call_page_hits(sym: str, topic: str | None, terms: str | None, rank_terms: 
         date_args.extend(doc_keys)
     latest_sql, latest_args = "", []
     if latest:
+        latest_cut, latest_params = _asof(as_of, "d2.known_at")
         latest_sql = (" AND COALESCE(d.known_at, d.filing_date)=(SELECT MAX(COALESCE(d2.known_at, d2.filing_date)) "
-                      "FROM doc d2 WHERE d2.symbol=? AND d2.doc_type='transcript')")
-        latest_args = [sym]
-    return _q(f"SELECT d.doc_key, d.doc_type, d.title, d.filing_date, p.page, p.known_at, "
+                      f"FROM doc d2 WHERE d2.symbol=? AND d2.doc_type='transcript'{latest_cut})")
+        latest_args = [sym, *latest_params]
+    return _q(f"SELECT d.doc_key, d.doc_type, d.title, d.filing_date, p.page, {PAGE_KNOWN} AS known_at, "
               f"snippet(doc_page_fts, 0, '[', ']', ' … ', 40) snip FROM doc_page_fts f "
               f"JOIN doc_page p ON p.rowid=f.rowid JOIN doc d ON d.doc_key=p.doc_key "
               f"WHERE doc_page_fts MATCH ? AND p.symbol=?{date_sql}{latest_sql}{extra} "
@@ -3763,7 +3866,7 @@ def guidance(symbol: str, metric: str | None = None, period: str | None = None, 
     def _served_metrics() -> list[str]:
         return _available("guidance", "metric", sym, extra="" if include_quarantined else _visible("guidance"))
 
-    sym = resolve_symbol(symbol)
+    sym = _filing_symbol(symbol, as_of)
     has_obs = _has_table("obs_fact")
     # T-242 fix 6: the metric NAMES are resolved without the quarantine filter -- a target whose only rows the
     # checker quarantined still has a name, and the reply must say it is held (never serve it as the answer).
@@ -3952,7 +4055,7 @@ def docs(symbol: str, doc_type: str | None = None, date_from: str | None = None,
          documents: str | None = None) -> dict[str, Any]:
     """The documents pilot3 holds for a company, newest first (known_at = filing record), with page counts.
     ``offset`` pages a cut list; the reply says how many documents match, which are shown and what is cut."""
-    sym = resolve_symbol(symbol)
+    sym = _filing_symbol(symbol, as_of)
     day = _day(as_of, "as_of")
     where, args = "symbol=?", [sym]
     if doc_type:
@@ -4158,7 +4261,7 @@ def topic(symbol: str, topic: str, as_of: str | None = None, limit: int = TOPIC_
     letters).  ``coverage`` says what was searched, what the tool cannot see, how much matched, how much is shown,
     what a date filter excluded and what ``as_of`` hid; ``offset`` pages a cut reply; ``read_next`` names the page
     beside each quoted one."""
-    sym = resolve_symbol(symbol)
+    sym = _filing_symbol(symbol, as_of)
     if not (topic or "").strip():
         raise DataError("bad_topic", "topic is required: the words the question is about (e.g. 'Pen-G', 'China plant', "
                         "'USFDA inspection')")
@@ -4290,8 +4393,8 @@ def topic(symbol: str, topic: str, as_of: str | None = None, limit: int = TOPIC_
     # an annual-report note or a filing body answers a theme no structured row carries.
     seed = _fts_query(" ".join(plan.get("terms") or plan["words"]), "or")
     if seed:
-        extra, eargs = _asof(as_of, "COALESCE(p.known_at, d.known_at)")
-        pages = _q(f"SELECT p.doc_key, p.page, p.text, COALESCE(p.known_at, d.known_at) AS filed, d.filing_date, "
+        extra, eargs = _asof(as_of, PAGE_KNOWN)
+        pages = _q(f"SELECT p.doc_key, p.page, p.text, {PAGE_KNOWN} AS filed, d.filing_date, "
                    f"d.doc_type, d.title FROM doc_page_fts f JOIN doc_page p ON p.rowid=f.rowid "
                    f"JOIN doc d ON d.doc_key=p.doc_key WHERE doc_page_fts MATCH ? AND p.symbol=?{extra} "
                    f"ORDER BY rank LIMIT 3000", (seed, sym, *eargs))
@@ -4485,9 +4588,9 @@ def search(symbol: str, query: str, as_of: str | None = None, limit: int = 10,
     (Q1FY27 / FY26), ``date_from``+``date_to`` and ``doc_type`` boost the pages that print the period / were filed
     in the window / are of that document type; ``offset`` pages a cut reply; ``as_of`` never returns a document
     first known after that day and says how many matches it hid."""
-    sym = resolve_symbol(symbol)
+    sym = _filing_symbol(symbol, as_of)
     day = _day(as_of, "as_of")
-    extra, eargs = _asof(as_of, "COALESCE(p.known_at, d.known_at)")
+    extra, eargs = _asof(as_of, PAGE_KNOWN)
     dflt, dargs = "", ()
     dtype = _DOC_TYPES.get(doc_type.strip().lower(), doc_type.strip().lower()) if doc_type else None
     if dtype:
@@ -4499,7 +4602,7 @@ def search(symbol: str, query: str, as_of: str | None = None, limit: int = 10,
     kind, label = norm_period(period)
     labels = [label] if kind else _period_labels(query)
     period = labels[0] if labels else None
-    select = (f"SELECT p.rowid rid, p.doc_key, p.page, p.text, p.known_at pk, d.known_at dk, d.doc_type, "
+    select = (f"SELECT p.rowid rid, p.doc_key, p.page, p.text, {PAGE_KNOWN} pk, d.known_at dk, d.doc_type, "
               f"d.title, d.filing_date, rank, snippet(doc_page_fts, 0, '[', ']', ' … ', 40) snip "
               f"FROM doc_page_fts f JOIN doc_page p ON p.rowid=f.rowid JOIN doc d ON d.doc_key=p.doc_key "
               f"WHERE doc_page_fts MATCH ? AND p.symbol=?{dflt}{extra} ORDER BY rank LIMIT ?")
@@ -4641,17 +4744,33 @@ def _as_of_connection(day: str) -> sqlite3.Connection:
     _cur = con.execute("SELECT name FROM main.sqlite_master WHERE type='table' "
                        "AND name NOT LIKE '%fts%' AND name NOT LIKE 'sqlite_%'")
     tables = [r[0] for r in ((_cur.fetchall() or []) if _cur is not None else [])]
+    protected = set()
     for table in tables:
-        if table == "doc_page":
-            con.execute(f"CREATE TEMP VIEW doc_page AS SELECT p.* FROM main.doc_page p JOIN main.doc d "
-                        f"ON d.doc_key = p.doc_key WHERE substr(COALESCE(p.known_at, d.known_at), 1, 10) <= '{day}'")
+        cols = {r[1] for r in con.execute(f'PRAGMA main.table_info("{table}")')}
+        if "known_at" not in cols and table != "doc_page":
             continue
-        _cur = con.execute(f'PRAGMA main.table_info("{table}")')
-        cols = {r[1] for r in ((_cur.fetchall() or []) if _cur is not None else [])}
-        if "known_at" in cols:
-            con.execute(f'CREATE TEMP VIEW "{table}" AS SELECT * FROM main."{table}" '
-                        f"WHERE known_at IS NOT NULL AND substr(known_at, 1, 10) <= '{day}'")
+        protected.add(table)
+        source = f'SELECT * FROM main."{table}"'
+        if table == "doc_page":
+            source = "SELECT p.* FROM main.doc_page p JOIN main.doc d ON d.doc_key=p.doc_key"
+            predicate = core.published_by(PAGE_KNOWN, timestamp=False)
+        else:
+            predicate = core.published_by("known_at", timestamp=False)
+        # SQLite forbids parameters in view definitions. day is parsed by _day.
+        cut = predicate.replace("<= ?", f"<= '{dt.date.fromisoformat(day).isoformat()}'")
+        con.execute(f'CREATE TEMP VIEW "{table}" AS {source} WHERE {cut}')
     con.execute("PRAGMA query_only=1")
+
+    def check_read(action, table, column, database, view):
+        # main.table and persistent views bypass SQLite's TEMP name resolution.
+        if action == sqlite3.SQLITE_READ and database == "main":
+            if table in protected and view != table and (table, view) != ("doc", "doc_page"):
+                return sqlite3.SQLITE_DENY
+            if table.startswith("doc_page_fts"):
+                return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    con.set_authorizer(check_read)
     return con
 
 
@@ -4671,12 +4790,11 @@ def sql(query: str, limit: int = 100, timeout_seconds: float = 5.0,
     Text cells are cut at ``max_chars`` (default 400, hard cap 8000): a question about wording, a whole
     paragraph or a long quote passes ``max_chars`` explicitly, otherwise the page text is truncated.
     ``as_of`` (YYYY-MM-DD): every table with a ``known_at`` column, and ``doc_page`` through its document, shows
-    only rows known on or before that day (T-156); pass it for any dated question.  ``doc_page_fts`` is not
-    filtered itself, so join its hits to ``doc_page``."""
+    only rows known on or before that day (T-156). Use pilot3_search for dated full-text searches."""
     if store:
         select_store(store)
     elif symbol:
-        resolve_symbol(symbol)
+        resolve_symbol(symbol, as_of)
     elif _pinned() is None and stores():
         return store_listing("pilot3_sql names no store and no symbol, so it cannot pick one; pass symbol= (the "
                              "store that holds it answers) or store= (a registered store's name or path)")
@@ -4713,8 +4831,7 @@ def sql(query: str, limit: int = 100, timeout_seconds: float = 5.0,
     rows = [[core._jsonable(v) if not isinstance(v, str) else _trim(v, chars) for v in r] for r in raw[:limit]]
     return {"columns": columns, "rows": rows, "row_count": len(rows), "truncated": len(raw) > limit, "as_of": day,
             "as_of_note": (f"rows known after {day} are filtered out through TEMP views (every table with a known_at "
-                           "column, and doc_page through its document); doc_page_fts itself is not filtered, so join "
-                           "its hits to doc_page") if day else None,
+                           "column, and doc_page through its document). Use pilot3_search for full text.") if day else None,
             "max_chars": chars, "elapsed_ms": round((time.perf_counter() - started) * 1000, 2),
             "provenance": _db_prov(note="read-only SELECT/WITH, row-limited")}
 
@@ -4903,6 +5020,10 @@ def _fact_answer(row: dict[str, Any], as_of_used: str | None, computed: dict | N
                          "source": {"table": table, "doc_key": doc, "page": page, "quote": _trim(row.get("quote"), 600)},
                          "known_at": prov.get("known_at") or row.get("known_at"), "computed": computed},
                         value, unit, scale)
+    if prov.get("known_at_source"):
+        answer["source"]["known_at_source"] = prov["known_at_source"]
+    if "shares_outstanding" in row and row.get("warning"):
+        answer["warning"] = row["warning"]
     mismatch = _fact_mismatch(asked_period, asked_basis, row)
     if mismatch:
         answer["mismatch"] = mismatch
@@ -5011,7 +5132,7 @@ def _fact_route(key: str, symbol: str, period: str | None = None) -> tuple[str |
 
 def _fact_holding_word(symbol: str, key: str, day: str | None = None) -> str | None:
     """The word a filed shp_category answers, so ``promoter holding`` asks for ``promoter``."""
-    extra, eargs = _asof(day)
+    extra, eargs = (_filing_cut(), (day,)) if day else ("", ())
     held = [r[0] for r in _q(f"SELECT DISTINCT category FROM shp_category WHERE symbol=?{extra} ORDER BY 1",
                              (symbol, *eargs))]
     for word in key.split("_"):
@@ -5048,7 +5169,7 @@ def _fact_rows(path: str, symbol: str, key: str, period: str | None, basis: str 
         reply = kpi(symbol, key, period=period, as_of=day, basis=basis, limit=limit)
     elif path in ("holding", "shares"):
         quarter = period if period and re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(period)) else None
-        reply = holding(symbol, day or dt.date.today().isoformat(), quarter_end=quarter,
+        reply = _holding_rows(symbol, day or dt.date.today().isoformat(), quarter_end=quarter,
                         category=_fact_holding_word(symbol, key, day) if path == "holding" else None)
     else:
         return [], {}
@@ -5074,7 +5195,12 @@ def _fact_second(path: str, found: dict[str, list[str]]) -> str | None:
 
 def _pit_ok(known_at: str | None, day: str | None) -> bool:
     """Is a row's filing record public on ``day``? (T-186: no computed input may be known after as_of.)"""
-    return not day or not known_at or str(known_at)[:10] <= day
+    if not day:
+        return True
+    try:
+        return dt.date.fromisoformat(str(known_at)[:10]).isoformat() <= day
+    except ValueError:
+        return False
 
 
 def _ref_input(symbol: str, ref: str, basis: str | None, cutoff: str | None) -> dict[str, Any]:
@@ -5092,12 +5218,13 @@ def _ref_input(symbol: str, ref: str, basis: str | None, cutoff: str | None) -> 
         rows = _q(f"SELECT shares_outstanding, as_of_date, known_at, source_table FROM share_capital "
                   f"WHERE symbol=? AND as_of_date=? AND event IS NULL ORDER BY ({cb}='filed_exact') DESC, "
                   "known_at DESC LIMIT 5", (symbol, parts[2]))
-        row = next((r for r in rows if _pit_ok(r["known_at"], cutoff)), None)
-        if row is None and rows:
+        row = next((r for r in rows if not cutoff or not r["known_at"] or str(r["known_at"])[:10] <= cutoff), None)
+        if cutoff and (row is None or not _pit_ok(row["known_at"], cutoff)):
             out["pit_hidden"] = True
             return out
         if row:
             out.update(name="shares_outstanding", value=row["shares_outstanding"], unit="shares",
+                       known_at=row["known_at"], warning="A later share issue may not be reflected.",
                        period=row["as_of_date"], source={"table": "share_capital", "doc_key": None, "page": None})
         return out
     if len(parts) != 5 or parts[0] not in ("fa", "fq"):
@@ -5127,6 +5254,8 @@ def _ref_input(symbol: str, ref: str, basis: str | None, cutoff: str | None) -> 
                        source={"table": "fin_annual_line", "doc_key": rows[0]["doc_key"], "page": rows[0]["page"]})
             _add_money(out, rows[0]["value"], rows[0]["unit"], rows[0]["scale"])
         return out
+    if cutoff:
+        extra = _filing_cut()
     if period == "ltm":
         trailing = f"{item}_ttm"
         rows = _q(f"SELECT rowid, value, unit, scale, fiscal_period FROM ratio_panel WHERE symbol=? AND metric=? "
@@ -5186,8 +5315,9 @@ def _formula_inputs(symbol: str, metric: str | None, period: str | None, basis: 
                                         (symbol, name, period, basis, *eargs))
         if not rows:
             store = "fin_quarter_xbrl"
+            filing_cut = _filing_cut() if day else ""
             rows = _q(f"SELECT value, unit, scale FROM fin_quarter_xbrl WHERE symbol=? AND line_item=? AND fiscal_period=? "
-                      f"AND basis=?{extra} ORDER BY known_at DESC LIMIT 1", (symbol, name, period, basis, *eargs))
+                      f"AND basis=?{filing_cut} ORDER BY known_at DESC LIMIT 1", (symbol, name, period, basis, *eargs))
         if not rows:
             store = "fin_annual_line"
             rows = _q(f"SELECT value, unit, scale FROM fin_annual_line WHERE symbol=? AND line_item=? AND fiscal_year=? "
@@ -5296,9 +5426,10 @@ def _fact_sample(table: str, name: str, symbol: str, day: str | None) -> dict[st
         store = "fin_annual_line"
         if not rows:
             store = "fin_quarter_xbrl"
+            filing_cut = _filing_cut() if day else ""
             rows = _q(f"SELECT line_item AS metric, fiscal_period AS period, basis, value, unit, scale, "
                       f"source_file AS doc_key, NULL AS page, known_at FROM fin_quarter_xbrl WHERE symbol=? "
-                      f"AND line_item=?{extra} ORDER BY known_at DESC LIMIT 1", (symbol, name, *eargs))
+                      f"AND line_item=?{filing_cut} ORDER BY known_at DESC LIMIT 1", (symbol, name, *eargs))
     elif table == "ratio":
         store = "ratio_panel"
         rows = _q(f"SELECT metric, fiscal_period AS period, basis, value, unit, scale, NULL AS doc_key, NULL AS page, "
@@ -5396,7 +5527,7 @@ def _fact_company_stated(symbol: str, names: list[str], period: str | None, basi
         where.append("k.basis=?")
         args.append(basis)
     if day:
-        where.append("(k.known_at IS NULL OR k.known_at<=?)")
+        where.append(core.published_by("k.known_at", timestamp=False))
         args.append(day)
     judged = _has_table("row_check")
     extra = (", rc.status AS check_status, (SELECT GROUP_CONCAT(f.check_name, ',') FROM row_check_fail f "
@@ -5432,7 +5563,7 @@ def _fact_filed_conflict(symbol: str, key: str, period: str | None, day: str | N
                          row: dict[str, Any]) -> tuple[dict[str, Any], str] | None:
     """A transcript number a filed results / press-release figure contradicts by more than 20% (T-242 fix 6).
 
-    A call remark is unverified until a filing matches it within 1% (Shivam, 24 Nov).  When the preferred row is such
+    A call remark is unverified until a filing matches it within 1% (Owner, 24 Nov).  When the preferred row is such
     a transcript observation and a filed row of the same measure and period differs by more than 20%, the filed value
     is served first and the call remark is listed as an alternative with ``conflict: true``.  Returns
     ``(filed_row, note)`` or None."""
@@ -5589,7 +5720,7 @@ def fact(symbol: str, metric: str, period: str | None = None, basis: str | None 
     period ("As on 30th Sept, 2026")
     matches the row that prints that date; a transcript number a filed results / press-release figure contradicts by
     more than 20% is served filed-first, with the call remark as an alternative carrying ``conflict: true``."""
-    sym = resolve_symbol(symbol)
+    sym = _filing_symbol(symbol, as_of)
     key = _metric_key(metric)
     if not key:
         raise DataError("bad_metric", "metric is required (a financial line, ratio, KPI, holding category or share "
@@ -6109,7 +6240,7 @@ def _obs_kpi_rows(sym, kpi, period, as_of, cap, basis=None):
 def obs(symbol: str, measure: str | None = None, terms: str | None = None, period: str | None = None,
         record_type: str | None = None, status: str | None = None, as_of: str | None = None,
         limit: int = 20) -> dict[str, Any]:
-    sym = resolve_symbol(symbol)
+    sym = _filing_symbol(symbol, as_of)
     if not _has_table("obs_fact"):
         return _reply(sym, [], "pilot3_obs", as_of=_day(as_of, "as_of"),
                       nearest=" ".join(x for x in (measure, terms) if x), nearest_as_of=as_of)
@@ -6121,7 +6252,7 @@ def obs(symbol: str, measure: str | None = None, terms: str | None = None, perio
 
 
 def events(symbol: str, kind: str | None = None, as_of: str | None = None, limit: int = 50) -> dict[str, Any]:
-    sym = resolve_symbol(symbol)
+    sym = _filing_symbol(symbol, as_of)
     if not _has_table("filing_event"):
         return _reply(sym, [], "pilot3_events", as_of=_day(as_of, "as_of"))
     day = _day(as_of, "as_of")

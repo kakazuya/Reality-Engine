@@ -15,6 +15,7 @@ import re
 from typing import Any, Sequence
 
 import core
+from reality_engine.db.dated_identity import nse_owner
 
 DUCK = core.DUCK_KEY
 _MAX_DATES = 60
@@ -66,46 +67,13 @@ def _sqlite(key: str, sql: str, params: Sequence[Any] = (), timeout: float = 3.0
     return [dict(row) for row in core._run_sqlite(key, sql, params, timeout=timeout)]
 
 
-def _identity(query: str) -> dict[str, Any] | None:
+def _identity(query: str, day: dt.date | None, **window: Any) -> dict[str, Any] | None:
     try:
-        return core.resolve_one(query)
-    except core.DataError:
+        return core.resolve_one(query, day, **window)
+    except core.DataError as exc:
+        if exc.code not in {"not_found", "ambiguous_identity", "unproven_identity"}:
+            raise
         return None
-
-
-def _nse_keys(identity: dict[str, Any], query: str) -> tuple[list[str], list[str]]:
-    return core._identity_isins(identity), core._identity_symbols(identity, query)
-
-
-def _bse_keys(identity: dict[str, Any], query: str) -> tuple[list[str], list[str]]:
-    codes = [str(v) for v in (identity.get("bse_code"), query) if v]
-    for h in identity.get("isin_history", []):
-        if h.get("exchange") == "BSE" and h.get("symbol"):
-            codes.append(str(h["symbol"]))
-    codes = [c.upper() for c in dict.fromkeys(codes) if c]
-    return core._identity_isins(identity), codes
-
-
-def _key_filter(identity: dict[str, Any], query: str, exchange: str) -> tuple[str, list[Any]]:
-    """``(sql predicate, params)`` matching one exchange's identity columns."""
-    isins, codes = (_nse_keys if exchange == "NSE" else _bse_keys)(identity, query)
-    parts: list[str] = []
-    params: list[Any] = []
-    for column, values in (("isin", isins),
-                           ("upper(symbol)" if exchange == "NSE" else "sc_code", codes)):
-        if not values:
-            continue
-        clause, vals = core._in_clause(values)
-        parts.append(f"{column} IN {clause}")
-        params.extend(vals)
-    if exchange == "BSE":  # some px_bse rows store the NSE ticker in `symbol`
-        clause, vals = core._in_clause([s.upper() for s in _nse_keys(identity, query)[1]])
-        if vals:
-            parts.append(f"upper(symbol) IN {clause}")
-            params.extend(vals)
-    if not parts:
-        raise core.DataError("not_found", f"no NSE symbol, BSE code or ISIN for {query!r}")
-    return "(" + " OR ".join(parts) + ")", params
 
 
 def _latest_snapshot_date() -> dt.date:
@@ -149,14 +117,13 @@ def _date_list(dates: Sequence[str] | str, end: str | None) -> list[dt.date]:
     return unique
 
 
-def _exchange_rows(table: str, identity: dict[str, Any], query: str,
+def _exchange_rows(table: str, identity: dict[str, Any],
                    days: list[dt.date]) -> dict[str, dict[str, Any]]:
     """Per-date aggregated volume/delivery for one exchange (raw tables only)."""
-    predicate, params = _key_filter(identity, query, "NSE" if table == "px_nse" else "BSE")
     rows = _duck(
         f"SELECT date, volume, deliverable_qty FROM {table} "
-        f"WHERE {predicate} AND date BETWEEN ? AND ?",
-        [*params, days[0], days[-1]],
+        "WHERE isin = ? AND date BETWEEN ? AND ?",
+        [identity["isin"], days[0], days[-1]],
     )
     grouped: dict[str, dict[str, Any]] = {}
     for row in rows:
@@ -186,17 +153,15 @@ def delivery(symbol: str, dates: Sequence[str] | str, end: str | None = None) ->
     raw ``px_nse`` / ``px_bse`` tables (never adjusted).
     """
     days = _date_list(dates, end)
-    identity = _identity(symbol)
+    identity = _identity(symbol, days[-1], dates=days)
     if identity is None:
         return _not_found(
-            symbol,
-            ["security_master.nse_symbol/symbol_isin_history.symbol",
-             "nse_master.symbol", "bse_master.symbol/bse_code"],
-            f'resolve("{symbol}") then delivery(<nse_symbol>, ...)',
+            symbol, ["symbol_isin_history"],
+            "Cannot resolve one ISIN for all requested days. Check dates or split the range.",
         )
 
-    nse = _exchange_rows("px_nse", identity, symbol, days)
-    bse = _exchange_rows("px_bse", identity, symbol, days)
+    nse = _exchange_rows("px_nse", identity, days)
+    bse = _exchange_rows("px_bse", identity, days)
     day_clause, day_params = core._in_clause([d.isoformat() for d in days])
     trading_days = {
         (row["date"].isoformat() if isinstance(row["date"], dt.date) else str(row["date"])[:10])
@@ -257,7 +222,7 @@ def delivery(symbol: str, dates: Sequence[str] | str, end: str | None = None) ->
         "adjusted": False,
         "rows": rows,
         "totals": totals,
-        "provenance": _prov({DUCK: ["px_nse", "px_bse"]}, price_basis="raw (unadjusted)"),
+        "provenance": _prov({DUCK: ["px_nse", "px_bse", "symbol_isin_history"]}, price_basis="raw (unadjusted)"),
     }
 
 
@@ -267,17 +232,16 @@ def delivery(symbol: str, dates: Sequence[str] | str, end: str | None = None) ->
 _EXTREME = {"high": ("high", "desc", "adj_high"), "low": ("low", "asc", "adj_low")}
 
 
-def _one_extreme(identity: dict[str, Any], query: str, table: str, exchange: str,
+def _one_extreme(identity: dict[str, Any], table: str, exchange: str,
                  kind: str, start: dt.date, end: dt.date, adjusted: bool) -> dict[str, Any] | None:
     column, direction, adj_column = _EXTREME[kind]
     if adjusted:
         column = adj_column
-    predicate, params = _key_filter(identity, query, exchange)
     rows = _duck(
-        f"SELECT date, {column} AS value FROM {table} WHERE {predicate} "
+        f"SELECT date, {column} AS value FROM {table} WHERE isin = ? "
         f"AND date BETWEEN ? AND ? AND {column} IS NOT NULL "
         f"ORDER BY {column} {direction.upper()}, date LIMIT 1",
-        [*params, start, end],
+        [identity["isin"], start, end],
     )
     if not rows:
         return None
@@ -298,14 +262,6 @@ def price_extreme(symbol: str, start: str | None = None, end: str | None = None,
     kind = str(kind or "high").strip().lower()
     if kind not in ("high", "low", "both"):
         raise core.DataError("bad_request", "kind must be high, low or both")
-    identity = _identity(symbol)
-    if identity is None:
-        return _not_found(
-            symbol,
-            ["security_master.nse_symbol/bse_code", "symbol_isin_history"],
-            f'resolve("{symbol}") to get an NSE symbol or BSE code, then retry',
-        )
-
     latest = _latest_snapshot_date()
     start_d = core._parse_date(start, "start") if start else dt.date(latest.year, 1, 1)
     end_d = core._parse_date(end, "end") if end else latest
@@ -314,13 +270,29 @@ def price_extreme(symbol: str, start: str | None = None, end: str | None = None,
     if (end_d - start_d).days > 3660:
         raise core.DataError("bad_range", "window is longer than 10 years; narrow it")
 
+    identity = _identity(symbol, end_d, start=start_d)
+    if identity is None and not start and not end:
+        # Sparse BSE trading leaves gaps inside YTD. Only use actual bars
+        # for the one proven owner, never bridge an intervening re-key.
+        latest_owner = _identity(symbol, end_d)
+        if latest_owner:
+            owners = _duck(
+                "SELECT DISTINCT isin FROM symbol_isin_history WHERE first_date<=? AND last_date>=? "
+                "AND ((exchange='NSE' AND symbol=?) OR (exchange='BSE' AND symbol IN "
+                "(SELECT symbol FROM symbol_isin_history WHERE exchange='BSE' AND isin=?))) LIMIT 2",
+                [end_d.isoformat(), start_d.isoformat(), latest_owner.get("nse_symbol"), latest_owner["isin"]])
+            if owners == [{"isin": latest_owner["isin"]}]:
+                identity = latest_owner
+    if identity is None:
+        return _not_found(symbol, ["symbol_isin_history"],
+                          "No single proven ISIN throughout this range. Check dates or split the range.")
     tables = (("px_nse_adj", "NSE"), ("px_bse_adj", "BSE")) if adjusted else (("px_nse", "NSE"), ("px_bse", "BSE"))
     kinds = ("high", "low") if kind == "both" else (kind,)
     by_kind: dict[str, dict[str, Any]] = {}
     for name in kinds:
         per_exchange = {}
         for table, exchange in tables:
-            hit = _one_extreme(identity, symbol, table, exchange, name, start_d, end_d, adjusted)
+            hit = _one_extreme(identity, table, exchange, name, start_d, end_d, adjusted)
             if hit:
                 per_exchange[exchange] = hit
         if not per_exchange:
@@ -355,7 +327,7 @@ def price_extreme(symbol: str, start: str | None = None, end: str | None = None,
         "snapshot_end": latest.isoformat(),
         "data_freshness": f"prices through {latest.isoformat()} (DuckDB snapshot max date)",
         "extremes": by_kind,
-        "provenance": _prov({DUCK: [t for t, _ in tables]},
+        "provenance": _prov({DUCK: ["symbol_isin_history", *[t for t, _ in tables]]},
                             price_basis="adjusted" if adjusted else "raw"),
     }
 
@@ -363,21 +335,53 @@ def price_extreme(symbol: str, start: str | None = None, end: str | None = None,
 # ---------------------------------------------------------------------------
 # holding
 # ---------------------------------------------------------------------------
-def _shareholding(identity: dict[str, Any], query: str, as_of: dt.date) -> tuple[dict[str, Any] | None, bool]:
-    isins, _ = _nse_keys(identity, query)
+def _public(stamp: Any, cutoff: dt.date) -> bool:
+    try:
+        text = str(stamp)
+        return len(text) >= 19 and dt.datetime.fromisoformat(text).date() <= cutoff
+    except ValueError:
+        return False
+
+
+def _shareholding(identity: dict[str, Any], as_of: dt.date) -> tuple[dict[str, Any] | None, bool]:
+    isins = core._filing_isins(identity)
     clause, params = core._in_clause(isins)
-    symbols, symbol_params = core._in_clause(core._identity_symbols(identity, query))
+    if not params:
+        return None, False
+    owner = f"isin IN {clause}"
+    if identity.get("as_of"):
+        # A percentage survives a split. Prove the ticker at the filing quarter,
+        # then check the owner against the separately proven filing keys.
+        owner = f"{nse_owner('s.symbol', 's.quarter_end')} IN {clause}"
+        if identity.get("nse_symbol"):
+            # Some historical rows are re-labelled with the new ticker.
+            # A missing ticker window is recoverable only with the exact
+            # filed ISIN and a proven earlier name, never on overlap.
+            owner = (
+                f"({owner} OR (s.isin = ? AND s.quarter_end < "
+                "(SELECT min(first_date) FROM symbol_isin_history h "
+                "WHERE h.exchange='NSE' AND h.symbol=s.symbol) "
+                "AND EXISTS (SELECT 1 FROM symbol_isin_history prev "
+                "WHERE prev.exchange='NSE' AND prev.isin=s.isin AND prev.symbol<>s.symbol "
+                "AND s.quarter_end BETWEEN prev.first_date AND prev.last_date "
+                f"AND prev.isin={nse_owner('prev.symbol', 's.quarter_end')}))) AND s.symbol = ?"
+            )
+            params.extend([identity["isin"], identity["nse_symbol"]])
     rows = _duck(
         "SELECT quarter_end, broadcast_at, submission_date, promoter_pct, public_pct, "
-        "revised, isin, symbol FROM shp_index "
-        f"WHERE (isin IN {clause} OR upper(symbol) IN {symbols}) AND quarter_end <= ? "
-        "ORDER BY quarter_end DESC, broadcast_at DESC LIMIT 12",
-        [*params, *symbol_params, as_of.isoformat()],
+        "revised, isin, symbol FROM shp_index s "
+        f"WHERE {owner} AND try_cast(quarter_end AS DATE) <= ? "
+        "AND regexp_full_match(broadcast_at, '[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:"
+        "[0-9]{2}:[0-9]{2}([.][0-9]+)?') "
+        "AND try_cast(broadcast_at AS TIMESTAMP) < cast(? AS DATE) + INTERVAL 1 DAY "
+        "ORDER BY quarter_end DESC, try_cast(broadcast_at AS TIMESTAMP) DESC LIMIT 1",
+        [*params, as_of.isoformat(), as_of.isoformat()],
     )
     if not rows:
         return None, False
-    latest_quarter = rows[0]["quarter_end"]
-    chosen = next((r for r in rows if r["quarter_end"] == latest_quarter), rows[0])
+    chosen = rows[0]
+    if not _public(chosen.get("broadcast_at"), as_of):
+        return None, False
     return {
         "quarter_end": chosen["quarter_end"],
         "promoter_pct": chosen["promoter_pct"],
@@ -385,7 +389,7 @@ def _shareholding(identity: dict[str, Any], query: str, as_of: dt.date) -> tuple
         "broadcast_at": chosen["broadcast_at"],
         "submission_date": chosen["submission_date"],
         "revised": chosen["revised"],
-        "isin": chosen["isin"],
+        "isin": identity["isin"],
         "symbol": chosen["symbol"],
         "source": "shp_index",
     }, True
@@ -393,7 +397,7 @@ def _shareholding(identity: dict[str, Any], query: str, as_of: dt.date) -> tuple
 
 def _ar_candidates(identity: dict[str, Any]) -> list[dict[str, Any]]:
     """Exact share counts stated in annual-report text (shareholding pattern)."""
-    isins, _ = _nse_keys(identity, "")
+    isins = core._identity_isins(identity)
     clause, params = core._in_clause(isins)
     if not params:
         return []
@@ -405,7 +409,7 @@ def _ar_candidates(identity: dict[str, Any]) -> list[dict[str, Any]]:
         q_params = sorted(quarantined)
     rows = _sqlite(
         "ar_facts",
-        "SELECT doc_id, page, item, value, unit, period, fiscal_year, category, "
+        "SELECT doc_id, page, item, value, unit, period, fiscal_year, category, filed_at, "
         "substr(quote, 1, 200) AS quote FROM ar_facts "
         f"WHERE isin IN {clause} AND unit = 'number' AND value IS NOT NULL {not_q}"
         "ORDER BY fiscal_year DESC, doc_id DESC LIMIT 400",
@@ -429,6 +433,7 @@ def _ar_candidates(identity: dict[str, Any]) -> list[dict[str, Any]]:
             "value": value,
             "source": "ar_facts",
             "kind": "exact",
+            "known_at": row["filed_at"],
             "date": row["period"] or (f"FY{row['fiscal_year']}" if row["fiscal_year"] else None),
             "period_end": row["fiscal_year"],
             "fiscal_year": row["fiscal_year"],
@@ -442,13 +447,13 @@ def _ar_candidates(identity: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _xbrl_candidate(identity: dict[str, Any]) -> dict[str, Any] | None:
     """Paid-up capital / face value: a count, but reported in thousands."""
-    isins, _ = _nse_keys(identity, "")
+    isins = core._identity_isins(identity)
     clause, params = core._in_clause(isins)
     if not params:
         return None
     filings = _sqlite(
         "results_xbrl",
-        "SELECT f.file, f.period_end, f.symbol, f.consolidated FROM filings f "
+        f"SELECT f.file, f.period_end, f.symbol, f.consolidated, {core.RESULT_STAMP} AS known_at FROM filings f "
         "JOIN filings_isin fi ON fi.file = f.file "
         f"WHERE fi.isin IN {clause} "
         "ORDER BY f.period_end DESC, "
@@ -484,6 +489,7 @@ def _xbrl_candidate(identity: dict[str, Any]) -> dict[str, Any] | None:
             "value": derived,
             "source": "results_xbrl",
             "kind": "derived",
+            "known_at": filing["known_at"],
             "date": period.get(filing["file"]),
             "period_end": period.get(filing["file"]),
             "doc_id": filing["file"],
@@ -511,31 +517,8 @@ def _within(candidate: dict[str, Any], as_of: dt.date) -> bool:
     return bool(day) and day <= as_of.isoformat()
 
 
-def holding(symbol: str, as_of: str | None = None) -> dict[str, Any]:
-    """Promoter/public %, total shares and every share-count candidate found.
-
-    Shareholding comes from ``shp_index`` (latest quarter <= ``as_of``); the
-    total share count prefers an exact integer stated in an annual-report
-    shareholding pattern over an XBRL paid-up/face-value division (which is
-    rounded because paid-up capital is reported in thousands).
-    """
-    as_of_d = core._parse_date(as_of, "as_of") or dt.date.today()
-    identity = _identity(symbol)
-    if identity is None:
-        return _not_found(
-            symbol,
-            ["security_master.nse_symbol/bse_code", "shp_index.symbol/isin"],
-            f'resolve("{symbol}") then holding(<nse_symbol>)',
-        )
-
-    shareholding, has_shp = _shareholding(identity, symbol, as_of_d)
-    candidates = [c for c in _ar_candidates(identity) if _within(c, as_of_d)]
-    xbrl = _xbrl_candidate(identity)
-    if xbrl and _within(xbrl, as_of_d):
-        candidates.append(xbrl)
-    else:
-        xbrl = None
-
+def _choose_count(candidates: list[dict[str, Any]], xbrl: dict[str, Any] | None
+                  ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
     # Plausibility guard: a candidate within 20% of the XBRL-derived count is the
     # real total; this drops prose rows such as "Total Shareholders" or
     # "Total number of shares held by Promoters" that slip past the name filter.
@@ -544,6 +527,48 @@ def holding(symbol: str, as_of: str | None = None) -> dict[str, Any]:
              and (reference is None or abs(c["value"] - reference) <= 0.2 * reference)]
     exact.sort(key=lambda c: (c.get("fiscal_year") or 0, c["doc_id"] or 0), reverse=True)
     best = exact[0] if exact else (xbrl or (candidates[0] if candidates else None))
+    return best, exact
+
+
+def holding(symbol: str, as_of: str | None = None) -> dict[str, Any]:
+    """Promoter/public %, total shares and every share-count candidate found.
+
+    Shareholding comes from ``shp_index`` (latest quarter broadcast by ``as_of``); the
+    total share count prefers an exact integer stated in an annual-report
+    shareholding pattern over an XBRL paid-up/face-value division (which is
+    rounded because paid-up capital is reported in thousands).
+    """
+    as_of_d = core._parse_date(as_of, "as_of") or dt.date.today()
+    identity = _identity(symbol, as_of_d if as_of is not None else None)
+    if identity is None:
+        return _not_found(
+            symbol,
+            ["symbol_isin_history"],
+            f"No unique dated identity for {symbol!r}",
+        )
+
+    shareholding, has_shp = _shareholding(identity, as_of_d)
+    # Freeze main's lookup keys, limits and winner. Never expand a count to
+    # another filing archive or return a different issuer's total.
+    original = _identity(symbol, None) if as_of is not None else identity
+    if original and not set(core._identity_isins(original)).issubset(core._filing_isins(identity)):
+        original = None
+    candidates = [c for c in _ar_candidates(original) if _within(c, as_of_d)] if original else []
+    xbrl = _xbrl_candidate(original) if original else None
+    if xbrl and _within(xbrl, as_of_d):
+        candidates.append(xbrl)
+    else:
+        xbrl = None
+
+    original_best, _ = _choose_count(candidates, xbrl)
+    # A late XBRL reference must not decide which AR figure looks plausible.
+    # Run the same election on public inputs and veto any replacement.
+    candidates = [c for c in candidates if _public(c["known_at"], as_of_d)]
+    if xbrl and not _public(xbrl["known_at"], as_of_d):
+        xbrl = None
+    best, exact = _choose_count(candidates, xbrl)
+    if best != original_best:
+        best = None
 
     xbrl_rounded = bool(xbrl and best and best["kind"] == "exact" and best["value"] != xbrl["value"])
     # Paid-up capital is reported in thousands, so a gap within 0.05 % is
@@ -561,16 +586,19 @@ def holding(symbol: str, as_of: str | None = None) -> dict[str, Any]:
             [f"shp_index.isin/symbol + quarter_end <= {as_of_d}",
              "ar_facts.isin + category='shareholding'",
              "results_xbrl.filings_isin.isin -> facts.concept"],
-            f'facts("{symbol}", kind="ar") for the annual-report statements, '
+            f'No eligible publication by {as_of_d}. Try facts("{symbol}", kind="ar") for the annual-report statements, '
             'or price(symbol, date) if only prices are needed',
             company=identity.get("name"), isin=identity.get("isin"),
         )
 
     notes = []
+    if best:
+        notes.append(f"Share count from filing dated {best['known_at'][:10]}. "
+                     "A later share issue may not be reflected.")
     if not has_shp:
         notes.append(f"shp_index has no quarter_end <= {as_of_d} for this ISIN/symbol")
     notes.append("shp_index carries promoter_pct/public_pct only, no share-count column")
-    if xbrl and not exact:
+    if best and xbrl and not exact:
         notes.append("no exact AR share count passed the plausibility guard; total_shares is the "
                      "XBRL paid-up/face division, which is rounded because paid-up capital is "
                      "reported in thousands")
@@ -595,6 +623,6 @@ def holding(symbol: str, as_of: str | None = None) -> dict[str, Any]:
         "xbrl_rounded": xbrl_rounded,
         "warning": warning,
         "notes": notes,
-        "provenance": _prov({DUCK: ["shp_index"], "ar_facts": ["ar_facts"],
+        "provenance": _prov({DUCK: ["shp_index", "symbol_isin_history"], "ar_facts": ["ar_facts"],
                              "results_xbrl": ["filings", "filings_isin", "facts"]}),
     }

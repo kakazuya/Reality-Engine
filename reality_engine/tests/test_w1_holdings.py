@@ -701,6 +701,7 @@ def test_R6_F16_blanked_reg30_announcements_fails():
     mod = _load_data_test("test_F16_reg30_mapping.py")
     con = duckdb.connect(":memory:")
     con.execute("CREATE TABLE reg30_entity_map (entity_id VARCHAR, bse_scrip_cd VARCHAR, nse_symbol VARCHAR, announcement_source VARCHAR)")
+    con.execute("CREATE TABLE isin_entity (isin VARCHAR, entity_id VARCHAR)")
     con.execute("CREATE TABLE bse_code_isin (sc_code VARCHAR, isin VARCHAR)")
     con.execute("INSERT INTO bse_code_isin VALUES ('533022','INE001A01010')")
     con.execute("CREATE TABLE security_master (isin VARCHAR, bse_code VARCHAR)")

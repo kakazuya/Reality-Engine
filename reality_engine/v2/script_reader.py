@@ -1,4 +1,4 @@
-"""Script-first page reading (T-226, Shivam 19 Nov 2026: rely less on models; losing a right cell is fine, serving a
+"""Script-first page reading (T-226, Owner 19 Nov 2026: rely less on models; losing a right cell is fine, serving a
 wrong one never is).
 
 Two parts, no model anywhere:
@@ -498,7 +498,7 @@ def cross_gate(cells: Iterable[dict[str, Any]], filed: Mapping[str, _dt.date],
     return cells
 
 
-# --- independent witnesses (T-226, Shivam 19 Nov: build the arithmetic and XBRL gates) ---------------------------
+# --- independent witnesses (T-226, Owner 19 Nov: build the arithmetic and XBRL gates) ---------------------------
 #
 # The checker and the reader share one geometry, and a misreading repeated the same way in every filing agrees with
 # itself, so neither the checker nor cross-filing agreement can prove a figure.  A figure is served VERIFIED only when

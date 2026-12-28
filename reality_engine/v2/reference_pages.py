@@ -48,7 +48,7 @@ STORE_MAP = {
     "q12.db": "D:/RealityEngine/q12/q12.db",
 }
 
-DECK_FIGURES_DB = "C:/Users/warri/Downloads/Info_Diffusion_Model/reality_engine/data/deck_figures.db"
+DECK_FIGURES_DB = "C:/Users/user1/Downloads/Info_Diffusion_Model/reality_engine/data/deck_figures.db"
 
 DECK_SHA_SET: set[str] | None = None
 
@@ -363,7 +363,7 @@ def _model_call(reader: str, prompt: str, image_b64: str | None) -> dict[str, An
                 return {"output": "", "seconds": time.time() - t0, "in_tok": 0, "out_tok": 0,
                         "error": err[-300:]}
             return {"output": out, "seconds": time.time() - t0, "in_tok": 0, "out_tok": 0, "error": None}
-        # T-253 (Shivam 5 Dec): a Go key_env (or none) resolves to whichever Go key answers now
+        # T-253 (Owner 5 Dec): a Go key_env (or none) resolves to whichever Go key answers now
         key = resolve_key(cfg.get("key_env"))
         base = cfg.get("base", GO_BASE)
         if cfg.get("api") == "gemini_native":

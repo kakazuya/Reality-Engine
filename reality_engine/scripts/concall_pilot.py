@@ -17,7 +17,7 @@ from pathlib import Path
 import requests
 
 from reality_engine.scripts import ingest_annual_reports as ar
-from reality_engine.scripts.go_session import session_id   # stable x-opencode-session (Shivam's rule 2026-10-20)
+from reality_engine.scripts.go_session import session_id   # stable x-opencode-session (Owner's rule 2026-10-20)
 from reality_engine.llm_go import go_headers, go_key   # T-253: the Go key in use + session/User-Agent headers
 from reality_engine.toolbelt.cost_ledger import record_usage
 
@@ -37,7 +37,7 @@ ALIASES = {"longcat-v2": ("longcat-2.5-preview-free", "prompt_v2.md"),
            # whether Go now serves V4.1-Flash-1017
            "deepseek-v4.1-flash-r4": ("deepseek-v4.1-flash", "prompt_v2.md")}
 RESPONSES_API = {"muse-spark-1.3-contributor"}   # Muse answers only on /responses (chat/completions gives 400)
-# round 5 (2026-10-19, Shivam: every free model on Zen and Go vs DeepSeek, prompt v2): reader 'zen-<id>' runs
+# round 5 (2026-10-19, Owner: every free model on Zen and Go vs DeepSeek, prompt v2): reader 'zen-<id>' runs
 # opencode/<id> through `opencode run` (Zen free tier answers only inside OpenCode; 200k context, transcripts ~12k
 # tokens), reader 'go-<id>' calls the Go API with <id>, keys alternating. Dir names avoid ':' (Windows).
 ZEN_PREFIX, GO_PREFIX = "zen-", "go-"
@@ -56,6 +56,10 @@ def resolve(reader):
 def call_zen(model, prompt, _key=None, timeout=1500):
     """OpenCode Zen free model via `opencode run` with the prompt attached as a file (the AR Zen route's reader).
     No token counts come back from the CLI."""
+    from reality_engine.reader_input_guard import EmptyInputError, check_prompt_input
+    ok, state = check_prompt_input(prompt)
+    if not ok:
+        raise EmptyInputError(state)
     from reality_engine.scripts.ar_queue import opencode_exe, read_piece
     tmp = PILOT / "tmp" / f"{uuid.uuid4().hex}.txt"
     tmp.parent.mkdir(parents=True, exist_ok=True)
@@ -77,6 +81,10 @@ def prompt_for(item, prompt_file="prompt.md"):
 
 
 def call_google(model, prompt, key):
+    from reality_engine.reader_input_guard import EmptyInputError, check_prompt_input
+    ok, state = check_prompt_input(prompt)
+    if not ok:
+        raise EmptyInputError(state)
     body = {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": {"maxOutputTokens": 32000}}
     if not model.startswith("gemma"):
         body["generationConfig"]["responseMimeType"] = "application/json"
@@ -94,6 +102,10 @@ MAX_OUT = 32000   # our own per-call output cap (reasoning + answer) on Go chat 
 
 
 def call_go(model, prompt, key, timeout=900):
+    from reality_engine.reader_input_guard import EmptyInputError, check_prompt_input
+    ok, state = check_prompt_input(prompt)
+    if not ok:
+        raise EmptyInputError(state)
     if model in RESPONSES_API:
         r = requests.post("https://opencode.ai/zen/go/v1/responses", timeout=timeout,
                           headers=go_headers(session_id("concall", model, key), key),
@@ -128,7 +140,7 @@ def parse_json(text):
     return json.loads(t[i:j + 1])
 
 
-# time limit (Shivam 2026-10-19: models that are not fast are culled; their answers so far are kept and scored on
+# time limit (Owner 2026-10-19: models that are not fast are culled; their answers so far are kept and scored on
 # the transcripts they answered): a call over CALL_LIMIT s is stopped and not retried; CULL_AFTER such calls cull the
 # model (out/<model>/CULLED.txt, its remaining transcripts are skipped). None = no limit (earlier rounds).
 CALL_LIMIT, CULL_AFTER = None, 3

@@ -423,7 +423,7 @@ class VectorEvaluatorTests(unittest.TestCase):
         self.assertEqual(sum(r['n_events'] for r in e.evaluate()),0)
 
     def test_missing_exit_with_later_quote_is_not_total_loss(self):
-        en=self.panel.entry_indices([self.records[-1]['trigger']])[0]
+        en=self.panel.entry_indices([self.records[-1]['trigger']], naive_is_ist=True)[0]
         self.panel.close[en+20,0]=self.np.nan
         e=self.Evaluator(self.records,self.panel,self.benchmark,rules())
         rows,sets,_=e.evaluate(detailed=True)
@@ -434,7 +434,7 @@ class VectorEvaluatorTests(unittest.TestCase):
         self.assertAlmostEqual(sets[0]['gross'][0],0.)
 
     def test_unresolved_exit_keeps_explicit_terminal_recovery_bound(self):
-        en=self.panel.entry_indices([self.records[-1]['trigger']])[0]
+        en=self.panel.entry_indices([self.records[-1]['trigger']], naive_is_ist=True)[0]
         self.panel.close[en+20:,0]=self.np.nan
         e=self.Evaluator(self.records,self.panel,self.benchmark,rules())
         rows,sets,_=e.evaluate(detailed=True)
@@ -443,7 +443,7 @@ class VectorEvaluatorTests(unittest.TestCase):
         self.assertAlmostEqual(sets[0]['gross'][0],-1.)
 
     def test_delayed_exit_matches_benchmark_and_actual_sell_date_tax(self):
-        en=self.panel.entry_indices([self.records[-1]['trigger']])[0]
+        en=self.panel.entry_indices([self.records[-1]['trigger']], naive_is_ist=True)[0]
         self.panel.close[en+20:en+300,0]=self.np.nan
         self.panel.close[en+300,0]=110.
         self.benchmark.event_return=lambda entry,exit: (exit-entry)*.0001

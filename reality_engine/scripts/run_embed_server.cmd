@@ -13,6 +13,6 @@ if not defined EM_HOST set EM_HOST=127.0.0.1
 if not defined EM_PORT set EM_PORT=8099
 if not defined EM_MODEL set EM_MODEL=%~dp0..\data\models\gguf\bge-small-en-v1.5-q8_0.gguf
 REM EM_BIN default is this box's install; override via env on any other box.
-if not defined EM_BIN set EM_BIN=C:\Users\warri\prism-llama-bonsai2\llama-server.exe
+if not defined EM_BIN set EM_BIN=C:\Users\user1\prism-llama-bonsai2\llama-server.exe
 "%EM_BIN%" --model "%EM_MODEL%" --host %EM_HOST% --port %EM_PORT% ^
   --threads 8 --ctx-size 2048 --embedding --pooling mean -ngl 99

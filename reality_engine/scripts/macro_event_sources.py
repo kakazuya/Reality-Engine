@@ -123,7 +123,7 @@ RIPPLE_DIFF = ("Assigned by hand in the processing/event_graph.py example fixtur
                "The event's existence is a separate question (see the other rows for this event_id).")
 
 
-# Corrections approved by Shivam on 2026-10-28. The prior values of each row are kept in macro_event_sources
+# Corrections approved by Owner on 2026-10-28. The prior values of each row are kept in macro_event_sources
 # under source_url 'internal:macro_events_prior_value/2026-10-28' before macro_events is updated.
 PRIOR_URL = "internal:macro_events_prior_value/2026-10-28"
 CORRECTIONS = {
@@ -162,7 +162,7 @@ def apply_corrections(conn):
             verdict = "contradicted" if event_id == TEX[0] else "partly_confirmed"
             conn.execute("INSERT INTO macro_event_sources VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                          (event_id, prior, verdict, new["summary"],
-                          "Row rewritten to the sourced facts on Shivam's instruction (2026-10-28).",
+                          "Row rewritten to the sourced facts on Owner's instruction (2026-10-28).",
                           PRIOR_URL, "macro_events row before correction", "Reality Engine", "none", "none",
                           None, None, CHECKED_AT, BY))
         conn.execute("UPDATE macro_events SET event_name=?, category=?, event_date=?, summary=?, doc_id=? WHERE event_id=?",

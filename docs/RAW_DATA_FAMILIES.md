@@ -2,7 +2,7 @@
 
 Moved from `AGENTS.md` on 1 Nov 2026. What is actually on disk today: `tasks/DATA_INVENTORY.md`, which is generated.
 
-`reality_engine/config.py` sets `RAW_ROOT` from `REALITY_RAW_ROOT` (default `D:\RealityEngine\raw`) and `raw_dir(source)` creates one folder per family. Raw files are the audit/replay copy (`AGENTS.md` rule 4), and `reality_engine/raw_store.py` content-addresses identical bytes. Since T-102 (Shivam, 7 Nov 2026) the raw files live only on Google Drive and the local copies are deleted; every reader goes through `RawStore`, which downloads a file on demand (one `rclone copy --files-from` per company), md5-checks it and deletes it after use, so the folder table below describes what a family holds, not what sits on the MSI disk. `plugins/dsh-worker/jobs.yaml` schedules the daily fetchers. File counts are from `D:\RealityEngine\raw` on the MSI, 2 Nov 2026, unless dated otherwise. Folders not listed here: `tasks/DATA_INVENTORY.md`.
+`reality_engine/config.py` sets `RAW_ROOT` from `REALITY_RAW_ROOT` (default `D:\RealityEngine\raw`) and `raw_dir(source)` creates one folder per family. Raw files are the audit/replay copy (`AGENTS.md` rule 4), and `reality_engine/raw_store.py` content-addresses identical bytes. Since T-102 (Owner, 7 Nov 2026) the raw files live only on Google Drive and the local copies are deleted; every reader goes through `RawStore`, which downloads a file on demand (one `rclone copy --files-from` per company), md5-checks it and deletes it after use, so the folder table below describes what a family holds, not what sits on the MSI disk. `plugins/dsh-worker/jobs.yaml` schedules the daily fetchers. File counts are from `D:\RealityEngine\raw` on the MSI, 2 Nov 2026, unless dated otherwise. Folders not listed here: `tasks/DATA_INVENTORY.md`.
 
 | Family | What it holds | Written / read by |
 |---|---|---|
@@ -16,7 +16,7 @@ Moved from `AGENTS.md` on 1 Nov 2026. What is actually on disk today: `tasks/DAT
 | `tax_sources/` | Enacted Finance Act / Gazette PDFs. Every `tax_rule` row carries the source URL, page and a verbatim quote; missing years are listed by `--check`. | `build_tax_rules.py`. |
 | `input_cost_series/`, `commodity_series/` | Commodity prices, WPI item series, IMD rainfall and news price points behind the factor spine/input-cost work (CSV/JSON, dated). | `fetch_commodity_series.py`, `fetch_wpi_items.py`, `fetch_imd_rainfall.py`, `extract_news_prices.py`. |
 | `user_research/`, `user_research_drive/` | Drive research material — broker reports, user spreadsheets/docs, videos, downloaded zips and the extracted tree. No registry points at it; 2,906 + 236 files, after duplicates were deleted on 2 Nov. | Manual/rclone; `tasks/archive/optimizations/HANDOFF_2026-10-26.md` records the extraction. |
-| `decks_full/` | Investor-presentation PDFs, content-addressed as `<sha[:2]>/<sha>.pdf`; BSE filings plus NSE-only decks. 23,324 files, 116 GB. | `fetch_decks.py`; `load_deck_chunks.py`; raw NSE announcement JSON in `raw_market/nse_announcements/`. |
+| `decks_full/` | Investor-presentation PDFs, content-addressed as `<sha[:2]>/<sha>.pdf`; BSE filings plus NSE-only decks. 23,324 files, 116 GB. On Perfect_Machine this folder is empty (22 Dec 2026): raw decks are on the SV Google Drive at `gdrive:InfoDiffusion_archive/decks/{bse,nse}` (23,596 files), `.../msi_raw/raw/decks` (421) and, in a second folder of the same name seen only through `gdrive_ro:` (id `1aSQEfkMMGmpEpDDq7tI9MH7kmNJNemTH`), `InfoDiffusion_to_upload/decks` (2,064). None of the 2020 filings matched. | `fetch_decks.py`; `load_deck_chunks.py`; raw NSE announcement JSON in `raw_market/nse_announcements/`. |
 | `results_pdfs/` | Quarterly-results PDFs, `<quarter_end>/<sha256>.pdf`. 158 files on D; the rest are on Drive (14,169 there on 27 Oct). | `results_notes.py`; Drive copy at `gdrive:InfoDiffusion_archive/results_pdfs`. |
 | `concall_pdfs/` | Concall transcript PDFs, content-addressed as `<sha[:2]>/<sha256>.pdf`, with `_manifest.jsonl` (corporate_documents id, ISIN, sha, known_at). 11,101 files; the sibling `concall_pdfs_probe/` holds 773 probe downloads. | `concall_refetch.py`. |
 | `material_announcement/` | Material-announcement PDFs under `<kind>/<symbol>/<key>.pdf`, downloaded from the original URL by the same generic downloader as decks/ARs/RBI. 6,621 files. | `fetch_originals.py`. |
@@ -35,3 +35,70 @@ Moved from `AGENTS.md` on 1 Nov 2026. What is actually on disk today: `tasks/DAT
 | `raw_market/masters/` | Exchange security masters: BSE scrip lists (Equity, MT, SME; active, delisted, suspended) as JSON and NSE `EQUITY_L.csv` / `SME_EQUITY_L.csv`, fetched 8 Oct 2026; the source for listing status and symbol/ISIN lists. | security-master loaders (see `grep -r nse_EQUITY_L reality_engine`). |
 | `transcripts_raw/` | Call transcripts fetched from the links printed in one-page transcript cover letters (T-157, 9 Nov), stored by sha256 prefix folder with `sha_index.db` and a `_dedupe` folder. | `reality_engine/pilot3/linked_transcripts.py`. |
 | `linked_docs/` | Documents fetched by the filing-register link follower (Wolf, 18 Nov): `<SYMBOL>/<EXCHANGE>_<FILING_ID>_<sha>.pdf`, indexed in `sha_index.db`; a held file sets the filing's status to `link_held`. | `reality_engine/pilot3/filings.py` (link follower). |
+
+**Refill, 26 Dec 2026.** `equity_intelligence.db` had lost `price_bands` and `circuit_hits` for 2022-02-19 to 2026-09-14 (a restore rolled them back). They were read again from NSE's own files on Drive: `price_bands` 1,281,394 to 4,207,159 rows (1,124 sessions), `circuit_hits` 259,992 to 494,062 (1,122 sessions). All 801 held `circuit_hits` days came out identical. The table keeps one row per symbol, series and day: a share that touched both bands on one day shows only the last one in NSE's file (18,566 such days in the refill). `circuit_hits` has no rows on 2023-04-24, 2023-11-12, 2023-12-18, 2024-03-02, 2024-08-12, 2025-02-01, 2026-01-12 and 2026-02-01; `price_bands` none on 2022-05-10, 2022-07-12, 2023-11-12, 2024-03-02, 2025-02-01 and 2026-02-01: treat those days as unknown, not as no hit. Undo: delete the days in `D:/RealityEngine/experiments/bands_refill_20261226/new_days.json`.
+
+## Annual reports: side database (which document is the report and which ISINs belong together)
+
+`python -m reality_engine.scripts.ar_side` (`reality_engine/scripts/ar_side.py`) rebuilds `D:\RealityEngine\controller\command\ar_side\ar_side_v2.db`
+from `ar_facts.db`, `equity_intelligence.db` and the newest truth snapshot, all read only (3-4 minutes).
+**At merge, `ar_side_v2.db` must be put in place** at `D:\RealityEngine\controller\command\ar_side\ar_side_v2.db` (or set `REALITY_AR_SIDE`).
+
+| Table | One row per | Holds |
+|---|---|---|
+| `document` | `ar_docs` row | kind (`annual_report`, `notice_only`, `press_release`, `extract`, `unknown`) and the reason, from page count and fact text; the exchange's category is not used |
+| `company_year` | report document, or company-year still to read | which report counts and from when to when (`valid_from`, `valid_to`), why the others do not; `read_order` for the unread (traded value 10 crore+ FY26, FY25; 1-10 crore; rest) |
+| `isin_rekey` | distinct `old_isin` -> `new_isin` pair from `isin_rekey_log` | used by `ar_check` to follow old and renamed ISINs in both directions |
+
+The old `polarity` (`denied`/`affirmed`/`unclear`) table and word rules were removed from both `ar_side.py` and the read path (`ar_check.py`, `facts.py`, `evidence.py`).
+Lookup side: `skip_doc` and `report_for(isin, fiscal_year, as_of)` (tie-broken by `doc_id DESC`) in `ar_side.py`, called
+by the two live planners through `reality_engine/query/ar_check.py` (tests `reality_engine/tests/test_ar_check.py`, `reality_engine/tests/test_ar_side.py`):
+
+- FACTS (`reality_engine/query/planners/facts.py`) and the annual-report quotes of EVIDENCE
+  (`reality_engine/query/planners/evidence.py`) read one counting report per company-year, by `doc_id`. A report
+  filed after `as_of` never counts, so the earlier filing does. Old and renamed ISINs are followed both ways
+  through `isin_rekey` (and `equity_intelligence.isin_rekey_log`). No year asked: the newest counting report known
+  at `as_of`, and the answer names its year. A year with only an `unknown` document held (filed on or before
+  `as_of`) says "a document is held ... but could not be confirmed as the annual report" and names it. A quarter
+  or month window in EVIDENCE reads the counting reports of all years, then applies the window. A document named
+  by date is read as named, unless it is not a report or belongs to another company (checked by both `ar_doc_identity`
+  and `document.isin`); every skipped named document records why it was skipped.
+- Yes/no style annual-report facts (a label without a value, or `value_raw` Yes/No/Nil/Not applicable) never say
+  denied, affirmed or "NOT so". They print `topic: <label> | "<FULL quote>" (doc <id>, p<page>)` with one line once
+  per reply: `"a label is only a topic; the quote decides whether it is so"`. A bare label with no quote is omitted
+  and counted in the reply. Any row whose quote holds a negating or exempting word (`not`, `no`, `nil`, `none`,
+  `neither`, `never`, `without`, `except`, `other than`, `exempt`, `un-`/`non-` forms, `n't`) carries
+  `quote_has_negation: true`, computed at read time as a hint to read (never a verdict).
+- Passage reranking (`reality_engine/query/rerank.py`) counts non-overlapping metric terms (so `"auditor"` cannot
+  count twice as `"audit"` and `"auditor"`) and matches terms with `&`, `-`, `/`, spaces or length `<= 2`
+  (`r&d`, `debt-equity`, `p/e`, `pe`, `ev/ebitda`, `non-performing`, `roe`) with alphanumeric boundaries rather than
+  inside other words. Short-document BM25 length flooring was removed.
+- `ar_check.side_db` never opens `ar_facts.db` and never requires `polarity`. If the side database is older than
+  `ar_facts.db` (by mtime/WAL), it notes that it is older and still serves ISIN chains and company-year records.
+  If the side database is missing or unreadable, the lookup answers as before and adds "annual report check not
+  available". Path: `REALITY_AR_SIDE`, else `ar_side_v2.db` (or `ar_side.db` in fixtures) in the data root, else
+  `ar_side.OUT` (`ar_side_v2.db`) when the data root is the default one.
+- Not covered: annual-report text read from `document_chunks` or the chunk pilot store is not filtered, and
+  `reality_engine/pilot3/stores.py` still takes annual lines from every `ar_facts` document.
+
+Limits: most reports have no page text, so kinds rest on extracted facts; subsidiaries'
+reports are not detected; a later filing is taken as the revised one without comparing text; December
+year-end companies can carry two years' reports under one fiscal label.
+
+## Annual reports: settled units (side database)
+
+`python -B -m reality_engine.scripts.ar_units count` then `settle` (`reality_engine/scripts/ar_units.py`)
+writes `D:\RealityEngine\controller\command\ar_side\ar_units_v1.db` from `ar_facts.db` and
+`results_xbrl.db`, both read only (resumable; rerun after new reports are read). Tables: `doc_unit`
+(unit strings per report) and `unit` (per report, page, unit, kind, figure: the settled scale, its
+state and evidence). It records what a misread rupee sign or a two-scale figure most likely means;
+`ar_facts.db` is never changed. Rules and use: `docs/AR_ASK.md`, "Units".
+
+## Pre-inference empty-input guard (25 Dec 2026)
+
+`reality_engine/scripts/ar_queue.py` (`read_piece`, `read_piece_kilo`, `read_piece_gemini`, `drive`) and
+`reality_engine/scripts/ingest_annual_reports.py` (`call`, `worker`) validate the prompt body after `TEXT:` with
+`reality_engine/reader_input_guard.py`. Empty, whitespace-only, or marker-only pieces are refused before any model call
+and recorded as `"no text on the page"` (`.skip.txt` in `ar_queue.py`; non-`ok` error row in `ar_pieces`), never
+counted as read. Pages containing only a number or short table remain eligible. Tests:
+`reality_engine/tests/test_reader_input_guard.py`.

@@ -1,4 +1,4 @@
-"""Shivam's per-run answer report (8 Nov 2026): after EVERY question/answer run, one Excel workbook (+ CSV of the
+"""Owner's per-run answer report (8 Nov 2026): after EVERY question/answer run, one Excel workbook (+ CSV of the
 answers) in ``D:\\RealityEngine\\reports\\`` with the questions, the answers given, the grades, the errors found,
 the documents involved and the root causes.
 
@@ -214,7 +214,7 @@ def write(rows: list[dict], name: str, out_dir: Path | None = None, call_log: Pa
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="per-run answer report for Shivam")
+    ap = argparse.ArgumentParser(description="per-run answer report for Owner")
     ap.add_argument("--run", type=Path, required=True, help="graded JSONL")
     ap.add_argument("--name", required=True, help="topic in the file name, e.g. t124_q12_answers")
     ap.add_argument("--out-dir", type=Path, default=None)

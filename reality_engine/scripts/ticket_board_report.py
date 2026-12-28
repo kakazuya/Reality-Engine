@@ -1,6 +1,6 @@
-"""Shivam's ticket board: ``D:\\RealityEngine\\reports\\ticket_board.xlsx`` and ``.html``, always in sync.
+"""Owner's ticket board: ``D:\\RealityEngine\\reports\\ticket_board.xlsx`` and ``.html``, always in sync.
 
-Shivam, 8 Nov 2026: the Excel board is his source of truth and must always match the tracker
+Owner, 8 Nov 2026: the Excel board is his source of truth and must always match the tracker
 (``tasks/TASKS.md`` + ``tasks/TASKS_DONE.md``).  So the board is rewritten
 
 * after every ``task_board`` add / set / done / drop (``task_board.main``), and
